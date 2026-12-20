@@ -643,6 +643,49 @@ describe("sendMessageMatrix mentions", () => {
 });
 
 describe("sendMessageMatrix threads", () => {
+  it.each(["text", "media", "poll", "single", "edit"] as const)(
+    "validates Matrix roots before client or DM access for %s",
+    async (kind) => {
+      const user = "@alice:example.org";
+      const room = "!room:example.org";
+      const setAccountData = vi.fn().mockResolvedValue(undefined);
+      const dm = Object.assign(client, {
+        getAccountData: vi.fn().mockResolvedValue({ [user]: ["!old:example.org"] }),
+        getJoinedRooms: vi.fn().mockResolvedValue([room]),
+        getJoinedRoomMembers: vi.fn().mockResolvedValue(["@bot:example.org", user]),
+        setAccountData,
+      });
+      for (const supplied of [undefined, dm]) {
+        const opts = { client: supplied, cfg: {}, threadId: room };
+        const requests = {
+          text: () => sendMessageMatrix(user, "text", opts),
+          media: () =>
+            sendMessageMatrix(user, "", { ...opts, mediaUrl: "https://example.org/media.png" }),
+          poll: () => sendPollMatrix(user, { question: "Lunch?", options: ["yes", "no"] }, opts),
+          single: () => sendSingleTextMessageMatrix(user, "one", opts),
+          edit: () => editMessageMatrix(user, "$original", "edited", opts),
+        };
+        await expect(requests[kind]()).rejects.toThrow("--thread-id");
+      }
+      for (const operation of [
+        withResolvedRuntimeMatrixClientMock,
+        dm.getUserId,
+        dm.getJoinedRooms,
+        dm.getAccountData,
+        dm.getJoinedRoomMembers,
+        setAccountData,
+        dm.prepareRoomForMessageSend,
+        getEvent,
+        loadOutboundMediaFromUrlMock,
+        uploadContent,
+        sendMessage,
+        sendEvent,
+      ]) {
+        expect(operation).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("rejects a room ID used as a thread root before sending", async () => {
     await expect(send("threaded", { threadId: "!room:example.org" })).rejects.toThrow(
       "--thread-id",
@@ -651,7 +694,8 @@ describe("sendMessageMatrix threads", () => {
   });
 
   it("preserves an explicit reply target inside its thread", async () => {
-    await send("hello thread", { threadId: "$thread", replyToId: "$reply" });
+    const { receipt } = await send("hello thread", { threadId: "$thread", replyToId: "$reply" });
+    expect(receipt).toMatchObject({ threadId: "$thread", replyToId: "$reply" });
 
     const content = sentContent();
 
@@ -660,6 +704,23 @@ describe("sendMessageMatrix threads", () => {
       event_id: "$thread",
       "m.in_reply_to": { event_id: "$reply" },
     });
+  });
+
+  it("keeps a quote separate from a fallback in both content and receipts", async () => {
+    const quote = await send("quoted", { replyToId: "$quoted" });
+    expect(sentContent()["m.relates_to"]).toEqual({ "m.in_reply_to": { event_id: "$quoted" } });
+    expect(quote.receipt.threadId).toBeUndefined();
+    expect(quote.receipt.replyToId).toBe("$quoted");
+    const fallback = await send("thread", { threadId: "$root", fallbackReplyToId: "$previous" });
+    expect(sentContent(1)["m.relates_to"]).toEqual({
+      rel_type: "m.thread",
+      event_id: "$root",
+      "m.in_reply_to": { event_id: "$previous" },
+      is_falling_back: true,
+    });
+    expect(fallback.receipt.threadId).toBe("$root");
+    expect(fallback.receipt.replyToId).toBeUndefined();
+    expect(fallback.receipt.parts[0]).not.toHaveProperty("replyToId");
   });
 
   it("returns ordered receipts with extra content only on the first chunk", async () => {

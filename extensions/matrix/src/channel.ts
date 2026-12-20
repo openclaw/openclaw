@@ -274,6 +274,12 @@ function normalizeMatrixAcpConversationId(conversationId: string) {
   return { conversationId: target.id };
 }
 
+function readMatrixDeliveryThreadId({ threadId }: Readonly<Record<string, unknown>>) {
+  return threadId == null
+    ? undefined
+    : requireMatrixThreadRoot(typeof threadId === "string" ? threadId.trim() : threadId);
+}
+
 function matchesMatrixToolContextRoom(params: {
   target: string;
   toolContext: ChannelThreadingToolContext;
@@ -673,6 +679,7 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
     },
     threading: {
       threadAddressing: "address",
+      deliveryThreadIds: { send: readMatrixDeliveryThreadId, poll: readMatrixDeliveryThreadId },
       operations: {
         reply: {
           action: "send",

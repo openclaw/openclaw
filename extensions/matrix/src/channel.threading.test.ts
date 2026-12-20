@@ -34,6 +34,16 @@ describe("matrix message-tool threading", () => {
     },
   );
 
+  it.each(["send", "poll"] as const)("checks Matrix roots before binding %s", (action) => {
+    const select = threading.deliveryThreadIds?.[action];
+    expect(select?.({ replyTo: "$quote" })).toBeUndefined();
+    expect(select?.({ threadId: null })).toBeUndefined();
+    expect(select?.({ threadId: " $Root ", replyTo: "$quote" })).toBe("$Root");
+    for (const threadId of [" ", 17, "!room:example.org", "$bad event"]) {
+      expect(() => select?.({ threadId, replyTo: "$quote" })).toThrow("--thread-id");
+    }
+  });
+
   it("does not infer a Matrix room thread without an existing thread root", () => {
     const toolContext = { currentChannelId: target };
     expect(threading.resolveAutoThreadId!({ ...base, toolContext })).toBeUndefined();

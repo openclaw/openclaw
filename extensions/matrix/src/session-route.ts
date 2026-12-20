@@ -24,6 +24,7 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
   if (!target) {
     return null;
   }
+  const threadId = normalizeThreadId(params.threadId);
   const effectiveAccountId = normalizeAccountId(
     params.accountId ?? resolveDefaultMatrixAccountId(params.cfg),
   );
@@ -93,7 +94,7 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
   });
   return buildThreadAwareOutboundSessionRoute({
     route: baseRoute,
-    threadId: normalizeThreadId(params.threadId),
+    threadId,
     currentSessionKey: params.currentSessionKey,
     precedence: ["threadId", "currentSession"],
     normalizeThreadId: (threadId) => threadId,

@@ -181,6 +181,28 @@ describe("resolveMatrixOutboundSessionRoute", () => {
     }
   });
 
+  it("validates Matrix roots before resolving a room-scoped DM session", async () => {
+    let reads = 0;
+    await expect(
+      resolveMatrixOutboundSessionRoute({
+        cfg: {
+          channels: { matrix: perRoomDmMatrixConfig },
+          session: {
+            get store() {
+              reads++;
+              return path.join(sessionRoot, "sessions.json");
+            },
+          },
+        },
+        agentId: "main",
+        target: "@alice:example.org",
+        currentSessionKey: currentDmSessionKey,
+        threadId: "!room:example.org",
+      }),
+    ).rejects.toThrow("--thread-id");
+    expect(reads).toBe(0);
+  });
+
   it("does not promote a reply event to a session root", async () => {
     const input = {
       cfg: {},
