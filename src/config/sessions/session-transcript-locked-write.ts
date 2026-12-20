@@ -8,7 +8,11 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
-import type { SqliteTranscriptSnapshotState } from "./session-accessor.sqlite-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotState,
+} from "./session-accessor.sqlite-read.js";
 import {
   toDatabaseOptions,
   type ResolvedTranscriptScope,
@@ -39,6 +43,8 @@ import { withLockedSessionTranscriptReads } from "./session-transcript-execution
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
@@ -406,17 +412,39 @@ export async function withWorkerTranscriptWriteLock<T>(
                 publishUpdate: (update) => queued(() => publishTranscriptUpdate(fenced, update)),
                 readEvents: () =>
                   queued(async () => {
-                    const read = await executeSessionMessageRewriteOperation(
-                      worker,
-                      database.agentId,
-                      {
-                        type: "session.transcript.lock.read",
-                        input: { scope: resolved },
-                      },
+                    let digest = createEmptySqliteTranscriptSnapshotDigest();
+                    const read = await withSessionHistoryWorkerDatabase(
+                      database,
+                      (owner) =>
+                        owner.readTranscript(
+                          {
+                            caller: "history-mutation",
+                            target: {
+                              agentId: resolved.agentId,
+                              sessionId: resolved.sessionId,
+                              sessionKey: resolved.sessionKey,
+                              storePath: scope.path,
+                              env: resolved.env,
+                            },
+                            resolvedScope: resolved,
+                            expectedIdentity: identity,
+                          },
+                          undefined,
+                          (eventJson, seq) => {
+                            digest = appendSqliteTranscriptSnapshotDigestRow(digest, {
+                              eventJson,
+                              seq,
+                            });
+                          },
+                        ),
+                      sessionStoreLane,
                     );
                     assertCurrent();
-                    snapshot = { kind: "current", digest: read.digest };
-                    return read.events;
+                    if (read.kind !== "full") {
+                      throw new Error("Locked transcript read requires its complete history");
+                    }
+                    snapshot = { kind: "current", digest };
+                    return read.snapshot.events;
                   }),
                 readMessageFacts: (params) =>
                   queued(async () => {
