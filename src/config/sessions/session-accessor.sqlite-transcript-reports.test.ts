@@ -315,7 +315,6 @@ describe("SQLite report payload selection", () => {
         }),
       ),
     );
-    // Header, compressed report facts and the current parent.
     expect(prepareYieldReport()).toEqual({
       appendParentId: "row-19",
       suppressed: false,
@@ -361,7 +360,6 @@ describe("SQLite report payload selection", () => {
       messageEvent("other", "root", { role: "user", content: body }),
       { type: "leaf", id: "switch", parentId: "other", targetId: "root" },
     ]);
-    // A leaf switch needs one pass over all four events.
     expect(prepareYieldReport()).toEqual({
       appendParentId: "root",
       suppressed: false,

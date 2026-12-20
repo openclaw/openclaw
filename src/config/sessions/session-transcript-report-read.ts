@@ -51,8 +51,6 @@ function readReportCandidates(
         if (!includeTail) {
           return required;
         }
-        // A control record at the tail needs the full branch reader. A null upper
-        // bound prevents a second pass over compressed facts in that case.
         const last = db
           .selectFrom("transcript_events")
           .select((tail) =>
@@ -80,8 +78,6 @@ export function readUnconditionalReportParent(
   if (isPostgresSqlConnection(database.db)) {
     return undefined;
   }
-  // Check the tail before decoding older compressed facts. Both canonical
-  // messages and opaque parent links set appendParentId, even on a side branch.
   let parent: string | undefined;
   for (const { facts } of readReportCandidates(database, sessionId, true)) {
     if (parent !== undefined) {
@@ -198,7 +194,6 @@ function* readReportFacts(
     hasRows = true;
     const event: unknown = row.event_json === null ? undefined : JSON.parse(row.event_json);
     if (row.event_json !== null && (!header || newestFirst)) {
-      // The first stored header is authoritative in either scan direction.
       header = findSessionTranscriptHeader([event]) ?? header;
       if (header && !newestFirst) {
         assertCurrentSessionTranscriptHeader(header);
