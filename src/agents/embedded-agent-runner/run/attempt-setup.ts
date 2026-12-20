@@ -256,6 +256,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
   getServerToolClearingEnabled: () => boolean;
+  getSupportsNativeAudio?: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
   onCurrentTurnImageFailure?: (count: number) => void;
@@ -446,6 +447,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
+      supportsNativeAudio: input.getSupportsNativeAudio?.(),
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,

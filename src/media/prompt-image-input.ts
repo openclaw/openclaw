@@ -8,20 +8,28 @@ import {
 } from "./media-facts.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
-export function hasPromptImageInput(input?: {
+type PromptInput = {
   images?: readonly unknown[];
   imageOrder?: readonly PromptImageOrderEntry[];
   media?: readonly MediaFact[];
+  inputAttachmentMedia?: readonly MediaFact[];
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "message">;
-}): boolean {
+};
+
+export function promptInputMedia(input?: PromptInput) {
   const message = input?.userTurnTranscriptRecorder?.message;
+  const recorded = message ? readPersistedMediaFacts(message) : undefined;
+  const audio = Boolean(
+    input?.media?.some((fact) => fact.nativeAudio) ||
+    input?.inputAttachmentMedia?.some((fact) => fact.nativeAudio) ||
+    recorded?.some((fact) => fact.nativeAudio),
+  );
+  const needsImageBytes = (fact: MediaFact) =>
+    isImageMediaFact(fact) && fact.hydrationSuppressed !== true;
   const suppressed = message
     ? readPersistedMediaImageLayout(message)?.suppressedFactIndexes
     : undefined;
-  const recorded = message ? readPersistedMediaFacts(message) : undefined;
-  const needsImageBytes = (fact: MediaFact) =>
-    isImageMediaFact(fact) && fact.hydrationSuppressed !== true;
-  return Boolean(
+  const image = Boolean(
     input?.images?.length ||
     input?.imageOrder?.length ||
     input?.media?.some(needsImageBytes) ||
@@ -30,4 +38,14 @@ export function hasPromptImageInput(input?: {
         (fact, index) => needsImageBytes(fact) && !suppressed?.includes(index),
       )),
   );
+  return { image, audio };
+}
+
+export function hasPromptImageInput(input?: PromptInput): boolean {
+  return promptInputMedia(input).image;
+}
+
+export function promptAnswerMediaKind(input?: PromptInput): "image" | "audio" | undefined {
+  const media = promptInputMedia(input);
+  return media.image ? "image" : media.audio ? "audio" : undefined;
 }

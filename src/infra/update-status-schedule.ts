@@ -19,6 +19,7 @@ import {
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
   getUpdateSchedule,
+  resolveHostUpdateSchedule,
   setUpdateScheduleCache,
   setUpdateAvailableCache,
   retireUpdateTarget,
@@ -30,8 +31,13 @@ export function getGatewayUpdateSchedule(
   channel: UpdateChannel,
 ): UpdateScheduleState {
   const schedule = getUpdateSchedule();
-
-  const campaign = currentUpdateCheckLifecycle().campaign?.getState();
+  const lifecycle = currentUpdateCheckLifecycle();
+  const install = lifecycle.installStatus;
+  const host = resolveHostUpdateSchedule(channel, install?.status);
+  if (host) {
+    return host;
+  }
+  const campaign = lifecycle.campaign?.getState();
   const facts =
     schedule &&
     (schedule.channel === channel || (campaign && schedule.campaign?.id === campaign.id))
@@ -45,11 +51,7 @@ export function getGatewayUpdateSchedule(
       !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE),
     ...(campaign ? { campaign } : {}),
   };
-  const install = currentUpdateCheckLifecycle().installStatus;
-  return install &&
-    (install.status.error?.timeoutMs ||
-      install.status.installKind === "immutable" ||
-      install.status.installKind === "host")
+  return install && (install.status.error?.timeoutMs || install.status.installKind === "immutable")
     ? withUpdateInstallStatus(result, install.status, true, install.installReceipt, install.root)
     : result;
 }
@@ -116,7 +118,7 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           });
           return;
         }
-        if (status.installKind !== "immutable") {
+        if (status.installKind !== "immutable" && status.installKind !== "host") {
           return;
         }
       }
@@ -158,7 +160,8 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           (lifecycle.installStatus?.status.installKind !== status.installKind ||
             refreshedChannel !== channel)) ||
         lifecycle.installStatus?.status.installKind === "immutable" ||
-        status.installKind === "immutable"
+        status.installKind === "immutable" ||
+        status.installKind === "host"
       ) {
         lifecycle.installStatus = { root, status, installReceipt };
       }
