@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPdfFixture } from "../../extensions/document-extract/document-extractor.test-support.js";
-import { RED_H264_VIDEO_BASE64 } from "../../extensions/test-support/native-video-fixture.test-support.js";
 import { renderSolidColorPngBase64 } from "../../test/helpers/live-image-probe.js";
+import { RED_H264_VIDEO_BASE64 } from "../../test/helpers/native-video-fixture.js";
+import { createPdfFixture } from "../../test/helpers/pdf-fixture.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { acquireAgentRunPreparedModelRuntime } from "../agents/prepared-model-runtime.js";
@@ -230,7 +230,7 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
             if (modelId === "gemini-decision-2") {
               const audio = await readFile(
                 new URL(
-                  "../../extensions/openai/test-fixtures/batch-transcription.mp3",
+                  "../../test/fixtures/media/batch-transcription.mp3",
                   import.meta.url,
                 ),
               );

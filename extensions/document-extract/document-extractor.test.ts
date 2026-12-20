@@ -1,7 +1,7 @@
 import type { Worker } from "node:worker_threads";
 import type { DocumentExtractionRequest } from "openclaw/plugin-sdk/document-extractor";
 import { afterAll, expect, it, vi } from "vitest";
-import { createPdfFixture } from "./document-extractor.test-support.js";
+import { createPdfFixture } from "../../test/helpers/pdf-fixture.js";
 
 const workers = vi.hoisted(() => [] as Worker[]);
 vi.mock("node:worker_threads", async (importOriginal) => {

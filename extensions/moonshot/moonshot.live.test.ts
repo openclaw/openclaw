@@ -13,11 +13,11 @@ import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-ru
 import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import { RED_H264_VIDEO_BASE64 as KIMI_K3_LIVE_RED_VIDEO_BASE64 } from "../../test/helpers/native-video-fixture.js";
 import {
   makeTextToolResult,
   makeUserMessage,
 } from "../test-support/message-fixtures.test-support.js";
-import { RED_H264_VIDEO_BASE64 as KIMI_K3_LIVE_RED_VIDEO_BASE64 } from "../test-support/native-video-fixture.test-support.js";
 import plugin from "./index.js";
 import { buildMoonshotProvider, MOONSHOT_CN_BASE_URL } from "./provider-catalog.js";
 import { createKimiWebSearchProvider } from "./src/kimi-web-search-provider.js";

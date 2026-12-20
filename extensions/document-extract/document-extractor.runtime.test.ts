@@ -1,6 +1,6 @@
 import type { WorkerTaskControl } from "openclaw/plugin-sdk/worker-task-server";
 import { afterAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { createPdfFixture } from "./document-extractor.test-support.js";
+import { createPdfFixture } from "../../test/helpers/pdf-fixture.js";
 const { open, encodePng, page, pdf } = vi.hoisted(() => ({
   open: vi.fn(),
   encodePng: vi.fn(),

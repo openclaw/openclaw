@@ -16,13 +16,13 @@ import { normalizeTranscriptForMatch } from "openclaw/plugin-sdk/provider-test-c
 import type { RealtimeVoiceBridge } from "openclaw/plugin-sdk/realtime-voice";
 import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { describe, expect, it } from "vitest";
+import { RED_H264_VIDEO_BASE64 as GOOGLE_LIVE_RED_VIDEO_BASE64 } from "../../test/helpers/native-video-fixture.js";
 import { hasTrustedFfmpegForLiveVoiceNote } from "../test-support/generation-live-test-helpers.js";
 import { createLiveValueTool } from "../test-support/live-value-tool.test-support.js";
 import {
   makeTextToolResult,
   makeUserMessage,
 } from "../test-support/message-fixtures.test-support.js";
-import { RED_H264_VIDEO_BASE64 as GOOGLE_LIVE_RED_VIDEO_BASE64 } from "../test-support/native-video-fixture.test-support.js";
 import plugin from "./index.js";
 import { loadGoogleLiveCatalog } from "./provider-catalog-runtime.js";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
