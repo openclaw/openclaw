@@ -611,11 +611,11 @@ Release packages declare supported engines in `openclaw.databaseEngines` in
 Older binaries cannot open a store after these PostgreSQL migrations; they need the
 pre-upgrade backup and matching build:
 
-| Schema                                                                       | Change                                                                          |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| State 32, agent 34                                                           | Nullability-aware index ordering.                                               |
-| State 33, agent 35, Logbook 3                                                | The same for partial indexes that exclude nulls.                                |
-| [Agent 36](/reference/database-schemas/agent-schema-history#agent-schema-36) | Three memory keyword path indexes.                                              |
+| Schema                                                                       | Change                                           |
+| ---------------------------------------------------------------------------- | ------------------------------------------------ |
+| State 32, agent 34                                                           | Nullability-aware index ordering.                |
+| State 33, agent 35, Logbook 3                                                | The same for partial indexes that exclude nulls. |
+| [Agent 36](/reference/database-schemas/agent-schema-history#agent-schema-36) | Three memory keyword path indexes.               |
 
 Agent 47 folds letter case before [keyword matching](#search-on-postgresql). Older builds that accept reader version 43 can still open the store; see [agent schema history](/reference/database-schemas/agent-schema-history).
 
