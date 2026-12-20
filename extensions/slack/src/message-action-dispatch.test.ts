@@ -399,6 +399,12 @@ describe("Slack action adapter", () => {
       fields: { replyTo: "1712345678.000100", threadId: "msg-internal-1", replyBroadcast: true },
     },
     { action: "send", fields: { reply_to: "1712345678.000100", thread_id: "1712345678.000200" } },
+    { action: "send", fields: { top_level: true, threadId: "1712345678.000100" } },
+    { action: "send", fields: { topLevel: true, threadId: "1712345678.000100" } },
+    { action: "send", fields: { threadId: null, replyTo: "1712345678.000100" } },
+    { action: "upload-file", fields: { topLevel: true, threadId: "1712345678.000100" } },
+    { action: "upload-file", fields: { top_level: true, thread_id: "1712345678.000100" } },
+    { action: "upload-file", fields: { thread_id: null, reply_to: "1712345678.000100" } },
     { action: "upload-file", fields: { reply_to: "1712345678.000100" } },
     { action: "upload-file", fields: { replyTo: "1712345678.000100", threadId: " " } },
     {
@@ -417,10 +423,9 @@ describe("Slack action adapter", () => {
       await dispatch(invoke, action, params, { cfg: slackConfig() });
       const expected = "1712345678.000100";
       expect(firstAction(invoke)).toMatchObject({ threadTs: expected });
-      expect(extractSlackToolSend({ ...params, action })).toMatchObject({
-        to: params.to,
-        threadId: expected,
-      });
+      const selected = extractSlackToolSend({ ...params, action });
+      expect(selected).toMatchObject({ to: params.to, threadId: expected });
+      expect(selected?.threadSuppressed).toBeUndefined();
       if ("replyBroadcast" in fields) {
         expect(firstAction(invoke).replyBroadcast).toBe(true);
       }
@@ -447,22 +452,26 @@ describe("Slack action adapter", () => {
     },
   );
 
-  it.each(["replyTo", "reply_to"] as const)(
-    "rejects a lone invalid Slack %s for sends and uploads",
-    async (key) => {
-      const params = {
-        to: "channel:C1",
-        [key]: "msg-internal-1",
-        message: "Update",
-        filePath: "report.txt",
-      };
-      await expect(send(params, { cfg: slackConfig() })).rejects.toThrow(/timestamp/);
-      await expect(dispatch(invoke, "upload-file", params, { cfg: slackConfig() })).rejects.toThrow(
-        /timestamp/,
-      );
-      expect(invoke).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    ["replyTo", "msg-internal-1"],
+    ["reply_to", "msg-internal-1"],
+    ["replyTo", 1712345678.0001],
+    ["reply_to", 1712345678.0001],
+    ["replyTo", " "],
+    ["reply_to", " "],
+  ] as const)("rejects a lone invalid Slack %s (%j) for sends and uploads", async (key, value) => {
+    const params = {
+      to: "channel:C1",
+      [key]: value,
+      message: "Update",
+      filePath: "report.txt",
+    };
+    await expect(send(params, { cfg: slackConfig() })).rejects.toThrow(/timestamp/);
+    await expect(dispatch(invoke, "upload-file", params, { cfg: slackConfig() })).rejects.toThrow(
+      /timestamp/,
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
 
   it.each(["invalid", 123.45, ""])(
     "rejects an explicit invalid thread before sending text or a file (%j)",

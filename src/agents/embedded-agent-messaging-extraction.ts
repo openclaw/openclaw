@@ -222,14 +222,14 @@ export function extractMessagingToolSend(
       : null;
     to = normalizeTargetForProvider(provider, pluginExtracted?.to ?? toRaw);
     resolvedAccountId = normalizeOptionalString(pluginExtracted?.accountId) ?? accountId;
-    threadId =
-      normalizeOptionalString(pluginExtracted?.threadId) ?? normalizeOptionalString(args.threadId);
-    const replyToId = normalizeOptionalString(args.replyTo);
-    outboundReplyToId = action === "send" ? replyToId : undefined;
+    const selectedThread = normalizeOptionalString(pluginExtracted?.threadId);
     threadSuppressed =
       pluginExtracted?.threadSuppressed === true ||
-      args.topLevel === true ||
-      args.threadId === null;
+      (!selectedThread && (args.topLevel === true || args.threadId === null));
+    threadId = threadSuppressed
+      ? undefined
+      : (selectedThread ?? normalizeOptionalString(args.threadId));
+    outboundReplyToId = action === "send" ? normalizeOptionalString(args.replyTo) : undefined;
     allowImplicitThread =
       Boolean(to && providerId) && (!pluginExtracted || pluginExtracted.threadImplicit === true);
   } else {

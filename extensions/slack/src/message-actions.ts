@@ -65,7 +65,8 @@ export function resolveSlackActionThreadTs(
   if (threadTs) {
     return threadTs;
   }
-  if (readStringParam(args, "replyTo")) {
+  const rawReply = Object.hasOwn(args, "replyTo") ? args.replyTo : args.reply_to;
+  if (rawReply != null) {
     return requireSlackThreadTs(parent);
   }
   if (
@@ -100,15 +101,19 @@ export function extractSlackToolSend(args: Record<string, unknown>): ChannelTool
       ? normalizeSlackThreadTsCandidate(readSlackActionParent(action, args))
       : (normalizeSlackThreadTsCandidate(readStringParam(args, "threadTs")) ??
         normalizeSlackThreadTsCandidate(extracted.threadId));
+  const { to, accountId } = extracted;
+  if (threadTs) {
+    return { to, accountId, threadId: threadTs };
+  }
   const threadSuppressed =
     extracted.threadSuppressed === true ||
     readBooleanParam(args, "topLevel") === true ||
     args.thread_id === null ||
     args.threadTs === null;
   return {
-    ...extracted,
-    threadId: threadTs,
-    ...(!threadTs && !threadSuppressed ? { threadImplicit: true } : {}),
-    ...(threadSuppressed ? { threadSuppressed: true } : {}),
+    to,
+    accountId,
+    threadId: undefined,
+    ...(threadSuppressed ? { threadSuppressed: true } : { threadImplicit: true }),
   };
 }
