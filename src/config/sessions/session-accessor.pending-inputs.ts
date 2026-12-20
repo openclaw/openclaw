@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { decodeRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
+import type { ScriptWakeOrigin } from "../../auto-reply/reply/session-event-contract.js";
 import {
   normalizeMessageClientSources,
   readMessageClientSources,
@@ -76,6 +77,7 @@ import {
   isRetryableSessionPendingInputEndCause,
   parseSessionPendingInputMessage,
 } from "./session-pending-input-value.js";
+import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import type { PreparedSessionMentionInvitation } from "./session-sharing-authority.types.js";
 import {
   runWithSessionSourceScope,
@@ -237,6 +239,8 @@ type PendingInputStageOptions = PendingInputRequest & {
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
   authority?: SessionPendingInputAuthority;
   recoverySource?: origin.QueuedOperatorRecoverySource;
+  scriptWakeOrigin?: ScriptWakeOrigin;
+  recoverQueuedInput?: Pick<SessionPendingInputRow, "input_id" | "request_hash" | "message_json">;
   trackCompletion?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
@@ -431,9 +435,22 @@ async function stagePreparedPendingInput(
     if (!current) {
       return undefined;
     }
+    const recovery = options.recoverQueuedInput;
+    if (
+      recovery &&
+      (existing?.state !== "queued" ||
+        existing.input_id !== recovery.input_id ||
+        existing.request_hash !== recovery.request_hash ||
+        existing.message_json !== recovery.message_json ||
+        existing.consumed_event_id != null ||
+        previous ||
+        committed)
+    ) {
+      return undefined;
+    }
     const replayRequest = resolvePendingInputReplayRequest(preparedRequest, previous ?? existing);
     const { message, stableMessage, owed } = replayRequest;
-    let requestHash = replayRequest.requestHash;
+    let requestHash = recovery?.request_hash ?? replayRequest.requestHash;
     if (previous && (previous.request_hash !== requestHash || previous.run_id !== options.runId)) {
       throw new Error("Input completion idempotency key conflicts with the accepted input");
     }
@@ -517,6 +534,7 @@ async function stagePreparedPendingInput(
       const canRetry =
         options.trackCompletion ||
         owed ||
+        recovery !== undefined ||
         (existing.state === "queued" && options.reattachInputId === existing.input_id);
       if (
         (!options.requestFingerprint && !canRetry && !reclaimsCancelledSourceTurn) ||
@@ -757,6 +775,7 @@ async function stagePreparedPendingInput(
             messageJson,
             originSourceJson:
               existing?.origin_source_json ??
+              (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??
               (options.recoverySource && options.recoverySource.kind !== "unavailable"
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),

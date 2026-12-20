@@ -480,6 +480,8 @@ The script may return an object with these optional fields:
 - `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
 
+After a restart, accepted `wake` follow-ups for recurring jobs resume without rerunning the script if the job, conversation, destination, and requester access still match.
+
 Throws, timeouts, exhausted tool budgets, invalid results, and `nextCheck` without pacing are normal automation run errors: they enter run history, backoff, and failure-alert handling without persisting returned state.
 
 Before starting a script or condition check that reuses a prepared Docker sandbox,
