@@ -56,6 +56,10 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import {
+  clearPromptCacheObservations,
+  declarePromptHistoryRewrite,
+} from "../prompt-cache-observability.js";
 import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
@@ -101,6 +105,46 @@ function createFixture(
     options,
   );
 }
+
+it("reuses the fresh post-compaction measurement without forgetting missing cache telemetry", async () => {
+  const model = { ...testModel, api: "openai-completions" as const };
+  const fixture = await createFixture(() => {
+    const stream = createAssistantMessageEventStream();
+    stream.end(createAssistant(model, "ok"));
+    return stream;
+  });
+  const guards = fixture.streamGuards;
+  const { agent } = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
+  const request = async (content: string, promptTokens: number) => {
+    const context = { messages: [{ role: "user" as const, content, timestamp: 1 }] };
+    const { previousRequest } = await guards.onModelRequest(model, context);
+    const stream = await agent.streamFn(model, context, { signal: fixture.controller.signal });
+    await stream.result();
+    guards.onModelUsage({
+      input: promptTokens,
+      output: 5,
+      cacheTelemetry: { state: "unavailable" },
+      contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 5 },
+    });
+    return previousRequest?.contextTokens;
+  };
+  const { sessionId, sessionKey } = fixture.attempt;
+  clearPromptCacheObservations(sessionId);
+  try {
+    await request("original", 8000);
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 1000)).toBeUndefined();
+    expect(await request("summary", 1200)).toBe(1005);
+    expect(guards.getPromptCacheObservation()).toMatchObject({
+      cacheRead: undefined,
+      changes: [{ code: "compaction" }],
+    });
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 900)).toBeUndefined();
+  } finally {
+    clearPromptCacheObservations(sessionId);
+  }
+});
 
 describe("installed replay repair ownership", () => {
   it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {

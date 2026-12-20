@@ -418,7 +418,11 @@ export function beginPromptCacheObservation(
   }
   return {
     snapshot,
-    prefixUnchanged: previous !== undefined && divergence < 0,
+    prefixUnchanged:
+      previous !== undefined &&
+      divergence < 0 &&
+      immediate.length === 0 &&
+      !previous.declaredRewrites?.has("compaction"),
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,

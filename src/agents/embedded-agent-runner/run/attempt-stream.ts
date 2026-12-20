@@ -474,15 +474,15 @@ export function installEmbeddedAttemptStreamGuards(
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
-      const prefixKept =
-        request.prefixUnchanged &&
-        (request.changes ?? []).every(
-          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        );
       const previousRequest =
         extendsRequest ??
-        (adjacent && prefixKept ? previous : undefined) ??
-        (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
+        (adjacent && request.prefixUnchanged ? previous : undefined) ??
+        (request.requestIndex === 1 &&
+        request.prefixUnchanged &&
+        request.systemPromptSeries === "pinned" &&
+        (request.changes ?? []).every(
+          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
+        )
           ? resolvePersistedRequestAnchor(context.messages, model)
           : undefined);
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
