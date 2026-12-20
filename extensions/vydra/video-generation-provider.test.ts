@@ -2,6 +2,7 @@ import * as providerHttp from "openclaw/plugin-sdk/provider-http";
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { jsonResponse } from "openclaw/plugin-sdk/test-env";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vydra from "./provider-test-helpers.js";
 
@@ -72,11 +73,16 @@ describe("vydra video-generation provider", () => {
       proxy: { mode: "env-proxy" as const },
     };
     const fetchMock = stubJob("job-policy", videoUrl, "webm-data", "video/webm");
-    const result = await generate({
-      model: "veo3",
-      prompt: "policy proof",
-      cfg: { models: { providers: { vydra: { baseUrl, models: [], request: policy } } } },
-    });
+    const result = await generateRuntimeVideo(
+      {
+        modelOverride: "vydra/veo3",
+        prompt: "policy proof",
+        durationSeconds: 10,
+        cfg: { models: { providers: { vydra: { baseUrl, models: [], request: policy } } } },
+      },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
     expectPost(fetchMock, `${baseUrl}/models/veo3`, { prompt: "policy proof" });
     expect(result.videos).toEqual([
       { buffer: Buffer.from("webm-data"), mimeType: "video/webm", fileName: "video-1.webm" },
@@ -157,7 +163,11 @@ describe("vydra video-generation provider", () => {
   it("submits distinct Kling image and motion references, then retrieves the original job", async () => {
     const videoUrl = "https://cdn.vydra.ai/generated/kling.mp4";
     const fetchMock = stubJob("job-kling", videoUrl, "mp4-data");
-    const result = await generate(references);
+    const result = await generateRuntimeVideo(
+      { ...request, ...references, modelOverride: "vydra/kling", durationSeconds: 10 },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
     expectPost(fetchMock, "https://www.vydra.ai/api/v1/models/kling", {
       prompt: "animate this image",
       image_url: "https://example.com/reference.png",

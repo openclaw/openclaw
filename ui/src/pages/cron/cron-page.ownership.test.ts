@@ -30,19 +30,12 @@ it("lets a human owner edit their job but not another person's job", async () =>
       ],
     }),
   });
-  const gateway = createGateway({ request } as unknown as GatewayBrowserClient, true);
-  gateway.emitSnapshot({
-    hello: operatorHello(["operator.admin"]),
-    selfUser: { id: "alice", identity: { type: "profile", id: "alice" } },
-  });
-  const page = createPage(createContext(gateway), { render: true });
-  mounted.push(page);
+  const { gateway, page } = await mountOwner(request, "alice", 2, ["operator.admin"]);
   const canRun = async (job: CronJob) => {
     page.selectJob(job);
     await page.settle();
     return page.querySelector('[data-test-id="cron-run-now"]') !== null;
   };
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(2));
   expect([await canRun(own), await canRun(other)]).toEqual([true, true]);
   gateway.emitSnapshot({ hello: operatorHello(["operator.read", "operator.write"]) });
   await page.settle();
@@ -128,7 +121,12 @@ function usePhoneLayout() {
   });
 }
 
-function mountOwner(request: ReturnType<typeof cronRpc>, id: string, scopes = ["operator.write"]) {
+async function mountOwner(
+  request: ReturnType<typeof cronRpc>,
+  id: string,
+  jobCount: number,
+  scopes = ["operator.write"],
+) {
   const gateway = createGateway({ request } as unknown as GatewayBrowserClient, true);
   gateway.emitSnapshot({
     hello: operatorHello(scopes),
@@ -136,6 +134,7 @@ function mountOwner(request: ReturnType<typeof cronRpc>, id: string, scopes = ["
   });
   const page = createPage(createContext(gateway), { render: true });
   mounted.push(page);
+  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(jobCount));
   return { gateway, page };
 }
 
@@ -146,8 +145,7 @@ it("uses the current viewer’s access for Shared owner jobs and requires write 
   const legacy = { ...scheduledJob("legacy"), ownerProfileId: id };
   const jobs = [own, other, legacy];
   const request = cronRpc({ "cron.list": () => cronListResponse(jobs) });
-  const { gateway, page } = mountOwner(request, id);
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(3));
+  const { gateway, page } = await mountOwner(request, id, 3);
   const canRun = async (job: CronJob) => {
     page.selectJob(job);
     await page.settle();
@@ -201,8 +199,7 @@ it.each(["off-page", "denied", "missing", "viewer changed"])(
         return updated;
       },
     });
-    const { page, gateway } = mountOwner(request, id);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    const { page, gateway } = await mountOwner(request, id, 1);
     page.selectJob(job);
     await page.settle();
     page.querySelector<HTMLInputElement>('[data-test-id="cron-toggle-enabled"] input')!.click();
@@ -249,8 +246,9 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked", "v2", "d
     });
     const sender = kind === "sender";
     const id = sender ? "alex" : kind === "linked" ? "sam" : "gateway-owner";
-    const { page } = mountOwner(request, id, [sender ? "operator.write" : "operator.admin"]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    const { page } = await mountOwner(request, id, 1, [
+      sender ? "operator.write" : "operator.admin",
+    ]);
     page.selectJob(job);
     await page.settle();
     const banner = page.querySelector('[data-test-id="cron-transfer-pending"]')?.textContent;
@@ -296,10 +294,9 @@ it.each(["alex", "sam"])(
       "cron.get": () => current,
       "cron.update": () => ({ ...current, pendingOwnerProfileId: undefined }),
     });
-    const { page, gateway } = mountOwner(request, viewer, [
+    const { page, gateway } = await mountOwner(request, viewer, 1, [
       viewer === "alex" ? "operator.write" : "operator.admin",
     ]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
     page.selectJob(original, undefined, true);
     await page.settle();
     const action = () =>
@@ -354,10 +351,9 @@ it.each(["alex", "sam"])(
         return { ...latest, pendingOwnerProfileId: undefined };
       },
     });
-    const { page } = mountOwner(request, viewer, [
+    const { page } = await mountOwner(request, viewer, 1, [
       viewer === "alex" ? "operator.write" : "operator.admin",
     ]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
     page.selectJob(original, undefined, true);
     await page.settle();
     page.patchForm({ name: "Local draft" });
@@ -420,8 +416,7 @@ it.each(["desktop", "phone"])(
       "cron.list": () => cronListResponse([current]),
       "cron.get": () => current,
     });
-    const { page, gateway } = mountOwner(request, "alex");
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    const { page, gateway } = await mountOwner(request, "alex", 1);
     page.selectJob(job, undefined, true);
     await page.settle();
     const toggle = () =>
@@ -478,8 +473,7 @@ it.each(["desktop", "phone"])(
         return job;
       },
     });
-    const { page, gateway } = mountOwner(request, "alex");
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    const { page, gateway } = await mountOwner(request, "alex", 1);
     page.routeSearch = "?job=weekly&tab=settings";
     await waitForCronPage(() => expect(page.querySelector("#cron-name")).not.toBeNull());
     page.patchForm({ name: "Keep my notes" });
@@ -526,8 +520,7 @@ it.each(["reconnect", "selection change"])(
       "cron.list": () => cronListResponse([job, other]),
       "cron.get": () => (slow ? late.promise : current),
     });
-    const { page, gateway } = mountOwner(request, "alex");
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(2));
+    const { page, gateway } = await mountOwner(request, "alex", 2);
     page.selectJob(job, undefined, true);
     await page.settle();
     page.patchForm({ name: "Local draft" });
@@ -578,8 +571,7 @@ it("retires a changed transfer draft when opening a different job", async () => 
     "cron.get": () => current,
     "cron.update": () => ({ ...other, pendingOwnerProfileId: undefined }),
   });
-  const { page, gateway } = mountOwner(request, "alex");
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(2));
+  const { page, gateway } = await mountOwner(request, "alex", 2);
   page.selectJob(first, undefined, true);
   page.patchForm({ name: "Draft" });
   current = { ...first, pendingOwnerProfileId: "sam", configRevision: "changed" };
@@ -635,8 +627,7 @@ it.each([
   });
   const id = sender ? ownerProfileId : pendingOwnerProfileId;
   const scopes = kind === "recipient with draft" ? ["operator.admin"] : ["operator.write"];
-  const { gateway, page } = mountOwner(request, id, scopes);
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  const { gateway, page } = await mountOwner(request, id, 1, scopes);
   const draft = kind.endsWith("with draft");
   page.selectJob(offer, undefined, draft || kind === "sender in settings" ? true : undefined);
   if (draft) {
@@ -743,8 +734,7 @@ it("waits for a full read of the saved Shared offer before allowing acceptance",
     },
     "openclawId.status": () => ({ channel: "tunnel", owner: true, connection: { kind: "owner" } }),
   });
-  const { page, gateway } = mountOwner(request, "gateway-owner", ["operator.admin"]);
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  const { page, gateway } = await mountOwner(request, "gateway-owner", 1, ["operator.admin"]);
   page.selectJob(job, undefined, true);
   await page.settle();
   page.patchForm({ ownerProfileId: "gateway-owner" });
@@ -780,8 +770,7 @@ it("refreshes Shared eligibility at the same revision and retires it on reconnec
     "cron.get": () => (reconnecting ? next.promise : current),
     "openclawId.status": () => ({ channel: "tunnel", owner: true, connection: { kind: "owner" } }),
   });
-  const { gateway, page } = mountOwner(request, "gateway-owner", ["operator.admin"]);
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  const { gateway, page } = await mountOwner(request, "gateway-owner", 1, ["operator.admin"]);
   page.selectJob(offer);
   const accept = () => page.querySelector('[data-test-id="cron-accept-transfer"]');
   await waitForCronPage(() => expect(accept()).not.toBeNull());
@@ -822,10 +811,9 @@ it.each(["alex", "gateway-owner", "sam"])(
         connection: { kind: "owner" },
       }),
     });
-    const { gateway, page } = mountOwner(request, viewer, [
+    const { gateway, page } = await mountOwner(request, viewer, 1, [
       sender ? "operator.write" : "operator.admin",
     ]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
     page.selectJob(job, undefined, true);
     await page.settle();
     page.patchForm({ name: "Draft" });
@@ -888,10 +876,9 @@ it.each(["accept", "cancel", "reopen", "navigate", "access loss"])(
       }),
     });
     const cancel = scenario === "cancel";
-    const { gateway, page } = mountOwner(request, cancel ? owner : receiver, [
+    const { gateway, page } = await mountOwner(request, cancel ? owner : receiver, 2, [
       cancel ? "operator.write" : "operator.admin",
     ]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(2));
     page.selectJob(job, undefined, true);
     const button = () =>
       page.querySelector<HTMLButtonElement>('[data-test-id="cron-accept-transfer"]');
@@ -964,8 +951,7 @@ it.each(["refresh", "selection"])(
       "cron.get": () => first,
       "openclawId.status": status,
     });
-    const { gateway, page } = mountOwner(request, "gateway-owner", ["operator.admin"]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(2));
+    const { gateway, page } = await mountOwner(request, "gateway-owner", 2, ["operator.admin"]);
     page.selectJob(first);
     await page.settle();
     page.refreshView();
@@ -1006,8 +992,7 @@ it.each(["verified", "unavailable"])(
       "cron.get": () => job,
       "openclawId.status": status,
     });
-    const { gateway, page } = mountOwner(request, "gateway-owner", ["operator.admin"]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    const { gateway, page } = await mountOwner(request, "gateway-owner", 1, ["operator.admin"]);
     page.selectJob(job);
     await waitForCronPage(() => expect(status).toHaveBeenCalledOnce());
     first = false;
@@ -1067,10 +1052,9 @@ it.each([
       "cron.update": () =>
         (current = current === job ? saved : { ...job, configRevision: "cleared" }),
     });
-    const { page, gateway } = mountOwner(request, "alex", [
+    const { page, gateway } = await mountOwner(request, "alex", 1, [
       admin ? "operator.admin" : "operator.write",
     ]);
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
     page.selectJob(job, undefined, true);
     await page.settle();
     page.patchForm({ name: "Renamed" });
@@ -1135,8 +1119,7 @@ it.each(["edited", "unchanged", "systemEvent"])(
       "cron.get": () => job,
       "cron.update": () => ({ ...job, pendingOwnerProfileId: "gateway-owner" }),
     });
-    const { page } = mountOwner(request, "alex");
-    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    const { page } = await mountOwner(request, "alex", 1);
     page.selectJob(job, undefined, true);
     await page.settle();
     page.patchForm({
@@ -1183,8 +1166,7 @@ it("saves a paused agent turn for Shared owner without enabling it or asking for
     "cron.list": () => cronListResponse([current]),
     "cron.update": () => (current = { ...job, ownerProfileId: id, configRevision: "saved" }),
   });
-  const { page } = mountOwner(request, id, ["operator.admin"]);
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  const { page } = await mountOwner(request, id, 1, ["operator.admin"]);
   page.selectJob(job);
   await page.settle();
   page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
@@ -1222,8 +1204,7 @@ it("lets the owner pause a host command while only administrators can enable or 
   });
   const paused = { ...job, id: "paused", enabled: false };
   const request = cronRpc({ "cron.list": () => cronListResponse([job, paused]) });
-  const { gateway, page } = mountOwner(request, "alex");
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(2));
+  const { gateway, page } = await mountOwner(request, "alex", 2);
   const controls = async (selected: CronJob) => {
     page.selectJob(selected);
     await page.settle();
