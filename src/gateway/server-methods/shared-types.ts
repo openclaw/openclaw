@@ -165,6 +165,7 @@ export type GatewaySystemAgentSession = {
   welcomeAuditSequence?: number;
   lastUsedAt: number;
   ownerKey: string;
+  reviewedDirectProposal?: { id: string; proposalHash: string };
   pendingApproval?: {
     id: string;
     proposalHash: string;

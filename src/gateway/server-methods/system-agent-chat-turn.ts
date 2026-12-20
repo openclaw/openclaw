@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   SystemAgentChatParams,
   SystemAgentChatResult,
@@ -36,7 +37,48 @@ export function buildSystemAgentRejoinResult(params: {
   };
 }
 
+// Called under the system-agent execution lock, after authenticating the original
+// session owner. An expired session must never enter the greeting or creation path.
+export async function reviewPendingSetupChange(
+  sessionId: string,
+  session: GatewaySystemAgentSession | undefined,
+  review: NonNullable<SystemAgentChatParams["reviewPending"]>,
+  assertCurrent: () => void,
+): Promise<SystemAgentChatResult> {
+  const unavailable = {
+    sessionId,
+    action: "none" as const,
+    reply: "This setup decision is no longer pending. Check the current settings before requesting a fresh proposal.",
+  };
+  const pending = session?.engine.getPendingOperatorProposal();
+  if (!session || !pending || session.pendingApproval) {
+    return unavailable;
+  }
+  if (review === "inspect") {
+    const { question } = session.engine.decorateRejoinReply({ text: "", action: "none" });
+    if (question?.id !== "operation-approval") {
+      return unavailable;
+    }
+    if (session.reviewedDirectProposal?.proposalHash !== pending.hash) {
+      session.reviewedDirectProposal = { id: randomUUID(), proposalHash: pending.hash };
+    }
+    return { sessionId, action: "none", reply: question.question, proposalId: session.reviewedDirectProposal.id };
+  }
+  const receipt = session.reviewedDirectProposal;
+  if (!receipt || receipt.id !== review.proposalId || receipt.proposalHash !== pending.hash) {
+    return unavailable;
+  }
+  assertCurrent();
+  delete session.reviewedDirectProposal;
+  const result = await session.engine.resolveOperatorApproval(review.decision, receipt.proposalHash, assertCurrent);
+  return result ? buildSystemAgentChatResult({ sessionId, reply: result }) : unavailable;
+}
+
 export function getSystemAgentChatInputError(params: SystemAgentChatParams): string | undefined {
+  if (params.reviewPending !== undefined &&
+      Object.keys(params).some((key) => key !== "sessionId" && key !== "reviewPending")) {
+    return "Review a pending setup change separately from other chat actions.";
+  }
   if (params.message !== undefined && params.wizardAnswer !== undefined) {
     return "Send either message or wizardAnswer, not both.";
   }

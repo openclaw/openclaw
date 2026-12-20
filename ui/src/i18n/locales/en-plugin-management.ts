@@ -6,6 +6,10 @@ const enPluginManagement = {
     title: en.systemHistory.title,
     description: en.systemHistory.description,
     accessRequired: "Connect with administrator access to read system history.",
+    pendingTitle: "Pending setup change",
+    reviewPending: "Check for a pending change",
+    allowOnce: "Allow once",
+    deny: "Deny",
     setupTitle: "Earlier setup conversations",
     setupDescription:
       "The latest 200 recorded setup messages. This machine-wide history stays separate from your agent conversations; no setup actions are replayed.",

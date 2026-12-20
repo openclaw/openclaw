@@ -1,5 +1,7 @@
 import type {
   SystemAgentChatHistoryResult,
+  SystemAgentChatParams,
+  SystemAgentChatResult,
   SystemChangesListResult,
 } from "@openclaw/gateway-protocol";
 import { createMemo, createSignal, Errored, For, Loading, onSettled, Show } from "solid-js";
@@ -17,11 +19,84 @@ import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { getSafeLocalStorage } from "../../local-storage.ts";
 import { SystemChangeHistory, type HistorySnapshot } from "./change-history.tsx";
 import "../../styles/system-history.css";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
-type HistoryScope = { client: GatewayBrowserClient; changes: boolean; transcript: boolean };
+type HistoryScope = {
+  client: GatewayBrowserClient;
+  profile: string | undefined;
+  recoveryScope: string | undefined;
+  changes: boolean;
+  transcript: boolean;
+  review: boolean;
+};
+
+function savedSetupSession(): string | null {
+  try {
+    const id = getSafeLocalStorage()?.getItem("openclaw.custodian.session.v1");
+    return id && id.trim() && id.length <= 512 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function PendingSetupChange(props: { scope: HistoryScope; sessionId: string }) {
+  const context = useApplication();
+  const [result, setResult] = createSignal<SystemAgentChatResult | null>(null);
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  let pending = false;
+  const current = () => {
+    const snapshot = context.gateway.snapshot;
+    return snapshot.client === props.scope.client && snapshot.selfUser?.id === props.scope.profile &&
+      snapshot.hello?.auth?.recoveryScope === props.scope.recoveryScope &&
+      canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin") &&
+      savedSetupSession() === props.sessionId;
+  };
+  async function review(reviewPending: NonNullable<SystemAgentChatParams["reviewPending"]>) {
+    if (pending || !current()) {
+      return;
+    }
+    pending = true;
+    setBusy(true);
+    setError("");
+    setResult(null);
+    try {
+      const reply = await props.scope.client.request<SystemAgentChatResult>("openclaw.chat", {
+        sessionId: props.sessionId,
+        reviewPending,
+      });
+      if (current()) {
+        setResult(reply);
+      }
+    } catch (cause) {
+      if (current()) {
+        setError(formatUiError(cause));
+      }
+    } finally {
+      pending = false;
+      setBusy(false);
+    }
+  }
+  return (
+    <SettingsSection title={t("systemHistory.pendingTitle")}>
+      <Show when={error()}>{(message) => <p role="alert">{message()}</p>}</Show>
+      <Show when={result()}>{(reply) => <p role="status">{reply().reply}</p>}</Show>
+      <Show when={result()?.proposalId} fallback={
+        <button type="button" disabled={busy()} onClick={() => void review("inspect")}>
+          {t("systemHistory.reviewPending")}
+        </button>
+      }>
+        {(id) => (<>
+          <button type="button" onClick={() => void review({ proposalId: id(), decision: "allow-once" })}>{t("systemHistory.allowOnce")}</button>
+          <button type="button" onClick={() => void review({ proposalId: id(), decision: "deny" })}>{t("systemHistory.deny")}</button>
+        </>)}
+      </Show>
+    </SettingsSection>
+  );
+}
 
 function HistoryContents(props: { scope: HistoryScope }) {
   const owner: { busy: boolean; retired: boolean; snapshot: HistorySnapshot } = {
@@ -82,6 +157,9 @@ function HistoryContents(props: { scope: HistoryScope }) {
   });
   return (
     <>
+      <Show when={props.scope.review && savedSetupSession()}>
+        {(id) => <PendingSetupChange scope={props.scope} sessionId={id()} />}
+      </Show>
       <Show when={props.scope.changes}>
         <SystemChangeHistory request={receipt()} previous={owner.snapshot} onLoad={loadChanges} />
       </Show>
@@ -141,11 +219,13 @@ export function SystemHistoryPage() {
       const snapshot = gateway.read().snapshot;
       const changes = canCallGatewayMethod(snapshot, "openclaw.changes.list", "operator.admin");
       const transcript = canCallGatewayMethod(snapshot, "openclaw.chat.history", "operator.admin");
-      return snapshot.client && (changes || transcript)
+      const review = canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin");
+      return snapshot.client && (changes || transcript || review)
         ? {
             client: snapshot.client,
             profile: snapshot.selfUser?.id,
             recoveryScope: snapshot.hello?.auth?.recoveryScope,
+            review,
             changes,
             transcript,
           }
@@ -160,6 +240,7 @@ export function SystemHistoryPage() {
           a.client === b.client &&
           a.profile === b.profile &&
           a.recoveryScope === b.recoveryScope &&
+          a.review === b.review &&
           a.changes === b.changes &&
           a.transcript === b.transcript,
         ),
