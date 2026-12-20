@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
   registerDiscordCredentialForm,
   submitDiscordCredentialForm,
 } from "../../infra/discord-credential-form.js";
+import {
+  reserveAskUserPromptDelivery,
+  settleAskUserPromptDelivery,
+  waitForAskUserPromptReady,
+} from "./ask-user-tool.js";
 import { sendQuestionToolPrompt } from "./question-prompt-send.js";
+import { createSecretsTool } from "./secrets-tool.js";
 
 // mock-isolation: Test prompt transport selection without booting a Gateway.
 vi.mock("../../infra/question-channel-runtime.js", () => ({
@@ -44,6 +51,70 @@ describe("credential prompt delivery", () => {
     requesterSenderId: "123",
   };
   const prompt = { toolName: "secrets" as const, questionId, questions, messageChannel: "discord" };
+  it("waits for a hosted Discord ticket even when a pending lookup started before local registration", async () => {
+    vi.stubEnv("OPENCLAW_DISCORD_CREDENTIAL_FORMS", "1");
+    const sessionKey = "agent:main:discord:channel:456";
+    const toolCallId = "credential-race";
+    const reservation = reserveAskUserPromptDelivery({ sessionKey, toolCallId, questions });
+    if (!reservation) {
+      throw new Error("missing reservation");
+    }
+    const id = reservation.questionId;
+    const pending = createDeferred();
+    const metadata = createDeferred();
+    const answer = createDeferred();
+    const send = vi.fn();
+    request.mockImplementationOnce(async () => {
+      pending.resolve();
+      await metadata.promise;
+      return { question: { id, status: "pending", expiresAtMs: Date.now() + 60000, questions } };
+    });
+    const gatewayCall = vi.fn().mockImplementation(async (method: string) => {
+      if (method === "question.request") {
+        return { id };
+      }
+      if (method === "question.waitAnswer") {
+        await answer.promise;
+        return { status: "expired" };
+      }
+      throw new Error("unexpected method: " + method);
+    });
+    const list = vi.fn(async () => {
+      await pending.promise;
+      return { questions: [{ id, status: "pending" }] };
+    });
+    const publish = waitForAskUserPromptReady(id, list).then(async (ready) => {
+      if (ready) {
+        await sendQuestionToolPrompt({ ...prompt, questions: ready, questionId: id, send });
+        settleAskUserPromptDelivery(id);
+      }
+    });
+    const tool = createSecretsTool({ ...params, sessionKey, gatewayCall });
+    const result = tool.execute(toolCallId, {
+      action: "request",
+      name: "SERVICE_API_KEY",
+      kind: "secret",
+    });
+    const settled = Promise.allSettled([publish, result]);
+    try {
+      await nextEventLoopTurn();
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "question.get" }));
+      expect(send).not.toHaveBeenCalled();
+      metadata.resolve();
+      await publish;
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[0].channelData.discord.credentialTicket).toEqual(
+        expect.any(String),
+      );
+      answer.resolve();
+      await expect(result).resolves.toMatchObject({ details: { status: "no_answer" } });
+    } finally {
+      pending.resolve();
+      metadata.resolve();
+      answer.resolve();
+      await settled;
+    }
+  });
   it("keeps Discord entry off by default", async () => {
     vi.stubEnv("OPENCLAW_DISCORD_CREDENTIAL_FORMS", undefined);
     expect(await registerDiscordCredentialForm(params)).toBeUndefined();

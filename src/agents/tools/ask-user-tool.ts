@@ -176,16 +176,19 @@ export async function waitForAskUserPromptReady(
     return undefined;
   }
   while (askUserQuestions.get(questionId) === state) {
-    if (
-      state.phase.kind === "prompting" ||
-      state.phase.kind === "answerable" ||
-      state.phase.kind === "resolving" ||
-      state.phase.kind === "prompt-failed"
-    ) {
+    if (state.phase.kind === "registering") {
+      await waitForQuestionChange(state);
+      continue;
+    }
+    if (state.phase.kind !== "reserved") {
       return state.questions;
     }
     try {
       const status = await readAskUserQuestionStatus(questionId, gatewayCall);
+      const current = askUserQuestions.get(questionId);
+      if (current !== state || current.phase.kind !== "reserved") {
+        continue;
+      }
       if (status === "pending") {
         return state.questions;
       }
