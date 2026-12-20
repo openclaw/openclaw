@@ -422,16 +422,13 @@ export function installEmbeddedAttemptStreamGuards(
       const previous = cacheObserver.getContextUsage();
       const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
-      const prefixKept =
-        request.prefixUnchanged &&
-        (request.changes ?? []).every(
-          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        );
       const previousRequest =
         args[4] ??
-        (adjacent && prefixKept ? previous : undefined) ??
-        (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(args[1].messages, args[0])
+        (adjacent && request.prefixUnchanged ? previous : undefined) ??
+        (request.requestIndex === 1 &&
+        request.prefixUnchanged &&
+        request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(args[1].messages, args[0], request.minimumAnchorIndex)
           : undefined);
       const pressure = await contextGuards.observeRequestPressure({
         context: args[1],
