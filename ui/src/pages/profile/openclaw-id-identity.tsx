@@ -3,13 +3,14 @@ import {
   GatewayRequestError,
   resolveGatewayErrorDetailCode,
 } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { clawNameFromHostname } from "../../components/openclaw-id/claw-name.ts";
 import { RetryAction, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { linkOpenClawIdToProfile } from "../../lib/openclaw-id/link-profile.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
-import { projectApplicationConfig } from "../../lib/reactive/application.ts";
+import { projectApplicationConfig, projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
@@ -24,15 +25,17 @@ type RowState =
   | { kind: "ready"; links: Link[]; claw: string | null; canLink: boolean };
 
 export function OpenClawIdIdentity() {
-  const config = projectApplicationConfig(useApplication().config);
+  const context = useApplication();
+  const config = projectApplicationConfig(context.config);
+  const gateway = projectGateway(context.gateway);
   return (
-    <Show when={config.read().openclawIdEnabled}>
-      <OpenClawIdIdentityRow />
+    <Show when={config.read().openclawIdEnabled && gateway.read().snapshot.client} keyed>
+      {(client) => <OpenClawIdIdentityRow client={client} />}
     </Show>
   );
 }
 
-function OpenClawIdIdentityRow() {
+function OpenClawIdIdentityRow(props: { client: GatewayBrowserClient }) {
   const context = useApplication();
   const [state, setState] = createSignal<RowState>({ kind: "loading" });
   const [busy, setBusy] = createSignal(false);
@@ -43,11 +46,7 @@ function OpenClawIdIdentityRow() {
     if (!active) {
       return;
     }
-    const current = client();
-    if (!current) {
-      setState({ kind: "off" });
-      return;
-    }
+    const current = props.client;
     const status = await current.request<OpenClawIdStatusResult>("openclawId.status", {});
     if (!active || current !== client()) {
       return;

@@ -22,11 +22,13 @@ function status(accountSignIn: "popup" | "device" | null, state = "on") {
 }
 
 function mount(request: GatewayBrowserClient["request"], enabled = true) {
-  const { context } = createConnectedContext(request);
+  const harness = createConnectedContext(request);
+  const { context } = harness;
   context.config.current.openclawIdEnabled = enabled;
-  return mountSolid(() => <OpenClawIdIdentity />, {
+  const view = mountSolid(() => <OpenClawIdIdentity />, {
     wrapper: createSolidApplicationContextProvider(context).wrapper,
   });
+  return { ...view, harness };
 }
 
 it("shows the linked account with its claw role and unlinks it", async () => {
@@ -124,6 +126,25 @@ it("does not request account details after leaving Profile during a status read"
   await pending.promise;
   await Promise.resolve();
   expect(request).not.toHaveBeenCalledWith("openclawId.account", expect.anything());
+});
+
+it("reads the replacement connection while the previous status is still pending", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof status>>();
+  const previous = vi.fn<GatewayBrowserClient["request"]>().mockReturnValue(pending.promise);
+  const view = mount(previous);
+  await waitForSolid(() => expect(previous).toHaveBeenCalledWith("openclawId.status", {}));
+  view.harness.emitSnapshot({
+    client: createTestGatewayClient(async (method) =>
+      method === "openclawId.status"
+        ? status(null)
+        : { linked: [{ email: "member@example.test", owner: false }] },
+    ),
+  });
+  await waitForSolid(() => expect(view.container.textContent).toContain("member@example.test"));
+  pending.resolve(status(null));
+  await pending.promise;
+  await Promise.resolve();
+  expect(previous).not.toHaveBeenCalledWith("openclawId.account", expect.anything());
 });
 
 it("holds the row's place while loading and retries a failed load", async () => {
