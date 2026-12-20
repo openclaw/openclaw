@@ -6,7 +6,9 @@ import {
   stylePromptTitle,
 } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveLaunchAgentStateEntries } from "../daemon/launchd-gateway-ownership.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveHomeDir } from "../utils.js";
 import { resolveCleanupPlanForDryRun, resolveCleanupPlanForRemoval } from "./cleanup-plan.js";
@@ -105,7 +107,17 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     }
   }
 
-  const dryRun = Boolean(opts.dryRun);
+  const remove = () => uninstallSelected(runtime, scopes, Boolean(opts.dryRun));
+  return process.platform === "darwin" && scopes.size === 1 && scopes.has("service")
+    ? withoutFileLogging(remove)
+    : remove();
+}
+
+async function uninstallSelected(
+  runtime: RuntimeEnv,
+  scopes: ReadonlySet<UninstallScope>,
+  dryRun: boolean,
+) {
   let stateRemoved = false;
   let workspaceBlocked = false;
   let failed = false;
@@ -152,14 +164,19 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
 
   if (scopes.has("state") && cleanupPlan) {
     const { workspaceDirs } = cleanupPlan;
-    const state = await attemptCleanup("State cleanup failed", () =>
-      removeStateAndLinkedPaths(cleanupPlan, runtime, {
+    const state = await attemptCleanup("State cleanup failed", async () => {
+      const preserveEntries =
+        process.platform === "darwin" && !scopes.has("service")
+          ? await resolveLaunchAgentStateEntries(cleanupPlan.env ?? process.env)
+          : [];
+      return removeStateAndLinkedPaths(cleanupPlan, runtime, {
+        preserveEntries,
         dryRun,
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
         preserveDefaultWorkspaces: !scopes.has("workspace"),
         removeCompletionHooks: true,
-      }),
-    );
+      });
+    });
     stateRemoved = state ?? false;
     workspaceBlocked = state === undefined;
     failed ||= !stateRemoved;

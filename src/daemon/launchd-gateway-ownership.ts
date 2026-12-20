@@ -31,7 +31,7 @@ import {
   resolveGeneratedEnvWrapperLayout,
   resolveLaunchAgentProgramArguments,
 } from "./launchd-plist.js";
-import { readLoadedLaunchAgentState, type LoadedLaunchAgentState } from "./launchd-runtime.js";
+import { readLoadedLaunchAgentState } from "./launchd-runtime.js";
 import {
   readExistingLaunchAgentPlist,
   resolveLaunchAgentEnvironmentReadOptions,
@@ -42,9 +42,44 @@ import { resolveGatewayServiceInstallationIdentity } from "./service-installatio
 import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
-export async function readLaunchAgentGatewayForRemoval(
+function resolveRemovalCommand(
+  plist: Record<string, unknown>,
   env: GatewayServiceEnv,
-): Promise<LoadedLaunchAgentState> {
+  label: string,
+) {
+  const { args } = readLaunchAgentCommandFields(plist);
+  if (plist.Program !== undefined && typeof plist.Program !== "string") {
+    throw new Error("Invalid LaunchAgent program");
+  }
+  const effectiveArgs = [plist.Program ?? args[0] ?? "", ...args.slice(1)];
+  const readOptions = resolveLaunchAgentEnvironmentReadOptions(env, label);
+  const layout = resolveGeneratedEnvWrapperLayout(effectiveArgs, readOptions);
+  const wrapper = layout && effectiveArgs[layout.commandStartIndex - 2];
+  const pair =
+    wrapper === readOptions.expectedEnvironmentWrapperPath &&
+    layout?.envFilePath === readOptions.expectedEnvironmentFilePath
+      ? { envFile: layout.envFilePath, wrapper }
+      : undefined;
+  return { effectiveArgs, readOptions, wrapper, pair };
+}
+
+export async function resolveLaunchAgentStateEntries(env: GatewayServiceEnv) {
+  const saved = await readExistingLaunchAgentPlist(resolveLaunchAgentPlistPath(env));
+  const plist = saved && (await decodeLaunchdPlistMetadata(saved.contents));
+  const label = resolveLaunchAgentLabel(env);
+  if (plist?.Label !== label) {
+    return [];
+  }
+  const { pair } = resolveRemovalCommand(plist, env, label);
+  if (pair) {
+    return [pair.envFile, pair.wrapper];
+  }
+  const stateDir = resolveStateDir(env);
+  return plist.WorkingDirectory === stateDir ? [stateDir] : [];
+}
+
+export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
+  let environmentFiles: { envFile: string; wrapper: string } | undefined;
   const label = resolveLaunchAgentLabel(env);
   const plistPath = resolveLaunchAgentPlistPath(env);
   const failure =
@@ -71,22 +106,11 @@ export async function readLaunchAgentGatewayForRemoval(
     if (plist.Label !== label) {
       throw new Error(failure);
     }
-    const { args: rawArgs } = readLaunchAgentCommandFields(plist);
-    if (plist.Program !== undefined && typeof plist.Program !== "string") {
+    const { effectiveArgs, readOptions, wrapper, pair } = resolveRemovalCommand(plist, env, label);
+    if (wrapper && !isGeneratedLaunchAgentEnvironmentWrapper(await fs.readFile(wrapper, "utf8"))) {
       throw new Error(failure);
     }
-    const readOptions = resolveLaunchAgentEnvironmentReadOptions(env, label);
-    const rawProgram = typeof plist.Program === "string" ? plist.Program : (rawArgs[0] ?? "");
-    const effectiveArgs = [rawProgram, ...rawArgs.slice(1)];
-    const layout = resolveGeneratedEnvWrapperLayout(effectiveArgs, readOptions);
-    if (
-      layout &&
-      !isGeneratedLaunchAgentEnvironmentWrapper(
-        await fs.readFile(effectiveArgs[layout.commandStartIndex - 2]!, "utf8"),
-      )
-    ) {
-      throw new Error(failure);
-    }
+    environmentFiles ??= pair;
     let executable: string | undefined;
     const command = await resolveLaunchAgentProgramArguments(
       { ...plist, ProgramArguments: effectiveArgs },
@@ -292,7 +316,7 @@ export async function readLaunchAgentGatewayForRemoval(
         loaded.command?.environment,
       );
     }
-    return loaded;
+    return { loaded, environmentFiles };
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;

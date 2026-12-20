@@ -42,6 +42,8 @@ import {
 } from "../config/sessions/session-cold-storage.test-support.js";
 import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { buildLaunchAgentEnvironmentWrapper } from "../daemon/launchd-env-wrapper.js";
+import * as launchdPlist from "../daemon/launchd-plist.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
@@ -496,6 +498,45 @@ function runCleanup(
     ? uninstallCommand(runtime, { ...options, ...(all ? { all: true } : { state: true }) })
     : resetCommand(runtime, { ...options, scope: "full" });
 }
+
+it.skipIf(process.platform === "win32")(
+  "keeps the installed Gateway files during macOS state uninstall",
+  async () => {
+    const label = "ai.openclaw.work";
+    const state = await makeState({ OPENCLAW_LAUNCHD_LABEL: label });
+    const plist = path.join(state.home, "Library", "LaunchAgents", `${label}.plist`);
+    const dir = path.join(state.stateDir, "service-env");
+    const env = path.join(dir, `${label}.env`);
+    const wrapper = path.join(dir, `${label}-env-wrapper.sh`);
+    await fs.mkdir(path.dirname(plist), { recursive: true });
+    await fs.mkdir(dir);
+    await fs.writeFile(plist, "installed");
+    const metadata = vi.spyOn(launchdPlist, "decodeLaunchdPlistMetadata");
+    metadata.mockResolvedValue({
+      Label: label,
+      WorkingDirectory: state.stateDir,
+      ProgramArguments: ["/bin/sh", wrapper, env, "openclaw", "gateway"],
+    });
+    await fs.writeFile(env, "export OPENCLAW_SERVICE_KIND='gateway'");
+    await fs.writeFile(wrapper, buildLaunchAgentEnvironmentWrapper());
+    await fs.writeFile(path.join(dir, "old.env"), "unused");
+    const files = [plist, env, wrapper];
+    const before = await readFiles(files);
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    await runCleanup(true, quietRuntime());
+    expect(await readFiles(files)).toEqual(before);
+    expect(await fs.readdir(dir)).toHaveLength(2);
+    await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    metadata.mockResolvedValue({
+      Label: label,
+      WorkingDirectory: state.stateDir,
+      ProgramArguments: ["openclaw", "gateway"],
+    });
+    await runCleanup(true, quietRuntime());
+    expect(await fs.readdir(state.stateDir)).toEqual([]);
+  },
+);
 
 async function readFiles(paths: readonly string[]): Promise<Buffer[]> {
   return Promise.all(paths.map((filePath) => fs.readFile(filePath)));

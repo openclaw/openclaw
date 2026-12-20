@@ -795,6 +795,8 @@ describe("launchd uninstall", () => {
         await uninstallLaunchAgent(control());
         expect(state.serviceLoaded).toBe(false);
         expect(state.files.has(PLIST)).toBe(false);
+        expect(state.files.has(ENV_FILE)).toBe(false);
+        expect(state.files.has(WRAPPER)).toBe(false);
         expect(fsSync.existsSync(custom)).toBe(true);
       }
     },

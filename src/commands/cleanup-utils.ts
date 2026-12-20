@@ -85,6 +85,7 @@ type RemovalOptions = {
 type StateRemovalOptions = {
   dryRun?: boolean;
   preservePaths?: readonly string[];
+  preserveEntries?: readonly string[];
   preserveDefaultWorkspaces?: boolean;
   removeCompletionHooks?: boolean;
 };
@@ -737,8 +738,7 @@ async function resolveStateCleanupWorkspaces(
   targets: readonly string[],
   stateDir: string,
   requestedStateDir: string,
-  preserveDefaultWorkspaces: boolean,
-  dryRun: boolean,
+  opts?: StateRemovalOptions,
 ) {
   const configuredTargets = new Set(targets.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
@@ -748,7 +748,7 @@ async function resolveStateCleanupWorkspaces(
   let hasLegacyStateDirectory = false;
   // Default workspaces outlive config and roster cleanup. The reserved legacy
   // directory is not a workspace when it contains only attestation markers.
-  if (preserveDefaultWorkspaces) {
+  if (opts?.preserveDefaultWorkspaces) {
     const children = await fs.readdir(stateDir, { withFileTypes: true }).catch((error: unknown) => {
       if (isMissingPathError(error)) {
         return [];
@@ -792,7 +792,8 @@ async function resolveStateCleanupWorkspaces(
     }
   }
   const paths = [...workspaceTargets.keys()];
-  const present = dryRun ? paths : await existingPaths(paths);
+  const present = opts?.dryRun ? paths : await existingPaths(paths);
+  present.push(...(await existingPaths(opts?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);
   const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {
     const entry = input.entries.find((candidate) => candidate.requested === input.requested);
@@ -801,7 +802,9 @@ async function resolveStateCleanupWorkspaces(
       ...(input.resolution.kind === "resolved" ? [input.resolution.path] : []),
     ];
   };
-  const subtrees = dependencies.inputs.flatMap(inputSubtrees);
+  const subtrees = dependencies.inputs
+    .filter((input) => workspaceTargets.has(input.requested))
+    .flatMap(inputSubtrees);
   // Configured defaults are also rediscoverable. Track the actual scan separately
   // from claim-cleanup ownership so a roster entry cannot hide that fact.
   const discoveredInputs = dependencies.inputs.filter((input) =>
@@ -948,8 +951,7 @@ export async function removeStateAndLinkedPaths(
       requestedPreservePaths,
       stateDir,
       requestedStateDir,
-      preserveDefaultWorkspaces,
-      true,
+      opts,
     );
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),
@@ -1052,8 +1054,7 @@ export async function removeStateAndLinkedPaths(
       requestedPreservePaths,
       stateDir,
       requestedStateDir,
-      preserveDefaultWorkspaces,
-      false,
+      opts,
     );
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),
