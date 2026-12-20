@@ -25,6 +25,7 @@ export type SubagentAnnounceDeliveryResult = {
   path: SubagentDeliveryPath;
   deliveredAt?: number;
   enqueuedAt?: number;
+  retryAfterMs?: number;
   requesterVisibleFinalDelivered?: true;
   requesterReview?: CompletedRequesterReview;
   finalAssistantVisibleText?: string;

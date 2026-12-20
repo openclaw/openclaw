@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { isGatewayProtocolResponseError } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
@@ -405,6 +406,7 @@ async function sendSubagentAnnounceDirectlyBound(
       requesterSessionOrigin,
       tryTextCompletionDirectDelivery,
     });
+    let accepted = false;
     let directAnnounceResponse: unknown;
     let directFailure: SubagentAnnounceDeliveryResult | undefined;
     try {
@@ -463,8 +465,14 @@ async function sendSubagentAnnounceDirectlyBound(
             : undefined,
         expectFinal: true,
         signal: params.signal,
-        onAccepted: params.onAccepted,
-        onExecutionStarted: params.onExecutionStarted,
+        onAccepted: (payload) => {
+          accepted = true;
+          params.onAccepted?.(payload);
+        },
+        onExecutionStarted: () => {
+          accepted = true;
+          params.onExecutionStarted?.();
+        },
         onBeforeDispatch: params.onBeforeDispatch
           ? async () => {
               await params.onBeforeDispatch!();
@@ -505,6 +513,23 @@ async function sendSubagentAnnounceDirectlyBound(
       );
       if (!("action" in decision) || directFailure === decision.unavailable) {
         params.onDeliveryError?.(err);
+      }
+      if (
+        !accepted &&
+        !("action" in decision) &&
+        !directFailure.reason &&
+        (sourceToolId === "subagent_settle" ||
+          (sourceToolId === "subagent_announce" &&
+            params.expectsCompletionMessage &&
+            !params.requesterIsSubagent &&
+            !ordinaryCronCompletion)) &&
+        isGatewayProtocolResponseError(err) &&
+        err.retryable &&
+        err.responsePayload === undefined &&
+        !params.signal?.aborted &&
+        isCompletionDeliveryAllowed()
+      ) {
+        return { ...directFailure, retryAfterMs: err.retryAfterMs ?? 0 };
       }
     }
 

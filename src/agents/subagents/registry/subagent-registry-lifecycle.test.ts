@@ -935,6 +935,52 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
+  it.each(["keep", "delete"] as const)(
+    "keeps the parent wake after a rejected announcement with %s cleanup",
+    async (cleanup) => {
+      vi.useFakeTimers();
+      const entry = createRunEntry({
+        cleanup,
+        endedAt: Date.now() - 1000,
+        expectsCompletionMessage: true,
+        outcome: { status: "ok" },
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        completion: { required: true, resultText: "finished work" },
+        delivery: { status: "pending", deadlineAt: Date.now() + 60_000 },
+        retainAttachmentsOnKeep: true,
+      });
+      const wake = vi.fn(async () => false);
+      const announce: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
+        async (params) => {
+          await params.onDeliveryResult?.({ delivered: false, path: "direct", retryAfterMs: 500 });
+          return "undelivered" as const;
+        },
+      );
+      const controller = createLifecycleController({
+        entry,
+        runSubagentAnnounceFlow: announce,
+        maybeWakeRequesterAfterAllChildrenSettled: wake,
+      });
+      try {
+        const join = observeRootWork();
+        expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+        await join();
+        expect(readLifecycleRun(entry).delivery?.status).toBe("pending");
+        expect(readLifecycleRun(entry).completion?.resultText).toBe("finished work");
+        expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
+        expect(wake).not.toHaveBeenCalled();
+        const resumed = observeRootWork();
+        await vi.advanceTimersByTimeAsync(500);
+        await resumed();
+        expect(wake).toHaveBeenCalledOnce();
+        expect(announce).toHaveBeenCalledOnce();
+      } finally {
+        controller.clearRuntimeState();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("retries only the history settlement, also after a failed retry, once the requester's run ends", async () => {
     vi.useFakeTimers();
     const entry = createRunEntry({

@@ -469,27 +469,26 @@ describe("server notices without a dedicated renderer", () => {
     },
   });
 
-  it("reserves the failure card for a task that needs input, not saved updates", () => {
+  it("keeps terminal reasons readable without turning saved statuses into failures", () => {
     const completion = (content: string) =>
       custom("subagent-completion-notice", { content }).message;
+    const single =
+      'Couldn\'t deliver the automatic follow-up from "Check docs" because the AI service is busy. Its status is saved for the next turn.';
+    const batch =
+      "Couldn't deliver automatic follow-ups from 2 helpers. Their statuses are saved for the next turn.";
     const items = render(
       [
-        completion(
-          'Couldn\'t deliver the automatic follow-up from "Check docs" because the AI service is busy. Its status is saved for the next turn.',
-        ),
-        completion(
-          "Couldn't deliver automatic follow-ups from 2 helpers. Their statuses are saved for the next turn.",
-        ),
+        completion(single),
+        completion(batch),
         completion(
           'Task "Review changes" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
         ),
       ],
       [],
     );
-    const saved = { kind: "notice", text: "Send a message to get the saved update." };
     expect(items).toMatchObject([
-      saved,
-      saved,
+      { kind: "notice", text: single },
+      { kind: "notice", text: batch },
       { kind: "notice", failure: true, text: 'Task "Review changes" needs your input' },
     ]);
     expect(items.filter((item) => item.kind === "notice" && item.failure)).toHaveLength(1);

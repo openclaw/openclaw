@@ -36,6 +36,12 @@ import { resolveAgentTimeoutMs } from "../../timeout.js";
 import { resolveHarnessWorkspace } from "../../workspace-sandbox.js";
 import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
+import {
+  advanceRequesterWakeTime,
+  requesterWakeDriver,
+  seedSubagentCompletionOwner,
+  withSubagentCompletionWorkerState,
+} from "../completion/subagent-completion-admission.test-helpers.js";
 import { consumeSubagentPauseNotice } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -296,43 +302,66 @@ describe("requester settle dispatch deadline", () => {
     retryAfterMs: 0,
   };
 
-  it("retries one rejected batch without another user message or duplicate results", async () => {
-    const context = createContext();
-    const { child, completeBatch, params } = dispatchFixture();
-    child.delivery = { status: "pending" };
-    const sibling = {
-      ...child,
-      runId: "sibling",
-      childSessionKey: "agent:main:subagent:sibling",
-      completion: { required: true, resultText: "sibling result" },
-    };
-    const batch = [child, sibling];
-    child.requesterSettleWake!.batchRunIds = batch.map((entry) => entry.runId).toSorted();
-    registryRead.listSubagentRunsForRequester.mockReturnValue(batch);
-    useDirectDelivery();
-    const requests: Array<{ message: string; idempotencyKey: string }> = [];
-    startTurn.mockImplementation(async (turn: Turn) => {
-      requests.push(turn.preflight.request);
-      if (requests.length === 1) {
-        turn.io.emitAcceptance([false, undefined, retryNow]);
-        return;
-      }
-      acceptTurn(turn);
-      finishProcessedCompletion(turn.io);
-    });
-    await expect(
-      withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
-    ).resolves.toBe(true);
-    expect(requests).toHaveLength(2);
-    expect(requests[1]).toMatchObject({
-      idempotencyKey: requests[0]!.idempotencyKey,
-      message: requests[0]!.message,
-    });
-    expect(requests[1]!.message).toContain("child result");
-    expect(requests[1]!.message).toContain("sibling result");
-    expect(completeBatch).toHaveBeenCalledOnce();
-    expect(completeBatch.mock.calls[0]?.[2]).toMatchObject({ delivered: true });
-  });
+  it.each([0, 250])(
+    "recovers two results without another user message (delay %i)",
+    async (delay) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        vi.useFakeTimers();
+        const context = createContext();
+        const children = ["first", "second"].map((id) =>
+          Object.assign(settledChild(), {
+            runId: id,
+            childSessionKey: "agent:main:subagent:" + id,
+            delivery: { status: "pending" as const, deadlineAt: Date.now() + 60_000 },
+            completion: { required: true, resultText: id + " result", capturedAt: Date.now() },
+          }),
+        );
+        for (const subagent of children) {
+          subagent.requesterSettleWake!.batchRunIds = ["first", "second"];
+          seedSubagentCompletionOwner({ subagent, databaseOptions: { database } });
+        }
+        registryRead.listSubagentRunsForRequester.mockImplementation(() => [
+          ...subagentRuns.values(),
+        ]);
+        useDirectDelivery();
+        using driver = requesterWakeDriver(children.map((subagent) => ({ subagent })));
+        driver.wake.mockImplementation((params) =>
+          withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
+        );
+        const requests: Turn["preflight"]["request"][] = [];
+        startTurn.mockImplementation(async (turn: Turn) => {
+          requests.push(turn.preflight.request);
+          if (requests.length === 1) {
+            turn.io.emitAcceptance([false, undefined, { ...retryNow, retryAfterMs: delay }]);
+            return;
+          }
+          acceptTurn(turn);
+          finishProcessedCompletion(turn.io);
+        });
+        try {
+          await driver.run();
+          if (delay) {
+            expect(requests).toHaveLength(1);
+            await advanceRequesterWakeTime(delay);
+          }
+          await vi.waitFor(() =>
+            expect(
+              children.map((child) => subagentRuns.get(child.runId)?.delivery?.status),
+            ).toEqual(["delivered", "delivered"]),
+          );
+          expect(requests).toHaveLength(2);
+          expect(requests[1]!.message).toBe(requests[0]!.message);
+          expect(requests[1]!.message).toContain("first result");
+          expect(requests[1]!.message).toContain("second result");
+          expect(requests[1]!.idempotencyKey).toBe(requests[0]!.idempotencyKey + ":retry-1");
+          await driver.sweep();
+          expect(startTurn).toHaveBeenCalledTimes(2);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    },
+  );
 
   it("does not retry a rejected handoff after Stop", async () => {
     const context = createContext();
@@ -359,7 +388,7 @@ describe("requester settle dispatch deadline", () => {
     "delayed",
     "send evidence",
     "response payload",
-    "rejected twice",
+    "unspecified delay",
   ] as const)("settles an unavailable handoff without extra attempts: %s", async (scenario) => {
     const context = createContext();
     const { child, completeBatch, params } = dispatchFixture();
@@ -369,7 +398,8 @@ describe("requester settle dispatch deadline", () => {
       const error = {
         ...retryNow,
         retryable: scenario !== "permanent",
-        retryAfterMs: scenario === "delayed" ? 5000 : 0,
+        retryAfterMs:
+          scenario === "delayed" ? 5000 : scenario === "unspecified delay" ? undefined : 0,
         ...(scenario === "send evidence" ? { cause: { sentBeforeError: true } } : {}),
       };
       if (scenario === "accepted") {
@@ -386,7 +416,10 @@ describe("requester settle dispatch deadline", () => {
     await expect(
       withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
     ).resolves.toBe(false);
-    expect(startTurn).toHaveBeenCalledTimes(scenario === "rejected twice" ? 2 : 1);
+    expect(startTurn).toHaveBeenCalledOnce();
+    expect(completeBatch.mock.calls[0]?.[2]?.retryAfterMs).toBe(
+      scenario === "delayed" ? 5000 : scenario === "unspecified delay" ? 0 : undefined,
+    );
     expect(completeBatch).toHaveBeenCalledOnce();
     expect(completeBatch.mock.calls[0]?.[2]).toMatchObject({ delivered: false });
   });

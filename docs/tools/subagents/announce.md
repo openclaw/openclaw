@@ -96,14 +96,17 @@ The parent reads the entry on its next turn and decides whether to tell the user
 resume the child, start a new one, or ignore it. A deleted requester receives
 nothing.
 
-If the Gateway rejects the follow-up before accepting it and explicitly requests
-an immediate retry, OpenClaw tries the same handoff once more. It does not rerun
-the child. A successful retry needs no user message.
+When the Gateway rejects a follow-up before accepting it and marks it safe to
+retry, the parent keeps the result pending. OpenClaw honors the requested delay
+and backs off after repeated rejections within the delivery window. No one needs
+to send a message. A retry does not rerun the child. Stop cancels pending work.
+OpenClaw does not repeat an accepted turn or a send that might have succeeded.
 
-If delivery still fails while the parent is idle, the Control UI shows a short
-prompt to send a message for the saved update, not the result or a delivery error
-card. A paused task that needs input still asks for it. The Gateway logs the
-underlying error under `Subagent status appended to requester history`.
+If OpenClaw cannot safely retry or the delivery window runs out, the parent can
+still read the saved status on its next turn. An idle chat shows the saved status
+notice with a plain reason when available, not the child’s result or a raw error.
+A paused task that needs input still asks for it. The Gateway logs the underlying
+error under `Subagent status appended to requester history`.
 
 A completion turn that fails before it starts still gives the user an outcome:
 one failure notice in the requester's channel, or, for a direct-message

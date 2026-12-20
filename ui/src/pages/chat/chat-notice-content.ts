@@ -134,7 +134,7 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       break;
     case "subagent-completion-notice": {
       if (text.endsWith(" saved for the next turn.")) {
-        return { text: t("chat.systemNotice.askHelper") };
+        return { text };
       }
       const title = text.split(/\. (?:Its |Their |Send a message)/u)[0] ?? text;
       return failure(

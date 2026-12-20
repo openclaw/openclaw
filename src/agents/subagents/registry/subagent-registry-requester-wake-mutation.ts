@@ -10,6 +10,7 @@ import type {
 } from "../completion/subagent-completion-mutation.types.js";
 import { captureSubagentControllerInputRetirement } from "./subagent-controller-inputs.js";
 import { resolveRequesterDeliveryOutcome } from "./subagent-delivery-state.js";
+import { requesterRetryAt } from "./subagent-registry-cleanup.js";
 import type { SubagentLifecycleWakeContext } from "./subagent-registry-lifecycle-context.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
 import { hasRequesterWakeForRun, listSubagentRunsForRequester } from "./subagent-registry-read.js";
@@ -169,6 +170,7 @@ export function createRequesterWakeSettlement(params: {
   stateContext: OpenClawStateWorkerContext;
   admittedWake: RequesterSettleWakeState | undefined;
   release: (members: readonly SubagentRunRecord[]) => void;
+  resume: (entry: SubagentRunRecord) => void;
 }): () => Promise<void> {
   const {
     context,
@@ -182,6 +184,7 @@ export function createRequesterWakeSettlement(params: {
     release,
   } = params;
   let outcome = observedOutcome;
+  let retry: RequesterSettleWakeState | undefined;
   const receipt: RequesterWakeMutationReceipt = {};
   const retireInputs = batch.map(captureSubagentControllerInputRetirement);
   const settlement = {
@@ -201,10 +204,14 @@ export function createRequesterWakeSettlement(params: {
           receipt.committed !== undefined ||
           members.length === batch.length);
       if (settlesMembers && outcome && !receipt.committed) {
-        outcome = resolveRequesterDeliveryOutcome(
-          members.map((member) => context.options.runs.get(member.runId) ?? member),
-          outcome,
-        );
+        const current = members.map((member) => context.options.runs.get(member.runId) ?? member);
+        outcome = resolveRequesterDeliveryOutcome(current, outcome);
+        const wake = current[0]?.requesterSettleWake;
+        const nextAttemptAt = requesterRetryAt(current, outcome);
+        retry =
+          wake?.status === "dispatching" && nextAttemptAt !== undefined
+            ? { ...wake, status: "pending", nextAttemptAt }
+            : undefined;
       }
       if (
         settlesMembers &&
@@ -212,14 +219,18 @@ export function createRequesterWakeSettlement(params: {
           context,
           members,
           rearmGeneration,
-          outcome ? { kind: "settle", outcome } : { kind: "complete" },
+          retry
+            ? { kind: "transition", state: retry }
+            : outcome
+              ? { kind: "settle", outcome }
+              : { kind: "complete" },
           stateContext,
           receipt,
         ))
       ) {
         return;
       }
-      if (settlesMembers) {
+      if (settlesMembers && !retry) {
         const requester = batch[0];
         const runId = admittedWake?.pauseNotice
           ? undefined
@@ -258,7 +269,11 @@ export function createRequesterWakeSettlement(params: {
         }
       }
       if (settlesMembers) {
-        release(members);
+        if (retry) {
+          params.resume(members[0]!);
+        } else {
+          release(members);
+        }
       }
     },
   };

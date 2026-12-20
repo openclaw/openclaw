@@ -20,7 +20,9 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../tools/gateway-caller-context.js";
 import {
+  advanceRequesterWakeTime,
   armRequesterWake,
+  reopenCompletionFixtureOwners,
   currentCompletionRun,
   records,
   requesterWakeDriver,
@@ -57,6 +59,114 @@ function isSubagentCompletionMutation(
 }
 
 describe("requester settle retry lifetime", () => {
+  it("backs off repeated rejections and respects the delivery deadline", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      resetGatewayWorkAdmission();
+      vi.useFakeTimers();
+      const input = armRequesterWake(records());
+      input.subagent.delivery = { status: "pending", deadlineAt: Date.now() + 25_000 };
+      const driver = seedDriver(database, input);
+      driver.wake.mockImplementation(async (params) => {
+        const wake = params.settledEntry.requesterSettleWake!;
+        await params.transitionBatch([params.settledEntry], {
+          ...wake,
+          status: "dispatching",
+          attemptCount: wake.attemptCount + 1,
+          nextAttemptAt: undefined,
+        });
+        await params.completeBatch([currentCompletionRun(input)], 1, {
+          delivered: false,
+          path: "direct",
+          retryAfterMs: 0,
+        });
+        return false;
+      });
+      try {
+        await driver.run();
+        await vi.waitFor(() => expect(storedWake(input)?.attemptCount).toBe(2));
+        const next = storedWake(input)?.nextAttemptAt;
+        expect(next).toBeGreaterThan(Date.now());
+        await driver.sweep();
+        expect(driver.wake).toHaveBeenCalledTimes(2);
+        await advanceRequesterWakeTime(next! - Date.now());
+        await vi.waitFor(() => expect(storedWake(input)).toBeUndefined());
+        await advanceRequesterWakeTime(60_000);
+        expect(driver.wake).toHaveBeenCalledTimes(3);
+      } finally {
+        driver.controller.clearRuntimeState();
+        vi.useRealTimers();
+        resetGatewayWorkAdmission();
+      }
+    });
+  });
+
+  it.each(["timer", "restart", "stop"])(
+    "keeps a rejected completion owed until %s",
+    async (mode) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        resetGatewayWorkAdmission();
+        vi.useFakeTimers();
+        const input = armRequesterWake(records());
+        input.subagent.delivery = { status: "pending" };
+        const driver = seedDriver(database, input);
+        const due = Date.now() + 5000;
+        driver.wake.mockImplementation(async (params) => {
+          const batch = [params.settledEntry];
+          if (driver.wake.mock.calls.length === 1) {
+            await params.transitionBatch(batch, {
+              ...params.settledEntry.requesterSettleWake!,
+              status: "dispatching",
+              attemptCount: 1,
+            });
+            await params.completeBatch([currentCompletionRun(input)], 1, {
+              delivered: false,
+              path: "direct",
+              retryAfterMs: 5000,
+            });
+            return false;
+          }
+          await params.completeBatch(batch, 1, { delivered: true, path: "direct" });
+          return true;
+        });
+        try {
+          await driver.run();
+          expect(storedWake(input)).toMatchObject({
+            status: "pending",
+            attemptCount: 1,
+            nextAttemptAt: due,
+          });
+          expect(storedRun(input)?.delivery?.status).toBe("pending");
+          if (mode === "restart") {
+            driver.controller.clearRuntimeState();
+            await reopenCompletionFixtureOwners();
+          }
+          await driver.sweep();
+          await advanceRequesterWakeTime(4999);
+          expect(driver.wake).toHaveBeenCalledOnce();
+          if (mode === "stop") {
+            await driver.controller.retireSubagentObligations(
+              currentCompletionRun(input),
+              () => {},
+              { requesterNotified: true },
+            );
+          }
+          await advanceRequesterWakeTime(1);
+          expect(driver.wake).toHaveBeenCalledTimes(mode === "stop" ? 1 : 2);
+          await driver.sweep();
+          expect(driver.wake).toHaveBeenCalledTimes(mode === "stop" ? 1 : 2);
+          expect(storedWake(input)).toBeUndefined();
+          if (mode !== "stop") {
+            expect(storedRun(input)?.delivery?.status).toBe("delivered");
+          }
+        } finally {
+          driver.controller.clearRuntimeState();
+          vi.useRealTimers();
+          resetGatewayWorkAdmission();
+        }
+      });
+    },
+  );
+
   it.each(["same", "other", "unbound"] as const)(
     "suppresses a stop notification only for its physically admitted requester (%s store)",
     async (store) => {

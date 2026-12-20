@@ -98,6 +98,7 @@ export const finalizeSubagentCleanup = async (
   cleanupGeneration: number,
   stateContext: OpenClawStateWorkerContext,
   options?: {
+    retryAt?: number;
     skipAnnounce?: boolean;
     skipRequesterDelivery?: boolean;
   },
@@ -162,10 +163,11 @@ export const finalizeSubagentCleanup = async (
       completionReason,
       finalizeDelivery,
     });
+  const retryAt = announceOutcome === "undelivered" ? options?.retryAt : undefined;
   const action = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
     skipRequesterDelivery,
-    outcome: announceOutcome,
+    outcome: retryAt !== undefined ? "requester_waiting" : announceOutcome,
     delivered: entry.delivery?.status === "delivered",
   });
   if (action === "not_required") {
@@ -199,6 +201,14 @@ export const finalizeSubagentCleanup = async (
         delivery.disposition = undefined;
         if (delivery.status === "pending") {
           recordRequesterHandoff(draft);
+          if (retryAt !== undefined) {
+            draft.requesterSettleWake = {
+              status: "pending",
+              attemptCount: 1,
+              nextAttemptAt: retryAt,
+              batchRunIds: [draft.runId],
+            };
+          }
         }
         delivery.payload = undefined;
         delivery.createdAt = undefined;
@@ -210,7 +220,7 @@ export const finalizeSubagentCleanup = async (
       completion.fallbackResultText = undefined;
       completion.fallbackCapturedAt = undefined;
     };
-    if (action === "delivered") {
+    if (action === "delivered" || retryAt !== undefined) {
       await finishCleanup(
         false,
         entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
