@@ -246,6 +246,44 @@ describe("latestSessionBrowserTab", () => {
     }
   });
 
+  it("drops the registered stable tab id once its profile was deleted and recreated, and keeps it for a retained profile runtime", async () => {
+    const state = await withBrowserControlStart(() =>
+      ensureBrowserControlRuntime({
+        server: null,
+        port: 18_791,
+        resolved: { profiles: {}, controlPort: 18_791 } as never,
+      }),
+    );
+    try {
+      state.profiles.set(profile, { profile: { name: profile } } as never);
+      await track(sessionA, "A-TAB", 1_000);
+      await trackSessionBrowserTab({
+        sessionKey: sessionA,
+        targetId: "A-TAB",
+        route,
+        profile,
+        stableTabId: "t1",
+        now: 1_000,
+      });
+      await expect(
+        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+      ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
+
+      state.profiles.set(profile, state.profiles.get(profile) as never);
+      await expect(
+        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+      ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
+
+      state.profiles.delete(profile);
+      state.profiles.set(profile, { profile: { name: profile } } as never);
+      await expect(
+        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+      ).resolves.toEqual({ targetId: "A-TAB" });
+    } finally {
+      await stopBrowserControlRuntime({ requestedBy: "service", onWarn: () => {} });
+    }
+  });
+
   it("keeps the registered tab id apart from a label that spells a sibling's tab id", async () => {
     tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile });
     await trackSessionBrowserTab({

@@ -377,6 +377,53 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
       }
     }, 90_000);
 
+    it("refuses to follow A's stale tab id into B's tab after the browser-control service restarted", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const { server, origin } = await startFixtureServer();
+      try {
+        const sessionA = createTracedTool("session-a", cdpPort);
+        const sessionB = createTracedTool("session-b", cdpPort);
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const openedA = await sessionA.execute("open-a", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const { targetId: tabA, tabId: stableTabIdA } = openedA.details as {
+          targetId: string;
+          tabId: string;
+        };
+
+        await stopBrowserControlService();
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabA}`).catch(() => undefined);
+        await sessionB.execute("start", { action: "start", profile: PROFILE });
+        const openedB = await sessionB.execute("open-b", {
+          action: "open",
+          url: `${origin}/b`,
+          profile: PROFILE,
+        });
+        const { targetId: tabB, tabId: stableTabIdB } = openedB.details as {
+          targetId: string;
+          tabId: string;
+        };
+        expect(stableTabIdB).toBe(stableTabIdA);
+        expect(tabB).not.toBe(tabA);
+
+        await expect(
+          sessionA.execute("nav-a", {
+            action: "navigate",
+            url: `${origin}/a-next`,
+            profile: PROFILE,
+          }),
+        ).rejects.toThrow("action=tabs");
+
+        const targets = await listPageTargets(cdpPort);
+        expect(targets.find((target) => target.id === tabB)?.url).toBe(`${origin}/b`);
+      } finally {
+        server.close();
+      }
+    }, 90_000);
+
     it("keeps A's older tab reachable after A's newest tab, replaced by a new tab, is closed", async () => {
       const cdpPort = await configureFixtureBrowser();
       const { server, origin } = await startFixtureServer();
