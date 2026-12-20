@@ -394,7 +394,12 @@ export async function executeMessageSend(
   throwIfAborted(abortSignal);
   const action: ChannelMessageActionName = "send";
   const to = readToolStringParam(params, "to", { required: true });
-  const contextTarget = resolveThreadContextTarget(to, params.threadId, channelPlugin.threading);
+  const contextTarget = resolveThreadContextTarget(
+    to,
+    params.threadId,
+    channelPlugin.threading,
+    action,
+  );
   let sendPayload = await buildMessagePayload({
     actionParams: params,
     input,

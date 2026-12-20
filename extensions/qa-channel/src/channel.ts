@@ -255,6 +255,25 @@ export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createCh
         create: "thread-create",
         reply: { action: "thread-reply", resolveTarget: resolveQaThreadReplyTarget },
       },
+      resolveCurrentChannelId: ({ action, to, threadId }) => {
+        if (threadId == null) {
+          return undefined;
+        }
+        const { target, threadId: id } = resolveQaTargetThread({
+          target: to,
+          threadId,
+          defaultChatType: action === "thread-reply" ? "channel" : "direct",
+        });
+        if (
+          target.chatType !== "channel" ||
+          !id ||
+          target.conversationId.includes("/") ||
+          id.includes("/")
+        ) {
+          return undefined;
+        }
+        return buildQaTarget({ ...target, threadId: id });
+      },
       resolveReplyTransport: ({
         currentMessageId,
         replyToId,

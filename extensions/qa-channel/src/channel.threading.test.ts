@@ -242,6 +242,28 @@ describe("qa-channel thread delivery contracts", () => {
     ).toBeNull();
   });
 
+  it("projects split QA replies without recasting direct sends or ambiguous channel IDs", () => {
+    const project = qaChannelPlugin.threading?.resolveCurrentChannelId;
+    const args = { to: "room", threadId: "one" };
+    for (const to of ["room", "channel:room", "thread:room/one"]) {
+      expect(project?.({ ...args, action: "thread-reply", to })).toBe("thread:room/one");
+    }
+    expect(project?.({ ...args, action: "send", to: "channel:room" })).toBe("thread:room/one");
+    expect(project?.({ ...args, action: "send" })).toBeUndefined();
+    expect(project?.(args)).toBeUndefined();
+    for (const address of [
+      { to: "channel:room", threadId: null },
+      { to: "channel:room", threadId: " " },
+      { to: "channel:a/b", threadId: "one" },
+      { to: "channel:room", threadId: "a/b" },
+      { to: "dm:room", threadId: "one" },
+      { to: "group:room", threadId: "one" },
+    ]) {
+      expect(project?.({ ...address, action: "thread-reply" })).toBeUndefined();
+    }
+    expect(() => project?.({ ...args, to: "thread:room/two" })).toThrow("conflicts");
+  });
+
   it("keeps a bare send destination direct and validates embedded thread IDs", () => {
     const extract = qaChannelPlugin.actions?.extractToolSend;
     expect(extract?.({ args: { action: "send", to: "peer" } })).toEqual({ to: "dm:peer" });

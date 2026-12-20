@@ -320,7 +320,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
     cfg,
     channel,
     action,
-    target: resolveThreadContextTarget(to, resolvedThreadId, channelPlugin.threading) ?? to,
+    target: resolveThreadContextTarget(to, resolvedThreadId, channelPlugin.threading, action) ?? to,
     toolContext: input.toolContext,
     accountId,
     agentId,

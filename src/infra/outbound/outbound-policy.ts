@@ -132,13 +132,14 @@ export function enforceMessageActionAllowlist(params: {
 export function resolveThreadContextTarget(
   to: string,
   rawThread: unknown,
-  threading?: ChannelThreadingAdapter,
+  threading: ChannelThreadingAdapter | undefined,
+  action: ChannelMessageActionName,
 ): string | undefined {
   const threadId =
     typeof rawThread === "number" && Number.isSafeInteger(rawThread)
       ? String(rawThread)
       : normalizeOptionalString(rawThread);
-  return threadId ? threading?.resolveCurrentChannelId?.({ to, threadId }) : undefined;
+  return threadId ? threading?.resolveCurrentChannelId?.({ to, threadId, action }) : undefined;
 }
 
 type ActionTargetContext = {
@@ -168,7 +169,7 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
       );
     }
     return to && (threadTarget === "delivery" || threadTarget === "explicit")
-      ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)
+      ? (resolveThreadContextTarget(to, args.threadId, threading, action) ?? to)
       : to;
   };
   const to = native ?? requested ?? currentTarget;

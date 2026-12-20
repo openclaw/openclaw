@@ -318,6 +318,7 @@ export type ChannelThreadingAdapter = {
     replyToId?: string | null;
   }) => string | undefined;
   resolveCurrentChannelId?: (params: {
+    action?: ChannelMessageActionName;
     to: string;
     threadId?: string | number | null;
   }) => string | undefined;

@@ -156,6 +156,11 @@ policy and delivery, including scheduled posts. The directory lookup uses
 the original account. Posting limits apply to the selected sender and topic.
 Set `topLevel: true` or `threadId: null` to suppress inheritance.
 
+Use the optional `action` in `threading.resolveCurrentChannelId` when a
+bare identifier means different things for different actions. For example,
+a reply can name a channel where a send names a direct conversation.
+If no action is available, use the channel's ordinary address rules.
+
 Creation uses the parent returned by
 `conversationBindings.resolveConversationRef`. An explicit account
 selection still takes precedence.
