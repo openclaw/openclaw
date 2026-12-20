@@ -29,14 +29,15 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
+import { resolveEffectiveContextEngineId } from "../context-engine/registry-selection.js";
 import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
+import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import {
@@ -235,11 +236,15 @@ async function readPlan(
   /** Receives the route that answered the last settled reply, once read. */
   observed: { answering?: { provider: string; model: string } } = {},
 ): Promise<Plan | string> {
-  const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
-  if (contextEngine && contextEngine !== defaultSlotIdForKey("contextEngine")) {
+  const registry = getPluginRegistryForContext();
+  const contextEngine = registry
+    ? resolveEffectiveContextEngineId(cfg, registry)
+    : defaultSlotIdForKey("contextEngine");
+  if (contextEngine !== defaultSlotIdForKey("contextEngine")) {
     // A custom engine may keep summaries keyed by the parent session. The prewarm fork
     // assembles under a fresh key, so it cannot rebuild that prefix and would pay to
-    // write a cache the next real turn never reads.
+    // write a cache the next real turn never reads. The effective engine decides, so a
+    // retained slot whose plugin is disabled falls back to legacy and still prewarms.
     return "custom context engine";
   }
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {

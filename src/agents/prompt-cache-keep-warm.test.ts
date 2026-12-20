@@ -13,6 +13,12 @@ import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
@@ -768,6 +774,24 @@ describe("keep-warm eligibility", () => {
       .mockImplementation(async (_params, settle) => settle(forkSuccess({ output })));
   }
 
+  async function withLosslessClawRegistered(run: () => Promise<void>) {
+    const registry = createEmptyPluginRegistry();
+    registry.contextEngines.set("lossless-claw", {
+      factory: () => {
+        throw new Error("keep-warm must not construct the context engine");
+      },
+      owner: "plugin:lossless-claw",
+      lifecycle: "runtime",
+    });
+    const snapshot = captureActivePluginRegistrySnapshot();
+    setActivePluginRegistry(registry);
+    try {
+      await run();
+    } finally {
+      restoreActivePluginRegistrySnapshot(snapshot);
+    }
+  }
+
   it.each<HandoffRow>([
     { name: "a person's turn waiting on its children", tail: "handoff", slot: "ping" },
     {
@@ -1078,7 +1102,9 @@ describe("keep-warm eligibility", () => {
       });
       const forkSpy = mockPing();
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await withLosslessClawRegistered(async () => {
+        await runPromptCacheKeepWarm(new AbortController().signal);
+      });
 
       expect(forkSpy).not.toHaveBeenCalled();
       expect(
@@ -1088,6 +1114,41 @@ describe("keep-warm eligibility", () => {
       ).toEqual(["custom context engine"]);
     });
   });
+
+  it.each([
+    [
+      "the selected plugin entry is disabled",
+      {
+        slots: { contextEngine: "lossless-claw" },
+        entries: { "lossless-claw": { enabled: false } },
+      },
+    ],
+    ["plugins are disabled", { enabled: false, slots: { contextEngine: "lossless-claw" } }],
+  ] as const)(
+    "still pings when %s and the retained slot falls back to legacy",
+    async (_label, plugins) => {
+      await withWarmSession(
+        "keep-warm-disabled-context-engine",
+        async ({ seed, workspaceDir }) => {
+          await seed("disabled-engine");
+          await mockWorker(workspaceDir);
+          vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+            agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+            plugins,
+          });
+          const forkSpy = mockPing();
+
+          await withLosslessClawRegistered(async () => {
+            await runPromptCacheKeepWarm(new AbortController().signal);
+          });
+
+          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+            "agent:main:dashboard:disabled-engine",
+          ]);
+        },
+      );
+    },
+  );
 
   it("still pings an ultrafast session whose route sends no service tier", async () => {
     await withWarmSession("keep-warm-ultrafast-untiered", async ({ seed, workspaceDir }) => {
