@@ -112,12 +112,13 @@ export function stampCommittedTranscriptEntryAnchor(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor | undefined,
-  committed: { timestamp: string; message: unknown },
+  committed: { timestamp?: string; message: unknown },
 ): TranscriptEntryAnchor | undefined {
   if (!anchor) {
     return undefined;
   }
-  const recordTimestampMs = Date.parse(committed.timestamp);
+  const recordTimestampMs =
+    committed.timestamp === undefined ? Number.NaN : Date.parse(committed.timestamp);
   const activity = readNestedToolActivity(committed.message)?.details;
   const activityAfterRawSeq =
     activity === undefined

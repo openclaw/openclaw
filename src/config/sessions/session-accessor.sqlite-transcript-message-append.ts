@@ -364,13 +364,10 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
         );
   for (const committed of commits) {
     const facts = metadata.get(committed.result.messageId);
-    const anchor =
-      committed.recordTimestamp === undefined
-        ? facts?.anchor
-        : stampCommittedTranscriptEntryAnchor(database, resolved, facts?.anchor, {
-            timestamp: committed.recordTimestamp,
-            message: committed.result.message,
-          });
+    const anchor = stampCommittedTranscriptEntryAnchor(database, resolved, facts?.anchor, {
+      timestamp: committed.recordTimestamp,
+      message: committed.result.message,
+    });
     if (anchor) {
       committed.result.anchor = anchor;
     }
