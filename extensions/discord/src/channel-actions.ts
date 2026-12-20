@@ -97,14 +97,6 @@ const channelLayoutActions: readonly ChannelMessageActionName[] = [
 const moderationActions: readonly ChannelMessageActionName[] = ["timeout", "kick", "ban"];
 
 const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[] = [
-  actionFields(["thread-list"], {
-    includeArchived: optionalBooleanSchema(
-      "List public archives in a parent channel. Omit for active threads.",
-    ),
-    before: optionalStringSchema(
-      "Use nextBefore from the previous page. Active lists use thread IDs and public archives use timestamps.",
-    ),
-  }),
   actionFields(["thread-create"], {
     autoArchiveMin: optionalPositiveIntegerSchema({
       description: "Discord inactivity period in minutes. Choose 60, 1440, 4320 or 10080.",
@@ -260,6 +252,20 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
         ),
       },
     });
+    if (actions.has("thread-list")) {
+      const cursor =
+        "For Discord thread-list, pass nextBefore from the previous page (thread ID for active threads or timestamp for public archives).";
+      schema.push(
+        actionFields(["thread-list"], {
+          includeArchived: optionalBooleanSchema(
+            "List public archives in a parent channel. Omit for active threads.",
+          ),
+          before: optionalStringSchema(
+            actions.has("read") ? `For Discord read, use a message ID. ${cursor}` : cursor,
+          ),
+        }),
+      );
+    }
     for (const contribution of discordActionFieldSchemas) {
       if (contribution.actions?.some((action) => actions.has(action))) {
         schema.push(contribution);

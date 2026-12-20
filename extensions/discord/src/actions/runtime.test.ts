@@ -357,7 +357,7 @@ describe("handleDiscordAction messaging", () => {
     { invalid: { type: ChannelType.GuildText }, more: false },
     { invalid: { id: "not-an-id" }, more: true },
     { invalid: { id: "18446744073709551616" }, more: false },
-  ])("rejects an unresolved public archive row for %o", async ({ invalid, more }) => {
+  ])("rejects an unresolved public archive row for %o (case %#)", async ({ invalid, more }) => {
     fetchChannelInfoDiscord.mockResolvedValueOnce(guildChannel("222"));
     const row = { parent_id: "222", type: ChannelType.PublicThread };
     listThreadsDiscord.mockResolvedValueOnce({
