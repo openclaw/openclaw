@@ -28,7 +28,7 @@ import {
   readWorktreeCleanupState,
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
-import { worktreeCleanupProtection } from "./registry-retirement.js";
+import { workspaceByteLimitDeferral, worktreeCleanupProtection } from "./registry-retirement.js";
 import { worktreeForegroundSweep } from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -192,7 +192,9 @@ export function createWorktreeCapacityOwner({
           log.info(`Worktree eviction live-refused: ${record.id}; owner ${owner}`);
         }
       } else if (protection) {
-        progress.protect("limits", record.id, protection);
+        if (progress.start(record.id)) {
+          progress.protect("limits", record.id, protection);
+        }
       } else {
         idle.push(record);
       }
@@ -282,7 +284,12 @@ export function createWorktreeCapacityOwner({
           }
         } catch (error) {
           guard.commitGuard?.();
-          progress.error("limits", error, record.id);
+          const byteLimit = workspaceByteLimitDeferral(error);
+          if (byteLimit) {
+            progress.protect("limits", record.id, byteLimit.reason);
+          } else {
+            progress.error("limits", error, record.id);
+          }
         }
       }
       state = await refresh();

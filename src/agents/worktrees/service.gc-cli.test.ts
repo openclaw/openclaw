@@ -12,7 +12,9 @@ import {
 } from "../../gateway/worker-environments/local-workspace-projection.js";
 import { readLocalWorkspaceProjection } from "../../gateway/worker-environments/local-workspace-store.test-support.js";
 import { workerWorkspaceResultStaging } from "../../gateway/worker-environments/workspace-result-staging.js";
+import { GitCommandTimeoutError } from "../../infra/git-exec.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { removeSessionWorktree } from "../../sessions/session-worktree-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -21,6 +23,7 @@ import {
 import * as allocation from "./allocation.js";
 import { formatWorktreeGcResult } from "./gc-result.js";
 import { requireGit } from "./git.js";
+import * as retirement from "./registry-retirement.js";
 import {
   deleteRegistryWorktree,
   insertRegistryWorktree,
@@ -30,11 +33,13 @@ import { getRegistryWorktree } from "./registry.test-support.js";
 import { resolveRepository } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { admitWorktreeRunLeaseInDatabase } from "./run-lease-store.kernel.js";
+import * as runLease from "./run-lease.js";
 import { ManagedWorktreeService } from "./service.js";
 import {
   materializeManagedWorktreeFixtures,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import * as snapshotHost from "./snapshot-host.js";
 import type { ManagedWorktreeGcResult, WorktreeCleanupOwnerPolicy } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -227,13 +232,19 @@ async function createCleanupProjection(name: string) {
   return { creator, record, owner, projection };
 }
 
-it.skipIf(process.platform === "win32")(
-  "defers an unsafe pending directory across sweeps and preserves the corrected workspace",
-  async () => {
+it.skipIf(process.platform === "win32").each(["directory", "oversized file"])(
+  "defers an unsafe pending %s across sweeps and preserves the corrected workspace",
+  async (kind) => {
     const { creator, record, owner, projection } = await createCleanupProjection("pending");
     const invalid = "unpublished\\guest\\folder";
     const original = path.join(projection, invalid);
-    await fs.mkdir(original);
+    const oversized = kind === "oversized file";
+    if (oversized) {
+      await fs.writeFile(original, "preserved");
+      await fs.truncate(original, 64 * 1024 * 1024 + 1);
+    } else {
+      await fs.mkdir(original);
+    }
     await fs.writeFile(path.join(projection, "draft.txt"), "guest change\n");
     const stage = vi.spyOn(workerWorkspaceResultStaging, "stageWorkerWorkspaceResult");
     await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS - 3_600_001 });
@@ -259,13 +270,21 @@ it.skipIf(process.platform === "win32")(
       expect(visible).toContain("--retry-deferred");
       expect(visible).not.toContain(invalid);
       expect(visible).not.toContain("too large");
-      expect((await fs.stat(original)).isDirectory()).toBe(true);
+      const stats = await fs.stat(original);
+      if (oversized) {
+        expect(stats.size).toBe(64 * 1024 * 1024 + 1);
+      } else {
+        expect(stats.isDirectory()).toBe(true);
+      }
       expect(await fs.readFile(path.join(projection, "draft.txt"), "utf8")).toBe("guest change\n");
       if (pass === 1) {
         await closeOpenClawStateDatabaseAsync();
       }
     }
     expect(stage).toHaveBeenCalledTimes(1);
+    if (oversized) {
+      await fs.truncate(original, "preserved".length);
+    }
     await fs.rename(original, path.join(projection, "fixed"));
     await checkpointLocalWorkspace(owner);
     expect((await readLocalWorkspaceProjection(record.id, env))?.pending_ref).toBeNull();
@@ -273,6 +292,219 @@ it.skipIf(process.platform === "win32")(
     expect(recovered.removed).toEqual([record.id]);
     const restored = await creator.restore({ id: record.id });
     expect(await fs.readFile(path.join(restored.path, "draft.txt"), "utf8")).toBe("guest change\n");
+    if (oversized) {
+      expect(await fs.readFile(path.join(restored.path, "fixed"), "utf8")).toBe("preserved");
+    }
+  },
+);
+
+it("preserves oversized files on the first session cleanup before idle GC", async () => {
+  const { creator, record, owner, projection } = await createCleanupProjection("session-cleanup");
+  const file = path.join(projection, "large.bin");
+  await fs.writeFile(file, "pending change\n");
+  await fs.truncate(file, 65 * 1024 * 1024);
+  await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS - 3_600_001 });
+  const claim = vi.spyOn(runLease, "claimWorktreeRemoval");
+  const removal = { id: record.id, reason: "session-delete" };
+  const retained = await removeSessionWorktree({ ...removal, sessionKey: owner.sessionKey, env });
+  expect(retained?.id).toBe(record.id);
+  const cleanup = getRegistryWorktree(env, record.id)?.cleanup;
+  expect(cleanup).toMatchObject({
+    state: "preserved",
+    attempts: 1,
+    nextAttemptAt: null,
+    reason: expect.stringContaining("64 MiB"),
+  });
+  expect(await creator.remove(removal)).toEqual({ removed: false, preserved: cleanup });
+  expect(await creator.gc()).toMatchObject({ outcome: "deferred", failedCount: 0, removed: [] });
+  expect(claim).toHaveBeenCalledTimes(1);
+  expect((await fs.stat(file)).size).toBe(65 * 1024 * 1024);
+  await fs.writeFile(file, "repaired\n");
+  await checkpointLocalWorkspace(owner);
+  expect(await creator.remove({ ...removal, retryPreserved: true })).toMatchObject({
+    removed: true,
+  });
+  expect(claim).toHaveBeenCalledTimes(2);
+  const restored = await creator.restore({ id: record.id });
+  expect(await fs.readFile(path.join(restored.path, "large.bin"), "utf8")).toBe("repaired\n");
+});
+
+it("records an oversized file before capacity cleanup can retry it", async () => {
+  const { record, projection } = await createCleanupProjection("over-cap");
+  const file = path.join(projection, "over-cap.bin");
+  await fs.writeFile(file, "guest change\n");
+  await fs.truncate(file, 64 * 1024 * 1024 + 1);
+  await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS - 3_600_001 });
+  const getConfig = () => ({ worktreeMaxCount: 0, worktreeAcceleration: false });
+  for (let pass = 0; pass < 2; pass++) {
+    const result = await new ManagedWorktreeService({ env, getConfig }).gc();
+    expect(result).toMatchObject({
+      outcome: "deferred",
+      failedCount: 0,
+      deferredCount: 1,
+      protectedCount: 1,
+      issueCount: 1,
+      limitsSatisfied: false,
+      removed: [],
+    });
+    expect(formatWorktreeGcResult(result)).not.toContain("over-cap.bin");
+    const retained = getRegistryWorktree(env, record.id);
+    expect(retained?.gcRetry, JSON.stringify(result)).toMatchObject({
+      stage: "oversized-workspace-file",
+      attempts: 1,
+      retryAt: null,
+    });
+    expect(retained?.gcProtection).toContain("--retry-deferred");
+    expect(retained?.gcProtection).not.toContain("over-cap.bin");
+  }
+  expect((await fs.stat(file)).size).toBe(64 * 1024 * 1024 + 1);
+});
+
+it("keeps the Git timeout delay when removal advances to a different phase", async () => {
+  const record = (await fixtures(["timeout"]))[0]!;
+  await fs.writeFile(path.join(record.path, "README.md"), "pending change\n");
+  await retirement.deferWorktreeCleanup(env, {
+    observed: getRegistryWorktree(env, record.id)!,
+    reason: "Git removal timed out",
+    retry: { stage: "preparation", attempts: 1, elapsedMs: 1, retryAt: now - 1 },
+  });
+  vi.spyOn(snapshotHost, "captureManagedWorktreeSnapshot").mockRejectedValue(
+    new GitCommandTimeoutError("snapshot timed out"),
+  );
+  const started = Date.now();
+  await new ManagedWorktreeService({ env }).gc();
+  const retry = getRegistryWorktree(env, record.id)?.gcRetry;
+  expect(retry).toMatchObject({ stage: "snapshot", attempts: 2 });
+  expect(retry?.retryAt).toBeGreaterThanOrEqual(started + 4 * 60 * 60_000);
+  expect(retry?.retryAt).toBeLessThanOrEqual(Date.now() + 4 * 60 * 60_000);
+});
+
+it.each(["capacity", "manual"])(
+  "restarts the %s retry count when repair exposes a permission failure",
+  async (route) => {
+    const { record, projection, owner } = await createCleanupProjection("repair-over-cap");
+    const file = path.join(projection, "draft.bin");
+    await fs.writeFile(file, "guest change\n");
+    await fs.truncate(file, 64 * 1024 * 1024 + 1);
+    await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS - 3_600_001 });
+    const getConfig = () => ({ worktreeMaxCount: 0, worktreeAcceleration: false });
+    const service = new ManagedWorktreeService({ env, getConfig });
+    await service.gc();
+    await service.gc({ retryDeferred: true });
+    expect(getRegistryWorktree(env, record.id)?.gcRetry).toMatchObject({
+      stage: "oversized-workspace-file",
+      attempts: 2,
+      retryAt: null,
+    });
+
+    await fs.writeFile(file, "repaired\n");
+    await checkpointLocalWorkspace(owner);
+    const capture = vi
+      .spyOn(snapshotHost, "captureManagedWorktreeSnapshot")
+      .mockRejectedValue(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+    const started = Date.now();
+    if (route === "capacity") {
+      await service.gc({ retryDeferred: true });
+    } else {
+      await expect(
+        service.remove({ id: record.id, reason: "archive", retryPreserved: true }),
+      ).rejects.toThrow("permission denied");
+    }
+    const retry = getRegistryWorktree(env, record.id)?.gcRetry;
+    expect(capture).toHaveBeenCalledOnce();
+    expect(retry).toMatchObject({ stage: "permission-denied", attempts: 1 });
+    expect(retry?.retryAt).toBeGreaterThanOrEqual(started + 2 * 60 * 60_000);
+    expect(retry?.retryAt).toBeLessThanOrEqual(Date.now() + 2 * 60 * 60_000);
+    expect(await fs.readFile(file, "utf8")).toBe("repaired\n");
+  },
+);
+
+it("reports a claim release failure even when the oversized file is preserved", async () => {
+  const { record, projection } = await createCleanupProjection("release-failed");
+  const file = path.join(projection, "oversized.bin");
+  await fs.writeFile(file, "guest change\n");
+  await fs.truncate(file, 64 * 1024 * 1024 + 1);
+  const abort = runLease.abortWorktreeRemoval;
+  const release = vi
+    .spyOn(runLease, "abortWorktreeRemoval")
+    .mockImplementationOnce(async (...args) => {
+      await abort(...args);
+      throw new Error("release failed");
+    });
+  const getConfig = () => ({ worktreeMaxCount: 0, worktreeAcceleration: false });
+  const result = await new ManagedWorktreeService({ env, getConfig }).gc();
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({
+    outcome: "partial",
+    failedCount: 1,
+    limitsSatisfied: false,
+    removed: [],
+  });
+  expect(getRegistryWorktree(env, record.id)?.gcRetry?.stage).toBe("oversized-workspace-file");
+  expect((await fs.stat(file)).size).toBe(64 * 1024 * 1024 + 1);
+});
+
+it.each([
+  ["guest", 64 * 1024 * 1024 + 1],
+  ["guest", 4 * 1024 ** 3],
+  ["guest", 4 * 1024 ** 3 + 1],
+  ["canonical", 4 * 1024 ** 3 + 1],
+] as const)(
+  "defers a single oversized %s file (%i bytes) until it is repaired and cleanup is retried",
+  async (source, size) => {
+    const { creator, record, owner, projection } = await createCleanupProjection("large-file");
+    const sourceRoot = source === "canonical" ? record.path : projection;
+    const leaf = source === "canonical" ? "README.md" : "draft.bin";
+    const file = path.join(sourceRoot, leaf);
+    await fs.writeFile(file, "pending change\n");
+    await fs.truncate(file, size);
+    await fs.writeFile(path.join(sourceRoot, "note.txt"), "x");
+    const defer = vi.spyOn(retirement, "deferFailedWorktreeRemoval");
+    const remove = vi.spyOn(ManagedWorktreeService.prototype, "remove");
+    await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS - 3_600_001 });
+    for (let pass = 0; pass < 3; pass++) {
+      const service = pass === 2 ? new ManagedWorktreeService({ env }) : creator;
+      const result = await service.gc();
+      expect(result, JSON.stringify(result)).toMatchObject({
+        outcome: "deferred",
+        failedCount: 0,
+        removed: [],
+      });
+      const visible = formatWorktreeGcResult(result);
+      expect(visible).toContain("64 MiB");
+      expect(visible).toContain("--retry-deferred");
+      expect(visible).not.toContain(leaf);
+      expect(getRegistryWorktree(env, record.id)?.cleanup).toMatchObject({
+        state: "preserved",
+        attempts: 1,
+        nextAttemptAt: null,
+      });
+      expect((await fs.stat(file)).size).toBe(size);
+      if (pass === 0) {
+        const gitdir = await requireGit(record.path, ["rev-parse", "--absolute-git-dir"]);
+        await fs.utimes(path.join(gitdir, "index"), 1, 1);
+      }
+      if (pass === 1) {
+        await closeOpenClawStateDatabaseAsync();
+      }
+    }
+    expect(defer).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(1);
+    const repeated = await creator.gc({ retryDeferred: true });
+    expect(repeated).toMatchObject({ outcome: "deferred", failedCount: 0, removed: [] });
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(getRegistryWorktree(env, record.id)?.cleanup).toMatchObject({
+      state: "preserved",
+      attempts: 2,
+      nextAttemptAt: null,
+    });
+    await fs.writeFile(file, "corrected file\n");
+    await checkpointLocalWorkspace(owner);
+    const recovered = await creator.gc({ retryDeferred: true });
+    expect(recovered.removed).toEqual([record.id]);
+    const restored = await creator.restore({ id: record.id });
+    expect(await fs.readFile(path.join(restored.path, leaf), "utf8")).toBe("corrected file\n");
+    expect(await fs.readFile(path.join(restored.path, "note.txt"), "utf8")).toBe("x");
   },
 );
 

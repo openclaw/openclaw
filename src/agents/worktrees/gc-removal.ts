@@ -18,6 +18,7 @@ import {
   deferFailedWorktreeRemoval,
   deferWorktreeCleanup,
   retireMissingRegistryWorktree,
+  workspaceByteLimitDeferral,
   worktreeCleanupProtection,
 } from "./registry-retirement.js";
 import {
@@ -315,6 +316,7 @@ export function createWorktreeGcRemoval(context: {
     params: Pick<CreateManagedWorktreeParams, "signal" | "commitGuard"> & {
       id: string;
       reason: string;
+      previousRetry?: ManagedWorktreeRecord["gcRetry"];
       workerAuthority?: WorktreeWorkerAuthority;
       withOwnerMutation?: WorktreeCleanupMutation;
       runEndCleanup?: ManagedWorktreeRunEndCleanup;
@@ -371,6 +373,11 @@ export function createWorktreeGcRemoval(context: {
     assertCurrent?.();
     if (hasWorktreeUnknownOutcome(initialError)) {
       throw initialError;
+    }
+    const byteLimit = workspaceByteLimitDeferral(initialError);
+    if (byteLimit) {
+      progress.protect("idle", record.id, byteLimit.reason);
+      return;
     }
     const { RejectedLocalWorkspaceResultError, UnstagedWorkspacePathError } =
       await import("../../gateway/worker-environments/local-workspace-checkpoint.js");
@@ -440,7 +447,7 @@ export function createWorktreeGcRemoval(context: {
             "repair access, then run openclaw worktrees gc --retry-deferred",
           elapsedMs: 0,
           now,
-          previousAttempts: record.gcRetry?.attempts ?? 0,
+          previousRetry: record.gcRetry,
           assertCurrent: await prepareOwnerCurrent(record, retiredOwner),
         }),
       );
@@ -460,8 +467,7 @@ export function createWorktreeGcRemoval(context: {
           reason,
           elapsedMs: 0,
           now,
-          previousAttempts:
-            record.gcRetry?.stage === "repository-corrupt" ? record.gcRetry.attempts : 0,
+          previousRetry: record.gcRetry,
           assertCurrent: await prepareOwnerCurrent(record, retiredOwner),
         }),
       );
@@ -570,7 +576,9 @@ export function createWorktreeGcRemoval(context: {
         try {
           const deferred = worktreeCleanupProtection(record, now, policy.retryDeferred);
           if (deferred && record.gcRetry?.stage !== "nested-repository") {
-            progress.protect("idle", record.id, deferred);
+            if (progress.start(record.id)) {
+              progress.protect("idle", record.id, deferred);
+            }
             continue;
           }
           if (record.removedAt === undefined && !(await worktreePathExists(record.path))) {
@@ -633,6 +641,7 @@ export function createWorktreeGcRemoval(context: {
               return context.remove({
                 ...ownerGuard(record, assertOwnerCurrent),
                 reason: retiredOwner ? "owner-gc" : "idle-gc",
+                previousRetry: record.gcRetry,
                 withOwnerMutation,
                 ...(retiredOwner
                   ? { runEndCleanup: { outcome: "removed-lossless" as const, at: Date.now() } }

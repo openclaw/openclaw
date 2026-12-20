@@ -339,6 +339,101 @@ async function repairFixture(
   return { projection, canonical, snapshot, treeRoot, records };
 }
 
+it.skipIf(process.platform === "win32")(
+  "reports the inventory limit when a reused file fills it before a nested edit",
+  async () => {
+    const { projection, canonical, snapshot } = await repairFixture(["baseline.bin"]);
+    const filename = path.join(projection, "baseline.bin");
+    const entry = {
+      path: "baseline.bin",
+      type: "file" as const,
+      mode: 0o644,
+      size: 4 * 1024 ** 3,
+      // "baseline" padded with zeros to the inventory limit.
+      sha256: "91b7ab9b21ac22118fcdf48544e2234ce6eb1eef882bb10d5c7bef3b26bd06f5",
+    };
+    await fs.truncate(filename, entry.size);
+    const identity = workspaceHashes.workspaceStatIdentity(
+      "gateway",
+      await fs.stat(filename, { bigint: true }),
+    );
+    await fs.symlink("../baseline.bin", path.join(projection, "nested/alias"));
+    await fs.mkdir(path.join(projection, "nested/child"));
+    const edit = path.join(projection, "nested/child/edit.bin");
+    await fs.writeFile(edit, "");
+    await fs.truncate(edit, 65 * 1024 ** 2);
+    const records = createLocalWorkspaceManifestTree([entry]);
+    snapshot.row.tree_root_digest = localWorkspaceDigestBytes(records.get("")!.treeRef);
+    snapshot.row.baseline_ref = localWorkspaceManifestRootReference(
+      records,
+      snapshot.row.base_commit,
+    );
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    await expect(
+      executeLocalWorkspaceManifestRead(
+        { ...snapshot, records: [JSON.stringify([...records.values()])] },
+        {
+          kind: "scan",
+          target: "canonical",
+          canonicalRoot: canonical,
+          preparedEntries: [{ entry, identity }],
+        },
+      ),
+    ).rejects.toMatchObject({ code: "WORKSPACE_INVENTORY_BYTE_LIMIT" });
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["canonical", "projection"] as const)(
+  "labels known mode changes separately from files the inventory could not hash toward %s",
+  async (target) => {
+    const { projection, canonical, snapshot } = await repairFixture();
+    const file = "nested/file.txt";
+    const source = target === "canonical" ? projection : canonical;
+    const filename = path.join(source, file);
+    const size = 4 * 1024 ** 3;
+    await fs.truncate(filename, size);
+    await fs.symlink(file, path.join(source, "alias"));
+    snapshot.row.source_paths_json = JSON.stringify([file, "alias"]);
+    const records = createLocalWorkspaceManifestTree([
+      { path: "nested", type: "directory" },
+      {
+        path: file,
+        type: "file",
+        mode: 0o644,
+        size,
+        // "baseline" padded with zeros to the inventory limit.
+        sha256: "91b7ab9b21ac22118fcdf48544e2234ce6eb1eef882bb10d5c7bef3b26bd06f5",
+      },
+    ]);
+    snapshot.row.tree_root_digest = localWorkspaceDigestBytes(records.get("")!.treeRef);
+    snapshot.row.baseline_ref = localWorkspaceManifestRootReference(
+      records,
+      snapshot.row.base_commit,
+    );
+    const scan = () =>
+      executeLocalWorkspaceManifestRead(
+        { ...snapshot, records: [JSON.stringify([...records.values()])] },
+        { kind: "scan", target, canonicalRoot: canonical },
+      );
+
+    await fs.chmod(filename, 0o600);
+    const unchanged = scan();
+    await expect(unchanged).rejects.toThrow("manifest exceeds its eligible byte limit");
+    await expect(unchanged).rejects.toMatchObject({ code: "WORKSPACE_INVENTORY_BYTE_LIMIT" });
+    const handle = await fs.open(filename, "r+");
+    try {
+      await handle.write(Buffer.from("B"), 0, 1, 0);
+    } finally {
+      await handle.close();
+    }
+    await expect(scan()).rejects.toMatchObject({ code: "WORKSPACE_INVENTORY_BYTE_LIMIT" });
+    await fs.writeFile(filename, "baseline");
+    await fs.truncate(filename, size);
+    await fs.chmod(filename, 0o700);
+    await expect(scan()).rejects.toMatchObject({ code: "OVERSIZED_WORKSPACE_FILE" });
+  },
+);
+
 it("does not age a racy prehash identity into permission to reuse stale bytes", async () => {
   const { projection, canonical, snapshot, records } = await repairFixture();
   const filename = path.join(projection, "nested/file.txt");
