@@ -367,6 +367,25 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   max-width: none;
 }
 
+.new-session-page
+  .agent-chat__welcome-name
+  .agent-select--compact
+  .agent-select__trigger:has(.agent-select__badge) {
+  grid-template-columns: var(--chrome-icon-size) minmax(0, 1fr) auto var(--chrome-icon-size);
+}
+
+.new-session-page .agent-chat__welcome-name .agent-select__badge {
+  grid-column: 3;
+  white-space: nowrap;
+}
+
+.new-session-page
+  .agent-chat__welcome-name
+  .agent-select__trigger:has(.agent-select__badge)
+  .agent-select__chevron {
+  grid-column: 4;
+}
+
 .new-session-page .agent-chat__welcome-name .agent-select__trigger .agent-select__avatar {
   display: none;
 }

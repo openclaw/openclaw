@@ -1,4 +1,5 @@
 import { createMemo, Loading, onSettled } from "solid-js";
+import type { AgentSelectOption } from "../../components/agent-select-types.ts";
 import type { AgentSelectElement } from "../../components/agent-select.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import type { PopoverHandle } from "../../components/solid/popover.tsx";
@@ -40,23 +41,27 @@ function CheckoutLoadingRow() {
 
 export function AgentSelect(props: {
   params: AgentSelectOptions;
+  disambiguate?: boolean;
   ref?: (node: HTMLSpanElement) => void;
   focusTargetsRef?: AgentSelectElement["focusTargetsRef"];
   interactionRef?: AgentSelectElement["interactionRef"];
 }) {
-  const options = createMemo(() => {
+  const options = createMemo<AgentSelectOption[]>(() => {
     const choices = props.params.agents.map((agent) => ({
       value: normalizeAgentId(agent.id),
       label: normalizeAgentTargetLabel(agent, props.params.agentIdentity?.get(agent.id)),
       agent,
     }));
+    if (!props.disambiguate) {
+      return choices;
+    }
     const groups = new Map<string, string[]>();
     for (const choice of choices) {
       const ids = groups.get(choice.label) ?? [];
       ids.push(choice.value);
       groups.set(choice.label, ids);
     }
-    const descriptions = new Map<string, string>();
+    const identifiers = new Map<string, { compact: string; description?: string }>();
     const sharedPrefix = (a: string, b: string) => {
       let index = 0;
       while (index < a.length && index < b.length && a[index] === b[index]) {
@@ -69,24 +74,47 @@ export function AgentSelect(props: {
         continue;
       }
       ids.sort();
-      for (const [index, id] of ids.entries()) {
+      const compactIds = ids.map((id, index) => {
         const prefix = Math.max(
           sharedPrefix(id, ids[index - 1] ?? ""),
           sharedPrefix(id, ids[index + 1] ?? ""),
         );
         const end = Math.min(id.length, prefix + 6);
-        const lead =
-          prefix >= 16 && id.length > 24
-            ? `…${id.slice(Math.max(0, prefix - 6), end)}${end < id.length ? "…" : ""} · `
-            : "";
-        descriptions.set(id, lead + id);
+        if (id.length <= 24) {
+          return id;
+        }
+        return prefix >= 16
+          ? `…${id.slice(Math.max(0, prefix - 6), end)}${end < id.length ? "…" : ""}`
+          : `${id.slice(0, 10)}…${id.slice(-8)}`;
+      });
+      if (new Set(compactIds).size !== ids.length) {
+        // Use the same distinguishing positions for the entire group. A fragment
+        // chosen against each ID's nearest neighbor can repeat in another pair.
+        const positions: number[] = [];
+        for (const [index, id] of ids.entries()) {
+          for (const other of ids.slice(index + 1)) {
+            if (!positions.some((position) => id[position] !== other[position])) {
+              positions.push(sharedPrefix(id, other));
+            }
+          }
+        }
+        positions.sort((a, b) => a - b);
+        for (const [index, id] of ids.entries()) {
+          compactIds[index] =
+            `…${positions.map((position) => id.slice(position, position + 4) || "∅").join("…")}`;
+        }
+      }
+      for (const [index, id] of ids.entries()) {
+        const compact = compactIds[index]!;
+        identifiers.set(id, { compact, description: compact === id ? undefined : id });
       }
     }
     return choices.map((choice) => ({
       value: choice.value,
       label: choice.label,
       agent: choice.agent,
-      description: descriptions.get(choice.value),
+      description: identifiers.get(choice.value)?.description,
+      badge: identifiers.get(choice.value)?.compact,
     }));
   });
   return (
@@ -107,7 +135,11 @@ export function AgentSelect(props: {
           }),
         )}
         prop:value={normalizeAgentId(props.params.agentId)}
-        prop:accessibleLabel={t("newSession.agent")}
+        prop:accessibleLabel={
+          options().find((option) => option.value === normalizeAgentId(props.params.agentId))?.badge
+            ? `${t("newSession.agent")} (${normalizeAgentId(props.params.agentId)})`
+            : t("newSession.agent")
+        }
         prop:menuLabel={t("newSession.agents")}
         prop:disabled={props.params.disabled}
         prop:onSelect={props.params.onSelect}

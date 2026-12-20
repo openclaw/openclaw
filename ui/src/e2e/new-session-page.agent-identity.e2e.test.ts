@@ -96,6 +96,100 @@ suite.define(() => {
     fragments: ["…tions-east", "…tions-west"],
   };
   it.each([
+    { width: 390, height: 844, touch: true },
+    { width: 820, height: 1180, touch: true },
+    { width: 1180, height: 820, touch: true },
+    { width: 1440, height: 900, touch: false },
+  ])(
+    "identifies a selected agent among four similar IDs at $width px",
+    async ({ width, height, touch }) => {
+      const prefix = "customer-support-operations-production-";
+      const ids = [
+        "billing-team-east",
+        "billing-team-west",
+        "finance-team-east",
+        "finance-team-west",
+      ].map((suffix) => prefix + suffix);
+      const page = await openPage({
+        viewport: { width, height },
+        hasTouch: touch,
+        isMobile: touch,
+        serviceWorkers: "block",
+      });
+      const gateway = await installMockGateway(page, {
+        heldMethods: ["sessions.create"],
+        methodResponses: {
+          "agents.list": {
+            agents: [
+              { id: "main", name: "Mira", workspace: "/workspace/main" },
+              ...ids.map((id) => ({ id, name: "Support", identity: { emoji: "🧭" } })),
+            ],
+            defaultId: "main",
+            mainKey: "main",
+            scope: "agent",
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      const trigger = page.locator(".new-session-page__select--agent .agent-select__trigger");
+      await trigger.click();
+      const options = ids.map((id) => page.getByRole("option", { name: new RegExp(id) }));
+      for (const option of options) {
+        await expect.poll(() => option.count()).toBe(1);
+      }
+      const visibleIds = await Promise.all(
+        options.map((option) =>
+          option.evaluate((row) => {
+            const badge = row.querySelector(".agent-select__badge");
+            if (!badge?.firstChild) {
+              return "";
+            }
+            if (badge.getBoundingClientRect().right > row.getBoundingClientRect().right) {
+              return "";
+            }
+            const text = badge.textContent ?? "";
+            const range = document.createRange();
+            range.setStart(badge.firstChild, 0);
+            let visible = "";
+            for (let end = 1; end <= text.length; end++) {
+              range.setEnd(badge.firstChild, end);
+              if (range.getBoundingClientRect().right > badge.getBoundingClientRect().right) {
+                break;
+              }
+              visible = text.slice(0, end);
+            }
+            return visible;
+          }),
+        ),
+      );
+      expect(new Set(visibleIds).size).toBe(ids.length);
+      await options[2]!.click();
+      await expect.poll(() => trigger.getAttribute("aria-label")).toContain(ids[2]);
+      const badge = trigger.locator(".agent-select__badge");
+      await expect.poll(() => badge.textContent()).toContain("fina");
+      const layout = await trigger.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const label = element.querySelector(".agent-select__label")!.getBoundingClientRect();
+        const badgeBounds = element.querySelector(".agent-select__badge")!.getBoundingClientRect();
+        const chevron = element.querySelector(".agent-select__chevron")!.getBoundingClientRect();
+        return {
+          inside:
+            badgeBounds.left >= bounds.left &&
+            badgeBounds.right <= bounds.right &&
+            badgeBounds.bottom <= bounds.bottom,
+          inline: label.right <= badgeBounds.left && badgeBounds.right <= chevron.left,
+        };
+      });
+      expect(layout).toEqual({ inside: true, inline: true });
+      await page.locator(".new-session-page__message").fill("Support the release");
+      await page.getByRole("button", { name: "Start session" }).click();
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        agentId: ids[2],
+        message: "Support the release",
+      });
+    },
+  );
+  it.each([
     { width: 390, height: 844, touch: true, choices: shortChoices },
     { width: 820, height: 1180, touch: true, choices: shortChoices },
     { width: 1180, height: 820, touch: true, choices: shortChoices },
@@ -140,17 +234,32 @@ suite.define(() => {
       }
       const search = page.locator("openclaw-agent-select input:visible, dialog input:visible");
       await search.fill(choices.query);
-      const options = choices.descriptions.map((description) =>
-        page.getByRole("option", { name: `Support, ${description}`, exact: true }),
+      const options = choices.descriptions.map((description, index) =>
+        page.getByRole("option", {
+          name: [
+            "Support",
+            description.includes(" · ") ? choices.ids[index] : undefined,
+            description.split(" · ")[0],
+          ]
+            .filter(Boolean)
+            .join(", "),
+          exact: true,
+        }),
       );
       for (const [index, option] of options.entries()) {
         await expect.poll(() => option.count()).toBe(1);
         const description = option.locator(".agent-select__option-description");
-        expect(await description.textContent()).toBe(choices.descriptions[index]);
+        const badge = option.locator(".agent-select__badge");
+        if (choices.descriptions[index]!.includes(" · ")) {
+          expect(await description.textContent()).toBe(choices.ids[index]);
+        } else {
+          expect(await description.count()).toBe(0);
+        }
+        expect(await badge.textContent()).toBe(choices.descriptions[index]!.split(" · ")[0]);
         const fragment = choices.fragments?.[index];
         if (fragment) {
           expect(
-            await description.evaluate((node, text) => {
+            await badge.evaluate((node, text) => {
               const content = node.firstChild;
               if (!content) {
                 return false;
