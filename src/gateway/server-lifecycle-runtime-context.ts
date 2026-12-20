@@ -31,6 +31,47 @@ export function getGatewayLifecycleRuntime(): GatewayLifecycleRuntime | undefine
   return activeRuntime?.runtime;
 }
 
+export async function prepareGatewayLifecycleDispatch<T>(params: {
+  method: string;
+  timeoutMs: number | undefined;
+  signal?: AbortSignal;
+  prepare: () => Promise<T>;
+}): Promise<{ value: Awaited<T>; timeoutMs: number | undefined }> {
+  const startedAt = performance.now();
+  const preparation = params.prepare();
+  let timeoutMs = params.timeoutMs;
+  let value: Awaited<T>;
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+    const budgetMs = timeoutMs;
+    const timedOut = () =>
+      new GatewayClientRequestTimeoutError({
+        method: params.method,
+        timeoutMs: budgetMs,
+        requestSent: false,
+      });
+    value = await raceWithTimeout(
+      preparation,
+      budgetMs,
+      () => {
+        throw timedOut();
+      },
+      {
+        signal: params.signal,
+        onAbort: (signal) => {
+          throw signal.reason;
+        },
+      },
+    );
+    timeoutMs = budgetMs - (performance.now() - startedAt);
+    if (timeoutMs <= 0) {
+      throw timedOut();
+    }
+  } else {
+    value = await racePromiseWithAbortSignal(preparation, params.signal, (signal) => signal.reason);
+  }
+  return { value, timeoutMs };
+}
+
 export function bindGatewayLifecycleRequest(
   explicitResolver?: GatewayContextResolver,
 ): typeof callGateway {
@@ -56,31 +97,12 @@ export function bindGatewayLifecycleRequest(
     }
     let timeoutMs = request.timeoutMs === null ? undefined : (request.timeoutMs ?? 10_000);
     if (request.prepareDispatchCurrent) {
-      const startedAt = performance.now();
-      const preparation = request.prepareDispatchCurrent();
-      if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
-        const budgetMs = timeoutMs;
-        const timedOut = () =>
-          new GatewayClientRequestTimeoutError({
-            method: request.method,
-            timeoutMs: budgetMs,
-            requestSent: false,
-          });
-        await raceWithTimeout(
-          preparation,
-          budgetMs,
-          () => {
-            throw timedOut();
-          },
-          { signal: request.signal, onAbort: (signal) => signal.throwIfAborted() },
-        );
-        timeoutMs = budgetMs - (performance.now() - startedAt);
-        if (timeoutMs <= 0) {
-          throw timedOut();
-        }
-      } else {
-        await racePromiseWithAbortSignal(preparation, request.signal, (signal) => signal.reason);
-      }
+      ({ timeoutMs } = await prepareGatewayLifecycleDispatch({
+        method: request.method,
+        timeoutMs,
+        signal: request.signal,
+        prepare: request.prepareDispatchCurrent,
+      }));
       assertCurrent();
     }
     request.signal?.throwIfAborted();
@@ -103,6 +125,9 @@ export function bindGatewayLifecycleRequest(
         timeoutMs,
         signal: request.signal,
         assertCurrent,
+        ...(request.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: request.expectedSessionMutationTarget }
+          : {}),
       });
     } else {
       throw new Error(`Gateway lifecycle principal cannot dispatch ${request.method}`);

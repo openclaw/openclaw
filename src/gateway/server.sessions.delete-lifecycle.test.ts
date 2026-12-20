@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type {
   SessionsDeleteParams,
   SessionsDeleteResult,
@@ -14,6 +14,9 @@ import {
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
+import { loadRequesterSessionEntry } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
+import { deleteSubagentSessionForCleanup } from "../agents/subagents/registry/subagent-session-cleanup.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -25,6 +28,7 @@ import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archi
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { assertCapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import {
   getDiagnosticSessionActivitySnapshot,
@@ -44,6 +48,8 @@ import {
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { bindGatewayLifecycleRequest } from "./server-lifecycle-runtime-context.js";
 import { deleteIncognitoSessionForReset } from "./session-reset-incognito.js";
 import { embeddedRunMock, rpcReq, testState, writeSessionStore } from "./test-helpers.js";
 import {
@@ -156,6 +162,69 @@ function lifecycleHold<T>(result: T) {
     },
   };
 }
+
+test.each(["native", "in-process"] as const)(
+  "%s subagent cleanup refuses a copied store with the same child incarnation",
+  async (route) => {
+    const session = await seedSession("agent:main:subagent:cleanup-source", "same-child", {
+      lifecycleRevision: "same-revision",
+    });
+    const captured = await loadRequesterSessionEntry(session.key, "main");
+    const source = captured.source;
+    assert(source);
+    const cfg = getRuntimeConfig();
+    const otherStore = path.join(path.dirname(source.path), "cleanup-copy.sqlite");
+    const otherTarget = { agentId: "main", sessionKey: session.key, storePath: otherStore };
+    await replaceSessionEntry(otherTarget, session.entry);
+    let activeConfig = cfg;
+    activeConfig = { ...cfg, session: { ...cfg.session, store: otherStore } };
+    const context = createDirectChatContext({ getRuntimeConfig: () => activeConfig });
+    if (route === "in-process") {
+      const [{ createGatewayInstanceRuntime }, { createRequestGatewayMethodRegistry }] =
+        await Promise.all([import("./server-instance-runtime.js"), import("./server-methods.js")]);
+      const runtime = createGatewayInstanceRuntime({
+        getContext: () => context,
+        getMethodRegistry: () => createRequestGatewayMethodRegistry(),
+        isDispatchAvailable: () => true,
+      });
+      context.localEmbedded = true;
+      context.lifecycleRuntime = runtime.lifecycle;
+      onTestFinished(() => runtime.close());
+    }
+    const cleanup = () =>
+      deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
+        gatewayBinding: { resolveGatewayContext: () => context },
+        childSessionKey: session.key,
+        childAgentId: "main",
+        expectedSessionId: session.id,
+        expectedLifecycleRevision: session.entry.lifecycleRevision,
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: session.key,
+          sessionId: session.id,
+          storePath: source.path,
+        },
+        isCurrent: () => {
+          assertCapturedSessionEntryReadSource(source);
+          return true;
+        },
+      });
+
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+    expect(await cleanup()).toBe("changed");
+    expect(session.read()).toMatchObject(session.entry);
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+    expect(closeTabs).not.toHaveBeenCalled();
+    expect(retireRuntime).not.toHaveBeenCalled();
+    expect(unbind).not.toHaveBeenCalled();
+
+    activeConfig = cfg;
+    expect(await cleanup()).toBe("deleted");
+    expect(session.read()).toBeUndefined();
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+  },
+);
 
 test("sessions.delete recovers a pending default-store archive with a custom configured store", async ({
   signal,

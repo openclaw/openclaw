@@ -123,6 +123,9 @@ export function announcementFixture(
             params,
             timeoutMs: opts?.timeoutMs,
             assertDispatchCurrent: opts?.assertCurrent,
+            ...(opts?.expectedSessionMutationTarget
+              ? { expectedSessionMutationTarget: opts.expectedSessionMutationTarget }
+              : {}),
           }),
         waitForAgent: (params, timeoutMs) => forward({ method: "agent.wait", params, timeoutMs }),
         dispatchAgent: () => Promise.reject(new Error("fixture dispatches no agent turns")),

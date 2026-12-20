@@ -88,13 +88,15 @@ export type SubagentCleanupResume = {
   historyGeneration?: number;
 };
 
-export type CompletedSubagentChildDeletion = {
+export type SubagentChildSessionCleanupSource = {
   source: CapturedSessionEntryReadSource;
+  sessionKey: string;
   sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+  deleted?: true;
 };
 
 export interface SubagentLifecycleCleanupContext extends SubagentLifecycleCommonContext {
-  readonly completedChildDeletions: Map<object, CompletedSubagentChildDeletion>;
+  readonly childSessionCleanupSources: Map<object, SubagentChildSessionCleanupSource>;
   readonly scheduledResumeTimers: Map<object, SubagentCleanupResume>;
   readonly cleanupFailureCounts: WeakMap<object, number>;
   readonly cleanupReservations: Set<object>;

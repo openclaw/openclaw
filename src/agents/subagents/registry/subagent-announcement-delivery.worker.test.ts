@@ -1,5 +1,6 @@
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture } from "./subagent-control.test-support.js";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
 import * as sessionControllerQueries from "../../../sessions/session-controller.queries.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
@@ -992,6 +994,76 @@ it("retries native announcement cleanup after hosted deletion preparation times 
     ).toHaveLength(1);
   } finally {
     releaseRetry.resolve();
+    await fixture.settle();
+  }
+});
+
+it("does not reacquire a replaced child database during cleanup retry", async () => {
+  vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
+  const run = await registerCompletion("replaced-child-database", {
+    cleanup: "delete",
+    expectsCompletionMessage: false,
+  });
+  await updateRun(run.runId, (entry) => {
+    entry.execution = {
+      ...entry.execution,
+      status: "terminal",
+      endedAt: Date.now(),
+      outcome: { status: "ok" },
+    };
+    entry.delivery = { status: "delivered", deliveredAt: Date.now() };
+  });
+  const load = announceDelivery.loadRequesterSessionEntry;
+  let physicalPath: string | undefined;
+  let originalPath: string | undefined;
+  let replaced = false;
+  using lookup = vi.spyOn(announceDelivery, "loadRequesterSessionEntry");
+  lookup.mockImplementation(async (...args) => {
+    const result = await load(...args);
+    if (!replaced && args[0] === run.childSessionKey) {
+      assert(result.source);
+      physicalPath = result.source.path;
+      originalPath = `${physicalPath}.original`;
+      const replacement = `${physicalPath}.replacement`;
+      await closeOpenClawAgentDatabasesAsync(path.dirname(physicalPath));
+      await fs.copyFile(physicalPath, replacement);
+      await fs.rename(physicalPath, originalPath);
+      await fs.rename(replacement, physicalPath);
+      replaced = true;
+    }
+    return result;
+  });
+  const gateway = fixture.gateway.getMockImplementation()!;
+  let deletions = 0;
+  fixture.gateway.mockImplementation(async (request) => {
+    if (request.method !== "sessions.delete") {
+      return gateway(request);
+    }
+    await request.prepareDispatchCurrent?.();
+    request.assertDispatchCurrent?.();
+    deletions += 1;
+    await removeSubagentSessionEntry({
+      stateDir: fixture.stateDir,
+      sessionKey: run.childSessionKey,
+      agentId: "main",
+    });
+    return {};
+  });
+  try {
+    resumeSubagentRun(run.runId);
+    await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), { timeout: 10_000 });
+    await fixture.settle();
+    expect(replaced).toBe(true);
+    expect(deletions).toBe(0);
+    expect(await announceDelivery.loadSessionEntryByKey(run.childSessionKey, "main")).toMatchObject(
+      { sessionId: `${run.runId}-session`, lifecycleRevision: "original-child" },
+    );
+  } finally {
+    if (replaced && physicalPath && originalPath) {
+      await closeOpenClawAgentDatabasesAsync(path.dirname(physicalPath));
+      await fs.rm(physicalPath);
+      await fs.rename(originalPath, physicalPath);
+    }
     await fixture.settle();
   }
 });

@@ -106,6 +106,7 @@ export function createGatewayInstanceRuntime(
     timeoutMs?: number;
     signal?: AbortSignal;
     assertCurrent?: () => void;
+    expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
   }): Promise<T> => {
     assertDispatchAvailable(params.method);
     if (!params.allowedMethods.has(params.method)) {
@@ -129,6 +130,9 @@ export function createGatewayInstanceRuntime(
         timeoutMs: params.timeoutMs,
         signal: params.signal,
         sessionMutationCommitGuard: retainInternalApprovalCommitGuard(assertCurrent),
+        ...(params.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }
+          : {}),
       }),
     );
     assertCurrent();

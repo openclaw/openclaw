@@ -1,8 +1,11 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import type { SessionsDeleteParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { isSessionLifecycleChangedGatewayError } from "../../../config/sessions/lifecycle.js";
+import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import type { ExpectedSessionMutationTarget } from "../../../gateway/session-sharing-authorization.js";
 import {
   getCanonicalGatewayContextResolver,
   getGatewayContextLifetime,
@@ -37,6 +40,7 @@ type CallGateway = (options: {
   timeoutMs: number;
   prepareDispatchCurrent?: () => Promise<void>;
   assertDispatchCurrent?: () => void;
+  expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
   onDispatch?: () => void;
 }) => Promise<unknown>;
 type SubagentSessionCleanupOutcome = "deleted" | "changed" | "deferred" | "failed";
@@ -54,6 +58,7 @@ export async function deleteSubagentSessionForCleanup(params: {
   deleteTranscript?: boolean;
   expectedSessionId?: string;
   expectedLifecycleRevision?: string;
+  expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
   timeoutMs?: number;
   onError?: (error: unknown, requestDispatched: boolean) => void;
 }): Promise<SubagentSessionCleanupOutcome> {
@@ -110,8 +115,17 @@ export async function deleteSubagentSessionForCleanup(params: {
           };
           return context.trackExecution(async () => {
             assertOwner();
-            await prepareDispatchCurrent?.();
-            const { deleteGatewaySession } = await loadSubagentSessionCleanupRuntime();
+            const {
+              value: { deleteGatewaySession },
+            } = await prepareGatewayLifecycleDispatch({
+              method: "sessions.delete",
+              timeoutMs: params.timeoutMs ?? 10_000,
+              signal: lifetime,
+              prepare: async () => {
+                await prepareDispatchCurrent?.();
+                return await loadSubagentSessionCleanupRuntime();
+              },
+            });
             assertOwner();
             dispatchStarted = true;
             const result = await deleteGatewaySession({
@@ -119,6 +133,9 @@ export async function deleteSubagentSessionForCleanup(params: {
               client: null,
               context,
               assertCurrent: assertOwner,
+              ...(params.expectedSessionMutationTarget
+                ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }
+                : {}),
             });
             if (!result.ok) {
               throw new GatewayClientRequestError(result.error);
@@ -139,6 +156,9 @@ export async function deleteSubagentSessionForCleanup(params: {
             }
           : {}),
         ...(isCurrent ? { assertDispatchCurrent: assertCurrent } : {}),
+        ...(params.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }
+          : {}),
       });
     };
     await runOutsideAdmittedTurnScopes(() =>
@@ -156,7 +176,14 @@ export async function deleteSubagentSessionForCleanup(params: {
     if (error instanceof SubagentSessionCleanupDeferredError) {
       return "deferred";
     }
-    if (isSessionLifecycleChangedGatewayError(error)) {
+    if (
+      isSessionLifecycleChangedGatewayError(error) ||
+      (params.expectedSessionMutationTarget &&
+        error instanceof GatewayClientRequestError &&
+        error.gatewayCode === "INVALID_REQUEST" &&
+        isRecord(error.details) &&
+        error.details.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED")
+    ) {
       return "changed";
     }
     params.onError?.(error, dispatchStarted);

@@ -4,7 +4,10 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/
 import { getRuntimeConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
-import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
+import {
+  resolvePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../../../config/sessions/session-store-path.js";
 import {
   runWithOwnedSessionTranscriptWrite,
   withOwnedSessionTranscriptWrites,
@@ -2743,6 +2746,15 @@ describe("subagent registry lifecycle hardening", () => {
           expectedLifecycleRevision: "child-lifecycle-revision",
         },
         timeoutMs: 10_000,
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: entry.childSessionKey,
+          sessionId: childSessionIdentity.sessionId,
+          storePath: resolvePhysicalSessionStorePath({
+            agentId: "main",
+            sessionKey: entry.childSessionKey,
+          }),
+        },
         prepareDispatchCurrent: expect.any(Function),
         onDispatch: expect.any(Function),
         assertDispatchCurrent: expect.any(Function),
@@ -2874,6 +2886,15 @@ describe("subagent registry lifecycle hardening", () => {
         expectedLifecycleRevision: "child-lifecycle-revision",
       },
       timeoutMs: 10_000,
+      expectedSessionMutationTarget: {
+        agentId: "main",
+        sessionKey: entry.childSessionKey,
+        sessionId: childSessionIdentity.sessionId,
+        storePath: resolvePhysicalSessionStorePath({
+          agentId: "main",
+          sessionKey: entry.childSessionKey,
+        }),
+      },
       prepareDispatchCurrent: expect.any(Function),
       onDispatch: expect.any(Function),
       assertDispatchCurrent: expect.any(Function),

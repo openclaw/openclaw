@@ -380,6 +380,22 @@ afterEach(() => {
 });
 
 describe("callGateway url resolution", () => {
+  it("rejects an in-process session target before opening a socket", async () => {
+    await expect(
+      callGateway({
+        method: "sessions.delete",
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: "agent:main:subagent:bound",
+          sessionId: "bound-session",
+          storePath: "/state/agent.sqlite",
+        },
+      }),
+    ).rejects.toThrow("bound session mutation target requires in-process Gateway dispatch");
+    expect(lastClientOptions).toBeNull();
+    expect(lastRequestOptions).toBeNull();
+  });
+
   it("binds an observed local endpoint without replacing its authentication", async () => {
     setGatewayNetworkDefaults();
     const expected = "ws://127.0.0.1:18789";
