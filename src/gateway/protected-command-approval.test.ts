@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createTestApprovalFixture } from "./exec-approval-manager.test-support.js";
 import { createGatewayProtectedCommandGate } from "./protected-command-approval.js";
+import { createProtectedCommandSubmissions } from "./protected-command-submission.js";
 
 describe("protected stdin with the Gateway approval manager", () => {
   const scenarios = [
@@ -12,6 +13,8 @@ describe("protected stdin with the Gateway approval manager", () => {
     "wrong binding",
     "wrong record",
     "already consumed",
+    "cancelled prompt",
+    "revoked submitter",
     "approved",
   ];
   it.for(scenarios)("%s", async (scenario, test) => {
@@ -73,21 +76,47 @@ describe("protected stdin with the Gateway approval manager", () => {
       if (!gate) {
         throw new Error("missing test gate");
       }
+      const submissions = createProtectedCommandSubmissions();
+      const binding = scenario === "wrong record" ? { ...approved, argv: ["--version"] } : approved;
+      const prompt = submissions.issue({ gate, binding, expiresAtMs: record.expiresAtMs });
+      if (!prompt) {
+        throw new Error("missing protected input prompt");
+      }
+      if (scenario === "cancelled prompt") {
+        prompt.cancel();
+      }
       const clock =
         scenario === "expired"
           ? vi.spyOn(Date, "now").mockReturnValue(record.expiresAtMs)
           : undefined;
       try {
-        const submitted =
-          scenario === "wrong binding"
-            ? { ...approved, requesterId: "other" }
-            : scenario === "wrong record"
-              ? { ...approved, argv: ["--version"] }
-              : approved;
-        const results = await Promise.all([
-          gate.submit(submitted, Buffer.from("fixture")),
-          gate.submit(submitted, Buffer.from("fixture")),
-        ]);
+        const profileId = scenario === "wrong binding" ? "other" : approved.requesterId;
+        const assertCurrent = vi.fn();
+        if (scenario === "revoked submitter") {
+          assertCurrent
+            .mockImplementationOnce(() => {})
+            .mockImplementationOnce(() => {})
+            .mockImplementationOnce(() => {
+              throw new Error("synthetic revocation");
+            });
+        }
+        const submitter = { profileId, assertCurrent };
+        if (scenario === "approved") {
+          const foreignInput = Buffer.from("fixture");
+          expect(
+            await submissions.submit(prompt.id, { ...submitter, profileId: "other" }, foreignInput),
+          ).toBe("denied");
+          expect(foreignInput.every((byte) => byte === 0)).toBe(true);
+          const invalidInput = Buffer.from("fixture\n");
+          expect(await submissions.submit(prompt.id, submitter, invalidInput)).toBe("invalid");
+          expect(invalidInput.every((byte) => byte === 0)).toBe(true);
+          expect(openApprovedStdin).not.toHaveBeenCalled();
+        }
+        const inputs = [Buffer.from("fixture"), Buffer.from("fixture")];
+        const results = await Promise.all(
+          inputs.map((input) => submissions.submit(prompt.id, submitter, input)),
+        );
+        expect(inputs.every((input) => input.every((byte) => byte === 0))).toBe(true);
         if (scenario === "approved") {
           expect(results).toEqual(["written", "denied"]);
           expect(openApprovedStdin).toHaveBeenCalledExactlyOnceWith(approved);
@@ -98,6 +127,7 @@ describe("protected stdin with the Gateway approval manager", () => {
         }
       } finally {
         clock?.mockRestore();
+        submissions.close();
       }
     });
   });

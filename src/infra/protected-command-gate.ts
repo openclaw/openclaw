@@ -47,7 +47,11 @@ export function createProtectedCommandGate(options: {
     !cancellation.signal.aborted && Number.isFinite(expiresAtMs) && Date.now() < expiresAtMs;
   return {
     cancel: () => cancellation.abort(),
-    async submit(submitted: ProtectedCommandBinding, input: Buffer): Promise<Result> {
+    async submit(
+      submitted: ProtectedCommandBinding,
+      input: Buffer,
+      assertSubmitterCurrent?: () => void,
+    ): Promise<Result> {
       try {
         if (claimed || !isCurrent() || !matches(approved, submitted)) {
           return "denied";
@@ -57,10 +61,12 @@ export function createProtectedCommandGate(options: {
         }
         claimed = true;
         try {
+          assertSubmitterCurrent?.();
           assertCurrent(approved);
           if (!(await consumeAllowOnce(approved)) || !isCurrent()) {
             return "denied";
           }
+          assertSubmitterCurrent?.();
           assertCurrent(approved);
         } catch {
           return "denied";
