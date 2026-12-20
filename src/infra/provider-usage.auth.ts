@@ -10,7 +10,10 @@ import {
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
 import { resolveAuthProfileEligibility } from "../agents/auth-profiles/order.js";
-import { isProfileInCooldown } from "../agents/auth-profiles/usage-state.js";
+import {
+  readAuthProfileUsageStats,
+  resolveProfileUnusableUntil,
+} from "../agents/auth-profiles/usage-state.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { resolveProviderEntryApiKeyProfileReference } from "../agents/model-auth-provider-config.js";
@@ -124,12 +127,14 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
         reference.kind === "profile" &&
         resolveAuthProfileEligibility({ cfg, provider, store, profileId }).eligible
       ) {
-        // Prefer the binding without promoting a cooling account above a healthy one.
-        if (isProfileInCooldown(store, profileId)) {
-          profileIds.push(profileId);
-        } else {
-          profileIds.unshift(profileId);
-        }
+        // The binding can sit outside the rotation. Insert it first when healthy,
+        // or at its recovery time without disturbing the order of other accounts.
+        const unavailableUntil = (id: string) =>
+          resolveProfileUnusableUntil(readAuthProfileUsageStats(store, id) ?? {}) ?? 0;
+        const until = unavailableUntil(profileId);
+        const index =
+          until > Date.now() ? profileIds.findIndex((id) => unavailableUntil(id) >= until) : 0;
+        profileIds.splice(index < 0 ? profileIds.length : index, 0, profileId);
       }
     }
   }

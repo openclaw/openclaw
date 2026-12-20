@@ -292,7 +292,7 @@ describe("provider usage auth boundary", () => {
     expect(auths).toEqual([{ provider: "deepseek", token: "saved-deepseek-secret" }]);
   });
 
-  it.each(["outside rotation", "cooling down", "unavailable"])(
+  it.each(["outside rotation", "cooling down", "recovering first", "unavailable"])(
     "selects usage candidates when the saved account is %s",
     async (condition) => {
       const bound = "deepseek:manual";
@@ -312,7 +312,13 @@ describe("provider usage auth boundary", () => {
         },
         { deepseek: cooling ? [active, bound] : [active] },
       );
-      if (cooling) {
+      if (condition === "recovering first") {
+        const now = Date.now();
+        store.usageStats = {
+          [bound]: { cooldownUntil: now + 30_000 },
+          [active]: { cooldownUntil: now + 60_000 },
+        };
+      } else if (cooling) {
         store.usageStats = { [bound]: { cooldownUntil: Date.now() + 60_000 } };
       }
       resolveKey.mockImplementation(async ({ profileId }) => {
