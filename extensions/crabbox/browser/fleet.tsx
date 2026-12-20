@@ -244,18 +244,21 @@ function Machines(props: FleetProps) {
         <div class="cb-row">
           <Search label="Filter machines" onInput={setQuery} />
           <Show when={props.ui.mode !== "off" && props.ui.mode !== "guarded" && props.onProvider}>
-            <select
-              aria-label="Provider"
-              value={props.selectedProvider ?? ""}
-              disabled={props.pending}
-              onChange={(e) => props.onProvider?.(e.currentTarget.value)}
-            >
-              <option value="">Auto</option>
-              <option value="__all__">All available</option>
-              <For each={props.providers ?? []}>
-                {(provider) => <option value={provider}>{provider}</option>}
-              </For>
-            </select>
+            <label class="cb-row">
+              <span class="cb-hint">Provider</span>
+              <select
+                aria-label="Provider"
+                value={props.selectedProvider ?? ""}
+                disabled={props.pending}
+                onChange={(e) => props.onProvider?.(e.currentTarget.value)}
+              >
+                <option value="">Auto</option>
+                <option value="__all__">All available</option>
+                <For each={props.providers ?? []}>
+                  {(provider) => <option value={provider}>{provider}</option>}
+                </For>
+              </select>
+            </label>
           </Show>
           <select aria-label="Lease state" onChange={(e) => setState(e.currentTarget.value)}>
             <option value="">All states</option>
