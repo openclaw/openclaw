@@ -246,8 +246,9 @@ it("mints a provider-specific WebRTC session only for clients supporting its sig
     ...fixture.context.getRuntimeConfig(),
     talk: { realtime: { transport: "gateway-relay" } },
   };
-  vi.spyOn(fixture.context, "getRuntimeConfig").mockReturnValueOnce(pinned);
+  const policy = vi.spyOn(fixture.context, "getRuntimeConfig").mockReturnValue(pinned);
   await fixture.create();
+  policy.mockRestore();
   expect(fixture.createBrowserSession).not.toHaveBeenCalled();
   expectErrorResponse(fixture.respond, expect.stringContaining("talk.session.create"));
   await fixture.create();
