@@ -579,7 +579,7 @@ it("guards Ollama serialization through its registered wrapped owner before loca
       });
     },
     async (baseUrl) => {
-      const model = makeProviderModelFixture({
+      const model = makeProviderModelFixture<"ollama">({
         provider: "ollama",
         api: "ollama",
         id: "deepseek-r1:8b",
@@ -615,7 +615,7 @@ it("guards Ollama serialization through its registered wrapped owner before loca
           createCompletionModelRequestOptions({
             model,
             context: policyContext,
-            options: { apiKey: policyAuth.apiKey },
+            options: { apiKey: policyAuth.apiKey, reasoning: "off" },
             hookContext: {},
           }),
         );
@@ -746,9 +746,11 @@ async function withRawChatGptServer(
   });
   const sockets = new WebSocketServer({ noServer: true });
   sockets.on("connection", (socket) => {
-    closed.push(new Promise<void>((resolve) => {
-      socket.once("close", () => resolve());
-    }));
+    closed.push(
+      new Promise<void>((resolve) => {
+        socket.once("close", () => resolve());
+      }),
+    );
     socket.on("message", (raw) => {
       const bytes = Buffer.isBuffer(raw)
         ? raw
@@ -908,9 +910,8 @@ it.each(["sse", "websocket-cached"] as const)(
           options: { apiKey: rawAuth.apiKey, transport, sessionId },
           hookContext: {},
         });
-        return provider
-          .streamSimple(model, policyContext, { ...options, [PROVIDER_STATE_SCOPE]: scope })
-          .result();
+        const scopedOptions = { ...options, [PROVIDER_STATE_SCOPE]: scope };
+        return provider.streamSimple(model, policyContext, scopedOptions).result();
       };
       try {
         expect(await invoke()).toMatchObject({ stopReason: "stop" });
