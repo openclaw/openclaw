@@ -499,7 +499,7 @@ it("waits on reopen until a resumed switch's saved setting is active", async () 
   onTestFinished(() => page.element.remove());
   mountMemoryPage(page.element);
   await waitText(page.element, "Switching to Knowledge");
-  await flush();
+  flush();
   expect(run).not.toHaveBeenCalled();
   page.context.runtimeConfig.state.configNeedsApply = false;
   page.element.configObject = knowledge;
