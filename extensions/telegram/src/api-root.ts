@@ -55,7 +55,6 @@ export function telegramTopicOwnerId(
   return endpoint === "telegram" ? String(botUserId) : `${botUserId}.${endpoint}`;
 }
 
-/** Reverse only namespaces produced by telegramTopicOwnerId. A forum belongs to its server. */
 export function telegramTopicDeliveryOwner(owner: string | null | undefined, direct: boolean) {
   if (!direct && (owner === null || (owner !== "telegram" && isTelegramApiEndpointId(owner)))) {
     return { expectedApiEndpointId: owner ?? "telegram", expectedBotUserId: undefined };

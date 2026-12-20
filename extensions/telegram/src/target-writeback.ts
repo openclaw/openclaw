@@ -38,8 +38,6 @@ function resolveWritebackScope(cfg: OpenClawConfig, source: ConfirmedTelegramAcc
     return undefined;
   }
 
-  // A shared default also routes accounts with their own server but no default.
-  // Scheduled delivery and failure alerts can reuse a target under another account.
   const defaults = [];
   let shared = sameServer(telegram.apiRoot);
   for (const account of Object.values(telegram.accounts ?? {})) {
@@ -130,7 +128,6 @@ export async function maybePersistResolvedTelegramTarget(
       }
     }
     if (configChanged) {
-      // Let the config writer reread under lock and reject a concurrent edit, including an include.
       await replaceConfigFile({
         nextConfig,
         baseHash: snapshot.hash,
@@ -158,7 +155,6 @@ export async function maybePersistResolvedTelegramTarget(
       return;
     }
 
-    // Config can change while loading the schedule, even after a successful default write.
     const { snapshot } = await readConfigFileSnapshotForWrite();
     const accounts = snapshot.valid && resolveWritebackScope(snapshot.runtimeConfig, params)?.cron;
     if (!accounts) {

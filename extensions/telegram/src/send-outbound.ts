@@ -12,7 +12,7 @@ import {
 } from "./outbound-message-context.js";
 import {
   assertTelegramProviderThread,
-  resolveTelegramWritebackThread,
+  resolveTelegramWritebackTarget,
   resolveTelegramProviderObservedThreadId,
 } from "./provider-thread-proof.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
@@ -83,8 +83,6 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
       shouldRetry,
     });
     const messageId = messageIdInput === undefined ? undefined : normalizeMessageId(messageIdInput);
-    // Idempotent no-ops can return ok after a rejected delete or edit.
-    // Only a successful Telegram request confirms a new destination.
     const request: typeof runRequest = async (fn, label, options) => {
       const result = await runRequest(fn, label, options);
       if (result === true) {
@@ -187,8 +185,7 @@ export async function reportTelegramProviderDelivery(
   },
 ): Promise<TelegramSendResult> {
   const delivery = buildTelegramProviderDeliveryResult(params);
-  const confirmedChatId = String(params.message.chat?.id ?? "");
-  const confirmedThread = resolveTelegramWritebackThread(params);
+  const confirmed = resolveTelegramWritebackTarget(params);
   params.onPrepared?.(delivery);
   let mismatch: Error | undefined;
   try {
@@ -203,18 +200,11 @@ export async function reportTelegramProviderDelivery(
       visibleReplySent: true,
     });
   }
-  // Report the actual receipt even on a mismatch. An observer failure must
-  // not undo a confirmed delivery or turn a different topic into the default.
   try {
     await params.onDeliveryResult?.(delivery);
   } finally {
-    if (!mismatch) {
-      await params.persistTarget?.({
-        chatId: confirmedChatId,
-        ...(confirmedThread?.scope === "direct-messages"
-          ? { directMessagesTopicId: confirmedThread.id }
-          : { messageThreadId: confirmedThread?.id }),
-      });
+    if (!mismatch && confirmed) {
+      await params.persistTarget?.(confirmed);
     }
   }
   if (mismatch) {

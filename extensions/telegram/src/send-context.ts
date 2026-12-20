@@ -230,8 +230,6 @@ export async function resolveTelegramChatTarget(
     gatewayClientScopes?: readonly string[];
   },
 ) {
-  // Capture the client that resolved the alias before any receipt observer can reload config.
-  // Custom URL builders and opaque overrides do not identify a production namespace.
   const { accountId } = context.account;
   const options = context.api.options;
   const apiRoot = options?.apiRoot;
@@ -241,8 +239,6 @@ export async function resolveTelegramChatTarget(
     api: context.api,
     verbose: params.verbose,
   });
-  // All accepted parts of one send share a target. Save it once, outside
-  // transport retries and only after the first confirmed operation.
   let writeback: Promise<void> | undefined;
   return {
     chatId,

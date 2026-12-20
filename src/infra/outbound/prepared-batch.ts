@@ -29,9 +29,7 @@ export type PreparedOutboundBatch = {
   channelNormalized?: true;
   /** Fresh live preparation applied the original payload's binding after hooks. */
   deliveryBindingsApplied?: true;
-  /** Keep the selected namespace across restarts without persisting the session route. */
   threadOwnerId?: string | null;
-  /** A split reply can require the original sender without identifying a native topic. */
   deliveryThreadOwnerId?: string;
   runId?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;

@@ -9,7 +9,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
 import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
-import { matchesTelegramTopicAddress, parseTelegramTarget } from "./targets.js";
+import { parseTelegramTarget } from "./targets.js";
 import { resolveTelegramAccountBotId } from "./token.js";
 import { resolveTelegramDeliveryThread } from "./topic-conversation.js";
 
@@ -271,12 +271,10 @@ function isUnattributedForkRecap(
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
   admitDeferredDelivery: ({ cfg, to, accountId, phase, threadId, queued }) => {
-    if (phase === "live" && threadId != null) {
+    if (phase === "live") {
       const target = parseTelegramTarget(to);
       const thread = resolveTelegramDeliveryThread(target, parseTelegramThreadId(threadId));
-      // A separate DM ID can also be an ordinary reply chain. Pin its sender
-      // before hooks run, without claiming that Telegram confirmed a topic.
-      if (thread.scope === "dm" && !matchesTelegramTopicAddress(target, thread.id)) {
+      if (thread.scope === "dm") {
         const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
         const owner = telegramTopicOwnerId(
           "dm",

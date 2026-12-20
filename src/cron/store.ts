@@ -455,7 +455,6 @@ export async function saveCronStore(
   store: CronStoreFile,
   opts?: SaveCronStoreOptions,
 ) {
-  // A plugin editing a loaded target must not replace unrelated jobs or newer runtime state.
   if (opts?.previous) {
     await saveCronJobsStoreChanges(storePath, opts.previous, store);
     return;

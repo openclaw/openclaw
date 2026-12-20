@@ -203,8 +203,6 @@ export async function sendTelegramPayloadMessages(params: {
     htmlText: params.baseOpts.textMode === "html",
   });
   const telegramData = payload.channelData?.telegram as TelegramPayloadData | undefined;
-  // A recap and its prepared route can capture the recipient at different
-  // times. Neither can relax the other's constraints, including on replay.
   for (const key of ["expectedApiEndpointId", "expectedBotUserId"] as const) {
     const bound = telegramData?.[key];
     const selected = params.baseOpts[key];

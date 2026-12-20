@@ -94,8 +94,6 @@ export async function commitConfirmedVisibleMessage(
     return skipped(resolved.skip);
   }
   const { destination, route, bindOnlyIfMissing } = resolved;
-  // A recovered receipt can outlive its account. Matching the same session
-  // key and topic number alone cannot authorize appending to its replacement.
   if (
     params.expectedThreadOwnerId !== undefined &&
     destination.threadOwnerId !== params.expectedThreadOwnerId

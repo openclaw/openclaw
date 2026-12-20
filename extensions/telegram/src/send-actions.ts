@@ -122,8 +122,6 @@ export async function reactMessageTelegram(
       if (typeof api.setMessageReaction !== "function") {
         throw new Error("Telegram reactions are unavailable in this bot API.");
       }
-      // Only mark dispatch after resolving the bot and target. A rejected
-      // topic owner must leave the queue with no evidence of a request.
       await opts.onPlatformSendDispatch?.();
       try {
         await request(() => {

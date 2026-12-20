@@ -597,7 +597,6 @@ export type ChannelMessageActionContext = {
   cfg: OpenClawConfig;
   params: Record<string, unknown>;
   progressSnapshot?: ChannelProgressDraftCompositorSnapshot;
-  /** Trusted destination selected by core. Forward on durable thread sends. */
   transcriptRoute?: ChannelOutboundSessionRoute;
   reply?: OutboundReplyFacts;
   mediaAccess?: OutboundMediaAccess;

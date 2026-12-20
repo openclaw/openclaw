@@ -396,8 +396,6 @@ async function runOutboundDeliveryWithQueue(
       // Only a live producer has the original delivery bindings. Never certify
       // a reused batch or a migration that prepared already persisted content.
       preparedBatch.deliveryBindingsApplied = true;
-      // A known route wins, including its explicit default namespace. Never
-      // assign today's sender to a recovered batch or a migrated reply.
       if (preparedBatch.threadOwnerId === undefined && deliveryThreadOwnerId !== undefined) {
         preparedBatch.deliveryThreadOwnerId = deliveryThreadOwnerId;
       }

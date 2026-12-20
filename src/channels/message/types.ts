@@ -167,7 +167,6 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   replyToIdSource?: "explicit" | "implicit";
   replyToMode?: ReplyToMode;
   threadId?: string | number | null;
-  /** Opaque thread namespace selected by the route, including null for the default server. */
   threadOwnerId?: string | null;
   silent?: boolean;
   signal?: AbortSignal;
@@ -291,7 +290,6 @@ export type ChannelMessageUnknownSendReconciliationResult =
 export type ChannelMessageDeferredDeliveryAdmissionResult =
   | {
       status: "allowed";
-      /** Non-secret transport identity for a new send. Does not establish a conversation. */
       deliveryThreadOwnerId?: string;
     }
   | { status: "permanent_rejection"; reason: string };

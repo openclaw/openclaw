@@ -9,7 +9,7 @@ type TelegramThreadMessage = {
   message_thread_id?: number;
   is_topic_message?: boolean;
   direct_messages_topic?: { topic_id?: number };
-  chat?: { type?: string; is_forum?: boolean };
+  chat?: { id?: string | number; type?: string; is_forum?: boolean };
 };
 
 function isTelegramNonForumReplyChain(message: TelegramThreadMessage): boolean {
@@ -24,7 +24,7 @@ function isTelegramNonForumReplyChain(message: TelegramThreadMessage): boolean {
   );
 }
 
-export function resolveTelegramWritebackThread(params: {
+export function resolveTelegramWritebackTarget(params: {
   message: TelegramThreadMessage;
   successfulSendThread?: TelegramThreadSpec;
 }) {
@@ -36,7 +36,13 @@ export function resolveTelegramWritebackThread(params: {
   ) {
     return undefined;
   }
-  return thread;
+  const chatId = message.chat?.id;
+  if (chatId == null) {
+    return undefined;
+  }
+  return thread?.scope === "direct-messages"
+    ? { chatId: String(chatId), directMessagesTopicId: thread.id }
+    : { chatId: String(chatId), messageThreadId: thread?.id };
 }
 
 export function resolveTelegramProviderObservedThreadId(params: {

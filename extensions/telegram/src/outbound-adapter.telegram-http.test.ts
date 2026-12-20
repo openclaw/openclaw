@@ -790,8 +790,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
               message: expect.stringContaining("Telegram bot changed"),
             }),
           });
-          // The queue checks custody before entering the adapter. Only the
-          // second check, inside the adapter, would mark a platform dispatch.
           expect(phases).toEqual(["check", "adapter"]);
           expect(onDeliveryResult).not.toHaveBeenCalled();
         }
@@ -812,11 +810,18 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       ["split", "123:topic:77", "renewed"],
       ["split", "123:topic:77", "replaced"],
       ["split", "123:topic:77", "moved"],
+      ["embedded", "123:topic:89", "renewed"],
+      ["embedded", "123:topic:89", "replaced"],
+      ["embedded", "123:topic:89", "moved"],
+      ["matching", "123:topic:89", "renewed"],
+      ["matching", "123:topic:89", "replaced"],
+      ["matching", "123:topic:89", "moved"],
     ] as const)(
       "keeps the selected thread owner across hook replacement and queue recovery (%s at %s, %s)",
       async (source, to, change) => {
         const forum = change === "forum";
         const separate = source === "split";
+        const omittedRoute = source === "embedded" || source === "matching";
         const { useBot, account, route } = await selectTopic(to, separate);
         const registry = telegramRegistry();
         const rewrite = vi.fn(() => ({ payload: { text: "Ready" } }));
@@ -827,9 +832,12 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           handler: rewrite,
         });
         initializeGlobalHookRunner(registry);
+        const destination = omittedRoute
+          ? { to, ...(source === "matching" ? { threadId: 89 } : {}) }
+          : route;
         const entries = await queueForRecovery(
           { text: "Draft" },
-          { ...route, retryAmbiguousFinalText: true },
+          { ...destination, retryAmbiguousFinalText: true },
         );
         expect(entries).toMatchObject([
           {
@@ -839,7 +847,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
             },
           },
         ]);
-        if (separate) {
+        if (separate || omittedRoute) {
           const endpoint = createHash("sha256")
             .update(new URL(account.apiRoot.replace(/\/+$/u, "") + "/").href)
             .digest("hex")
@@ -1107,8 +1115,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       });
       assert(typeof entry?.id === "string");
       account.botToken = "654321:replacement";
-      // Simulate a batch prepared after the account changed but before the
-      // adapter detected conflicts between the payload and transport owner.
       const { db } = openOpenClawStateDatabase();
       const updated = db
         .prepare(
@@ -1280,8 +1286,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         if (identity === "unattributed") {
           expect(entries[0]).not.toHaveProperty(data + "expectedBotUserId");
           expect(entries[0]).not.toHaveProperty(data + "expectedApiEndpointId");
-          // An older SDK send has neither a payload binding nor a saved sender.
-          // Clearing payload fields alone still leaves a newly admitted delivery.
           restorePreBindingBatch(entries[0]?.id);
         } else {
           expect(entries[0]).toHaveProperty(data + "expectedBotUserId", 123456);

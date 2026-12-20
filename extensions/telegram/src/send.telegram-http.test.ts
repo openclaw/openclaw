@@ -22,7 +22,7 @@ import {
   recordSessionMetaFromInbound,
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
-import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { withOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { apiThrottler } from "./bot.runtime.js";
@@ -61,12 +61,12 @@ import {
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
-function withTopicStore(run: () => Promise<void>) {
-  return withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async () => {
+function withTopicStore(run: (state: OpenClawTestState) => Promise<void>) {
+  return withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async (state) => {
     setTelegramPluginStateRuntimeForTests();
     resetTelegramTopicNameCacheForTest();
     try {
-      await run();
+      await run(state);
     } finally {
       resetTelegramTopicNameCacheForTest();
       clearTelegramRuntimeForTest();
@@ -843,25 +843,107 @@ describe("Telegram physical send acceptance over HTTP", () => {
     },
   );
 
-  it.each([
-    ["absent", undefined],
-    ["disabled", false],
-  ] as const)("keeps a General alias when the returned forum flag is %s", async (_, flag) => {
+  it.each(["create", "edit"])("saves the selected destination on topic %s", async (mode) => {
+    await withTopicStore(async (state) => {
+      const to = "@fixture";
+      const numeric = "-100123";
+      await state.writeConfig({
+        channels: { telegram: { ...cfg.channels.telegram, defaultTo: to } },
+      });
+      const path = await cronStore.resolveCronStorePathAsync();
+      const job = {
+        name: "Builds",
+        enabled: true,
+        createdAtMs: 1,
+        updatedAtMs: 2,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "agentTurn", message: "Builds" },
+        state: {},
+      } as const;
+      const delivery = { mode: "announce", channel: "telegram", to } as const;
+      await cronStore.saveCronStore(path, {
+        version: 1,
+        jobs: [
+          { ...job, id: "parent", delivery },
+          { ...job, id: "topic", delivery: { ...delivery, threadId: 77 } },
+          { ...job, id: "other", delivery: { ...delivery, threadId: 88 } },
+          { ...job, id: "alert", delivery, failureAlert: { threadId: 77 } },
+        ],
+      });
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -100123, type: "supergroup" }
+          : method === "createForumTopic"
+            ? { message_thread_id: 77, name: "Builds", icon_color: 7322096 }
+            : true;
+      const opts = { cfg, api: bot.api, gatewayClientScopes: ["operator.admin"] };
+      if (mode === "create") {
+        expect(await createForumTopicTelegram(to, "Builds", opts)).toMatchObject({ topicId: 77 });
+      } else {
+        await editForumTopicTelegram(to, 77, { ...opts, name: "Builds" });
+      }
+      expect(requests.map(({ method }) => method)).toEqual([
+        "getChat",
+        mode === "create" ? "createForumTopic" : "editForumTopic",
+      ]);
+      const { snapshot } = await configMutation.readConfigFileSnapshotForWrite();
+      const parent = mode === "create" ? numeric : to;
+      expect(snapshot.runtimeConfig.channels?.telegram?.defaultTo).toBe(parent);
+      const { jobs } = await cronStore.loadCronStore(path);
+      expect(Object.fromEntries(jobs.map((row) => [row.id, row.delivery?.to]))).toEqual({
+        parent,
+        topic: mode === "edit" ? numeric : to,
+        other: to,
+        alert: to,
+      });
+    });
+  });
+
+  it("keeps an addressed topic even when creation returns the same ID", async () => {
     const { read, load } = observeTargetWriteback();
     fixture.responseFor = (method) =>
       method === "getChat"
         ? { id: -100123, type: "supergroup" }
-        : {
-            message_id: 5,
-            chat: { id: -100123, type: "supergroup", is_forum: flag },
-          };
-    const sent = await sendMessageTelegram("@fixture:topic:1", "General", { cfg, api: bot.api });
-    expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
-    expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
-    expect(sent.receipt?.parts[0]?.threadId).toBe("1");
+        : { message_thread_id: 77, name: "Builds", icon_color: 7322096 };
+    expect(
+      await createForumTopicTelegram("@fixture:topic:77", "Builds", { cfg, api: bot.api }),
+    ).toMatchObject({ topicId: 77 });
+    expect(requests.map(({ method }) => method)).toEqual(["getChat", "createForumTopic"]);
     expect(read).not.toHaveBeenCalled();
     expect(load).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["embedded", "absent", undefined],
+    ["embedded", "disabled", false],
+    ["split", "absent", undefined],
+    ["split", "disabled", false],
+  ] as const)(
+    "keeps a %s General alias when the returned forum flag is %s",
+    async (address, _, flag) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -100123, type: "supergroup" }
+          : {
+              message_id: 5,
+              chat: { id: -100123, type: "supergroup", is_forum: flag },
+            };
+      const split = address === "split";
+      const sent = await sendMessageTelegram(split ? "@fixture" : "@fixture:topic:1", "General", {
+        cfg,
+        api: bot.api,
+        ...(split ? { messageThreadId: 1 } : {}),
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
+      expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
+      expect(sent.receipt?.parts[0]?.threadId).toBe("1");
+      expect(read).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["forum", "topic", "bare"])(
     "saves a confirmed chat for %s without a wire topic ID",
@@ -945,7 +1027,6 @@ describe("Telegram physical send acceptance over HTTP", () => {
       decision === "forbidden delete" ||
       decision === "already deleted"
     ) {
-      // Resolve the name successfully before the action itself is refused.
       rejections.push("", `Bad Request: ${errors[decision]}`);
     }
     const options = {
