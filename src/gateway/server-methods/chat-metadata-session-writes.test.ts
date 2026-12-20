@@ -1,6 +1,7 @@
 import { expectDefined, safeParseJsonRecord } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
@@ -318,7 +319,7 @@ it.each([
         let release: (() => void) | undefined;
         let pending: Promise<void> | undefined;
         const heldRead = async (changeEntry: boolean) => {
-          const entered = createDeferred();
+          const entered = createTestCheckpoint();
           const gate = createDeferred();
           release = () => gate.resolve();
           harness.buildCommands.mockImplementationOnce(async () => {
@@ -330,11 +331,7 @@ it.each([
           const request = invoke(respond);
           pending = request;
           void request.catch(() => {});
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            request,
-            "Metadata completed before the preparation hold",
-          );
+          await entered.waitBefore(request, "Metadata completed before the preparation hold");
           try {
             if (changeEntry && allowed) {
               await patchSessionEntryCore(selected, () => ({ lastReadAt: 2 }), {

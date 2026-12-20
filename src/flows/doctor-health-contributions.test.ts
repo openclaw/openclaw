@@ -374,9 +374,9 @@ vi.mock("../commands/doctor-auth.js", () => ({
   collectSharedAuthStoreFindings: mocks.collectSharedAuthStoreFindings,
 }));
 
-vi.mock("../commands/doctor-memory-recall.js", () => ({
+vi.mock("../commands/doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
-  noteMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../commands/doctor-memory-search.js", () => ({

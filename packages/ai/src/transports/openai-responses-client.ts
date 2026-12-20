@@ -4,7 +4,17 @@ import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
-import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
+import {
+  projectProviderMessages,
+  supportsResponsesAudioInput,
+} from "../provider-transcript-transform.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
+  resolveProviderContext,
+} from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
@@ -294,11 +304,27 @@ function createResponsesTransportExecutor(config: {
           }
           return params;
         };
-        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, requestContext = context) =>
+        let requestContext = context;
+        if (
+          responsesOptions?.[PROVIDER_CONTEXT_HANDOFF] &&
+          supportsResponsesAudioInput(model.api, responsesOptions[PROVIDER_MODEL_INPUT])
+        ) {
+          const providerContext = await resolveProviderContext(context, responsesOptions);
+          if (providerContext !== context) {
+            requestContext = {
+              ...providerContext,
+              messages: projectProviderMessages(providerContext.messages, {
+                ...model,
+                input: responsesOptions[PROVIDER_MODEL_INPUT] ?? model.input,
+              }),
+            };
+          }
+        }
+        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, source = requestContext) =>
           prepareRequest(
             config.buildRequest(
               model,
-              requestContext,
+              source,
               responsesOptions,
               turnState?.metadata,
               replayMode,
@@ -394,6 +420,7 @@ function createResponsesTransportExecutor(config: {
             continuationClaim?.request ??
             params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
+          initialTierCeiling?: ResponsesStreamParams["initialTierCeiling"],
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
           const missingDeadline = responsesOptions?.missingCompactedDeadline;
@@ -421,6 +448,8 @@ function createResponsesTransportExecutor(config: {
               : encodeBody,
             observePrompt,
             initialAttemptKind,
+            initialTierCeiling,
+            onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
             preserveReasoningChain: Boolean(persistentClaim),
             buildFullHistoryRequest: () => buildRequest(),
             buildItemConflictRequest,
@@ -504,8 +533,8 @@ function createResponsesTransportExecutor(config: {
               steeringInput: (messages) =>
                 projectResponsesSteeringInput(params, () =>
                   buildRequest(undefined, {
-                    ...context,
-                    messages: [...context.messages, ...messages],
+                    ...requestContext,
+                    messages: [...requestContext.messages, ...messages],
                   }),
                 ),
             });
@@ -612,6 +641,7 @@ function createResponsesTransportExecutor(config: {
               responsesOptions,
               admitted,
               terminal.output,
+              continuationClaim?.prefixFingerprint,
             );
           }
           const stored = terminal && persistentClaim?.commit(terminal);

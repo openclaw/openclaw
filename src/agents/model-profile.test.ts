@@ -4,16 +4,13 @@ import {
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { resolveCodeModeConfig } from "./code-mode-runtime.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
-import { DEEPSEEK_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-flash.generated.js";
-import { DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash-vision-exp.generated.js";
-import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash.generated.js";
-import { DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./model-profiles/deepseek-v4-pro.generated.js";
+import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./model-profiles/plugin-bindings.generated.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 
 const baseProfileId = "openclaw/base";
@@ -187,26 +184,26 @@ describe("OpenClaw model profiles", () => {
     {
       modelId: "deepseek-v4-flash",
       profileId: "openclaw/deepseek-v4-flash",
-      profile: DEEPSEEK_V4_FLASH_MODEL_PROFILE,
     },
     {
       modelId: "deepseek-v4-flash-vision-exp",
       profileId: "openclaw/deepseek-v4-flash-vision-exp",
-      profile: DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE,
     },
     {
       modelId: "deepseek-v4-pro",
       profileId: "openclaw/deepseek-v4-pro",
-      profile: DEEPSEEK_V4_PRO_MODEL_PROFILE,
     },
     {
       modelId: "deepseek-flash",
       profileId: "openclaw/deepseek-flash",
-      profile: DEEPSEEK_FLASH_MODEL_PROFILE,
     },
   ])(
     "binds $modelId only to its direct embedded DeepSeek chat identity",
-    ({ modelId, profileId, profile }) => {
+    ({ modelId, profileId }) => {
+      const profile = PLUGIN_MODEL_PROFILE_BINDINGS.find(
+        ([resource]) => `${resource.metadata.namespace}/${resource.metadata.name}` === profileId,
+      )?.[0];
+      assert(profile, `Missing profile ${profileId}`);
       const context = {
         ...selectedContext,
         providerId: "deepseek",
@@ -329,8 +326,53 @@ describe("OpenClaw model profiles", () => {
   );
 
   it.each([
+    "kimi-k2.6",
+    "kimi-k2.7-code",
+    "kimi-k3",
+    "deepseek-v4-pro",
+    "deepseek-v4-pro:0813",
+    "gemma4",
+    "gemma4:31b",
+    "glm-5.2",
+    "gpt-oss:120b",
+    "gpt-oss:20b",
+    "minimax-m2.7",
+    "minimax-m3",
+    "nemotron-3-nano:30b",
+    "nemotron-3-super",
+    "nemotron-3-ultra",
+  ])("limits the %s thinking preference to embedded Ollama Cloud", (modelId) => {
+    const context = {
+      ...selectedContext,
+      providerId: "ollama-cloud",
+      canonicalModelId: modelId,
+      wireModelId: modelId,
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe("openclaw/ollama-cloud-thinking");
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("off");
+    expect(resolved.selection.source).toBe("model");
+    for (const other of [
+      { ...context, providerId: "ollama" },
+      { ...context, canonicalModelId: modelId + "-preview" },
+      { ...context, canonicalModelId: "mistral-large-3:675b" },
+      { ...context, runtime: "native-fixture" },
+    ]) {
+      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+    }
+  });
+
+  it.each([
+    ...["glm-5-turbo", "glm-5v-turbo", "glm-5.1"].map((modelId) => ({
+      modelId,
+      profileId: "openclaw/zai-glm-binary",
+      level: "off",
+    })),
     { modelId: "glm-5.2", profileId: "openclaw/zai-glm-5-2", level: "off" },
     { modelId: "glm-5.3", profileId: "openclaw/zai-glm-5-3", level: "max" },
+    { modelId: "glm-5.3-flash", profileId: "openclaw/zai-glm-5-3", level: "max" },
+    { modelId: "glm-5.3-flashx", profileId: "openclaw/zai-glm-5-3", level: "max" },
+    { modelId: "glm-5.3-flashx-legal", profileId: "openclaw/zai-glm-5-3", level: "max" },
     { modelId: "glm-5.4", profileId: "openclaw/zai-glm-5-4", level: "max" },
   ])(
     "binds the authored $modelId default only to its exact Z.AI model",
@@ -355,7 +397,10 @@ describe("OpenClaw model profiles", () => {
         inherited: false,
       });
       for (const other of [
-        { ...context, canonicalModelId: `${modelId}-flash` },
+        {
+          ...context,
+          canonicalModelId: modelId === "glm-5.3" ? "glm-5.3-flash-next" : `${modelId}-flash`,
+        },
         { ...context, canonicalModelId: `${modelId}-preview` },
         { ...context, canonicalModelId: "glm-5.5" },
         { ...context, providerId: "openrouter" },

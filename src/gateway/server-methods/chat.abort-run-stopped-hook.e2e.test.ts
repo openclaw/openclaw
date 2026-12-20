@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import type { PluginHookRunStoppedHandler } from "../../plugins/hook-run-stopped.types.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
@@ -222,7 +222,6 @@ it(
       closeOpenClawStateDatabaseForTest();
       envSnapshot.restore();
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       clearSessionStoreCacheForTest();
       delete (globalThis as Record<PropertyKey, unknown>)[Symbol.for(EVENTS_KEY)];
     }

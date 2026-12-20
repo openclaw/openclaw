@@ -186,54 +186,81 @@ describe("kimi tool-call markup wrapper", () => {
     });
   });
 
+  it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+    "keeps %s omission distinct from an explicit override on each API",
+    (modelId) => {
+      const stale = { reasoning_effort: "max", reasoning: { effort: "max" } };
+      expectPayload({ modelId }, budgetedThinking(1024), stale);
+      expectPayload({ modelId, thinkingLevel: "high" }, budgetedThinking(1024), stale, {
+        reasoning: "off",
+      });
+      expectPayload(
+        { modelId, thinkingLevel: "low", extraParams: { thinking: "off" } },
+        { thinking: { type: "disabled" } },
+        stale,
+      );
+      const direct = { modelId, api: "openai-completions" } as const;
+      expectPayload(direct, { thinking: { type: "disabled" } }, stale);
+      expectPayload({ ...direct, thinkingLevel: "low" }, { thinking: { type: "enabled" } }, stale);
+    },
+  );
+
   it.each(["k3", "k3[1m]", "kimi-k3"])("preserves omitted %s thinking by API", (modelId) => {
     expectPayload({ modelId }, { thinking: adaptiveThinking, output_config: { effort: "high" } });
     expectPayload({ modelId, api: "openai-completions" }, { thinking: { type: "disabled" } });
   });
 
-  it.each(["k3", "k3-256k"])("isolates %s policy and default effort", async (changedId) => {
-    vi.resetModules();
-    vi.doMock("./openclaw.plugin.json", async (importOriginal) => {
-      const actual = await importOriginal<{ default: typeof manifest }>();
-      const changed = structuredClone(actual.default);
-      const row = changed.modelCatalog.providers.kimi.models.find(({ id }) => id === changedId);
-      assert(row?.compat);
-      row.compat.defaultThinkingLevel = "low";
-      return { ...actual, default: changed };
-    });
-    try {
-      const { resolveThinkingProfile } = await import("./provider-policy-api.js");
-      const runtime = await import("./stream.js");
-      const standard = changedId === "k3" ? "low" : "high";
-      const compact = changedId === "k3-256k" ? "low" : "high";
-      for (const [modelId, defaultLevel, effort] of [
-        ["k3", standard, standard],
-        ["k3[1m]", standard, standard],
-        ["k3-256k", compact, compact],
-        ["k3.1-pro", "high", "high"],
-        ["k3.1-pro-highspeed", "high", "high"],
-        ["kimi-k3", "off", "high"],
-      ] as const) {
-        const route = { provider: "kimi", modelId };
-        expect(resolveThinkingProfile(route).defaultLevel).toBe(defaultLevel);
-        const { captured, streamFn } = createPayloadCapturingStream();
-        const wrapped = runtime.wrapKimiProviderStream({ ...route, streamFn });
-        const selected = { ...KIMI_MODEL, id: modelId };
-        await wrapped(selected, KIMI_CONTEXT, {});
-        expect(captured.payload).toEqual({ thinking: adaptiveThinking, output_config: { effort } });
-        await wrapped({ ...selected, api: "openai-completions" }, KIMI_CONTEXT, {});
-        expect(captured.payload).toEqual({ thinking: { type: "disabled" } });
-        await wrapped(selected, KIMI_CONTEXT, { reasoning: "max" });
-        expect(captured.payload).toEqual({
-          thinking: adaptiveThinking,
-          output_config: { effort: "max" },
-        });
-      }
-    } finally {
-      vi.doUnmock("./openclaw.plugin.json");
+  it.each(["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed"])(
+    "isolates %s policy and default effort",
+    async (changedId) => {
       vi.resetModules();
-    }
-  });
+      vi.doMock("./openclaw.plugin.json", async (importOriginal) => {
+        const actual = await importOriginal<{ default: typeof manifest }>();
+        const changed = structuredClone(actual.default);
+        const row = changed.modelCatalog.providers.kimi.models.find(({ id }) => id === changedId);
+        assert(row?.compat);
+        row.compat.defaultThinkingLevel = "low";
+        return { ...actual, default: changed };
+      });
+      try {
+        const { resolveThinkingProfile } = await import("./provider-policy-api.js");
+        const runtime = await import("./stream.js");
+        const standard = changedId === "k3" ? "low" : "high";
+        const compact = changedId === "k3-256k" ? "low" : "high";
+        const pro = changedId === "k3.1-pro" ? "low" : "high";
+        const fast = changedId === "k3.1-pro-highspeed" ? "low" : "high";
+        for (const [modelId, defaultLevel, effort] of [
+          ["k3", standard, standard],
+          ["k3[1m]", standard, standard],
+          ["k3-256k", compact, compact],
+          ["k3.1-pro", pro, pro],
+          ["k3.1-pro-highspeed", fast, fast],
+          ["kimi-k3", "off", "high"],
+        ] as const) {
+          const route = { provider: "kimi", modelId };
+          expect(resolveThinkingProfile(route).defaultLevel).toBe(defaultLevel);
+          const { captured, streamFn } = createPayloadCapturingStream();
+          const wrapped = runtime.wrapKimiProviderStream({ ...route, streamFn });
+          const selected = { ...KIMI_MODEL, id: modelId };
+          await wrapped(selected, KIMI_CONTEXT, {});
+          expect(captured.payload).toEqual({
+            thinking: adaptiveThinking,
+            output_config: { effort },
+          });
+          await wrapped({ ...selected, api: "openai-completions" }, KIMI_CONTEXT, {});
+          expect(captured.payload).toEqual({ thinking: { type: "disabled" } });
+          await wrapped(selected, KIMI_CONTEXT, { reasoning: "max" });
+          expect(captured.payload).toEqual({
+            thinking: adaptiveThinking,
+            output_config: { effort: "max" },
+          });
+        }
+      } finally {
+        vi.doUnmock("./openclaw.plugin.json");
+        vi.resetModules();
+      }
+    },
+  );
 
   it("defaults K3-256k to adaptive high thinking", () => {
     const { model } = expectPayload(

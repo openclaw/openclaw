@@ -1,5 +1,9 @@
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
-import { resolveMissingRequestedScope, roleScopesAllow } from "../shared/operator-scope-compat.js";
+import {
+  intersectOperatorScopes,
+  resolveMissingRequestedScope,
+  roleScopesAllow,
+} from "../shared/operator-scope-compat.js";
 import type {
   PairedDeviceTokenIdentity,
   RotateDeviceTokenResult,
@@ -181,7 +185,13 @@ export function rotateDeviceTokenInWorker(
   const next = createDeviceAuthToken({
     role,
     scopes: requestedScopes,
-    person: existing?.person,
+    person:
+      existing?.person?.authPolicy.verifiedIdentity && params.scopes
+        ? {
+            ...existing.person,
+            deviceScopes: intersectOperatorScopes(existing.person.deviceScopes, requestedScopes),
+          }
+        : existing?.person,
     existing,
     preserveExistingIssuer: true,
     now,

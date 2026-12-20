@@ -89,3 +89,15 @@ it("finds the retired owner by plugin ID even when its directory and provider di
     /kimi-coding.*alternate\/former-model/,
   );
 });
+
+it("rejects a stale scalar even when another provider in the same plugin still owns the model", async () => {
+  const path = new URL(manifest, root);
+  const plugin = JSON.parse(publish([active, { ...active, provider: "retired" }]));
+  plugin.modelCatalog.providers.retired = {
+    models: [{ id: active.model, compat: { defaultThinkingLevel: active.defaultThinkingLevel } }],
+  };
+  files.set(path.href, JSON.stringify(plugin));
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    /Obsolete profile default in .*deepseek.*openclaw\.plugin\.json for retired\/deepseek-v4-flash/,
+  );
+});

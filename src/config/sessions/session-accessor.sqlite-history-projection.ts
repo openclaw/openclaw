@@ -28,7 +28,7 @@ import {
   resolveVisibleMessagePositions,
 } from "./session-accessor.sqlite-reset-window.js";
 import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptPredicateSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 
@@ -216,7 +216,7 @@ export function buildVisibleHistoryProjection(
         "identity.seq",
         historyNavigationValidSql(projection.database.db).as("navigation_valid"),
         /* kysely-allow-raw: history byte caps include each event's JSONL newline. */
-        sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+        sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
       ])
       .orderBy("active.active_position", "asc"),
   ).rows;

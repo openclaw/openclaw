@@ -56,19 +56,35 @@ afterEach(() => {
 });
 
 const k3Profiles = [
-  { modelId: "k3", input: "k3[1m]", profileId: "openclaw/kimi-k3", contextWindow: 1048576 },
+  {
+    modelId: "k3",
+    input: "k3[1m]",
+    profileId: "openclaw/kimi-k3",
+    contextWindow: 1048576,
+    enabledOnly: false,
+  },
   {
     modelId: "k3-256k",
     input: "k3-256k",
     profileId: "openclaw/kimi-k3-256k",
     contextWindow: 262144,
+    enabledOnly: false,
   },
+  ...["k3.1-pro", "k3.1-pro-highspeed"].map((id) => ({
+    modelId: id,
+    input: id,
+    profileId: "openclaw/kimi-k3-1-pro",
+    contextWindow: 1048576,
+    enabledOnly: true,
+  })),
 ] as const;
 
 it.each([
   { provider: "kimi", modelId: "k3-256k", runtime: "native-fixture" },
-  { provider: "kimi", modelId: "k3.1-pro", runtime: "openclaw" },
-  { provider: "kimi", modelId: "k3.1-pro-highspeed", runtime: "openclaw" },
+  { provider: "kimi", modelId: "k3.1-pro-preview", runtime: "openclaw" },
+  { provider: "kimi-code", modelId: "k3.1-pro", runtime: "native-fixture" },
+  { provider: "kimi", modelId: "k3.1-pro-highspeed", runtime: "native-fixture" },
+  { provider: "moonshot", modelId: "k3.1-pro", runtime: "openclaw" },
   { provider: "kimi", modelId: "kimi-k3", runtime: "openclaw" },
   { provider: "kimi", modelId: "k3-preview", runtime: "openclaw" },
   { provider: "kimi-code", modelId: "k3-preview", runtime: "openclaw" },
@@ -121,6 +137,98 @@ async function registerKimi(source: string) {
   return registerSingleProviderPlugin(entry.default);
 }
 
+it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+  "keeps the %s on-only policy separate from catalog defaults",
+  async (modelId) => {
+    const { source, activationKey } = prepareColdKimiCatalog();
+    const provider = "kimi";
+    const route = { provider, modelId, wireModelId: modelId, runtime: "openclaw" };
+    const row = createBundledStaticCatalogModelResolver()(route);
+    assert(row);
+    expect(row).toMatchObject({
+      id: modelId,
+      reasoning: true,
+      api: "anthropic-messages",
+      contextWindow: 262144,
+    });
+    expect(row.compat ?? {}).not.toHaveProperty("defaultThinkingLevel");
+    expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
+    const prepared = prepareCandidateModelProfile(route);
+    const profileId = "openclaw/kimi-coding";
+    const resolved = prepared.modelProfile.resolved;
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.ancestry.map((r) => r.profileId)).toEqual(["openclaw/base", profileId]);
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      inherited: false,
+    });
+    const named = prepareCandidateModelProfile({
+      ...route,
+      config: { agents: { defaults: { modelProfile: profileId } } },
+    });
+    for (const other of [
+      { provider: "moonshot" },
+      { runtime: "native-fixture" },
+      { modelId: "kimi-code" },
+      { modelId: "k2p5" },
+      { modelId: modelId + "-preview" },
+    ]) {
+      expect(
+        prepareCandidateModelProfile({ ...route, ...other, previous: prepared }).modelProfile
+          .resolved.profileId,
+      ).toBe("openclaw/base");
+    }
+    expect(Reflect.has(globalThis, activationKey)).toBe(false);
+    const owner = await registerKimi(source);
+    using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
+    const initial = { provider, modelId, agentRuntime: "openclaw", model: row };
+    const query = {
+      provider,
+      model: modelId,
+      cfg: {},
+      catalog: [row],
+      agentRuntime: "openclaw",
+      preparedModelProfile: prepared,
+    };
+    const low = { requestedLevel: "low", level: "low", supported: true };
+    const medium = { requestedLevel: "medium", level: "medium", supported: true };
+    for (const available of [false, true]) {
+      policy.mockImplementation(({ context }) =>
+        available ? owner.resolveThinkingProfile?.(context) : undefined,
+      );
+      const ordinary = available ? low : medium;
+      expect(
+        resolveThinkingSelectionCore({ ...query, preparedModelProfile: undefined }),
+      ).toStrictEqual(ordinary);
+      for (const preparedModelProfile of [prepared, named]) {
+        expect(resolveThinkingSelectionCore({ ...query, preparedModelProfile })).toStrictEqual(
+          available ? { ...low, requestedProfileDefault: true } : medium,
+        );
+        expect(resolveInitialThinkLevel({ ...initial, preparedModelProfile })).toBe(ordinary.level);
+      }
+      const stale = prepareCandidateModelProfile({ ...route, wireModelId: "other" });
+      expect(resolveThinkingSelectionCore({ ...query, preparedModelProfile: stale })).toStrictEqual(
+        ordinary,
+      );
+    }
+    const off = { requestedLevel: "off", level: "low", supported: false };
+    expect(resolveThinkingSelectionCore({ ...query, level: "off" })).toStrictEqual(off);
+    expect(
+      resolveThinkingSelectionCore({
+        ...query,
+        cfg: { agents: { defaults: { thinkingDefault: "off" } } },
+      }),
+    ).toStrictEqual(off);
+    expect(
+      resolveThinkingSelectionCore({
+        ...query,
+        catalog: [{ ...row, compat: { defaultThinkingLevel: "high" } }],
+      }),
+    ).toStrictEqual({ requestedLevel: "high", level: "high", supported: true });
+    expect(Reflect.has(globalThis, activationKey)).toBe(false);
+  },
+);
+
 it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (leaf) => {
   const { modelId, profileId, contextWindow } = leaf;
   const { activationKey } = prepareColdKimiCatalog();
@@ -132,8 +240,10 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
     id: modelId,
     contextWindow,
     api: "anthropic-messages",
-    compat: { defaultThinkingLevel: "high", codeMode: "preferred" },
+    compat: { defaultThinkingLevel: "high" },
   });
+  expect(staticRow?.compat?.codeMode).toBe(leaf.enabledOnly ? undefined : "preferred");
+  expect(staticRow?.thinkingLevelMap?.off).toBe(leaf.enabledOnly ? null : undefined);
   expect(hasProfileDefaultOrigin(staticRow?.compat)).toBe(true);
   const [coldRow] = buildThinkingCatalog({ ...target, cfg: {} });
   const origins = captureProfileDefaultSources([coldRow?.compat]);
@@ -172,7 +282,11 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
       preparedModelProfile: authored,
       level: "off",
     }),
-  ).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
+  ).toStrictEqual({
+    requestedLevel: "off",
+    level: leaf.enabledOnly ? "minimal" : "off",
+    supported: !leaf.enabledOnly,
+  });
   expect(
     resolveThinkingSelectionCore({ ...target, cfg: {}, preparedModelProfile: alternate }),
   ).toStrictEqual({
@@ -198,6 +312,8 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
     resolveThinkingSelectionCore({ ...target, cfg: {}, preparedModelProfile: otherProvider }),
   ).toStrictEqual({ requestedLevel: "high", level: "high", supported: true });
   for (const [id, expected] of [
+    ["k3", "high"],
+    ["k3-256k", "high"],
     ["k3.1-pro", "high"],
     ["k3.1-pro-highspeed", "high"],
     ["kimi-for-coding", undefined],
@@ -206,13 +322,17 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
     const [sibling] = buildThinkingCatalog({ cfg: {}, provider: "kimi", model: id });
     expect(sibling?.id).toBe(id);
     expect(sibling?.compat?.defaultThinkingLevel).toBe(expected);
-    expect(hasProfileDefaultOrigin(sibling?.compat)).toBe(false);
+    const siblingProfile = k3Profiles.find((entry) => entry.modelId === id);
+    expect(hasProfileDefaultOrigin(sibling?.compat)).toBe(Boolean(siblingProfile));
+    expect(captureProfileDefaultSources([sibling?.compat])[0]?.profileId).toBe(
+      siblingProfile?.profileId,
+    );
   }
   for (const provider of ["kimi-code", "kimi-coding"]) {
     expect(buildThinkingCatalog({ cfg: {}, provider, model: modelId })).toEqual([]);
   }
 
-  for (const level of [undefined, "off", "high"] as const) {
+  for (const level of [undefined, leaf.enabledOnly ? "max" : "off", "high"] as const) {
     const cfg = providerConfig("kimi", {
       api: "anthropic-messages",
       baseUrl: "https://api.kimi.com/coding/",
@@ -430,7 +550,7 @@ it.each(k3Profiles)("separates $modelId session intent from wire effort", async 
       [prepared, undefined, standalone, "high"],
       [prepared, selected(prepared), "high", "high"],
       [alternate, selected(alternate), "low", "low"],
-      [alternate, "off", "off", undefined],
+      [alternate, "off", "off", leaf.enabledOnly ? "low" : undefined],
     ] as const) {
       const initial = resolveInitialThinkLevel({ ...input, preparedModelProfile, requested });
       expect(initial).toBe(expected);
@@ -440,7 +560,9 @@ it.each(k3Profiles)("separates $modelId session intent from wire effort", async 
         preparedModelProfile,
         level: initial,
       });
-      expect(admitted).toBe(expected);
+      // Pro cannot disable reasoning. Record the admitted session level before the wrapper maps it to low.
+      const sessionLevel = leaf.enabledOnly && expected === "off" ? "minimal" : expected;
+      expect(admitted).toBe(sessionLevel);
       const thinkingLevel = mapThinkingLevel(mapThinkingLevelForProvider(admitted, normalized));
       const { session, sessionManager } = await createTestSession({
         model: normalized,
@@ -456,13 +578,13 @@ it.each(k3Profiles)("separates $modelId session intent from wire effort", async 
       assert(wrapped);
       session.agent.streamFn = wrapped;
       await session.prompt("hello");
-      expect(session.thinkingLevel).toBe(expected);
+      expect(session.thinkingLevel).toBe(sessionLevel);
       expect(
         sessionManager
           .getEntries()
           .filter((entry) => entry.type === "thinking_level_change")
           .map((entry) => entry.thinkingLevel),
-      ).toEqual([expected]);
+      ).toEqual([sessionLevel]);
       expect(session.agent.state.messages.at(-1)).toMatchObject({
         role: "assistant",
         stopReason: "stop",

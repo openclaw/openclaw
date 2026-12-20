@@ -4,11 +4,11 @@ import { modelsAuthActivateCommand } from "./auth-activate.js";
 
 const mocks = vi.hoisted(() => ({ callGateway: vi.fn() }));
 vi.mock("../../gateway/call.js", () => ({ callGateway: mocks.callGateway }));
+// mock-isolation: Keep provider setup and credential writes outside this reporting fixture.
 vi.mock("../../system-agent/setup-inference.js", () => ({
   activateSetupInference: async () => ({
     ok: true,
     modelRef: "sample/chat",
-    latencyMs: 1,
     lines: ["Connection verified"],
   }),
 }));

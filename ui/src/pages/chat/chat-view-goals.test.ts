@@ -68,7 +68,6 @@ it.each([true, false])(
     expect(goalPart("elapsed")).toMatchObject({ textContent: "15s" });
     expect(goal?.getAttribute("aria-label")).toBe("Pursuing goal (12k/50k): Land the web goal UI");
     expect(goal?.closest(".agent-chat__goal-float")).not.toBeNull();
-    expect(goal?.closest(".agent-chat__composer-status-stack")).toBeNull();
     expect(button("Resume goal")).toBeNull();
     if (connected) {
       button("Pause goal")?.click();

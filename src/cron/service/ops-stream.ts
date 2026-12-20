@@ -14,7 +14,7 @@ import { locked } from "./locked.js";
 import { runCronRuntimeMutation } from "./runtime-mutation.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
 import { refreshCronScheduler } from "./scheduler-actor.js";
-import { prepareCronServiceStore, type CronServiceState } from "./state.js";
+import { emit, prepareCronServiceStore, type CronServiceState } from "./state.js";
 import {
   captureCronJobMutationSource,
   ensureLoaded,
@@ -103,6 +103,14 @@ async function mutateExternalState(
             source.assertCurrent();
           }
           applyCronRuntimeRowsToState(state, [committed.job]);
+          if (change.kind === "review") {
+            emit(state, {
+              jobId,
+              action: "updated",
+              job: committed.job,
+              nextRunAtMs: committed.job.state.nextRunAtMs,
+            });
+          }
           if (change.kind === "retire") {
             retiredIdentity = committed.job.state.streamSourceIdentity;
           }
@@ -194,6 +202,14 @@ export async function retireExternalStreamSource(
     nextIdentity: createCronSourceIdentity(),
   });
   return job?.state.streamSourceIdentity;
+}
+
+export async function recordReview(
+  state: CronServiceState,
+  id: string,
+  review: NonNullable<CronJob["state"]["review"]>,
+): Promise<void> {
+  await mutateExternalState(state, id, { kind: "review", review });
 }
 
 export async function updateExternalCounters(

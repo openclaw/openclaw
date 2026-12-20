@@ -6,6 +6,8 @@ metadata:
   sources:
     - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/deepgram/realtime-transcription-provider-factory.ts#L35
       revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+    - uri: https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/deepgram/realtime-transcription-provider-factory.ts
+      revision: 089f6d87ec763f6b450a23f743a031d20169165f
 extends: openclaw/base
 appliesTo:
   providers: [deepgram]
@@ -17,6 +19,10 @@ spec:
     behavior:
       transcription:
         mode: streaming
+        inputAudio:
+          encoding: g711_ulaw
+          sampleRateHz: 8000
+          channels: 1
         segmentation:
           mode: endpointing
           endpointingMs: 800

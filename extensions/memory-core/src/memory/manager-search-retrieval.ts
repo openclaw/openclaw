@@ -38,7 +38,10 @@ const SNIPPET_MAX_CHARS = 700;
 const EXACT_PATH_CANDIDATE_LIMIT = 200;
 const log = createSubsystemLogger("memory");
 
-export type MemoryRetrievalResult = MemorySearchResult & { sourceMtime?: number };
+export type MemoryRetrievalResult = MemorySearchResult & {
+  sourceMtime?: number;
+  displaySnippet?: string;
+};
 type VectorSearchHit = MemoryRetrievalResult & { id: string };
 
 export type KeywordSearchHit = MemoryRetrievalResult & {
@@ -402,6 +405,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           (resultHasBody === existingHasBody && result.snippet.length > existing.snippet.length)
         ) {
           existing.snippet = result.snippet;
+          existing.displaySnippet = result.displaySnippet;
         }
       }
     }

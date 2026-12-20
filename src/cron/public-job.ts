@@ -3,6 +3,7 @@ import type { CronJob, CronStoredJob } from "./types.js";
 
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
+    openClawIdSuspension: _openClawIdSuspension,
     requiresOperatorSource,
     pluginCommand: _pluginCommand,
     operatorSource,
@@ -23,7 +24,9 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...publicJob
   } = job;
   const state = { ...job.state };
-  if (state.admissionDeferred) {
+  if (state.admissionDeferred?.attempts === 0) {
+    delete state.admissionDeferred;
+  } else if (state.admissionDeferred) {
     state.admissionDeferred = { ...state.admissionDeferred };
     delete state.admissionDeferred.activeHoursEligibleAtMs;
   }
@@ -37,6 +40,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
   delete state.restartRetryConsumed;
+  delete state.restartResume;
   clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
@@ -44,6 +48,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.exposedNoticeThroughMs;
   delete state.runningScheduleChangeId;
   delete state.failureAlertIncident;
+  delete state.checkFailures;
   delete state.lastFailureNotificationId;
   return {
     ...publicJob,

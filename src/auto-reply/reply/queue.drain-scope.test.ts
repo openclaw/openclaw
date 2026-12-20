@@ -1,5 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { expect, it, vi } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
+import { filterAnsweredChannelHistory } from "../../channels/inbound-event/session-transcript-context.runtime.js";
+import {
+  persistSessionTranscriptTurn,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -10,8 +15,14 @@ import {
   withSessionControllerOwner,
 } from "../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import {
+  createSqliteTranscriptTarget,
+  persistUserTurnTranscript,
+} from "../../sessions/user-turn-transcript.test-support.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import type { HistoryEntry } from "./history.types.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
@@ -25,6 +36,8 @@ import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
+
+const sessionDirs = useSessionStoreTempDirs(afterAll, "answered-quote-");
 
 it.each([false, true])(
   "omits empty history rows that are not the pending reply target (target metadata=%s)",
@@ -60,6 +73,7 @@ it.each([false, true])(
 
 it.each([
   "rendered",
+  "answered",
   "unchanged",
   "multiline",
   "max caption",
@@ -70,7 +84,7 @@ it.each([
   "different row",
   "over history limit",
   "omitted from submission",
-] as const)("preserves the native reply target when its editable caption is %s", (kind) => {
+] as const)("preserves the native reply target when its editable caption is %s", async (kind) => {
   const key = `agent:main:discord:channel:quoted-history-${kind.replaceAll(" ", "-")}`;
   const cleared = kind === "cleared after selection" || kind === "cleared before formatting";
   const target = {
@@ -82,7 +96,10 @@ it.each([
           ? "<media:image>"
           : "Thursday",
     sender: "Ada",
-    media: cleared ? undefined : [{ path: "/fixture/schedule.png", contentType: "image/png" }],
+    media:
+      cleared || kind === "answered"
+        ? undefined
+        : [{ path: "/fixture/schedule.png", contentType: "image/png" }],
   };
   const rich = kind === "multiline" || kind === "max caption" || kind === "captionless";
   const edited =
@@ -95,12 +112,28 @@ it.each([
           : kind === "max caption"
             ? ["Friday", "A".repeat(1988), "TAIL"].join(String.fromCharCode(10))
             : "Friday";
-  const history =
+  let history: HistoryEntry[] =
     kind === "different row"
       ? [{ ...target, sender: "Other sender", body: "Other message" }]
       : kind === "over history limit"
         ? [target, { messageId: "901", sender: "Ada", body: "More recent" }]
         : [target];
+  if (kind === "answered") {
+    const scope = createSqliteTranscriptTarget({ dir: sessionDirs.make(), sessionKey: key });
+    const sessionEntry = { sessionId: scope.sessionId, updatedAt: Date.now() };
+    await replaceSessionEntry(scope, sessionEntry);
+    await persistUserTurnTranscript({
+      ...scope,
+      sessionEntry,
+      input: { text: target.body, transport: { channel: "discord", messageId: target.messageId } },
+    });
+    await persistSessionTranscriptTurn(scope, {
+      updateMode: "none",
+      messages: [{ message: { role: "assistant", content: "Noted.", stopReason: "stop" } }],
+    });
+    history = await filterAnsweredChannelHistory({ ...scope, history });
+    expect(history).toEqual([]);
+  }
   const { text, pendingGroupHistory } = buildInboundUserContext(
     {
       Provider: "discord",
@@ -162,13 +195,7 @@ it.each([
     const rendered = consumePendingGroupHistory(run)?.text;
     expect(rendered).toContain('"message_id":"900","sender_label":"Ada"');
     expect(rendered?.match(/Thursday|Friday/g)).toEqual(
-      cleared
-        ? null
-        : kind === "rendered" || kind === "restored quote" || rich
-          ? ["Friday"]
-          : kind === "unchanged"
-            ? ["Thursday", "Thursday"]
-            : ["Thursday"],
+      cleared ? null : kind === "unchanged" ? ["Thursday", "Thursday"] : ["Friday"],
     );
     if (cleared) {
       expect(rendered).toContain("#900 [reply target] Ada");

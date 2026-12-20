@@ -40,7 +40,7 @@ import {
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import { resolveFailureAlert, retargetFailureThread } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -192,6 +192,7 @@ export async function assertValidCronUpdatePatch(params: {
       failureDestination.accountId = undefined;
     }
   }
+  retargetFailureThread(alertDeps, params.currentJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -379,11 +380,18 @@ export async function captureCronCreatorSession(
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const directControlUi =
     directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
+  const admittedToolCaller = Boolean(
+    !callerScope &&
+    !caller.client?.internal?.agentRuntimeIdentity &&
+    inheritedAuthority &&
+    caller.client?.internal?.agentToolCaller,
+  );
   const independent =
     !caller.retainExecutionSource &&
     Boolean(
       directGatewayRequester ||
       caller.captureIndependentOperatorSource ||
+      (admittedToolCaller && job.payload.kind === "agentTurn") ||
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||
       job.operatorSource?.source.kind === "gateway" ||
@@ -441,14 +449,13 @@ export async function captureCronCreatorSession(
         { sessionTarget: job.sessionTarget, sourceConversation },
         loaded.canonicalKey,
       );
-    const legacyParent = parentLinked && caller.client?.internal?.agentRuntimeIdentity;
     const operatorSource =
       !caller.retainExecutionSource &&
       operatorAuthority &&
       operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
       (independent ||
         operatorAuthority.participationCeiling ||
-        (legacyParent && job.payload.kind === "agentTurn"))
+        (parentLinked && job.payload.kind === "agentTurn"))
         ? captureScheduledOperatorSource({
             authority: operatorAuthority,
             entry: creatorSession,

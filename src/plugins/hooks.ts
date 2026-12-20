@@ -520,11 +520,9 @@ export function createHookRunner(
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
         if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
-          handleHookError({
-            hookName,
-            pluginId: current.pluginId,
-            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
-          });
+          logger?.debug?.(
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+          );
           assertActive();
           continue;
         }
@@ -1101,6 +1099,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>

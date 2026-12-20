@@ -297,14 +297,14 @@
   border: 0;
   color: var(--text);
   overflow: auto;
-}
 
-.markdown-table-dialog.chat-text > table {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  max-width: none;
-  table-layout: auto;
+  &.chat-text > table {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    max-width: none;
+    table-layout: auto;
+  }
 }
 
 .markdown-table-dialog__close {
@@ -724,17 +724,17 @@
   font-weight: 550;
   line-height: normal;
   overflow-wrap: anywhere;
-}
 
-.chat-skill-reference::before {
-  display: inline-block;
-  width: 1em;
-  height: 1em;
-  margin-inline-end: 0.22em;
-  vertical-align: calc((1cap - 1em) / 2);
-  background: currentColor;
-  mask: var(--file-glyph) center / contain no-repeat;
-  content: "";
+  &::before {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    margin-inline-end: 0.22em;
+    vertical-align: calc((1cap - 1em) / 2);
+    background: currentColor;
+    mask: var(--file-glyph) center / contain no-repeat;
+    content: "";
+  }
 }
 
 .chat-text :where(.markdown-link-favicon) {
@@ -1416,16 +1416,16 @@
   color: color-mix(in srgb, currentColor 78%, transparent);
   background: transparent;
   padding: 2px 12px;
-}
 
-.chat-text :where(blockquote)::before {
-  position: absolute;
-  content: "";
-  inset-block: 2px;
-  inset-inline-start: 0;
-  width: 2px;
-  border-radius: var(--radius-full);
-  background: var(--border-strong);
+  &::before {
+    position: absolute;
+    content: "";
+    inset-block: 2px;
+    inset-inline-start: 0;
+    width: 2px;
+    border-radius: var(--radius-full);
+    background: var(--border-strong);
+  }
 }
 
 .chat-text :where(blockquote blockquote) {

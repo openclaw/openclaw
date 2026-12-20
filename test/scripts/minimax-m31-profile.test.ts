@@ -173,6 +173,18 @@ it("carries the actual Flash profile through catalog, host selection, and both r
         preparedModelProfile,
         providerPolicySource,
       };
+      expect(
+        resolveThinkingSelectionForModel({ ...params, preparedModelProfile: undefined }),
+      ).toStrictEqual({
+        requestedLevel: "max",
+        level: "max",
+        supported: true,
+      });
+      expect(resolveThinkingSelectionForModel({ ...params, level: "adaptive" })).toStrictEqual({
+        requestedLevel: "adaptive",
+        level: "max",
+        supported: false,
+      });
       const selected = resolveThinkingSelectionForModel(params);
       expect(selected).toEqual({
         requestedLevel: "max",

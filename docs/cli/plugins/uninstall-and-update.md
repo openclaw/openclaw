@@ -194,8 +194,12 @@ plugins keep their runtime instances. JSON output includes `pluginIds`,
 and source digests when available. The receipt's `selectedEntries` names the files
 the loader selected. CLI and tool output remind you to rebuild compiled output
 after editing its source; reload does not run the build. Multiple IDs use one Gateway reload request
-and one applied runtime generation. Repeated IDs are collapsed, and the Gateway
-resolves package siblings together. The request supports up to 64 distinct IDs.
+and one applied runtime generation. If some packages are busy, the Gateway reloads
+the ready packages, lists the skipped ones in warnings, and returns only applied
+IDs in `pluginIds`. Retry skipped plugins separately. Use `--wait` to keep the
+whole request together. If all targets are busy, the normal drain deadline applies.
+Package siblings and integrity-checked install batches stay together. Repeated IDs
+are collapsed. The request supports up to 64 distinct IDs.
 
 If the Gateway is offline, the command reports that it must be started before
 reloading a plugin and exits with code 1 without changing configuration.
@@ -214,19 +218,19 @@ package use that same captured source, including when the plugin supplies a
 canonical file URL. Other databases sharing the worker remain open.
 
 AOT hosts admit embedded plugins only. See
-[Runtime execution profiles](/concepts/runtime-profiles#plugins-fetched-after-the-build).
+[Runtime execution profiles](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md#plugins-fetched-after-the-build).
 
 Busy plugins admit replacement and fence new retained work on the old instance.
 Existing agent runs keep their original callbacks while new runs wait for the
 replacement. Before stopping services or channels, replacement waits up to
-60 seconds for retained work and in-flight calls to finish. The previous generation
+20 seconds for retained work and in-flight calls to finish. The previous generation
 keeps serving during this drain, so a pending reload does not make `/readyz` fail.
 Gateway status and logs show the queued work count and deadline; the command waits
 for the final applied receipt. Successful publication emits `plugins.changed` and
-logs the applied replacement. If work exceeds the budget, the reload fails once
-and the previous generation resumes serving; unfinished runs are not forcibly
-disposed. Retry `openclaw plugins reload <id>` after that work finishes, or use
-`openclaw plugins reload <id> --wait` for a longer, ten-minute drain budget.
+logs the applied replacement. If work exceeds the budget, the reload fails and
+the previous generation keeps serving; runs are not forcibly disposed. New
+versions or config changes apply once that work finishes. Same-version source
+edits, or `gateway.reload.mode: off`, need a retry afterward or `--wait`.
 New agent runs across the Gateway wait behind either reload until it finishes
 or rolls back; with `--wait`, admitted-work draining alone can delay scheduled
 work for ten minutes. Later cleanup and recovery have their own deadlines.

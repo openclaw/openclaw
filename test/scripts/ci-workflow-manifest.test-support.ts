@@ -609,6 +609,7 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
       "ci-node-test-capacity.mts",
       "vitest-shard-metadata.mts",
       "ci-skills-python-plan.mjs",
+      "ci-test-observation-paths.mts",
       "ci-test-observations.mjs",
       "changed-path-facts.mjs",
     ]) {

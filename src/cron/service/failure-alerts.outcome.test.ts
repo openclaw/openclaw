@@ -38,7 +38,8 @@ import {
 } from "./failure-alerts.test-support.js";
 import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { applyJobResultAndDrainNotifications } from "./notification.test-helpers.js";
-import { start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
+import { handOver, start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
+import { readJob as readCronJob } from "./ops-read.js";
 import { run as forceCronRun } from "./ops-run.js";
 import { finishCronRun } from "./run-history.js";
 import { restoreFinalizedStartupRun } from "./startup-run-repair.js";
@@ -707,6 +708,51 @@ describe("cron failure alert outcome write-back", () => {
     expect(formatErrorMessage(err).length).toBeGreaterThan(1_000);
     expect(persisted).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
   });
+
+  it.each(["not-delivered", "delivered", "unknown"] as const)(
+    "settles a pending %s alert across a same-store cron reload",
+    async (status) => {
+      const gate = createDeferred();
+      const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
+        await gate.promise;
+        await onDeliverySettled({
+          status,
+          delivered: status === "unknown" ? undefined : status === "delivered",
+        });
+      });
+      const { store, state, job } = await runFailure({
+        id: "alert-outcome-handoff",
+        sendCronFailureAlert: send,
+      });
+      const replacement = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => endedAt,
+        sendCronFailureAlert: send,
+      });
+      try {
+        expect(send).toHaveBeenCalledOnce();
+        handOver(state);
+        await startCronService(replacement);
+        gate.resolve();
+        await send.mock.results[0]?.value;
+        expect(
+          (await loadCronStore(store.storePath)).jobs[0]?.state
+            .lastFailureNotificationDeliveryStatus,
+        ).toBe(status);
+        expect(
+          (await readCronJob(replacement, job.id))?.state.lastFailureNotificationDeliveryStatus,
+        ).toBe(status);
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          status === "not-delivered" ? 1 : 0,
+        );
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        gate.resolve();
+        stopCronService(replacement);
+        await Promise.all([state.schedulerDrain, replacement.schedulerDrain]);
+      }
+    },
+  );
 
   it.each(["sibling cycle", "newer run", "retired lifecycle"] as const)(
     "rejects a delayed outcome after a %s takes ownership",

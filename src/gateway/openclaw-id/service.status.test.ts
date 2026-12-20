@@ -162,7 +162,7 @@ const guestReadiness = async (sandbox: Record<string, unknown>) => {
   const claw = await linkedClaw();
   const { service } = serviceFor(claw.authority);
   try {
-    const status = await service.linkStatus({ includeSandboxReadiness: true });
+    const status = await service.linkStatus({ includeRoleReadiness: true });
     return status.linked ? status.roles.find((role) => role.name === "guest") : undefined;
   } finally {
     await service.stop();
@@ -223,7 +223,7 @@ it("checks each agent's own sandbox image and leaves roles without a sandbox unp
   const claw = await linkedClaw();
   const { service } = serviceFor(claw.authority);
   try {
-    const status = await service.linkStatus({ includeSandboxReadiness: true });
+    const status = await service.linkStatus({ includeRoleReadiness: true });
     expect(status).toMatchObject({
       roles: [
         {
@@ -265,7 +265,7 @@ it("names Doctor only for the image Doctor builds", async () => {
   const claw = await linkedClaw();
   const { service } = serviceFor(claw.authority);
   try {
-    expect(await service.linkStatus({ includeSandboxReadiness: true })).toMatchObject({
+    expect(await service.linkStatus({ includeRoleReadiness: true })).toMatchObject({
       roles: [
         {
           name: "guest",
@@ -300,7 +300,7 @@ it("does not probe engines or load authority when OpenClaw ID is disabled", asyn
     createAuthority,
     log: { info() {}, warn() {} },
   });
-  expect(await service.linkStatus({ includeSandboxReadiness: true })).toEqual({
+  expect(await service.linkStatus({ includeRoleReadiness: true })).toEqual({
     linked: false,
     publication: undefined,
   });
@@ -319,4 +319,113 @@ it("keeps ordinary owner authority reads independent of sandbox engine probes", 
   } finally {
     await service.stop();
   }
+});
+
+const guestCodeMode = async (
+  config: Record<string, unknown>,
+  sessions: { maxInvitedAccess?: "read" | "send" } = { maxInvitedAccess: "send" },
+  agents: "*" | string[] = "*",
+) => {
+  setRuntimeConfigSnapshot({
+    ...config,
+    gateway: {
+      roles: {
+        definitions: {
+          guest: {
+            sessions: { others: "invited", ...sessions },
+            agents,
+            scopes: ["operator.sessions.read"],
+          },
+        },
+      },
+    },
+  });
+  const claw = await linkedClaw();
+  const { service } = serviceFor(claw.authority);
+  try {
+    const status = await service.linkStatus({ includeRoleReadiness: true });
+    const guest = status.linked ? status.roles.find((role) => role.name === "guest") : undefined;
+    return guest?.defined ? guest.codeMode : "undefined role";
+  } finally {
+    await service.stop();
+  }
+};
+
+it.each([
+  [
+    "node executor",
+    { tools: { codeMode: { enabled: true } } },
+    { ready: false, agents: [{ agentId: "main", reason: "node_executor" }] },
+  ],
+  [
+    "QuickJS executor",
+    { tools: { codeMode: { enabled: true, executor: "quickjs" } } },
+    { ready: true },
+  ],
+  ["Code Mode off", { tools: { codeMode: { enabled: false } } }, { ready: true }],
+  [
+    "per-agent QuickJS",
+    {
+      tools: { codeMode: { enabled: true } },
+      agents: { entries: { main: { tools: { codeMode: { executor: "quickjs" } } }, research: {} } },
+    },
+    { ready: false, agents: [{ agentId: "research", reason: "node_executor" }] },
+  ],
+])("reports guest Code Mode readiness under %s", async (_name, config, expected) => {
+  expect(await guestCodeMode(config)).toEqual(expected);
+});
+
+it("reports a configured QuickJS executor that cannot load, with the reason", async () => {
+  expect(
+    await guestCodeMode({
+      tools: { codeMode: { enabled: true, executor: "quickjs" } },
+      plugins: { entries: { "code-mode-quickjs": { enabled: false } } },
+    }),
+  ).toEqual({
+    ready: false,
+    agents: [
+      {
+        agentId: "main",
+        reason: "quickjs_unavailable",
+        detail: expect.stringContaining('Code Mode executor "quickjs" is unavailable'),
+      },
+    ],
+  });
+});
+
+it.each([[{ maxInvitedAccess: "read" as const }], [{}]])(
+  "omits guest Code Mode readiness unless the role's invited ceiling is Send (%j)",
+  async (sessions) => {
+    expect(
+      await guestCodeMode({ tools: { codeMode: { enabled: true } } }, sessions),
+    ).toBeUndefined();
+  },
+);
+
+it("reports when QuickJS cannot load for an agent still on Node", async () => {
+  expect(
+    await guestCodeMode({
+      tools: { codeMode: { enabled: true } },
+      plugins: { entries: { "code-mode-quickjs": { enabled: false } } },
+    }),
+  ).toEqual({
+    ready: false,
+    agents: [
+      {
+        agentId: "main",
+        reason: "node_executor",
+        quickjsUnavailable: expect.stringContaining('Code Mode executor "quickjs" is unavailable'),
+      },
+    ],
+  });
+});
+
+it("reports only configured agents a role allows, by their normalized ids", async () => {
+  expect(
+    await guestCodeMode(
+      { tools: { codeMode: { enabled: true } }, agents: { entries: { Main: {} } } },
+      { maxInvitedAccess: "send" },
+      ["retired", "Main"],
+    ),
+  ).toEqual({ ready: false, agents: [{ agentId: "main", reason: "node_executor" }] });
 });

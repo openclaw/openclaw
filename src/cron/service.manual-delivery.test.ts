@@ -32,6 +32,8 @@ it.each([
   ["due", "12:00", 5 * 60_000, false, false, false, "01:00"],
   ["due", "06:05", 5 * 60_000, true, false, false, undefined, true],
   ["due", "12:00", 5 * 60_000, false, false, false, undefined, true],
+  ["due", "06:05", 5 * 60_000, true, false, false, "01:00", "before-due"],
+  ["due", "12:00", 5 * 60_000, false, false, false, "01:00", "before-due"],
 ] as const)(
   "delivers %s after edit %s and delay %s (delivered: %s, new window: %s, reload: %s, replacement: %s, paused: %s)",
   (
@@ -42,7 +44,7 @@ it.each([
     newWindow,
     reloadLegacyState,
     replacementStart?: string,
-    paused?: boolean,
+    paused?: boolean | "before-due",
   ) =>
     withOpenClawTestState(
       { layout: "state-only", prefix: "openclaw-cron-manual-delivery-" },
@@ -122,9 +124,15 @@ it.each([
           });
           const scheduledAt = job.state.nextRunAtMs;
           if (clearTime) {
+            if (paused === "before-due") {
+              await cron.update(job.id, { enabled: false });
+              expect(cron.getJob(job.id)?.state.admissionDeferred).toBeUndefined();
+            }
             now += 1_000;
             await cron.run(job.id, "due");
-            expect(cron.getJob(job.id)?.state.admissionDeferred).toBeDefined();
+            if (paused !== "before-due") {
+              expect(cron.getJob(job.id)?.state.admissionDeferred).toBeDefined();
+            }
             expect(sendText).not.toHaveBeenCalled();
             if (reloadLegacyState) {
               cron.stop();
@@ -137,7 +145,7 @@ it.each([
               cron = new CronService(deps);
               await cron.start();
             }
-            if (paused) {
+            if (paused === true) {
               now = Date.parse("2026-03-18T06:00:00Z");
               await cron.update(job.id, { enabled: false });
             }
@@ -148,8 +156,21 @@ it.each([
                 ? { start: replacementStart, end: "22:00", timezone: "UTC" }
                 : null,
             });
+            if (paused === "before-due") {
+              cron.stop();
+              await cron.waitForIdle();
+              cron = new CronService(deps);
+              await cron.start();
+              now += 60_000;
+            }
             await cron.run(job.id, "due");
             expect(cron.getJob(job.id)?.state.admissionDeferred?.reason).toContain("busy");
+            if (paused === "before-due") {
+              expect(cron.getJob(job.id)?.state.admissionDeferred).toMatchObject({
+                sinceMs: now,
+                retryAtMs: now + 30_000,
+              });
+            }
             expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(scheduledAt);
             if (newWindow) {
               await cron.update(job.id, {

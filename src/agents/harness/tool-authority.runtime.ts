@@ -52,14 +52,17 @@ type ToolAuthorityAttempt = Pick<
   | "modelId"
   | "sandboxSessionKey"
   | "messageChannel"
-  | "toolsAllow"
   | "disableTools"
   | "runId"
   | "abortSignal"
   | "sessionTarget"
   | "toolAuthorityFingerprint"
   | "userTurnTranscriptRecorder"
-> & { hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"] };
+> & {
+  exactToolGrant?: import("../../shared/tool-grant.js").ExactToolGrant;
+  toolsAllow?: ReplyToolAuthorityInput["toolsAllow"];
+  hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"];
+};
 
 export async function withPreparedEmbeddedRunToolAuthority<T, Attempt extends ToolAuthorityAttempt>(
   internal: Pick<
@@ -178,7 +181,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     : prepareReplyToolAuthority(
         {
           originatingChannel: attempt.messageChannel,
-          toolsAllow: attempt.toolsAllow,
+          toolsAllow: attempt.exactToolGrant ?? attempt.toolsAllow,
           disableTools: attempt.disableTools,
           operatorAuthority,
           run: {
@@ -249,12 +252,13 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     internal.bindWatchdogAttempt?.(watchdogAttempt);
   }
   const { hostCapabilities, userTurnTranscriptRecorder } = attempt;
-  let executeAttempt: (() => Promise<T>) | undefined = run.bind(undefined, {
+  const preparedAttempt = {
     ...attempt,
     abortSignal,
     replyOperation: turn,
     toolAuthorityFingerprint: fingerprint,
-  });
+  };
+  let executeAttempt: (() => Promise<T>) | undefined = run.bind(undefined, preparedAttempt);
   const runPrepared = () =>
     withSessionTranscriptQuestionAnswers(
       userTurnTranscriptRecorder,
@@ -306,8 +310,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
         sessionKey,
         operationalRunInstance: instance,
         personalToolParticipants,
-        webchatMcpRequester: captureRunMcpRequester({
-          ...attempt,
+        webchatMcpRequester: captureRunMcpRequester(preparedAttempt, {
           operatorAuthority,
           assertActive: assertReplyActive,
           participants: operation?.personalToolParticipants,

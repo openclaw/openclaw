@@ -5,6 +5,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   createTestTranscript,
@@ -74,12 +75,7 @@ it("leaves ordinary turn history and the draft intact without delegated-work row
     },
   ];
   const messages = [
-    {
-      role: "user",
-      content: "Review this change",
-      timestamp: 1,
-      __openclaw: { id: "input-1", runId: "review-run" },
-    },
+    nativeMessage("user", "Review this change", 1, { id: "input-1", runId: "review-run" }),
     {
       role: "assistant",
       timestamp: 2,
@@ -111,18 +107,11 @@ it("leaves ordinary turn history and the draft intact without delegated-work row
         },
       ],
     },
-    {
-      role: "assistant",
-      content: "The release notes are ready.",
-      timestamp: 4,
-      __openclaw: { id: "answer-1", runId: "review-run" },
-    },
-    {
-      role: "user",
-      content: "Now do something unrelated",
-      timestamp: 5,
-      __openclaw: { id: "input-2", runId: "later-run" },
-    },
+    nativeMessage("assistant", "The release notes are ready.", 4, {
+      id: "answer-1",
+      runId: "review-run",
+    }),
+    nativeMessage("user", "Now do something unrelated", 5, { id: "input-2", runId: "later-run" }),
   ];
   const transcript = createTestTranscript();
   const props = {

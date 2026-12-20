@@ -92,6 +92,7 @@ describe("extension import boundary checker", () => {
       "dynamic-import",
     ),
     sample("CommonJS require", (q) => `require(${q})`, "commonjs-require"),
+    sample("import type", (q) => `type Private = import(${q}).Private;`, "dynamic-import"),
     sample("import.meta URL", (q) => `new URL(${q}, import.meta.url)`, "import-meta-url"),
     sample("escaped meta", (q) => `new URL(${q}, import.m\\u0065ta.url)`, "import-meta-url"),
     sample(

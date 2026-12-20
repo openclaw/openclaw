@@ -153,6 +153,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         websiteDataStore: WKWebsiteDataStore,
         isolatesReadingTabs: Bool = false,
         cookieRule: WKContentRuleList? = nil,
+        membershipSigner: DashboardMembershipSigner? = nil,
         updater: UpdaterProviding? = nil,
         updateBridgeEnabled: Bool = true,
         tlsParams: GatewayTLSParams? = nil,
@@ -175,6 +176,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.messageHandler = messageHandler
         let openClawIDSignIn = DashboardOpenClawIDSignIn()
         self.openClawIDSignIn = openClawIDSignIn
+        let membershipHandler = membershipSigner.map { DashboardMembershipMessageHandler(url: url, sign: $0) }
         let appLinkMessageHandler = DashboardAppLinkMessageHandler()
         let deviceSettingsMessageHandler = DashboardDeviceSettingsMessageHandler()
         self.deviceSettingsMessageHandler = deviceSettingsMessageHandler
@@ -187,6 +189,10 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
             browserSessionLease: browserSessionLease)
         { controller in
             if let cookieRule { controller.add(cookieRule) }
+            if let membershipHandler, cookieRule != nil, auth.usesBrowserIdentity {
+                controller.addScriptMessageHandler(
+                    membershipHandler, contentWorld: .page, name: DashboardMembershipMessageHandler.name)
+            }
             for name in [
                 Self.linkMessageHandlerName,
                 Self.notificationsMessageHandlerName,
@@ -219,7 +225,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
         let readingDataStore = browserSessionLease?.session == nil && !isolatesReadingTabs
             ? websiteDataStore : WKWebsiteDataStore.nonPersistent()
-        let dashboardPane = BrowserProfileImportBannerView.makeDashboardPane(webView: self.webView)
+        let dashboardPane = Self.makeDashboardPane(webView: self.webView)
         self.nativeBrowser = DashboardNativeBrowserHost(
             dashboardWebView: self.webView,
             container: dashboardPane,
@@ -256,6 +262,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         }
         messageHandler.owner = self
         openClawIDSignIn.owner = self
+        membershipHandler?.owner = self
         appLinkMessageHandler.owner = self
         deviceSettingsMessageHandler.owner = self
         browserMessageHandler.owner = self
@@ -664,7 +671,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     func refreshNativeScripts() {
         let controller = self.webView.configuration.userContentController
         controller.removeAllUserScripts()
-        self.documentHost.installWindowChromeScript()
+        self.documentHost.installDocumentScripts()
         Self.installNativeChromeScript(into: controller, url: self.currentURL)
         Self.installNativeAppLinkScript(into: controller, url: self.currentURL)
         Self.installNativeGatewaysScript(into: controller, url: self.currentURL, snapshot: self.gatewaySnapshot)
@@ -703,6 +710,16 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         return self.webView
     }
 
+    static func makeDashboardPane(webView: NSView) -> NSView {
+        let container = NSView()
+        // WebKit resizes the inspected view directly when its inspector docks.
+        // Keep the dashboard frame flexible so layout preserves the docked split.
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.width, .height]
+        container.addSubview(webView)
+        return container
+    }
+
     private static func makeWindow(
         contentView: NSView,
         title: String,
@@ -718,6 +735,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         let container = DashboardWindowContentView(frame: NSRect(origin: .zero, size: DashboardWindowLayout.windowSize))
         contentView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(contentView)
+        // WebKit restores the web view superview's constraints after fullscreen exit, even after window reuse.
+        BrowserProfileImportBannerView.install(in: container)
         let topDragRegion = DashboardWindowDragRegionView()
         topDragRegion.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(topDragRegion)
@@ -855,11 +874,17 @@ extension DashboardWindowController {
         message: String,
         detail: String? = nil,
         present: Bool = true,
-        preservingPendingCommands: Bool = false)
+        preservingPendingCommands: Bool = false,
+        offersSignIn: Bool = false)
     {
         self.signedOut = nil
         self.showFailureHTML(
-            DashboardFailurePage.html(title: title, message: message, detail: detail, url: nil),
+            DashboardFailurePage.html(
+                title: title,
+                message: message,
+                detail: detail,
+                url: nil,
+                primaryButton: offersSignIn ? DashboardFailurePage.openClawIDSignInAgainButton : nil),
             present: present,
             preservingPendingCommands: preservingPendingCommands)
     }
@@ -1078,7 +1103,7 @@ extension DashboardWindowController {
         ControlUIDocumentHost.isTrustedLinkSource(self.webView.url, dashboardURL: self.currentURL)
     }
 
-    fileprivate var canDispatchNativeCommands: Bool {
+    var canDispatchNativeCommands: Bool {
         self.documentHost.hasLiveContent && self.pendingGatewaySwitch == nil && self.isTrustedDashboardDocument &&
             self.nativeCommandsReady
     }

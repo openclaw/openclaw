@@ -1,5 +1,6 @@
 import { expect, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   persistSessionTranscriptTurn,
@@ -75,8 +76,7 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
       listSessionPendingApprovals: runtime.replay,
     });
     const projection = getSessionRowProjection(context)!;
-    const displayEntered = createDeferredCore();
-    const releaseDisplay = createDeferredCore();
+    const displayGate = createEnteredGate();
     const displayPreparationEntered = createDeferredCore();
     const readFacts = rowFacts.withSessionRowDatabaseFacts;
     let displayReleased = false;
@@ -88,8 +88,7 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
           !displayReleased &&
           [...selected].some((id) => owner.rows.get(id)?.key === sessionKey)
         ) {
-          displayEntered.resolve();
-          await releaseDisplay.promise;
+          await displayGate.hold();
         }
         return readFacts(owner, consume);
       });
@@ -102,7 +101,7 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
     const pending: Promise<unknown>[] = [];
     const release = () => {
       displayReleased = true;
-      releaseDisplay.resolve();
+      displayGate.release();
     };
     const request = (id: string, params: Record<string, unknown>, requestClient = client) => {
       const respond = vi.fn();
@@ -130,13 +129,7 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
       expect(turn.messages.filter((m) => m.appended)).toHaveLength(1);
       const refresh = projection.ensureMaterialized();
       pending.push(refresh);
-      await wait(
-        awaitGateBeforeSettlement(
-          displayEntered.promise,
-          refresh,
-          "Dirty row did not reach display preparation",
-        ),
-      );
+      await wait(displayGate.waitForEntry(refresh, "Dirty row did not reach display preparation"));
       expect(projection.dirtyRowCount).toBeGreaterThan(0);
       const responses = [false, true].map((includeApprovals) =>
         Object.assign(

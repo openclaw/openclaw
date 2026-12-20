@@ -1,4 +1,5 @@
 import {
+  listExplicitlyDisabledChannelIdsForConfig,
   listPotentialConfiguredChannelPresenceSignals,
   type AmbientEnvTriggerPolicy,
 } from "../channels/config-presence.js";
@@ -64,6 +65,9 @@ export function collectAutoEnableChannelIds(
   discovery?: PluginDiscoveryResult,
   ambientEnvTriggers?: AmbientEnvTriggerPolicy,
 ): string[] {
+  const disabledChannelIds = new Set(
+    listExplicitlyDisabledChannelIdsForConfig(cfg).map(normalizeManifestChannelId),
+  );
   const configuredStateChannelIds = new Set(
     listBundledChannelIdsForPackageState("configuredState", discovery),
   );
@@ -73,6 +77,9 @@ export function collectAutoEnableChannelIds(
     ambientEnvTriggers,
   }).flatMap((signal) => {
     const channelId = normalizeManifestChannelId(signal.channelId);
+    if (disabledChannelIds.has(channelId.toLowerCase())) {
+      return [];
+    }
     if (
       signal.source === "env" &&
       configuredStateChannelIds.has(channelId) &&

@@ -15,6 +15,7 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   entriesByStore: new Map<string, Set<SessionControllerEntry>>(),
   protectionReleaseListeners: new Map<string, Set<() => void>>(),
   rpcSourcesByRunId: new Map<string, Set<RpcSourceRef>>(),
+  rpcSourcesByOwner: new Map<SessionControllerEntry, Map<RpcSourceRef, string>>(),
   rpcSourceRemovalByRef: new WeakMap<RpcSourceRef, () => void>(),
   entryByOperation: new WeakMap<ReplyOperation, SessionControllerEntry>(),
   lifecycleAdmissionByOperation: new WeakMap<ReplyOperation, ReplyOperationAdmission>(),
@@ -38,6 +39,7 @@ export const sessionControllerEntriesByStore = controllerState.entriesByStore;
 export const sessionControllerProtectionReleaseListeners =
   controllerState.protectionReleaseListeners;
 export const rpcSourcesByRunId = controllerState.rpcSourcesByRunId;
+export const rpcSourcesByOwner = controllerState.rpcSourcesByOwner;
 export const rpcSourceRemovalByRef = controllerState.rpcSourceRemovalByRef;
 export const controllerEntryByOperation = controllerState.entryByOperation;
 export const lifecycleAdmissionByOperation = controllerState.lifecycleAdmissionByOperation;
@@ -70,6 +72,7 @@ if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
         controllerState.entriesByAlias.clear();
         controllerState.entriesByStore.clear();
         controllerState.rpcSourcesByRunId.clear();
+        controllerState.rpcSourcesByOwner.clear();
       },
     },
   });

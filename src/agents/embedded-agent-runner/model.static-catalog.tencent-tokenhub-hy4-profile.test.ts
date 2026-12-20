@@ -118,6 +118,12 @@ it.each([
     profileId: "openclaw/tencent-tokenhub-hy4",
     baseUrl: "https://tokenhub.tencentmaas.com/v1",
   },
+  {
+    provider: "tencent-tokenplan",
+    sibling: "tencent-tokenhub",
+    profileId: "openclaw/tencent-tokenplan-hy4",
+    baseUrl: "https://api.lkeap.cloud.tencent.com/plan/v3",
+  },
 ])(
   "carries only the exact $provider HY4 defaults to completions",
   async ({ provider, sibling, profileId, baseUrl }) => {
@@ -181,11 +187,12 @@ it.each([
       );
       const [peerSource] = captureProfileDefaultSources([peer.compat]);
       expect(peer.compat?.defaultThinkingLevel).toBe("high");
-      expect(peerSource?.profileId).not.toBe(profileId);
+      const siblingId = `openclaw/${sibling}-hy4`;
+      expect(peerSource?.profileId).toBe(siblingId);
       const identity = { provider, modelId, wireModelId: model.id };
       const candidate = { ...identity, runtime: "openclaw" };
       const siblingProfile = prepareCandidateModelProfile({ ...candidate, provider: sibling });
-      expect(siblingProfile.modelProfile.resolved.profileId).not.toBe(profileId);
+      expect(siblingProfile.modelProfile.resolved.profileId).toBe(siblingId);
       for (const row of [expectDefined(cold(identity), modelId), staticRow, model]) {
         expect(row.compat?.defaultThinkingLevel).toBe("high");
         expect(captureProfileDefaultSources([row.compat])).toStrictEqual([

@@ -27,7 +27,7 @@ export function observeSessionTranscriptDatabase(target: Target, path: string) {
   };
 }
 
-function observedPath(target: Target) {
+export function readObservedSessionTranscriptDatabase(target: Target) {
   const observed = target[observedDatabase];
   return observed?.locator === target.storePath &&
     observed.agentId === target.agentId &&
@@ -37,7 +37,7 @@ function observedPath(target: Target) {
 }
 
 function selectedPath(target: Target) {
-  const observed = observedPath(target);
+  const observed = readObservedSessionTranscriptDatabase(target);
   if (observed) {
     return observed;
   }
@@ -65,9 +65,13 @@ function samePreparedSessionStore(
   }
   if (a || b) {
     const other = a ? right : left;
-    return !observedPath(other) && left.storePath === right.storePath;
+    return !readObservedSessionTranscriptDatabase(other) && left.storePath === right.storePath;
   }
-  if (isIncognitoSessionKey(left.sessionKey) && !observedPath(left) && !observedPath(right)) {
+  if (
+    isIncognitoSessionKey(left.sessionKey) &&
+    !readObservedSessionTranscriptDatabase(left) &&
+    !readObservedSessionTranscriptDatabase(right)
+  ) {
     return left.storePath === right.storePath;
   }
   const physicalLeft = leftDatabasePath ?? selectedPath(left);

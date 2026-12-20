@@ -471,7 +471,7 @@ function validConfig(
   sourceConfig: ConfigSnapshotStub["sourceConfig"],
   overrides: Partial<Omit<ConfigSnapshotStub, "sourceConfig">> = {},
 ): ConfigSnapshotStub {
-  return { exists: true, valid: true, sourceConfig, ...overrides };
+  return { ...createSnapshot({ sourceConfig }), ...overrides };
 }
 
 export {

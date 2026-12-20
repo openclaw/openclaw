@@ -95,7 +95,7 @@ async function registerMoonshot(record: PluginManifestRecord) {
   );
 }
 
-async function expectK3Request(
+async function expectMoonshotRequest(
   provider: ProviderPlugin,
   entry: ModelCatalogEntry,
   prepared: PreparedCandidateModelProfile,
@@ -141,7 +141,7 @@ async function expectK3Request(
     { preparedExtraParams },
   );
   expect(wrapStreamFn).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ provider: "moonshot", modelId: entry.id, thinkingLevel: "max" }),
+    expect.objectContaining({ provider: "moonshot", modelId: entry.id, thinkingLevel: level }),
   );
 
   const requests: Request[] = [];
@@ -164,43 +164,58 @@ async function expectK3Request(
     expect(await stream.result()).toMatchObject({ stopReason: "stop" });
   });
   expect(requests).toHaveLength(1);
-  const request = expectDefined(requests[0], "serialized K3 request");
+  const request = expectDefined(requests[0], "serialized Moonshot request");
   expect(request.method).toBe("POST");
   expect(request.url).toBe(`${entry.baseUrl}/chat/completions`);
   const body: unknown = await request.json();
-  expect(body).toMatchObject({ model: entry.id, reasoning_effort: "max" });
+  expect(body).toMatchObject({ model: entry.id });
+  if (level === "max") {
+    expect(body).toHaveProperty("reasoning_effort", "max");
+  } else {
+    // K2.7 Code always reasons. Its single "on" level must stay out of the request.
+    expect(body).not.toHaveProperty("reasoning_effort");
+  }
   expect(body).not.toHaveProperty("thinking");
   expect(body).not.toHaveProperty("reasoningEffort");
   expect(body).not.toHaveProperty("temperature");
-  expect(JSON.stringify(body)).not.toMatch(/openclaw\/moonshot-kimi-k3|defaultThinkingLevel/u);
+  expect(JSON.stringify(body)).not.toMatch(/openclaw\/moonshot-kimi-|defaultThinkingLevel/u);
 }
 
 const installedProfiles = {
   "kimi-k3": "openclaw/moonshot-kimi-k3",
   "kimi-k3.1-pro": "openclaw/moonshot-kimi-k3-1-pro",
   "kimi-k3.1-pro-highspeed": "openclaw/moonshot-kimi-k3-1-pro",
+  "kimi-k2.7-code": "openclaw/moonshot-kimi-k2-7-code",
+  "kimi-k2.7-code-highspeed": "openclaw/moonshot-kimi-k2-7-code",
 };
 
-const k3Profiles = Object.entries(installedProfiles);
-it.each(k3Profiles)("publishes %s as plain data in all three catalogs", async (modelId) => {
-  await expectPublishedProfileDefaults({
-    pluginDir: "moonshot",
-    provider: "moonshot",
-    profileFile:
-      modelId === "kimi-k3" ? "model-profiles/kimi-k3.yml" : "model-profiles/kimi-k3-1-pro.yml",
-    modelId,
-    installedProfiles,
-    alternate: "low",
-    effectiveAlternate: "max",
-    expectedDefaults: {
-      "kimi-k3": "max",
-      "kimi-k3.1-pro": "max",
-      "kimi-k3.1-pro-highspeed": "max",
-      "kimi-k2.7-code": "low",
-      "kimi-k2.7-code-highspeed": "low",
-    },
-  });
-});
+function requiredLevel(modelId: string): "low" | "max" {
+  return modelId.startsWith("kimi-k2.7-code") ? "low" : "max";
+}
+
+const moonshotProfiles = Object.entries(installedProfiles);
+it.each(moonshotProfiles)(
+  "publishes %s as plain data in all three catalogs",
+  async (modelId, profileId) => {
+    const level = requiredLevel(modelId);
+    await expectPublishedProfileDefaults({
+      pluginDir: "moonshot",
+      provider: "moonshot",
+      profileFile: `model-profiles/${profileId.slice("openclaw/moonshot-".length)}.yml`,
+      modelId,
+      installedProfiles,
+      alternate: level === "low" ? "high" : "low",
+      effectiveAlternate: level,
+      expectedDefaults: {
+        "kimi-k3": "max",
+        "kimi-k3.1-pro": "max",
+        "kimi-k3.1-pro-highspeed": "max",
+        "kimi-k2.7-code": "low",
+        "kimi-k2.7-code-highspeed": "low",
+      },
+    });
+  },
+);
 
 it.each([
   ["moonshot", "kimi-k3.1-pro", "claude-cli"],
@@ -209,11 +224,13 @@ it.each([
   ["kimi", "kimi-k3.1-pro", "openclaw"],
   ["moonshot", "kimi-k3-preview", "openclaw"],
   ["moonshot", "KIMI-K3", "openclaw"],
-  ["moonshot", "kimi-k2.7-code", "openclaw"],
-  ["moonshot", "kimi-k2.7-code-highspeed", "openclaw"],
+  ["moonshot", "kimi-k2.7-code", "claude-cli"],
+  ["moonshot", "kimi-k2.7-code-highspeed", "native-fixture"],
+  ["moonshot", "kimi-k2.7-code-preview", "openclaw"],
+  ["kimi", "kimi-k2.7-code", "openclaw"],
   ["kimi", "kimi-k3", "openclaw"],
   ["moonshot", "kimi-k3", "claude-cli"],
-] as const)("does not select the K3 profile for %s/%s on %s", (provider, modelId, runtime) => {
+] as const)("does not select a Moonshot profile for %s/%s on %s", (provider, modelId, runtime) => {
   const prepared = prepareCandidateModelProfile({
     provider,
     modelId,
@@ -223,7 +240,9 @@ it.each([
   expect(Object.values(installedProfiles)).not.toContain(prepared.modelProfile.resolved.profileId);
 });
 
-it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profileId) => {
+it.each(moonshotProfiles)("sends registered %s in both regions", async (modelId, profileId) => {
+  const level = requiredLevel(modelId);
+  const alternateLevel = level === "low" ? "high" : "low";
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const discovery = discoverOpenClawPlugins({
@@ -247,7 +266,7 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
     const defaults = expectDefined(record.manifestModelDefaults, "admitted Moonshot defaults");
     const admitted = expectDefined(
       defaults.moonshot?.models.find((row) => row.id === modelId),
-      "admitted K3",
+      "admitted Moonshot model",
     );
     const [source] = captureProfileDefaultSources([admitted.compat]);
     expect(source).toEqual({
@@ -258,7 +277,7 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
       provider: "moonshot",
       model: modelId,
       scope: "catalog",
-      defaultThinkingLevel: "max",
+      defaultThinkingLevel: level,
     });
     const provider = await registerMoonshot(record);
     const result = await runProviderStaticCatalog({ provider });
@@ -267,7 +286,7 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
     }
     const rows = result.provider.models;
     expect(rows.filter((row) => hasProfileDefaultOrigin(row.compat))).toMatchObject(
-      k3Profiles.map(([id]) => ({ id, compat: { defaultThinkingLevel: "max" } })),
+      moonshotProfiles.map(([id]) => ({ id, compat: { defaultThinkingLevel: requiredLevel(id) } })),
     );
     const findSource = (models: Readonly<typeof rows>) =>
       captureProfileDefaultSources(models.map((row) => row.compat)).find(
@@ -293,7 +312,7 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
     expect(catalogFetch).not.toHaveBeenCalled();
     const model = expectDefined(
       rows.find((row) => row.id === modelId),
-      "registered K3",
+      "registered Moonshot model",
     );
     const preview = "kimi-k3-preview";
     const url = `${result.provider.baseUrl}/models`;
@@ -315,8 +334,8 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
     expect(release).toHaveBeenCalledOnce();
     const listed = normalizePluginDiscoveryResult({ provider, result: listing });
     const live = expectDefined(listed.moonshot, "live Moonshot catalog");
-    // Discovery orders by ID. K3 sorts before its preview, while both K3.1 variants sort after it.
-    const expectedIds = modelId === "kimi-k3" ? [modelId, preview] : [preview, modelId];
+    // Discovery orders by ID. Only the two K3.1 variants sort after the K3 preview.
+    const expectedIds = modelId.startsWith("kimi-k3.") ? [preview, modelId] : [modelId, preview];
     expect(live.models.map(({ id }) => id)).toEqual(expectedIds);
     const livePreview = expectDefined(
       live.models.find(({ id }) => id === preview),
@@ -329,7 +348,7 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
       id: model.id,
       model: expectDefined(
         live.models.find(({ id }) => id === modelId),
-        "live K3",
+        "live Moonshot model",
       ),
       providerConfig: live,
     });
@@ -341,22 +360,22 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
       "account",
     );
     expect(account.map(({ id }) => id)).toEqual(expectedIds);
-    const accountK3 = expectDefined(
+    const accountModel = expectDefined(
       account.find(({ id }) => id === modelId),
-      "account K3",
+      "account Moonshot model",
     );
     const accountPreview = expectDefined(
       account.find(({ id }) => id === preview),
       "account preview",
     );
-    expect(accountK3.contextWindow).toBe(8192);
-    expect(captureProfileDefaultSources([accountK3.compat])[0]).toBe(source);
+    expect(accountModel.contextWindow).toBe(8192);
+    expect(captureProfileDefaultSources([accountModel.compat])[0]).toBe(source);
     expect(hasProfileDefaultOrigin(accountPreview.compat)).toBe(false);
     expect(accountPreview.compat?.defaultThinkingLevel).toBeUndefined();
     const accountEntry = configuredModelCatalogEntry({
       provider: provider.id,
       id: model.id,
-      model: accountK3,
+      model: accountModel,
       providerConfig: result.provider,
     });
     const registered = configuredModelCatalogEntry({
@@ -394,7 +413,7 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
       expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("model");
       expect(resolved.ancestry.map((item) => item.profileId)).toEqual(["openclaw/base", profileId]);
-      expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("max");
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(level);
       expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
         profileId: resolved.profileId,
         packIdentity: "openclaw/built-in",
@@ -402,36 +421,36 @@ it.each(k3Profiles)("sends registered %s in both regions", async (modelId, profi
       });
       const selected = resolveThinkingSelectionForModel({ ...params, preparedModelProfile });
       expect(selected).toStrictEqual({
-        requestedLevel: "max",
-        level: "max",
+        requestedLevel: level,
+        level,
         supported: true,
         requestedProfileDefault: true,
       });
-      await expectK3Request(provider, entry, preparedModelProfile, selected.level);
+      await expectMoonshotRequest(provider, entry, preparedModelProfile, selected.level);
       expect(resolveThinkingSelectionForModel(params)).toStrictEqual({
-        requestedLevel: "max",
-        level: "max",
+        requestedLevel: level,
+        level,
         supported: true,
       });
       expect(
         resolveThinkingSelectionForModel({ ...params, preparedModelProfile, level: "off" }),
-      ).toStrictEqual({ requestedLevel: "off", level: "max", supported: false });
-      const lower = prepareThinkingProfileFixture({ ...route, level: "low" });
-      expect(lower.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(
-        "low",
+      ).toStrictEqual({ requestedLevel: "off", level, supported: false });
+      const changed = prepareThinkingProfileFixture({ ...route, level: alternateLevel });
+      expect(changed.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(
+        alternateLevel,
       );
       const alternate = resolveThinkingSelectionForModel({
         ...params,
-        preparedModelProfile: lower,
+        preparedModelProfile: changed,
       });
       expect(alternate).toStrictEqual({
-        requestedLevel: "low",
-        level: "max",
+        requestedLevel: alternateLevel,
+        level,
         supported: false,
         requestedProfileDefault: true,
       });
-      await expectK3Request(provider, entry, lower, alternate.level);
-      expect(entry.compat?.defaultThinkingLevel).toBe("max");
+      await expectMoonshotRequest(provider, entry, changed, alternate.level);
+      expect(entry.compat?.defaultThinkingLevel).toBe(level);
       expect(captureProfileDefaultSources([entry.compat])[0]).toBe(source);
     }
   });

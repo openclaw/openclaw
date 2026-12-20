@@ -173,12 +173,27 @@ describe("config validation metadata", () => {
     expect(result.issues).toContainEqual(
       expect.objectContaining({
         path: "channels.feishu",
+        pathSegments: ["channels", "feishu"],
+        unknownSettings: { keys: ["unsupportedField"], pluginId: "openclaw-lark" },
         message:
           'invalid config for plugin openclaw-lark: must not have additional properties: "unsupportedField"',
       }),
     );
     expect(result.issues.map((issue) => issue.message)).not.toContain(
       'invalid config for plugin other-global-feishu: must not have additional properties: "unsupportedField"',
+    );
+  });
+
+  it("distinguishes a numeric channel key from an array index for names and values", () => {
+    const items = objectSchema({ enabled: { type: "boolean" } });
+    install(feishuPlugin(objectSchema({ "0": { type: "array", items } })));
+    const result = validateFeishu({ "0": [{ typo: true }, { enabled: "yes" }] });
+    assert(!result.ok);
+    expect(result.issues.map((issue) => issue.pathSegments)).toEqual(
+      expect.arrayContaining([
+        ["channels", "feishu", "0", 0],
+        ["channels", "feishu", "0", 1, "enabled"],
+      ]),
     );
   });
 

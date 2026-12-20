@@ -77,6 +77,7 @@ beforeAll(() => {
     "scripts/lib/direct-run.mjs",
     "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-targeted-docker-lane-groups.mjs",
+    "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",
     "scripts/e2e/lib/upgrade-survivor/config-recipe",
     "scripts/github/validate-release-suite-filters.sh",

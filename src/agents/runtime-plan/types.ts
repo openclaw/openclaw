@@ -1,6 +1,7 @@
 import type { CacheRetention, ModelThinkingLevel } from "@openclaw/llm-core/types";
 import type { AgentProfileV2Origin } from "agentprofiles";
 import type { TSchema } from "typebox";
+import type { AgentTool } from "../../../packages/agent-core/src/types.js";
 import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type {
   ModelApi,
@@ -15,7 +16,6 @@ import type {
   PreparedModelProfile,
 } from "../model-profile.types.js";
 import type { EmbeddedRunTrigger } from "../run-trigger.js";
-import type { AgentTool } from "../runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import type { TranscriptPolicy } from "../transcript-policy.types.js";
 import type { AgentRuntimeCredentialSource } from "./credential-source.types.js";
@@ -185,6 +185,8 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
+    /** Add only the selected profile's guidance to the current native envelope. */
+    formatModelProfileInstructions?(instructions: string): string;
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
       prepared?: { modelProfile: PreparedModelProfile | undefined },

@@ -12,7 +12,7 @@ import type { Model } from "../../packages/llm-core/src/types.js";
 import { buildAttemptSystemPrompt } from "../../src/agents/embedded-agent-runner/run/attempt-system-prompt.js";
 import * as currentSessionOwner from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
 import { collectGarbage } from "../lib/gc-settling.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -232,8 +232,7 @@ if (values.mode === "retention") {
   const cpu = process.threadCpuUsage(cpuStart);
   let sampledBytes: number | undefined;
   if (values.mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   console.log(

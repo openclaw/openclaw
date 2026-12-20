@@ -30,7 +30,7 @@ import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-pl
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "../events.js";
 import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
-import { admitGatewayUpdateRequest } from "./update-admission.js";
+import { admitGatewayUpdateRequest, readSavedUpdateChannel } from "./update-admission.js";
 import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
 import { updateReportHandler } from "./update-report.js";
 import { updateStatusHandlers } from "./update-status.js";
@@ -115,6 +115,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const campaign = adoption?.status === "adopted" ? adoption : undefined;
+  const channel = await readSavedUpdateChannel(config);
   const sha =
     params.target?.upstreamSha ??
     (campaign?.target.kind === "git" ? campaign.target.upstreamSha : undefined);
@@ -179,7 +180,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   void runUpdateInBackground(run.runId, {
     root,
     installKind: installed.status.installKind,
-    channel: normalizeUpdateChannel(config.update?.channel),
+    channel,
     git: installed.status.git,
     sha,
     tag,

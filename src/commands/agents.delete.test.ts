@@ -37,6 +37,7 @@ import {
 } from "../test-utils/agent-deletion-journal.js";
 import { readAgentProvenance } from "../test-utils/agent-provenance.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { trajectoryLogPath } from "../trajectory/runtime-log.js";
 import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const configMocks = vi.hoisted(() => ({
@@ -224,6 +225,21 @@ describe("agents delete command", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(wizardMocks.createClackPrompter).not.toHaveBeenCalled();
     expectNoLocalMutation();
+  });
+
+  it("does not delete a different agent when given a display name", async ({ state }) => {
+    const cfg = agentConfig({
+      entries: { main: {}, ops: {}, "ops-cn": { name: "Ops 中文" } },
+    });
+    const sessions = { "agent:ops:main": session("ops") };
+    await state.setup({ cfg, sessions });
+
+    await removeAgent({ id: "Ops 中文", json: true });
+
+    expectJsonFailure(expect.stringContaining('Agent "Ops 中文" not found'));
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expectNoLocalMutation();
+    expectSessionStore(cfg, sessions);
   });
 
   it.for(["invalid id", "sole agent", "inherited-auth owner"] as const)(
@@ -466,7 +482,22 @@ describe("agents delete command", () => {
     );
     const mainAgentDir = path.join(state.stateDir, "agents/main/agent");
     const external = path.join(state.tempRoot, "external.sqlite");
-    const externalFiles = [external, `${external}-wal`, `${external}-shm`, `${external}-journal`];
+    const log = trajectoryLogPath(external, "former");
+    const survivingLog = trajectoryLogPath(sharedDatabasePath, "kept");
+    const unrelated = path.join(path.dirname(log), "notes.txt");
+    for (const file of [log, survivingLog]) {
+      await fs.mkdir(path.dirname(file));
+    }
+    const externalFiles = [
+      external,
+      `${external}-wal`,
+      `${external}-shm`,
+      `${external}-journal`,
+      log,
+      `${log}.tmp`,
+    ];
+    await fs.writeFile(survivingLog, "shared");
+    await fs.writeFile(unrelated, "unrelated");
     await Promise.all([...externalFiles, sharedDatabasePath].map((file) => fs.writeFile(file, "")));
     const mainDatabase = path.join(mainAgentDir, "openclaw-agent.sqlite");
     for (const file of [mainDatabase, external, sharedDatabasePath]) {
@@ -497,6 +528,8 @@ describe("agents delete command", () => {
       await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
     }
     expect((await fs.stat(sharedDatabasePath)).isFile()).toBe(true);
+    expect(await fs.readFile(survivingLog, "utf8")).toBe("shared");
+    expect(await fs.readFile(unrelated, "utf8")).toBe("unrelated");
     expect(readJson()).toMatchObject({
       removed: expect.arrayContaining(
         externalFiles.map((file) => ({ path: file, method: "trash" })),

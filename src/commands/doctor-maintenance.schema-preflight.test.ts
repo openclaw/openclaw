@@ -5,14 +5,22 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCommandWithRuntime } from "../cli/cli-utils.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runDoctorHealthFlow } from "../flows/doctor-health.js";
+import { buildSqliteMemoryBodyFtsSchema } from "../infra/database-engine/sqlite-memory-search-fragments.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
-import { corruptSqliteIndexKey } from "../infra/sqlite-index-corruption.test-support.js";
+import {
+  corruptSqliteIndexKey,
+  installSqliteFtsTokenizerMismatch,
+} from "../infra/sqlite-index-corruption.test-support.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-persistence.test-support.js";
 import { readAgentDeletionRecoveryHolds } from "../state/agent-deletion-journal-recovery.kernel.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
-import { seedOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.test-support.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import {
+  readPersistedQuarantineRow,
+  seedOpenClawDatabaseQuarantine,
+} from "../state/openclaw-quarantine-store.test-support.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -204,6 +212,86 @@ it("preserves audit rows and missing deletion history through index repair", asy
     await runRepair(runtime);
     expect(runtime.exit, runtime.error.mock.calls.flat().join("\n")).not.toHaveBeenCalled();
     expectRetained();
+  });
+});
+
+it("doctor --fix rebuilds FTS-only agent corruption and clears its quarantine", async () => {
+  await withState(async (state) => {
+    const agentPath = createLegacyDatabaseFixture({
+      env: state.env,
+      eventsBySession: { s1: [{ type: "message", timestamp: 1, message: { content: "kept" } }] },
+      schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
+    const ftsTables = ["memory_index_chunks_fts", "session_transcript_fts"] as const;
+    const [memoryFts, transcriptFts] = ftsTables;
+    writeDatabase(
+      agentPath,
+      `${buildSqliteMemoryBodyFtsSchema({ tableName: memoryFts, tokenizer: "unicode61" })}
+      INSERT INTO ${memoryFts}(text, id, path, source, model, start_line, end_line)
+        VALUES ('kept ab'||char(65534)||'cd', 'chunk', 'notes.md', 'memory', 'model', 1, 1);
+      INSERT INTO ${transcriptFts}(text) VALUES ('kept ab'||char(65534)||'cd');`,
+    );
+    const transcript = readRows(agentPath, "SELECT * FROM transcript_events");
+    for (const table of ftsTables) {
+      installSqliteFtsTokenizerMismatch(agentPath, table);
+    }
+    const findings = ftsTables.map((table) => ({
+      quick_check: `malformed inverted index for FTS5 table main.${table}`,
+    }));
+    expect(readRows(agentPath, "PRAGMA quick_check")).toEqual(findings);
+    seedOpenClawDatabaseQuarantine({
+      env: state.env,
+      kind: "agent",
+      path: agentPath,
+      reason: `malformed inverted index for FTS5 table main.${memoryFts}`,
+    });
+    fs.writeFileSync(state.path("package.json"), '{"name":"openclaw"}');
+    mocks.packageRoot.mockReturnValue(state.root);
+    mocks.emulateNativeInstall = false;
+    const configFlow = await import("./doctor-config-flow.js");
+    const { loadAndMaybeMigrateDoctorConfig } =
+      await vi.importActual<typeof configFlow>("./doctor-config-flow.js");
+    const loadConfig = vi
+      .spyOn(configFlow, "loadAndMaybeMigrateDoctorConfig")
+      .mockImplementation(loadAndMaybeMigrateDoctorConfig);
+    const { note } = await import("@clack/prompts");
+    vi.mocked(note).mockClear();
+    const runtime = runtimeMock();
+    try {
+      await runCommandWithRuntime(runtime, () =>
+        runDoctorHealthFlow(runtime, {
+          repair: true,
+          nonInteractive: true,
+          integrityCheck: "quick",
+        }),
+      );
+    } finally {
+      loadConfig.mockRestore();
+      mocks.emulateNativeInstall = true;
+    }
+
+    const output = outputOf(runtime);
+    expect(runtime.exit, output).not.toHaveBeenCalled();
+    expect(mocks.outro).toHaveBeenCalledWith("Doctor complete.");
+    const notes = vi
+      .mocked(note)
+      .mock.calls.map(([message]) => message ?? "")
+      .join(" ");
+    expect(notes.replace(/\s+/gu, " ")).toContain(
+      `Rebuilt corrupt agent main SQLite indexes: ${ftsTables.join(", ")}. No table rows were removed.`,
+    );
+    expect(readPersistedQuarantineRow(agentPath, { env: state.env })).toBeUndefined();
+    expect(readRows(agentPath, integrity)).toEqual([{ integrity_check: "ok" }]);
+    for (const table of ftsTables) {
+      expect(readRows(agentPath, `SELECT text FROM ${table} WHERE ${table} MATCH 'kept'`)).toEqual([
+        { text: "kept ab\ufffecd" },
+      ]);
+    }
+    expect(readRows(agentPath, "SELECT * FROM transcript_events")).toEqual(transcript);
+    expect(
+      fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".corrupt-")),
+    ).toEqual([]);
+    expect(openOpenClawAgentDatabase({ agentId: "main", env: state.env }).db.isOpen).toBe(true);
   });
 });
 
