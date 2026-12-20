@@ -82,7 +82,6 @@ export type OpenClawCodingToolsOptions = {
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   codeModeSkills?: ToolSearchToolContext["codeModeSkills"];
   toolConstructionPlan?: OpenClawCodingToolConstructionPlan;
-  systemAgentTool?: import("./tools/system-agent-tool.js").SystemAgentToolOptions;
   onToolOutcome?: ToolOutcomeObserver;
   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
   skillUsagePaths?: SkillUsagePath[];

@@ -34,7 +34,6 @@ export function promptToolsAllowRestrictsTools(toolsAllow?: string[]): boolean {
 export function classifyToolPolicyScope(params: {
   disableTools?: boolean;
   requestedToolPolicy?: { allow?: string[]; deny?: string[] };
-  exemptRequestedToolPolicy?: boolean;
   scheduledPolicyRestricts?: boolean;
   runtimePluginToolGrant?: unknown;
   swarmCollector?: boolean;
@@ -43,7 +42,7 @@ export function classifyToolPolicyScope(params: {
 }): "turn" | "conversation" {
   const { policy } = params;
   return params.disableTools ||
-    (!params.exemptRequestedToolPolicy && toolPolicyRestrictsTools(params.requestedToolPolicy)) ||
+    toolPolicyRestrictsTools(params.requestedToolPolicy) ||
     params.scheduledPolicyRestricts === true ||
     params.runtimePluginToolGrant !== undefined ||
     Boolean(policy.delegatedToolPolicy) ||

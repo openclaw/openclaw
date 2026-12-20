@@ -1,7 +1,6 @@
 import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
-import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
   type CodeModeConfigScope,
@@ -127,7 +126,6 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   };
   const toolsAvailable =
     params.toolsEnabled &&
-    getActiveAgentRingZeroTools().length === 0 &&
     params.disableTools !== true &&
     !params.isRawModelRun &&
     restrictions.every((allow) => allow.length > 0) &&

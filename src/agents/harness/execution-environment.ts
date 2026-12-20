@@ -12,14 +12,8 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  type ToolGrant,
-  isExactToolGrant,
-  readToolGrant,
-  toolGrantNames,
-} from "../../shared/tool-grant.js";
+import { type ToolGrant, isExactToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
@@ -709,8 +703,6 @@ export function resolvePluginHarnessToolPolicies(
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
     mergeAlsoAllowPolicy(policy.providerProfilePolicy, policy.providerProfileAlsoAllow),
   ];
-  const systemAgentOnlyAllowlist =
-    isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(grant);
   const senderScopedGroupPolicy = resolveSenderScopedGroupToolPolicy(
     params,
     groupPolicyParams,
@@ -720,7 +712,6 @@ export function resolvePluginHarnessToolPolicies(
     toolPolicyScope: classifyToolPolicyScope({
       disableTools: params.disableTools,
       requestedToolPolicy,
-      exemptRequestedToolPolicy: systemAgentOnlyAllowlist,
       scheduledPolicyRestricts:
         params.scheduledToolPolicy?.mode === "account" &&
         (explicitPolicies.some(toolPolicyRestrictsTools) ||
@@ -731,7 +722,6 @@ export function resolvePluginHarnessToolPolicies(
       senderScopedGroupPolicy,
     }),
     sessionEventSteerEligible:
-      !systemAgentOnlyAllowlist &&
       !toolPolicyRestrictsTools(senderScopedGroupPolicy) &&
       isSessionEventSteerEligible({
         disableTools: params.disableTools,
@@ -768,13 +758,6 @@ export function resolvePluginHarnessToolPolicies(
       ),
     requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
-}
-
-export function isSystemAgentOnlyAllowlist(
-  grant: ToolGrant<readonly string[]> | undefined,
-): boolean {
-  const toolsAllow = toolGrantNames(grant);
-  return toolsAllow?.length === 1 && normalizeToolPolicyName(toolsAllow[0] ?? "") === "openclaw";
 }
 
 function resolveSenderScopedGroupToolPolicy(

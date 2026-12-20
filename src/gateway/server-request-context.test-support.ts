@@ -119,7 +119,6 @@ export function makeContextParams(
       toolEventRecipients: { add: vi.fn(), removeConnection: vi.fn() },
       dedupe: new Map(),
       wizardSessions: new Map(),
-      systemAgentSessions: new Map(),
       findRunningWizard: vi.fn(() => null),
       purgeWizardSession: vi.fn(),
       getRuntimeSnapshot: vi.fn(() => ({}) as never),

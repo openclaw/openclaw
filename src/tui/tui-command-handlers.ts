@@ -600,15 +600,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       args ? sendCommand() : chatLog.addSystem("Usage: /btw <side question>"),
     queue: (_args, sendCommand) => sendCommand(),
     followup: (_args, sendCommand) => sendCommand(),
-    openclaw: (args) => {
-      chatLog.addSystem(
-        args ? `returning to OpenClaw with request: ${args}` : "returning to OpenClaw",
-      );
-      requestExit({
-        exitReason: "return-to-system-agent",
-        ...(args ? { systemAgentMessage: args } : {}),
-      });
-    },
     session: selectionCommand(openSessionSelector, setSession),
     sessions: openSessionSelector,
     model: async (args, sendCommand) => {

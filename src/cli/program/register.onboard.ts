@@ -379,16 +379,12 @@ export function registerOnboardCommand(program: Command): void {
           );
           return;
         }
-        const { runSystemAgentWithInference } =
-          await import("../../commands/system-agent-with-inference.js");
-        await runSystemAgentWithInference(
+        const { runAskOpenClaw } = await import("../../commands/ask-openclaw.js");
+        await runAskOpenClaw(
           {
-            yes: false,
             json: Boolean(opts.json),
             interactive: !opts.nonInteractive,
-            welcomeVariant: "onboarding",
-            ...(opts.workspace ? { setupWorkspace: opts.workspace as string } : {}),
-            ...(opts.agentName ? { setupAgentName: opts.agentName as string } : {}),
+            onboarding: "start",
           },
           defaultRuntime,
           {

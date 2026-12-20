@@ -1,10 +1,5 @@
 import type { GatewayClientCap } from "../../../packages/gateway-protocol/src/client-info.js";
-import type {
-  SessionApprovalReplay,
-  SystemAgentChatQuestion,
-  SystemAgentWizardCancel,
-  WizardAnswer,
-} from "../../../packages/gateway-protocol/src/index.js";
+import type { SessionApprovalReplay } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   ConnectParams,
   RequestFrame,
@@ -27,7 +22,6 @@ import type {
 } from "../../infra/system-agent-approvals.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginRuntimeCore } from "../../plugins/runtime/types-core.js";
-import type { SystemAgentOperatorProposal } from "../../system-agent/operation-types.js";
 import type { WizardSession } from "../../wizard/session.js";
 import type { AgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { InternalAgentTurnFacadeFactory } from "../agent-turn/internal-facade.types.js";
@@ -114,66 +108,6 @@ export type PreparedSessionApprovalReplay = {
   replay: SessionApprovalReplay;
   isCurrent: () => boolean;
   release: () => void;
-};
-
-type SystemAgentHistoryTurn = {
-  role: "user" | "assistant";
-  text: string;
-};
-
-type SystemAgentReply = {
-  text: string;
-  action: "none" | "exit" | "open-tui" | "open-setup";
-  sensitive?: boolean;
-  question?: SystemAgentChatQuestion;
-};
-
-export type GatewaySystemAgentSession = {
-  workerSession?: import("../../system-agent/worker-session.js").SystemAgentWorkerSession;
-  engine: {
-    handle: (
-      message: string,
-      options?: import("../../system-agent/chat-engine.js").SystemAgentChatTurnOptions,
-    ) => Promise<SystemAgentReply>;
-    answerWizard: (answer: WizardAnswer) => Promise<SystemAgentReply>;
-    cancelWizard: (cancel: SystemAgentWizardCancel) => Promise<SystemAgentReply>;
-    decorateRejoinReply: (reply: { text: string; action: "none" }) => SystemAgentReply & {
-      wizardInputPending?: boolean;
-      step?: import("../../wizard/session.js").WizardStep;
-    };
-    noteAssistantMessage: (text: string) => void;
-    seedHistory: (turns: readonly SystemAgentHistoryTurn[]) => void;
-    historyLength: () => number;
-    historySince: (index: number) => SystemAgentHistoryTurn[];
-    getPendingOperatorProposal: () => SystemAgentOperatorProposal | null;
-    resolveOperatorApproval: (
-      decision: "allow-once" | "allow-always" | "deny" | null,
-      proposalHash: string,
-      beforePersistentApply?: () => void,
-      terminalStatus?: "expired" | "cancelled",
-    ) => Promise<{
-      text: string;
-      action: "none" | "exit" | "open-tui" | "open-setup";
-      applied?: boolean;
-    } | null>;
-    dispose: () => Promise<void>;
-  };
-  welcome: string;
-  optionalWelcome?: boolean;
-  newAgentWelcome?: string;
-  welcomeQuestion?: SystemAgentChatQuestion;
-  welcomeAuditSequence?: number;
-  lastUsedAt: number;
-  ownerKey: string;
-  pendingApproval?: {
-    id: string;
-    proposalHash: string;
-    completion: Promise<
-      NonNullable<
-        Awaited<ReturnType<GatewaySystemAgentSession["engine"]["resolveOperatorApproval"]>>
-      >
-    >;
-  };
 };
 
 type GatewayKernelContext = {
@@ -303,7 +237,6 @@ type GatewayKernelContext = {
   ) => ChatRunEntry | undefined;
   dedupe: Map<string, DedupeEntry>;
   wizardSessions: Map<string, WizardSession>;
-  systemAgentSessions: Map<string, GatewaySystemAgentSession>;
   findRunningWizard: () => string | null;
   purgeWizardSession: (id: string) => void;
   wizardRunner: import("./wizard.js").SetupWizardRunner;

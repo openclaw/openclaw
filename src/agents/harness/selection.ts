@@ -32,10 +32,6 @@ import {
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import {
-  isHostScopedAgentToolActive,
-  runWithAgentRingZeroTools,
-} from "../agent-tools.ring-zero-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type {
   NativeAwareEmbeddedRunAttemptParams,
@@ -48,7 +44,6 @@ import {
   unwrapSecretSentinelsForProviderEgress,
 } from "../provider-secret-egress.js";
 import { resolveRunCensusTrigger } from "../run-census-trigger.js";
-import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { createOpenClawAgentHarness, isBuiltInOpenClawAgentHarness } from "./builtin-openclaw.js";
 import {
@@ -61,7 +56,6 @@ import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
   describeAgentHarnessToolPolicyBlock,
-  isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
   type ResolvedPluginHarnessToolPolicies,
@@ -164,14 +158,9 @@ export async function runAgentHarnessSettledTurnFinalization(
   settledAttempt: EmbeddedRunAttemptResult,
   harness: AgentHarnessImplementation,
 ) {
-  const internalParams: typeof params & {
-    systemAgentTool?: SystemAgentToolOptions;
-  } = params;
+  const internalParams = params;
   if (!harness.finalizeSettledTurn) {
     throw new Error(`Agent harness ${harness.id} cannot safely finalize a settled tool turn.`);
-  }
-  if (internalParams.systemAgentTool && !isSystemAgentOnlyAllowlist(internalParams.toolsAllow)) {
-    throw new Error('OpenClaw host authority requires toolsAllow: ["openclaw"]');
   }
   const builtIn = isBuiltInOpenClawAgentHarness(harness);
   const operatorAuthority = assertHarnessModelPolicySupport(harness, params);
@@ -203,20 +192,18 @@ export async function runAgentHarnessSettledTurnFinalization(
     );
     const { withPreparedEmbeddedRunToolAuthority } = await import("./tool-authority.runtime.js");
     const result = await runAgentHarnessOperation(harness, params, () =>
-      runWithAgentRingZeroTools([], () =>
-        withPreparedEmbeddedRunToolAuthority(internalParams, attemptParams, undefined, (prepared) =>
-          runAgentHarnessLifecycleFinalization(harness, prepared, () => {
-            assertHarnessModelPolicySupport(harness, params);
-            modelExecution?.assertCurrent();
-            if (isAgentHarnessV3(harness) && harness.finalizeSettledTurn) {
-              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
-            }
-            if (hasAgentHarnessThinkingLevel(prepared) && harness.finalizeSettledTurn) {
-              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
-            }
-            throw new Error("Legacy harness finalization requires a resolved thinking level.");
-          }),
-        ),
+      withPreparedEmbeddedRunToolAuthority(internalParams, attemptParams, undefined, (prepared) =>
+        runAgentHarnessLifecycleFinalization(harness, prepared, () => {
+          assertHarnessModelPolicySupport(harness, params);
+          modelExecution?.assertCurrent();
+          if (isAgentHarnessV3(harness) && harness.finalizeSettledTurn) {
+            return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+          }
+          if (hasAgentHarnessThinkingLevel(prepared) && harness.finalizeSettledTurn) {
+            return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+          }
+          throw new Error("Legacy harness finalization requires a resolved thinking level.");
+        }),
       ),
     );
     modelExecution?.assertCurrent();
@@ -236,9 +223,8 @@ export async function runAgentHarnessAttempt(
   if (!nativeOwnsAccessProgram) {
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
   }
-  let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
-    systemAgentTool?: SystemAgentToolOptions;
-  } = params;
+  let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> =
+    params;
   if (nativeSessionRuntime) {
     await nativeSessionRuntime.assertCurrent();
   } else {
@@ -405,16 +391,6 @@ export async function runAgentHarnessAttempt(
       contextEngine: effective.engine.info.id === "legacy" ? undefined : effective.engine,
     };
   }
-  if (internalParams.systemAgentTool && !isSystemAgentOnlyAllowlist(internalParams.toolsAllow)) {
-    throw new Error('OpenClaw host authority requires toolsAllow: ["openclaw"]');
-  }
-  const ringZeroTools = internalParams.systemAgentTool
-    ? [
-        (await import("../tools/system-agent-tool.js")).createSystemAgentTool(
-          internalParams.systemAgentTool,
-        ),
-      ]
-    : [];
   const recorder =
     !selection.builtIn && !internalParams.suppressNextUserMessagePersistence
       ? internalParams.userTurnTranscriptRecorder
@@ -446,11 +422,8 @@ export async function runAgentHarnessAttempt(
   if (nativeSessionRuntime) {
     await nativeSessionRuntime.assertCurrent();
   }
-  const {
-    contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,
-    systemAgentTool: _systemAgentTool,
-    ...attemptParams
-  } = internalParams;
+  const { contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease, ...attemptParams } =
+    internalParams;
   // A plugin harness runs native tools under the session's own mode, so every sender ceiling
   // holds to the read-only allowlist there.
   if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
@@ -468,10 +441,7 @@ export async function runAgentHarnessAttempt(
   try {
     const run = (execute: typeof runPreparedAttempt) =>
       runAgentHarnessOperation(harness, params, () =>
-        runWithAgentRingZeroTools(ringZeroTools, async () => {
-          const hostOpenClawAuthority =
-            isHostScopedAgentToolActive("openclaw") &&
-            isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
+        (async () => {
           let nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, params);
           const assertActive = resolveAdmittedRunActiveAssertion(
             params.admittedRunContext,
@@ -527,14 +497,10 @@ export async function runAgentHarnessAttempt(
                   toolPolicies = policies;
                 },
               );
-          const effectiveAttemptParams =
-            hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
-              ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
-              : preparedParams;
           const preparedToolPolicies = toolPolicies;
           assertPluginHarnessConversationToolPolicySupport(
             harness,
-            effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
+            preparedParams.pluginHarnessToolPolicyRestricted === true &&
               !nativePermissionsConsented,
             preparedToolPolicies &&
               (() => describeAgentHarnessToolPolicyBlock(preparedToolPolicies, harness)),
@@ -554,7 +520,7 @@ export async function runAgentHarnessAttempt(
               copyChannelSourceTurnContext(toolAuthorityParams, internalParams);
               return withPreparedEmbeddedRunToolAuthority(
                 toolAuthorityParams,
-                effectiveAttemptParams,
+                preparedParams,
                 selection.builtIn
                   ? undefined
                   : (input, sandbox) => {
@@ -579,7 +545,7 @@ export async function runAgentHarnessAttempt(
               );
             },
           );
-        }),
+        })(),
       );
     ({ result, assembly } = await runWithTurnObjectCensus(
       censusHarness,
@@ -719,16 +685,12 @@ function withoutPluginHarnessPrivateState(
 }
 
 function prepareHarnessFinalizationParams(
-  params: NativeAwareEmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
+  params: NativeAwareEmbeddedRunAttemptParams,
   builtIn: boolean,
 ): import("./types.js").AgentHarnessSettledTurnFinalizationAttemptParams<
   import("./types.js").AgentHarnessAttemptParamsV3
 > {
-  const {
-    hostCapabilities: _hostCapabilities,
-    systemAgentTool: _systemAgentTool,
-    ...withoutCapabilities
-  } = params;
+  const { hostCapabilities: _hostCapabilities, ...withoutCapabilities } = params;
   const { onSettledTurn: _onSettledTurn, ...finalizationParams } = builtIn
     ? withoutCapabilities
     : withoutPluginHarnessPrivateState(withoutCapabilities);

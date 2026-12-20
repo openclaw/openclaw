@@ -39,7 +39,6 @@ import {
 } from "./commands-session.js";
 import { handleSteerCommand } from "./commands-steer.js";
 import { handleSubagentsCommand } from "./commands-subagents.js";
-import { handleSystemAgentCommand } from "./commands-system-agent.js";
 import { handleTtsCommands } from "./commands-tts.js";
 import type { CommandHandler } from "./commands-types.js";
 import { handleUpdateCommand } from "./commands-update.js";
@@ -79,7 +78,6 @@ export function loadCommandHandlers(): CommandHandler[] {
     handleExportSessionCommand,
     handleExportTrajectoryCommand,
     handleWhoamiCommand,
-    handleSystemAgentCommand,
     handleSubagentsCommand,
     handleAcpCommand,
     handleMcpCommand,

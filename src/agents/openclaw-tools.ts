@@ -619,13 +619,7 @@ function* createOpenClawToolsSteps(
     imageGenerateTool,
     musicGenerateTool,
     videoGenerateTool,
-    ...createHostedGatewayTools(
-      embedded,
-      sessionAgentId,
-      options,
-      prepared.delegated,
-      personalInstructionsEnabled,
-    ),
+    ...createHostedGatewayTools(embedded, sessionAgentId, options, personalInstructionsEnabled),
     createAgentsListTool({
       agentSessionKey: options?.agentSessionKey,
       requesterAgentIdOverride: sessionAgentId,

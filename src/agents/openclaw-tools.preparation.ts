@@ -25,7 +25,6 @@ import { prepareProgressCardToolForOpenClawTools } from "./openclaw-tools.regist
 import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 import { hasGenerationToolAvailabilityAsync } from "./tools/media-tool-shared.js";
-import { createOpenClawDelegateToolsForRunAsync } from "./tools/openclaw-delegate-tool.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export async function prepareOpenClawTools(
@@ -53,11 +52,6 @@ export async function prepareOpenClawTools(
     { allowKeychainPrompt: false },
   );
   captured.fsPolicy = resolveCapturedOpenClawToolsFsPolicy(captured, sessionAgentId);
-  const delegated = isEmbeddedMode()
-    ? { tools: [] }
-    : await createOpenClawDelegateToolsForRunAsync({ ...captured, sessionAgentId }, shared);
-  shared.assertCurrent();
-  captured.assertInvocationCurrent?.();
   const webSearchConfigured =
     !captured.webSearchEnabled || captured.config?.tools?.web?.search?.enabled === false
       ? undefined
@@ -130,7 +124,6 @@ export async function prepareOpenClawTools(
   }
   return {
     captured,
-    delegated,
     webSearchConfigured,
     personalInstructionsEnabled,
     mediaTools: { ...mediaPlan, imageGenerate, videoGenerate, musicGenerate },

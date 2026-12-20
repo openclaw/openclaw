@@ -16,7 +16,6 @@ import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.
 import type { AgentMessage } from "../../runtime/index.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import type { RunToolUsageRecorder } from "../../tool-usage-recorder.js";
-import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
@@ -89,7 +88,6 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   agentHarnessRuntimePreparationHint?: string;
   preparedModelRuntimeMode?: "isolated-read-only";
   refreshModelCatalog?: boolean;
-  systemAgentTool?: SystemAgentToolOptions;
   pluginGeneration?: PreparedModelRuntimePluginGeneration;
   pluginRuntimeRefreshContinuation?: true;
   pluginRuntimeRefreshUserPrompt?: EmbeddedRunAttemptParams["pluginRuntimeRefreshUserPrompt"];

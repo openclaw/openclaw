@@ -39,8 +39,7 @@ export type TuiGatewayConnectionOptions = Pick<
 };
 
 export type TuiResult = {
-  exitReason: "exit" | "return-to-system-agent";
-  systemAgentMessage?: string;
+  exitReason: "exit";
 };
 
 export type TuiHistoryRunOutcome =

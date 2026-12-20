@@ -32,10 +32,6 @@ import { filterToolsByMessageProvider } from "./agent-tools.message-provider-pol
 import { applyModelProviderToolPolicy } from "./agent-tools.model-provider-policy.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { CodingToolAssembly } from "./agent-tools.preparation.js";
-import {
-  getActiveAgentRingZeroTools,
-  mergeAgentRingZeroTools,
-} from "./agent-tools.ring-zero-context.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { resolveAutomationsRunScope } from "./automations-run-scope.js";
@@ -386,19 +382,16 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
-  const ringZeroTools =
-    includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];
-  const toolSearchTools =
-    toolSearchControlsEnabled && ringZeroTools.length === 0
-      ? createToolSearchTools({
-          ...options,
-          runtimeConfig: options?.config,
-          toolSearchConfig,
-          agentId,
-          catalogRef: options?.toolSearchCatalogRef,
-          executeTool: options?.toolSearchCatalogExecutor,
-        })
-      : [];
+  const toolSearchTools = toolSearchControlsEnabled
+    ? createToolSearchTools({
+        ...options,
+        runtimeConfig: options?.config,
+        toolSearchConfig,
+        agentId,
+        catalogRef: options?.toolSearchCatalogRef,
+        executeTool: options?.toolSearchCatalogExecutor,
+      })
+    : [];
   const scheduledCoreTools =
     scheduledExecTarget || typeof observe === "function"
       ? coreTools.map((tool) => {
@@ -433,9 +426,7 @@ export function* assembleOpenClawCodingTools(
       ? yield { channelTools: { cfg: options?.config } }
       : [];
   const existingToolNames = new Set(
-    [...scheduledCoreTools, ...channelTools, ...ringZeroTools, ...toolSearchTools].map(
-      (tool) => tool.name,
-    ),
+    [...scheduledCoreTools, ...channelTools, ...toolSearchTools].map((tool) => tool.name),
   );
   const pluginToolsOnly = gateToolsByClientCaps(
     skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
@@ -468,82 +459,78 @@ export function* assembleOpenClawCodingTools(
     ...scheduledCoreTools,
     ...channelTools,
     ...(!skipOrdinaryToolConstruction && includeOpenClawTools
-      ? mergeAgentRingZeroTools(
-          ringZeroTools,
-          yield {
-            ...pluginToolOptions,
-            existingToolNames,
-            requireCronCreationPlan:
-              options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
-            cronSandboxContext: sandbox,
-            sessionPortalTarget,
-            sandboxSessionRenameOnly: capabilityProfile.policy.sandboxSessionRenameOnly,
-            questionInputMode: capabilityProfile.conversation.questionInputMode,
-            sessionPermissionPolicy,
-            requesterIsSubagent: capabilityProfile.policy.subagentPolicy !== undefined,
-            execSession: sessionPermissionPolicy
-              ? { permissionMode: sessionPermissionPolicy.mode }
-              : undefined,
-            delegationExecAuthority: () =>
-              resolveGatewayExecAuthority(options, scheduledCoreTools, callableTools),
-            execOverrides: {
-              host: effectiveExecPolicy.host,
-              mode: effectiveExecPolicy.mode,
-              security: effectiveExecPolicy.security,
-              ask: effectiveExecPolicy.ask,
-              node: options?.exec?.node ?? execConfig.node,
-            },
-            approvalReviewerDeviceIds: reviewerDeviceId ? [reviewerDeviceId] : undefined,
-            gatewayCallerAccountId: gatewayCaller.accountId,
-            gatewayCallerChannel: gatewayCaller.channel,
-            gatewayCallerLocal: gatewayCaller.local,
-            gatewayCallerScheduled: gatewayCaller.scheduled,
-            scheduledToolTargets: readScheduledToolTargets(options),
-            admitScheduledMessageInvocation: options?.messageActionTurnCapability
-              ? messageInvocationPolicy.admit
-              : undefined,
-            agentGroupId: options?.groupId ?? null,
-            agentGroupChannel: options?.groupChannel ?? null,
-            agentGroupSpace: options?.groupSpace ?? null,
-            agentMemberRoleIds: options?.memberRoleIds,
-            sandboxRoot,
-            sandboxAgentId: sandbox?.agentId,
-            sandboxContainerWorkdir: sandbox?.containerWorkdir,
-            sandboxFsBridge,
-            sandboxReadOnlyResourceMounts: sandbox?.readOnlyResourceMounts,
-            sandboxWorkspaceMediaReadAllowed: mediaReadAllowed,
-            spawnWorkspaceDir: capabilityProfile.workspace.spawnWorkspaceRoot,
-            cwd: sandbox
-              ? (capabilityProfile.workspace.spawnWorkspaceRoot ?? runtimeRoot)
-              : runtimeRoot,
-            gatewayManagementActionsAllowed:
-              capabilityProfile.policy.gatewayManagementActionsAllowed,
-            cronCreatorToolAllowlist,
-            cronCreatorToolAllowlistCaptureRef: options?.cronCreatorToolAllowlistCaptureRef,
-            resolveCronCreatorToolAuthority: cronCreatorAuthorityResolver,
-            currentChatType: options?.chatType,
-            isTurnTainted: options?.isTurnTainted,
-            preparedModelRuntime: options?.preparedModelRuntime,
-            computerTransport:
-              options?.computerTransport === null
-                ? null
-                : (options?.computerTransport ??
-                  resolveSessionPlacementComputer(options?.operationalRunInstance)),
-            sourceReplyOnly,
-            disablePluginTools: !includePluginTools,
-            wrapBeforeToolCallHook: false,
-            ...(cronSelfRemoveOnlyJobId ? { cronSelfRemoveOnlyJobId } : {}),
-            inheritedToolAllowlist,
-            inheritedToolDenylist,
-            delegatedToolDenyFloor,
-            requesterToolDenylist,
-            readDelegationConfig:
-              options?.readDelegationConfig ??
-              (options?.config ? createRuntimeConfigReader(options.config) : undefined),
-            inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
-            processScopeKey: scopeKey,
+      ? yield {
+          ...pluginToolOptions,
+          existingToolNames,
+          requireCronCreationPlan:
+            options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
+          cronSandboxContext: sandbox,
+          sessionPortalTarget,
+          sandboxSessionRenameOnly: capabilityProfile.policy.sandboxSessionRenameOnly,
+          questionInputMode: capabilityProfile.conversation.questionInputMode,
+          sessionPermissionPolicy,
+          requesterIsSubagent: capabilityProfile.policy.subagentPolicy !== undefined,
+          execSession: sessionPermissionPolicy
+            ? { permissionMode: sessionPermissionPolicy.mode }
+            : undefined,
+          delegationExecAuthority: () =>
+            resolveGatewayExecAuthority(options, scheduledCoreTools, callableTools),
+          execOverrides: {
+            host: effectiveExecPolicy.host,
+            mode: effectiveExecPolicy.mode,
+            security: effectiveExecPolicy.security,
+            ask: effectiveExecPolicy.ask,
+            node: options?.exec?.node ?? execConfig.node,
           },
-        )
+          approvalReviewerDeviceIds: reviewerDeviceId ? [reviewerDeviceId] : undefined,
+          gatewayCallerAccountId: gatewayCaller.accountId,
+          gatewayCallerChannel: gatewayCaller.channel,
+          gatewayCallerLocal: gatewayCaller.local,
+          gatewayCallerScheduled: gatewayCaller.scheduled,
+          scheduledToolTargets: readScheduledToolTargets(options),
+          admitScheduledMessageInvocation: options?.messageActionTurnCapability
+            ? messageInvocationPolicy.admit
+            : undefined,
+          agentGroupId: options?.groupId ?? null,
+          agentGroupChannel: options?.groupChannel ?? null,
+          agentGroupSpace: options?.groupSpace ?? null,
+          agentMemberRoleIds: options?.memberRoleIds,
+          sandboxRoot,
+          sandboxAgentId: sandbox?.agentId,
+          sandboxContainerWorkdir: sandbox?.containerWorkdir,
+          sandboxFsBridge,
+          sandboxReadOnlyResourceMounts: sandbox?.readOnlyResourceMounts,
+          sandboxWorkspaceMediaReadAllowed: mediaReadAllowed,
+          spawnWorkspaceDir: capabilityProfile.workspace.spawnWorkspaceRoot,
+          cwd: sandbox
+            ? (capabilityProfile.workspace.spawnWorkspaceRoot ?? runtimeRoot)
+            : runtimeRoot,
+          gatewayManagementActionsAllowed: capabilityProfile.policy.gatewayManagementActionsAllowed,
+          cronCreatorToolAllowlist,
+          cronCreatorToolAllowlistCaptureRef: options?.cronCreatorToolAllowlistCaptureRef,
+          resolveCronCreatorToolAuthority: cronCreatorAuthorityResolver,
+          currentChatType: options?.chatType,
+          isTurnTainted: options?.isTurnTainted,
+          preparedModelRuntime: options?.preparedModelRuntime,
+          computerTransport:
+            options?.computerTransport === null
+              ? null
+              : (options?.computerTransport ??
+                resolveSessionPlacementComputer(options?.operationalRunInstance)),
+          sourceReplyOnly,
+          disablePluginTools: !includePluginTools,
+          wrapBeforeToolCallHook: false,
+          ...(cronSelfRemoveOnlyJobId ? { cronSelfRemoveOnlyJobId } : {}),
+          inheritedToolAllowlist,
+          inheritedToolDenylist,
+          delegatedToolDenyFloor,
+          requesterToolDenylist,
+          readDelegationConfig:
+            options?.readDelegationConfig ??
+            (options?.config ? createRuntimeConfigReader(options.config) : undefined),
+          inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
+          processScopeKey: scopeKey,
+        }
       : pluginToolsOnly),
     ...toolSearchTools,
   ];
@@ -596,10 +583,7 @@ export function* assembleOpenClawCodingTools(
   const completeTurnTools = (filtered: AnyAgentTool[]) =>
     applyGatewayToolPolicy(
       applySwarmCollectorToolContract(
-        applyDelegationCapability(
-          mergeAgentRingZeroTools(ringZeroTools, filtered),
-          options?.delegationCapability,
-        ),
+        applyDelegationCapability(filtered, options?.delegationCapability),
         {
           swarmCollector: options?.swarmCollector,
           structuredOutputTool: swarmStructuredOutputTool,

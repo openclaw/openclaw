@@ -1,14 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
-  SystemAgentChatResult,
   SystemAgentSetupDetectResult,
   SystemAgentSetupVerifyResult,
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveDeviceIdentityForGatewayCall } from "../gateway/call-device-auth.js";
 import {
   isGatewayClientRequestError,
   isGatewayTransportError,
@@ -20,7 +18,6 @@ import type {
   ActivateSetupInferenceResult,
   SetupInferenceDetection,
 } from "../setup-inference/setup-inference.js";
-import { t } from "../wizard/i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "../wizard/prompts.js";
 import { answerGatewayWizardStep } from "./gateway-wizard-step.js";
 import { requestOnboardingWelcome } from "./onboard-welcome.js";
@@ -29,7 +26,6 @@ const GATEWAY_SETUP_DETECT_TIMEOUT_MS = 40_000;
 const GATEWAY_SETUP_ACTIVATE_TIMEOUT_MS = 150_000;
 const GATEWAY_CODEX_SETUP_ACTIVATE_TIMEOUT_MS = 480_000;
 const GATEWAY_SETUP_VERIFY_TIMEOUT_MS = 30_000;
-const GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS = 190_000;
 const GATEWAY_RESTART_WAIT_TIMEOUT_MS = 45_000;
 const GATEWAY_RESTART_IDENTITY_ERROR =
   "Inference settings were saved, but the Gateway did not provide a boot identity. Update and restart the remote Gateway, then run onboarding again.";
@@ -283,70 +279,13 @@ export async function runRemoteGatewayInferenceOnboarding(
     activate,
     handoffMode: "chat",
     runSetupMemoryImportStep: async () => ({ status: "skipped", providers: [] }),
-    runSystemAgentChat: async () => {
-      const { createClackPrompter } = await import("../wizard/clack-prompter.js");
-      const prompter = createClackPrompter();
-      await prompter.intro("OpenClaw");
-      const deviceIdentity = await resolveDeviceIdentityForGatewayCall();
-      const sessionId = randomUUID();
-      let reply = await request<SystemAgentChatResult>({
-        method: "openclaw.chat",
-        deviceIdentity,
-        params: { sessionId, welcomeVariant: "onboarding" },
-        timeoutMs: GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS,
-      });
-
-      let agentDraft: SystemAgentChatResult["agentDraft"];
-      try {
-        for (;;) {
-          await prompter.note(reply.reply, "OpenClaw");
-          if (reply.action === "exit") {
-            await prompter.outro("OpenClaw setup finished.");
-            return;
-          }
-          if (reply.action === "open-agent") {
-            agentDraft = reply.agentDraft;
-            await prompter.outro("Opening your agent…");
-            break;
-          }
-          const message = await prompter.text({
-            message: "Reply to OpenClaw",
-            ...(reply.sensitive ? { sensitive: true } : {}),
-            validate: (value) => (value.trim() ? undefined : "Required"),
-          });
-          reply = await request<SystemAgentChatResult>({
-            method: "openclaw.chat",
-            deviceIdentity,
-            params: { sessionId, message },
-            timeoutMs: GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS,
-          });
-        }
-      } catch (error) {
-        if (error instanceof WizardCancelledError) {
-          await prompter.outro("OpenClaw setup paused.");
-          return;
-        }
-        throw error;
-      }
-
-      const { runTui } = await import("../tui/tui.js");
+    runChat: async () => {
+      const { launchTui } = await import("../cli/run-main-launch-target.js");
       const welcomeSession = await requestOnboardingWelcome(boundConfig, connection);
-      await runTui({
-        config: boundConfig,
-        deliver: false,
-        ...(welcomeSession
-          ? { session: welcomeSession }
-          : agentDraft === "hatch"
-            ? { message: t("wizard.finalize.bootstrapHatchMessage") }
-            : {}),
-        boundGateway: {
-          url: target.gatewayUrl,
-          ...(target.configuredRemote ? { configuredRemote: true } : {}),
-          ...(target.token ? { token: target.token } : {}),
-          ...(target.password ? { password: target.password } : {}),
-          ...(target.tlsFingerprint ? { tlsFingerprint: target.tlsFingerprint } : {}),
-        },
-      });
+      await launchTui(
+        { kind: "tui", local: false, ...target, config: boundConfig },
+        welcomeSession ? { session: welcomeSession } : undefined,
+      );
     },
   });
 }

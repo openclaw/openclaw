@@ -1,5 +1,5 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -15,30 +15,28 @@ import {
   runOnboardCommand,
 } from "./register.onboard.js";
 
-const SYSTEM_AGENT_OPTION_NAMES = new Set(["message", "yes", "json"]);
+const ASK_OPTION_NAMES = new Set(["message", "yes", "json"]);
 const BASELINE_OPTION_NAMES = new Set(["baseline", "workspace", "skipBootstrap", "json"]);
 
-async function runSystemAgentEntry(
+async function runAskOpenClawEntry(
   options: Record<string, unknown>,
   runtime: RuntimeEnv,
 ): Promise<void> {
-  const { runSystemAgentWithInference } =
-    await import("../../commands/system-agent-with-inference.js");
-  await runSystemAgentWithInference(
-    {
-      message: readStringValue(options.message),
-      yes: Boolean(options.yes),
-      json: Boolean(options.json),
-    },
+  const { runAskOpenClaw } = await import("../../commands/ask-openclaw.js");
+  await runAskOpenClaw(
+    { message: readStringValue(options.message), json: Boolean(options.json) },
     runtime,
   );
 }
 
-function addSystemAgentOptions(command: Command): Command {
-  return command
-    .option("-m, --message <text>", "Run one OpenClaw request")
-    .option("--yes", "Approve persistent config writes for one --message request", false)
-    .option("--json", "Output system overview or onboarding summary as JSON", false);
+function addAskOptions(command: Command): Command {
+  return (
+    command
+      .option("-m, --message <text>", "Ask OpenClaw one request")
+      // Accepted for scripts written before 2026.12; changes now use normal approvals.
+      .addOption(new Option("--yes").hideHelp().default(false))
+      .option("--json", "Output status, or the --message reply, as JSON", false)
+  );
 }
 
 export function registerSetupCommand(program: Command): void {
@@ -53,7 +51,7 @@ export function registerSetupCommand(program: Command): void {
         `  ${theme.command("openclaw setup")}\n` +
         `    ${theme.muted("Chat with OpenClaw, or onboard when setup is incomplete.")}\n` +
         `  ${theme.command('openclaw setup -m "status"')}\n` +
-        `    ${theme.muted("Run one system-agent request.")}\n` +
+        `    ${theme.muted("Ask OpenClaw one request.")}\n` +
         `  ${theme.command("openclaw setup --wizard")}\n` +
         `    ${theme.muted("Run full onboarding.")}\n\n` +
         `${theme.muted("Docs:")} ${formatDocsLink("/cli/setup", "docs.openclaw.ai/cli/setup")}\n`,
@@ -87,7 +85,7 @@ export function registerSetupCommand(program: Command): void {
   registerOnboardRuntimeOptions(command, "setup");
   registerOnboardRemoteOptions(command);
 
-  addSystemAgentOptions(command).action(async (rawOptions, commandRuntime: Command) => {
+  addAskOptions(command).action(async (rawOptions, commandRuntime: Command) => {
     const { defaultRuntime, writeRuntimeJson } = await import("../../runtime.js");
     await runCommandWithRuntime(defaultRuntime, async () => {
       const options = rawOptions as Record<string, unknown>;
@@ -128,19 +126,19 @@ export function registerSetupCommand(program: Command): void {
         return;
       }
       const hasOnboardingFlag =
-        listExplicitOptionFlagsExcept(commandRuntime, SYSTEM_AGENT_OPTION_NAMES).length > 0;
-      const hasSystemAgentRequest = hasExplicitOptions(commandRuntime, ["message", "yes"]);
+        listExplicitOptionFlagsExcept(commandRuntime, ASK_OPTION_NAMES).length > 0;
+      const hasAskRequest = hasExplicitOptions(commandRuntime, ["message", "yes"]);
       let configured = false;
-      if (!hasOnboardingFlag && !hasSystemAgentRequest) {
+      if (!hasOnboardingFlag && !hasAskRequest) {
         const { readConfigFileSnapshot } = await import("../../config/config.js");
         configured = !(await shouldStartLocalOnboarding(await readConfigFileSnapshot()));
       }
       if (
         !hasOnboardingFlag &&
-        (hasSystemAgentRequest ||
+        (hasAskRequest ||
           (configured && ((process.stdin.isTTY && process.stdout.isTTY) || Boolean(options.json))))
       ) {
-        await runSystemAgentEntry(options, defaultRuntime);
+        await runAskOpenClawEntry(options, defaultRuntime);
         return;
       }
       if (options.baseline) {
@@ -169,12 +167,12 @@ export function registerSetupCommand(program: Command): void {
     });
   });
 
-  addSystemAgentOptions(
+  addAskOptions(
     program.command("crestodian", { hidden: true }).description("Deprecated: use openclaw setup"),
   ).action(async (options) => {
     const { defaultRuntime } = await import("../../runtime.js");
     await runCommandWithRuntime(defaultRuntime, async () => {
-      await runSystemAgentEntry(options as Record<string, unknown>, defaultRuntime);
+      await runAskOpenClawEntry(options as Record<string, unknown>, defaultRuntime);
     });
   });
 }

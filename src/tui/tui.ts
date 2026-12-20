@@ -1222,10 +1222,7 @@ async function runTuiUnlocked(
     const authChildClosed = authChild.close();
     submitBurst.dispose();
     connectionGeneration += 1;
-    exitResult = {
-      exitReason: result?.exitReason ?? "exit",
-      ...(result?.systemAgentMessage ? { systemAgentMessage: result.systemAgentMessage } : {}),
-    };
+    exitResult = { exitReason: result?.exitReason ?? "exit" };
     disposeEventHandlers();
     promptControllers.forEach((controller) => controller.dispose());
     chatLog.dispose();

@@ -64,7 +64,7 @@ export type GuidedOnboardingHandoff =
   | { workspace: string; next: "chat"; agentName?: string };
 
 export type GuidedOnboardingHandoffDeps = {
-  runSystemAgentChat?: (
+  runChat?: (
     workspace: string,
     runtime: RuntimeEnv,
     acceptRisk: boolean,
@@ -98,8 +98,8 @@ export async function runGuidedOnboardingHandoff(
   if (handoff.next === "browser") {
     return;
   }
-  if (deps.runSystemAgentChat) {
-    await deps.runSystemAgentChat(handoff.workspace, runtime, true, handoff.agentName);
+  if (deps.runChat) {
+    await deps.runChat(handoff.workspace, runtime, true, handoff.agentName);
   } else {
     const { runConversationalOnboarding } = await import("./onboard-interactive.js");
     await runConversationalOnboarding(

@@ -281,7 +281,12 @@ export {
 } from "../infra/agent-events.js";
 export { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
 export { resolveAgentRunAbortLifecycleFields } from "../agents/run-termination.js";
-export { isHostScopedAgentToolActive } from "../agents/agent-tools.ring-zero-context.js";
+/**
+ * @deprecated OpenClaw no longer runs host-scoped tools; always false. Kept for SDK compatibility.
+ */
+export function isHostScopedAgentToolActive(_toolName: string): boolean {
+  return false;
+}
 export { log as embeddedAgentLog } from "../agents/embedded-agent-runner/logger.js";
 export { buildAgentRuntimePlan } from "../agents/runtime-plan/build.js";
 export { prepareAgentRuntimeAuth } from "../agents/runtime-plan/prepare-auth.js";

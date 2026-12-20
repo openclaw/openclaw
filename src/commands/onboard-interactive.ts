@@ -2,10 +2,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { runSetupWizard } from "../wizard/setup.js";
-import {
-  hasInteractiveOnboardingTty,
-  runInteractiveOnboarding,
-} from "./onboard-interactive-runner.js";
+import { runInteractiveOnboarding } from "./onboard-interactive-runner.js";
 import type { OnboardOptions } from "./onboard-types.js";
 import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
@@ -24,33 +21,6 @@ export async function runConversationalOnboarding(
   opts: OnboardOptions,
   runtime: RuntimeEnv = defaultRuntime,
 ) {
-  if (!hasInteractiveOnboardingTty()) {
-    runtime.error(
-      "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.",
-    );
-    runtime.exit(1);
-    return;
-  }
-  const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
-  await captureRuntimeConfigAsyncReader()();
-  const { activateStandaloneSetupSecrets } =
-    await import("../setup-inference/standalone-secrets-runtime.js");
-  await activateStandaloneSetupSecrets();
-  const { verifySetupInference } = await import("../setup-inference/setup-inference.js");
-  const inference = await verifySetupInference({ runtime, bindSession: true });
-  if (!inference.ok) {
-    runtime.error(`OpenClaw requires working inference: ${inference.error}`);
-    runtime.exit(1);
-    return;
-  }
-  const { runSystemAgent } = await import("../system-agent/system-agent.js");
-  await runSystemAgent(
-    {
-      welcomeVariant: "onboarding",
-      ...(opts.workspace ? { setupWorkspace: opts.workspace } : {}),
-      ...(opts.agentName ? { setupAgentName: opts.agentName } : {}),
-      verifiedInference: inference.binding,
-    },
-    runtime,
-  );
+  const { runAskOpenClaw } = await import("./ask-openclaw.js");
+  await runAskOpenClaw({ onboarding: "after-setup" }, runtime, opts);
 }

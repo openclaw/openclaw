@@ -244,7 +244,7 @@ function setupDeps(params: {
   prompter: WizardPrompter;
   detect?: GuidedOnboardingDeps["detect"];
   activate?: GuidedOnboardingDeps["activate"];
-  runSystemAgentChat?: GuidedOnboardingDeps["runSystemAgentChat"];
+  runChat?: GuidedOnboardingDeps["runChat"];
   persistRiskAcknowledgement?: GuidedOnboardingDeps["persistRiskAcknowledgement"];
   runSetupMemoryImportStep?: GuidedOnboardingDeps["runSetupMemoryImportStep"];
   runMemorySetupFlow?: GuidedOnboardingDeps["runMemorySetupFlow"];
@@ -253,8 +253,8 @@ function setupDeps(params: {
   applySetup?: GuidedOnboardingDeps["applySetup"];
   handoffMode?: GuidedOnboardingDeps["handoffMode"];
 }) {
-  const runSystemAgentChat = vi.fn<NonNullable<GuidedOnboardingDeps["runSystemAgentChat"]>>(
-    params.runSystemAgentChat ?? (async () => {}),
+  const runChat = vi.fn<NonNullable<GuidedOnboardingDeps["runChat"]>>(
+    params.runChat ?? (async () => {}),
   );
   const runSetupMemoryImportStep = vi.fn<
     NonNullable<GuidedOnboardingDeps["runSetupMemoryImportStep"]>
@@ -301,7 +301,7 @@ function setupDeps(params: {
       params.runAppRecommendations ??
       vi.fn(async ({ config }) => ({ config, commitResult: vi.fn(async () => undefined) })),
     runBrowserHandoff: params.runBrowserHandoff ?? vi.fn(async () => false),
-    runSystemAgentChat,
+    runChat,
     observeHandoff: vi.fn(),
     ...(params.handoffMode ? { handoffMode: params.handoffMode } : {}),
   } satisfies GuidedOnboardingDeps;

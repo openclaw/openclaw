@@ -216,17 +216,6 @@ export function buildBuiltinChatCommands(
       args: [defineCommandArgument("provider", "Provider or connection method")],
     }),
     defineBuiltinCommand(
-      "openclaw",
-      "Run the OpenClaw setup and repair helper.",
-      "management",
-      "essential",
-      {
-        modelIndependent: "always",
-        nativeName: false,
-        acceptsArgs: true,
-      },
-    ),
-    defineBuiltinCommand(
       "allowlist",
       "List, add, or remove allowlist entries.",
       "management",

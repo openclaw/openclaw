@@ -26,7 +26,6 @@ import {
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
   CliBackendPreparedExecution,
@@ -205,10 +204,6 @@ type PrivateCliBackendPreparedExecution = CliBackendPreparedExecution & {
   secretInput?: CliSecretInput;
 };
 
-type RunCliAgentPrepareParams = RunCliAgentParams & {
-  systemAgentTool?: import("../tools/system-agent-tool.js").SystemAgentToolOptions;
-};
-
 export async function prepareCliRunContext(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
@@ -362,7 +357,6 @@ async function prepareCliRunContextWithinReadFence(
       permissionMode: params.sessionEntry?.permissionMode,
     },
   );
-  const internalParams: RunCliAgentPrepareParams = params;
   params.assertCurrent?.();
   params.abortSignal?.throwIfAborted();
   if (nodeClaudePlacement && params.cliToolAvailability) {
@@ -714,12 +708,8 @@ async function prepareCliRunContextWithinReadFence(
         }),
       });
   const memoryScribe = createMemoryScribeWork(params.toolBindings?.knowledge_scribe);
-  const systemAgentMcpConfig = internalParams.systemAgentTool
-    ? buildSystemAgentToolsMcpServerConfig(internalParams.systemAgentTool)
-    : undefined;
   const localTurnPrefix = !nodeClaudePlacement && !skipsTurnPrefix;
-  const canUseGatewayTools =
-    localTurnPrefix && !systemAgentMcpConfig && params.disableTools !== true;
+  const canUseGatewayTools = localTurnPrefix && params.disableTools !== true;
   const bundleMcpEnabled = canUseGatewayTools && backendResolved.bundleMcp;
   const mcpLoopbackRuntime = bundleMcpEnabled
     ? (getActiveMcpLoopbackRuntime() ?? (await mcp.startCliMcpLoopbackRuntime()))
@@ -1173,17 +1163,16 @@ async function prepareCliRunContextWithinReadFence(
       : rawLoopbackServerConfig;
     const exclusiveMcp = exclusiveTools || bridgeConfiguredMcp;
     const preparedBackend = await prepareCliBundleMcpConfig({
-      enabled: bundleMcpEnabled || systemAgentMcpConfig !== undefined,
+      enabled: bundleMcpEnabled,
       mode: backendResolved.bundleMcpMode,
       backend: backendResolved.config,
       workspaceDir,
       config: params.config,
-      toolOverrides:
-        exclusiveMcp && !systemAgentMcpConfig
-          ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }
-          : params.toolOverrides,
+      toolOverrides: exclusiveMcp
+        ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }
+        : params.toolOverrides,
       agentDir,
-      exclusiveConfig: systemAgentMcpConfig ?? (exclusiveMcp ? loopbackServerConfig : undefined),
+      exclusiveConfig: exclusiveMcp ? loopbackServerConfig : undefined,
       additionalConfig: exclusiveMcp ? undefined : loopbackServerConfig,
       env: mcpClientGrantCapture
         ? {
@@ -1192,16 +1181,15 @@ async function prepareCliRunContextWithinReadFence(
           }
         : undefined,
       warn: (message) => cliBackendLog.warn(message),
-      nativeMcpPolicy:
-        !systemAgentMcpConfig && !exclusiveMcp
-          ? {
-              storeAdmission,
-              sessionId: params.sessionId,
-              sessionKey: params.sessionKey,
-              capabilityProfile: await resolveNativeMcpCapabilityProfile(),
-              runtimeToolsAllow: runtimeToolsAllowPolicy,
-            }
-          : undefined,
+      nativeMcpPolicy: !exclusiveMcp
+        ? {
+            storeAdmission,
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+            capabilityProfile: await resolveNativeMcpCapabilityProfile(),
+            runtimeToolsAllow: runtimeToolsAllowPolicy,
+          }
+        : undefined,
     });
     transportCleanup = sequenceCliCleanups(preparedBackend.cleanup, grant?.cleanup);
     const prepareExecutionContext = {
@@ -1531,11 +1519,7 @@ async function prepareCliRunContextWithinReadFence(
           modelDisplay,
           agentId: sessionAgentId,
           systemPrompt: builtSystemPrompt,
-          openClawMcpToolNames: systemAgentMcpConfig
-            ? ["openclaw"]
-            : bundleMcpEnabled
-              ? projectedToolNames
-              : [],
+          openClawMcpToolNames: bundleMcpEnabled ? projectedToolNames : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
     const allowRawTranscriptReseed =

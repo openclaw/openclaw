@@ -90,7 +90,6 @@ type GatewayRequestContextRuntime = Pick<
   | "unsubscribeSessionMessageEvents"
   | "dedupe"
   | "wizardSessions"
-  | "systemAgentSessions"
   | "findRunningWizard"
   | "purgeWizardSession"
   | "startChannel"
@@ -608,7 +607,6 @@ export function createGatewayRequestContext(
     registerToolEventRecipient: runtime.toolEventRecipients.add,
     dedupe: runtime.dedupe,
     wizardSessions: runtime.wizardSessions,
-    systemAgentSessions: runtime.systemAgentSessions,
     findRunningWizard: runtime.findRunningWizard,
     purgeWizardSession: runtime.purgeWizardSession,
     getRuntimeSnapshot: runtime.getRuntimeSnapshot,

@@ -13,7 +13,6 @@ import {
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
-import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
 import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
@@ -136,8 +135,8 @@ export function createPluginsTool(options?: {
   sessionId?: string;
   runId?: string;
   onYield?: SessionsYieldCallback;
-  /** The run's delegated-change check; absent for sandboxed and system-agent runs. */
-  assertAutoApproveChangesCurrent?: () => void | Promise<void>;
+  /** Names the run's command-execution restriction, if any; absent for sandboxed runs. */
+  readExecutionRestriction?: () => Promise<string | undefined>;
 }): AnyAgentTool {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   let operation = options?.runId ? findSessionControllerOperationByRunId(options.runId) : undefined;
@@ -201,18 +200,8 @@ export function createPluginsTool(options?: {
         case "enable":
         case "disable": {
           const pluginId = required("pluginId");
-          let restriction: string | undefined;
-          if (action === "enable") {
-            try {
-              await options?.assertAutoApproveChangesCurrent?.();
-            } catch (error) {
-              if (!(error instanceof DelegatedChangeApprovalRequiredError)) {
-                throw error;
-              }
-              // Only a known execution restriction refuses; unconfirmed authority keeps working.
-              restriction = error.executionRestriction;
-            }
-          }
+          const restriction =
+            action === "enable" ? await options?.readExecutionRestriction?.() : undefined;
           if (restriction) {
             // Workspace plugins load into the Gateway, outside this run's execution limits.
             const metadata = await loadFreshManagedPluginMetadata(

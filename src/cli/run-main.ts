@@ -7,10 +7,7 @@ import {
   createInvalidConfigError,
   formatInvalidConfigDetails,
 } from "../config/io.invalid-config.js";
-import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isLoopbackHost, isSecureWebSocketUrl } from "../gateway/net.js";
-import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
 import { normalizeEnv } from "../infra/env.js";
 import {
   withGatewayServiceInstallation,
@@ -39,7 +36,6 @@ import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./com
 import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
 import { withCliFailureContext } from "./failure-context.js";
-import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
 import { tryRunWindowsGatewayTaskSupervisor } from "./gateway-cli/task-supervisor.js";
 import {
   isGatewayRunInvocationArgv,
@@ -57,6 +53,7 @@ import { tryOutputPrecomputedCommandHelp } from "./precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
 import { getSubCliEntriesCore } from "./program/subcli-descriptors.js";
+import { launchTui, resolveBareRootLaunchTarget } from "./run-main-launch-target.js";
 import {
   findSubcommand,
   isCommanderParseExit,
@@ -88,14 +85,6 @@ import {
   withCliCaptureDeferral,
 } from "./run-main-proxy.js";
 import { tryRunUpdateAdmissionBeforeStartup } from "./run-main-update-admission.js";
-import type {
-  BareRootLaunchTarget,
-  GatewayLaunchTarget,
-  GatewayProbeAuth,
-  GatewayProbeTarget,
-  GatewayResolution,
-  ReachableGateway,
-} from "./run-main.gateway-types.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 import {
   closeCliResources,
@@ -176,236 +165,6 @@ async function runGatewayRunFastPath(
     reportLauncherUsageError(error.exitCode);
     process.exitCode = error.exitCode;
   }
-}
-
-async function resolveBareRootLaunchTarget(): Promise<BareRootLaunchTarget> {
-  const { readConfigSnapshotForEngineSelection } =
-    await import("../commands/config-preflight-snapshot.js");
-  await readConfigSnapshotForEngineSelection();
-  const { readConfigFileSnapshot } = await import("../config/config.js");
-  const snapshot = await readConfigFileSnapshot();
-  if (await shouldStartLocalOnboarding(snapshot)) {
-    return { kind: "onboarding" };
-  }
-  if (!snapshot.valid) {
-    return { kind: "onboarding", classic: true };
-  }
-  return resolveConfiguredTuiLaunchTarget(snapshot.config ?? snapshot.sourceConfig, {
-    hasConfiguredGateway: snapshot.sourceConfig.gateway !== undefined,
-  });
-}
-
-async function resolveConfiguredTuiLaunchTarget(
-  config: OpenClawConfig,
-  options: { hasConfiguredGateway: boolean },
-): Promise<BareRootLaunchTarget> {
-  const gatewayResolution = await resolveReachableGateway(config, options);
-  if (gatewayResolution.kind !== "unreachable") {
-    const { url, remote, ...auth } = gatewayResolution.gateway;
-    const target: GatewayLaunchTarget = {
-      config,
-      gatewayUrl: url,
-      ...(remote ? { configuredRemote: true } : {}),
-      ...auth,
-    };
-    if (gatewayResolution.kind !== "missing-configured-model") {
-      return { kind: "tui", local: false, ...target };
-    }
-    return remote ? { kind: "remote-gateway-inference", target } : { kind: "onboarding" };
-  }
-  const { listAgentIds, resolveAgentEffectiveModelPrimary } =
-    await import("../agents/agent-scope.js");
-  if (!listAgentIds(config).some((agentId) => resolveAgentEffectiveModelPrimary(config, agentId))) {
-    return { kind: "onboarding" };
-  }
-  return { kind: "tui", local: true };
-}
-
-function toReachableGateway(target: GatewayProbeTarget, auth: GatewayProbeAuth): ReachableGateway {
-  return {
-    url: target.url,
-    remote: target.scope === "remote",
-    ...(auth.token ? { token: auth.token } : {}),
-    ...(auth.password ? { password: auth.password } : {}),
-    ...(target.tlsFingerprint ? { tlsFingerprint: target.tlsFingerprint } : {}),
-  };
-}
-
-async function resolveReachableGateway(
-  config: OpenClawConfig,
-  options: { hasConfiguredGateway: boolean },
-): Promise<GatewayResolution> {
-  const { targets, auth } = await resolveGatewayProbePlan(config);
-  if (targets.length === 0) {
-    return { kind: "unreachable" };
-  }
-  const { probeGatewayConfiguredModel } = await import("../commands/onboard-helpers.js");
-  let missingModelGateway: ReachableGateway | undefined;
-  let reachableUnverifiedGateway: ReachableGateway | undefined;
-  let configuredGateway: ReachableGateway | undefined;
-  for (const target of targets) {
-    if (!isSafeGatewayProbeTarget(target)) {
-      continue;
-    }
-    const gateway = toReachableGateway(target, auth);
-    if (options.hasConfiguredGateway && !configuredGateway) {
-      configuredGateway = gateway;
-    }
-    const { remote, ...connection } = gateway;
-    const probe = await probeGatewayConfiguredModel({
-      ...connection,
-      ...(remote ? { config, originScopedDeviceAuth: true, configuredRemote: true } : {}),
-      ...(config.gateway?.remote?.edgeAuth ? { config } : {}),
-      ...(target.preauthHandshakeTimeoutMs
-        ? { preauthHandshakeTimeoutMs: target.preauthHandshakeTimeoutMs }
-        : {}),
-    });
-    if (probe === "configured") {
-      return { kind: "configured", gateway };
-    }
-    if (probe === "missing-configured-model") {
-      missingModelGateway ??= gateway;
-      continue;
-    }
-    if (probe === "reachable-unverified" && !reachableUnverifiedGateway) {
-      reachableUnverifiedGateway = gateway;
-    }
-  }
-  if (missingModelGateway) {
-    return { kind: "missing-configured-model", gateway: missingModelGateway };
-  }
-  if (reachableUnverifiedGateway) {
-    return { kind: "reachable-unverified", gateway: reachableUnverifiedGateway };
-  }
-  if (configuredGateway) {
-    return { kind: "configured-unreachable", gateway: configuredGateway };
-  }
-  return { kind: "unreachable" };
-}
-
-async function resolveGatewayProbePlan(
-  config: OpenClawConfig,
-): Promise<{ targets: GatewayProbeTarget[]; auth: GatewayProbeAuth }> {
-  const remoteUrl = normalizeOptionalString(config.gateway?.remote?.url);
-  if (normalizeOptionalString(config.gateway?.mode) === "remote" && remoteUrl) {
-    try {
-      const { resolveGatewayClientBootstrap } = await import("../gateway/client-bootstrap.js");
-      const bootstrap = await resolveGatewayClientBootstrap({
-        config,
-        authPolicy: "probe",
-        modeOverride: "remote",
-        ignoreEnvUrlOverride: true,
-      });
-      return {
-        targets: [
-          {
-            url: bootstrap.url,
-            scope: "remote",
-            ...(bootstrap.tlsFingerprint ? { tlsFingerprint: bootstrap.tlsFingerprint } : {}),
-          },
-        ],
-        auth: bootstrap.auth,
-      };
-    } catch {
-      return { targets: [], auth: {} };
-    }
-  }
-  return resolveLocalGatewayProbeTargets(config);
-}
-
-function isSafeGatewayProbeTarget(target: GatewayProbeTarget): boolean {
-  if (target.scope === "remote") {
-    return isSafeRemoteGatewayProbeUrl(target.url);
-  }
-  return isSecureWebSocketUrl(target.url, {
-    allowPrivateWs: process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === "1",
-  });
-}
-
-function isSafeRemoteGatewayProbeUrl(url: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  const protocol = normalizeWebSocketProtocol(parsed.protocol);
-  if (protocol === "wss:") {
-    return true;
-  }
-  if (protocol !== "ws:") {
-    return false;
-  }
-  if (isLoopbackHost(parsed.hostname.replace(/\.+$/, ""))) {
-    return true;
-  }
-  return (
-    process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === "1" &&
-    isSecureWebSocketUrl(url, { allowPrivateWs: true })
-  );
-}
-
-async function resolveLocalGatewayProbeTargets(
-  config: OpenClawConfig,
-): Promise<{ targets: GatewayProbeTarget[]; auth: GatewayProbeAuth }> {
-  const [
-    { resolveControlUiLinks },
-    { resolveGatewayClientBootstrap },
-    { readActiveGatewayLockPort },
-  ] = await Promise.all([
-    import("../gateway/control-ui-links.js"),
-    import("../gateway/client-bootstrap.js"),
-    import("../infra/gateway-lock.js"),
-  ]);
-  const gateway = config.gateway;
-  const configuredPort = resolveGatewayPort(config);
-  const hasExplicitPort = Boolean(normalizeOptionalString(process.env.OPENCLAW_GATEWAY_PORT));
-  const activePort = hasExplicitPort ? undefined : await readActiveGatewayLockPort();
-  const port = activePort ?? configuredPort;
-  const connection = await resolveGatewayClientBootstrap({
-    config,
-    authPolicy: "probe",
-    modeOverride: "local",
-    ignoreEnvUrlOverride: true,
-    localPortOverride: port,
-  });
-  const baseParams = {
-    port,
-    basePath: gateway?.controlUi?.basePath,
-    tlsEnabled: gateway?.tls?.enabled === true,
-  };
-  const sharedTarget = {
-    ...(connection.tlsFingerprint ? { tlsFingerprint: connection.tlsFingerprint } : {}),
-    ...(connection.preauthHandshakeTimeoutMs
-      ? { preauthHandshakeTimeoutMs: connection.preauthHandshakeTimeoutMs }
-      : {}),
-  };
-  const loopbackTarget: GatewayProbeTarget = {
-    ...sharedTarget,
-    url: connection.url,
-    scope: "local-loopback",
-  };
-  const bind = gateway?.bind;
-  if (bind !== "tailnet" && bind !== "custom") {
-    return { targets: [loopbackTarget], auth: connection.auth };
-  }
-  const configuredLinks = resolveControlUiLinks({
-    ...baseParams,
-    bind,
-    customBindHost: gateway?.customBindHost,
-  });
-  const targets =
-    configuredLinks.wsUrl === connection.url
-      ? [loopbackTarget]
-      : [
-          loopbackTarget,
-          {
-            ...sharedTarget,
-            url: configuredLinks.wsUrl,
-            scope: "local-configured" as const,
-          },
-        ];
-  return { targets, auth: connection.auth };
 }
 
 function findBuiltInCommandDescriptor(primary: string) {
@@ -1092,26 +851,7 @@ async function runCliWithPreparedOutputMode(
         await setupWizardCommand(bareRootLaunchTarget.classic ? { classic: true } : {});
         return;
       }
-      const { runTui } = await import("../tui/tui.js");
-      await runTui({
-        deliver: false,
-        ...(bareRootLaunchTarget.local
-          ? { local: true }
-          : {
-              config: bareRootLaunchTarget.config,
-              boundGateway: {
-                url: bareRootLaunchTarget.gatewayUrl,
-                ...(bareRootLaunchTarget.configuredRemote ? { configuredRemote: true } : {}),
-                ...(bareRootLaunchTarget.token ? { token: bareRootLaunchTarget.token } : {}),
-                ...(bareRootLaunchTarget.password
-                  ? { password: bareRootLaunchTarget.password }
-                  : {}),
-                ...(bareRootLaunchTarget.tlsFingerprint
-                  ? { tlsFingerprint: bareRootLaunchTarget.tlsFingerprint }
-                  : {}),
-              },
-            }),
-      });
+      await launchTui(bareRootLaunchTarget);
       return;
     }
 

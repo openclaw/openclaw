@@ -7,11 +7,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { tryReadJson } from "../../infra/json-files.js";
-import {
-  OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_APPROVAL_ARMED_ENV,
-  OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_PROPOSAL_ENV,
-  OPENCLAW_TOOLS_MCP_TOOLS_ENV,
-} from "../../mcp/openclaw-tools-serve-config.js";
 import { extractMcpServerMap } from "../../plugins/bundle-mcp.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../../plugins/bundle-mcp.types.js";
 import type { CliBackendConfig, CliBackendPlugin } from "../../plugins/cli-backend.types.js";
@@ -125,31 +120,14 @@ function filterMcpServers(
   };
 }
 
-function canonicalizeSystemAgentTurnStateForResume(
-  server: BundleMcpConfig["mcpServers"][string],
-): BundleMcpConfig["mcpServers"][string] {
-  if (!isRecord(server.env) || server.env[OPENCLAW_TOOLS_MCP_TOOLS_ENV] !== "openclaw") {
-    return server;
-  }
-  return {
-    ...server,
-    env: {
-      ...server.env,
-      [OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_APPROVAL_ARMED_ENV]: "<openclaw-turn-state>",
-      [OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_PROPOSAL_ENV]: "<openclaw-turn-state>",
-    },
-  };
-}
-
 function canonicalizeBundleMcpConfigForResume(config: BundleMcpConfig): BundleMcpConfig {
   const canonical = mapMcpServers(config, (server, name) => {
-    const canonicalServer = canonicalizeSystemAgentTurnStateForResume(server);
     if (name !== "openclaw") {
-      return canonicalServer;
+      return server;
     }
-    const { url, alwaysLoad } = canonicalServer;
+    const { url, alwaysLoad } = server;
     return {
-      ...canonicalServer,
+      ...server,
       ...(typeof url === "string" ? { url: normalizeOpenClawLoopbackUrl(url) } : {}),
       ...(alwaysLoad === undefined ? {} : { alwaysLoad: true }),
     };

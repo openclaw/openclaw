@@ -1,6 +1,5 @@
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { createExactToolMatcher, type ToolGrantOptions } from "../../shared/tool-grant.js";
-import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { appendCurrentInboundContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import { buildAgentInternalEventContext } from "../internal-events.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
@@ -10,7 +9,6 @@ import {
 } from "../provider-secret-egress.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
-  isSystemAgentOnlyAllowlist,
   preparePluginHarnessToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   type ResolvedPluginHarnessToolPolicies,
@@ -113,9 +111,6 @@ function foldRuntimeEventContext(
 function applyPluginHarnessDenyAllToolPolicy<
   T extends import("./types.js").AgentHarnessAttemptParamsV3 & ToolGrantOptions,
 >(params: T, policies: ResolvedPluginHarnessToolPolicies): T {
-  if (isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow)) {
-    return params;
-  }
   const prompt = resolvePluginHarnessDenyAllToolPolicyPrompt(policies);
   if (!prompt) {
     return params;
