@@ -31,6 +31,7 @@ const PROTECTED_FIELDS = [
   "functions",
   "function_call",
   "model",
+  "modelId",
   "access_programs",
 ];
 

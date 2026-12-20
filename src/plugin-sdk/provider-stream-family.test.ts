@@ -92,7 +92,7 @@ function runPdfFallback(message: AssistantMessage, fallback: () => Promise<strin
 
 afterEach(resetGlobalHookRunner);
 
-it.for(["denial", "cyclic Document"] as const)(
+it.for(["denial", "cyclic Document", "model replacement"] as const)(
   "stops Converse send and model fallback after background policy %s",
   async (failure, { signal }) => {
     const send = vi.fn<ConverseProxyTransport["send"]>(async () => ({
@@ -110,7 +110,11 @@ it.for(["denial", "cyclic Document"] as const)(
       if (typeof event.payload !== "object" || event.payload === null) {
         throw new Error("Expected a Converse request object");
       }
-      Reflect.set(event.payload, "additionalModelRequestFields", { child: event.payload });
+      if (failure === "model replacement") {
+        Reflect.set(event.payload, "modelId", "unselected-model");
+      } else {
+        Reflect.set(event.payload, "additionalModelRequestFields", { child: event.payload });
+      }
       return { payload: event.payload };
     });
     installPolicy(policy);
@@ -119,7 +123,11 @@ it.for(["denial", "cyclic Document"] as const)(
       { endpoint: model.baseUrl, apiKey: "test-converse-token", send },
     );
     const expected =
-      failure === "denial" ? /Blocked by deployment policy/ : /circular|cyclic|call stack|recurs/i;
+      failure === "denial"
+        ? /Blocked by deployment policy/
+        : failure === "model replacement"
+          ? /must not change.*model/
+          : /circular|cyclic|call stack|recurs/i;
     expect(result.errorMessage).toMatch(expected);
     const nativeFallback = vi.fn(async () => "unexpected native fallback");
     await expect(runPdfFallback(result, nativeFallback)).rejects.toThrow(expected);
