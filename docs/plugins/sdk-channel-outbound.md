@@ -592,9 +592,9 @@ enqueue or dispatch. Recovery fails the row before reconciliation or replay.
 
 Allowed results can provide `prepareDeliveryThreadOwner`. Return a non-secret
 ID or `null` for a verified default endpoint. For movable addresses, also
-provide `resolveNoticeRecipient`. Return a stable destination. Core checks
-both at notice capture and enqueue, then sends to that destination. Throw
-on failure. Startup retries temporary errors.
+provide `resolveNoticeRecipient`. Return a stable destination or `null` for
+a confirmed mismatch. Throw on a temporary lookup failure. Core checks both
+at capture and enqueue. Startup retries temporary errors before dispatch.
 
 Reject `queued.unownedLifecycleNotice` on owner-bound routes. Check skipped
 notices with `openclaw update status`. Test `live` and `recovery` with

@@ -7,8 +7,12 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
-import { lookupTelegramChatId } from "./api-fetch.js";
-import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
+import { lookupTelegramChat } from "./api-fetch.js";
+import {
+  telegramApiEndpointId,
+  telegramSharedTopicOwnerId,
+  telegramTopicOwnerId,
+} from "./api-root.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
 import {
   normalizeTelegramChatId,
@@ -16,6 +20,7 @@ import {
   parseTelegramTarget,
   replaceTelegramTargetChatId,
 } from "./targets.js";
+import { resolveTelegramSupergroupThreadScope } from "./thread-spec.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { prepareTelegramDeliveryToken } from "./token.js";
 import { resolveTelegramDeliveryThread } from "./topic-conversation.js";
@@ -281,7 +286,7 @@ export const telegramDurableFinalPolicy = {
     if (phase === "live" || queued?.unownedLifecycleNotice) {
       const target = parseTelegramTarget(to);
       const thread = resolveTelegramDeliveryThread(target, parseTelegramThreadId(threadId));
-      if (thread.scope === "dm" || thread.scope === "forum") {
+      if (thread.scope !== "none") {
         if (phase === "recovery") {
           return {
             status: "permanent_rejection",
@@ -303,7 +308,7 @@ export const telegramDurableFinalPolicy = {
                   const resolved =
                     chatId &&
                     token &&
-                    (await lookupTelegramChatId({
+                    (await lookupTelegramChat({
                       token,
                       chatId,
                       apiRoot: config.apiRoot,
@@ -311,12 +316,21 @@ export const telegramDurableFinalPolicy = {
                       network: config.network,
                       signal: AbortSignal.timeout(5_000),
                     }));
-                  const id = resolved && normalizeTelegramChatId(resolved);
-                  // getChat supports usernames for supergroups and channels only.
-                  if (!id || !Number.isSafeInteger(Number(id)) || Number(id) >= 0) {
+                  if (!resolved) {
                     throw new Error(
-                      "Cannot verify the Telegram topic recipient. Check the username or use a numeric group ID.",
+                      "Cannot verify the Telegram topic recipient. Check the username or use a numeric chat ID.",
                     );
+                  }
+                  const id = normalizeTelegramChatId(resolved.id);
+                  // A public channel is not its inbox. Only the same supergroup
+                  // namespace can receive this address's original topic field.
+                  if (
+                    !id ||
+                    !Number.isSafeInteger(Number(id)) ||
+                    Number(id) >= 0 ||
+                    resolveTelegramSupergroupThreadScope(resolved) !== thread.scope
+                  ) {
+                    return null;
                   }
                   return replaceTelegramTargetChatId(to, id);
                 },
@@ -324,8 +338,8 @@ export const telegramDurableFinalPolicy = {
             : {}),
           prepareDeliveryThreadOwner: async () => {
             const endpoint = telegramApiEndpointId(config.apiRoot);
-            if (thread.scope === "forum") {
-              return telegramTopicOwnerId("forum", endpoint) ?? null;
+            if (thread.scope !== "dm") {
+              return telegramSharedTopicOwnerId(endpoint) ?? null;
             }
             const owner = telegramTopicOwnerId(
               "dm",

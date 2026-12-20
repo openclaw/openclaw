@@ -733,7 +733,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       ["public forum", "-1001:topic:89", null],
       ["ordinary group", "-1001", undefined],
       ["ordinary private chat", "123", undefined],
-      ["channel inbox", "-1001:direct-topic:89", undefined],
+      ["channel inbox", "-1001:direct-topic:89", null],
     ] as const)("selects the delivery owner for a %s", async (_, to, owner) => {
       const admission = telegramDurableFinalPolicy.admitDeferredDelivery({
         cfg: {},

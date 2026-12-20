@@ -83,9 +83,13 @@ it.each([
   },
 );
 
-it.each(["work", "other"])(
-  "checks the config restart recipient against the %s account",
-  async (accountId) => {
+it.each([
+  ["work", "gateway.port", true],
+  ["other", "gateway.port", true],
+  ["work", "transcripts.autoStart", false],
+] as const)(
+  "checks the config restart recipient against the %s account for %s",
+  async (accountId, path, requiresRestart) => {
     const lookup = await import("../session-utils-store-worker.js");
     const lifecycle = await import("../../infra/outbound/lifecycle-notice-route.js");
     const sessionKey = "agent:main:config-notice";
@@ -112,9 +116,9 @@ it.each(["work", "other"])(
       kind: "config-patch",
       mode: "config.patch",
       configPath: "openclaw.json",
-      changedPaths: ["gateway.port"],
+      changedPaths: [path],
       previousConfig: runtimeConfig,
-      nextConfig: authoredConfig,
+      nextConfig: requiresRestart ? authoredConfig : { ...runtimeConfig, ...transcripts },
       client: null,
     });
     expect(capture).toHaveBeenCalledOnce();
@@ -127,6 +131,7 @@ it.each(["work", "other"])(
       expect.objectContaining({ key: sessionKey, cfg: runtimeConfig }),
     );
     expect(result.sentinelPersisted).toBe(true);
+    expect(result.payload.stats?.requiresRestart).toBe(requiresRestart);
     expect(result.payload.stats?.noticeThread).toEqual(noticeThread);
     expect(result.payload.deliveryContext).toEqual(
       noticeThread ? destination : { channel: "telegram", accountId },

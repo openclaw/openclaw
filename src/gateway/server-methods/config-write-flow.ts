@@ -350,6 +350,8 @@ export async function resolveGatewayConfigRestartWriteResult(params: {
   const { sessionKey, note, restartDelayMs, deliveryContext, threadId } = parseRestartRequestParams(
     params.requestParams,
   );
+  // Hot reload still persists the acknowledgement. A later startup can
+  // deliver it, so capture its original route even without a scheduled restart.
   const {
     deliveryContext: target,
     threadId: topic,

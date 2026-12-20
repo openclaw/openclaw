@@ -323,12 +323,14 @@ export async function sendTelegramPayloadMessages(params: {
 }
 
 function deliveryOwner(target: { to: string; threadOwnerId?: string | null }) {
-  return target.threadOwnerId === undefined
-    ? {}
-    : telegramTopicDeliveryOwner(
-        target.threadOwnerId,
-        parseTelegramTarget(target.to).chatType === "direct",
-      );
+  if (target.threadOwnerId === undefined) {
+    return {};
+  }
+  const { chatType, directMessagesTopicId } = parseTelegramTarget(target.to);
+  return telegramTopicDeliveryOwner(
+    target.threadOwnerId,
+    directMessagesTopicId == null && chatType === "direct",
+  );
 }
 
 export function createTelegramOutboundAdapter(

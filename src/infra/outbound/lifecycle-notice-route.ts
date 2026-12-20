@@ -78,6 +78,9 @@ export async function captureLifecycleNoticeThread(
     }
     const ownerId = await result.prepareDeliveryThreadOwner();
     const resolvedTo = await result.resolveNoticeRecipient?.();
+    if (result.resolveNoticeRecipient && !resolvedTo) {
+      return target;
+    }
     return { ...target, ownerId, ...(resolvedTo ? { resolvedTo } : {}) };
   } catch {
     // A missing owner records a failed capture. A later config must never

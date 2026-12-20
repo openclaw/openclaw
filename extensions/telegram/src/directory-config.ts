@@ -12,6 +12,7 @@ import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { resolveTelegramBotHasTopicsEnabled } from "./bot-info.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { getOptionalTelegramRuntime } from "./runtime.js";
+import { resolveTelegramSupergroupThreadScope } from "./thread-spec.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
 export function resolveTelegramDirectoryConfig(
@@ -164,17 +165,11 @@ export async function resolveTelegramThreadParent(
           ? { scope: "dm" as const, username: undefined }
           : undefined;
       }
-      if (
-        !chatId.startsWith("-") ||
-        chat.type !== "supergroup" ||
-        (!chat.is_direct_messages && !chat.is_forum)
-      ) {
+      if (!chatId.startsWith("-") || chat.type !== "supergroup") {
         return undefined;
       }
-      return {
-        scope: chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const),
-        username: chat.username,
-      };
+      const scope = resolveTelegramSupergroupThreadScope(chat);
+      return scope ? { scope, username: chat.username } : undefined;
     },
     ownerAgentId,
   );

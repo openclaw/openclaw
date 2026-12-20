@@ -7,9 +7,29 @@ import { resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
 
 const TELEGRAM_BOT_API_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
+type TelegramChatLookup = {
+  token: string;
+  chatId: string;
+  signal?: AbortSignal;
+  apiRoot?: string;
+  timeoutSeconds?: unknown;
+};
+
+type TelegramChatTransport = TelegramChatLookup & {
+  proxyUrl?: string;
+  network?: TelegramNetworkConfig;
+};
+
+type TelegramChatFetch = TelegramChatLookup & { fetchImpl?: typeof fetch };
+
 type TelegramGetChatResponse = {
   ok?: boolean;
-  result?: { id?: number | string };
+  result?: {
+    id?: number | string;
+    type?: string;
+    is_direct_messages?: boolean;
+    is_forum?: boolean;
+  };
 };
 
 export function resolveTelegramChatLookupFetch(params?: {
@@ -21,20 +41,16 @@ export function resolveTelegramChatLookupFetch(params?: {
   return resolveTelegramFetch(proxyFetch, { network: params?.network });
 }
 
-export async function lookupTelegramChatId(params: {
-  token: string;
-  chatId: string;
-  signal?: AbortSignal;
-  apiRoot?: string;
-  proxyUrl?: string;
-  network?: TelegramNetworkConfig;
-  timeoutSeconds?: unknown;
-}): Promise<string | null> {
+export async function lookupTelegramChatId(params: TelegramChatTransport): Promise<string | null> {
+  return (await lookupTelegramChat(params))?.id ?? null;
+}
+
+export async function lookupTelegramChat(params: TelegramChatTransport) {
   const proxyUrl = params.proxyUrl?.trim();
   const proxyFetch = proxyUrl ? makeProxyFetch(proxyUrl) : undefined;
   const transport = resolveTelegramTransport(proxyFetch, { network: params.network });
   try {
-    return await fetchTelegramChatId({
+    return await fetchTelegramChat({
       ...params,
       fetchImpl: transport.fetch,
     });
@@ -43,14 +59,11 @@ export async function lookupTelegramChatId(params: {
   }
 }
 
-export async function fetchTelegramChatId(params: {
-  token: string;
-  chatId: string;
-  signal?: AbortSignal;
-  apiRoot?: string;
-  fetchImpl?: typeof fetch;
-  timeoutSeconds?: unknown;
-}): Promise<string | null> {
+export async function fetchTelegramChatId(params: TelegramChatFetch): Promise<string | null> {
+  return (await fetchTelegramChat(params))?.id ?? null;
+}
+
+async function fetchTelegramChat(params: TelegramChatFetch) {
   const apiBase = resolveTelegramApiBase(params.apiRoot);
   const url = `${apiBase}/bot${params.token}/getChat?chat_id=${encodeURIComponent(params.chatId)}`;
   const fetchImpl = params.fetchImpl ?? fetch;
@@ -76,7 +89,12 @@ export async function fetchTelegramChatId(params: {
     ) as TelegramGetChatResponse | null;
     const id = data?.ok ? data?.result?.id : undefined;
     if (typeof id === "number" || typeof id === "string") {
-      return String(id);
+      return {
+        id: String(id),
+        type: data?.result?.type,
+        is_direct_messages: data?.result?.is_direct_messages,
+        is_forum: data?.result?.is_forum,
+      };
     }
     return null;
   } catch {

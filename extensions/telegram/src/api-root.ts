@@ -39,15 +39,19 @@ export function telegramApiEndpointId(apiRoot?: string): string {
   return prefix === DEFAULT_TELEGRAM_API_ROOT + "/" ? "telegram" : sha256Hex(prefix).slice(0, 32);
 }
 
-// Forum topics belong to the endpoint across bots. Preserve existing public
-// Telegram forum references. Private topics also belong to one particular bot.
+// A forum or channel inbox can be reached by several bots on one server.
+// Keep the default endpoint implicit in existing public topic references.
+export function telegramSharedTopicOwnerId(endpoint: string) {
+  return endpoint === "telegram" ? undefined : endpoint;
+}
+
 export function telegramTopicOwnerId(
   scope: TelegramThreadSpec["scope"],
   endpoint: string,
   botUserId?: number,
 ) {
   if (scope === "forum") {
-    return endpoint === "telegram" ? undefined : endpoint;
+    return telegramSharedTopicOwnerId(endpoint);
   }
   if (scope !== "dm" || !botUserId) {
     return undefined;
