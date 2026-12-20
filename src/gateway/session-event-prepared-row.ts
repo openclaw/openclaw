@@ -48,6 +48,21 @@ function createPublicationOwner(projection: SessionRowProjection) {
       }
     });
   }
+  function waitForTurn() {
+    return new Promise<void>((resolve) => {
+      waiting.add(resolve);
+      wakeNext();
+    });
+  }
+  function isTurnBlocked(resumed: boolean) {
+    if (!resumed && (wake || waiting.size > 0)) {
+      return true;
+    }
+    return (
+      reset !== undefined &&
+      (started >= PUBLICATIONS_PER_TURN || performance.now() - startedAt >= PUBLICATION_BUDGET_MS)
+    );
+  }
   function claimTurn(resumed: boolean) {
     const now = performance.now();
     if (!reset) {
@@ -63,10 +78,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
       started >= PUBLICATIONS_PER_TURN ||
       now - startedAt >= PUBLICATION_BUDGET_MS
     ) {
-      return new Promise<void>((resolve) => {
-        waiting.add(resolve);
-        wakeNext();
-      });
+      return waitForTurn();
     }
     started++;
     return undefined;
@@ -77,6 +89,11 @@ function createPublicationOwner(projection: SessionRowProjection) {
         (async () => {
           let resumed = false;
           for (;;) {
+            if (isTurnBlocked(resumed)) {
+              await waitForTurn();
+              resumed = true;
+              continue;
+            }
             let yieldUntil: Promise<void> | undefined;
             const prepared = await projection.withPreparedExactRows(
               queries,

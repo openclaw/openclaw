@@ -31,6 +31,7 @@ import {
 import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import { finalizeAgentTools } from "../../agent-tools.finalize.js";
 import type { AnyAgentTool } from "../../agent-tools.types.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -229,7 +230,7 @@ describe("pending spawn invocation authority", () => {
       expect(
         Array.from(subagentRuns.values()).some((entry) => entry.controllerSessionKey === key("b")),
       ).toBe(false);
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const slow = await beginSessionEffect({
         scope: storePath,
         identities: [key(slowId), `${slowId}-session`],
@@ -255,8 +256,7 @@ describe("pending spawn invocation authority", () => {
         });
       };
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
+        await entered.waitBefore(
           cancellation,
           "Cancellation settled before interrupting the pending sibling admission",
         );
@@ -421,7 +421,7 @@ describe("pending spawn invocation authority", () => {
         },
         assertAllowed: () => {},
       });
-      const interrupted = createDeferred();
+      const interrupted = createTestCheckpoint();
       lease = consumeSessionEffectHandoff({
         scope: storePath,
         identities,
@@ -441,11 +441,7 @@ describe("pending spawn invocation authority", () => {
         expectedGeneration: entry.generation,
         expectedOwnerKey: parentSessionKey,
       });
-      await awaitGateBeforeSettlement(
-        interrupted.promise,
-        cancellation,
-        "Cancellation returned before drain",
-      );
+      await interrupted.waitBefore(cancellation, "Cancellation returned before drain");
       const accepted = observeSubagentRun("accepted-task-run");
       try {
         response.resolve();
