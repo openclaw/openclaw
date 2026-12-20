@@ -71,6 +71,7 @@ function readGroupMetadataCacheEntry<T extends WhatsAppGroupMetadataCacheEntry>(
 export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCacheOwnerParams) {
   const reconnectCache = params.reconnectCache ?? new Map();
   const localCache = new Map<string, LocalGroupMetadataCacheEntry>();
+  const fullUpdates = new WeakMap<GroupMetadata, number>();
   const detachListeners: Array<() => void> = [];
   let cacheRevision = 0;
   let closed = false;
@@ -109,6 +110,7 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
       return;
     }
     cacheRevision++;
+    fullUpdates.set(meta, cacheRevision);
     rememberWhatsAppBaileysCacheEntry(params.baileysCache, jid, meta, GROUP_META_TTL_MS);
     rememberGroupMetadataCacheEntry(reconnectCache, jid, summarizeForReconnect(meta));
     localCache.delete(jid);
@@ -127,8 +129,10 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
   };
 
   const fetchMetadata = async (jid: string, revision: number) => {
-    const updatedRoster = () =>
-      !closed && revision !== cacheRevision ? readProviderRoster(jid) : undefined;
+    const updatedRoster = () => {
+      const meta = !closed && revision !== cacheRevision && params.baileysCache?.get(jid)?.value;
+      return meta && (fullUpdates.get(meta) ?? 0) > revision ? readProviderRoster(jid) : undefined;
+    };
     try {
       const meta = await (params.getCurrentSock() ?? params.sock).groupMetadata(jid);
       return updatedRoster() ?? meta;
