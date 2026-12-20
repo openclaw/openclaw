@@ -1084,7 +1084,6 @@ const startupEnglish = {
     needsAttention: "Needs attention",
   },
   labsPage: {
-    sectionDescription: "Changes save without restarting the Gateway.",
     restartRequired: "Gateway restart required.",
     saveErrorTitle: "Couldn’t save this setting. Try again.",
     saveFailed: "The feature setting could not be saved.",

@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { createApplicationGatewaySnapshot } from "../test-helpers/application-context-fixtures.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import {
   beginPanelRefresh,
@@ -35,9 +36,7 @@ it.each([
   ["", { suspensionPhase: "prepared" }],
 ] as const)("retains stale data without a callout while unavailable: %s %j", (reason, state) => {
   const error = reason
-    ? new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Temporarily unavailable",
+    ? gatewayRequestError("UNAVAILABLE", "Temporarily unavailable", {
         retryable: true,
         details: { reason },
       })

@@ -2,12 +2,14 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
+import { captureHomeHelpTarget, openHomeHelp } from "../app/home-help.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
 import { projectGateway, projectMentions, projectOverlays } from "../lib/reactive/application.ts";
@@ -110,6 +112,39 @@ export async function openSidebarAttentionItem(
     } finally {
       if (item.action.kind === "openClawIdRecovery") {
         context.sidebarAttention.refreshOpenClawId();
+      }
+    }
+    return;
+  }
+  if (item.action.kind === "gatewayHealth") {
+    const { facts, repair } = item.action;
+    try {
+      if (
+        !isCurrent() ||
+        !isGatewayAvailable(context.gateway.snapshot) ||
+        !canCallGatewayMethod(context.gateway.snapshot, "chat.send", "operator.admin") ||
+        !context.sidebarAttention.entries.some(
+          (entry) =>
+            entry.type === "attention" &&
+            entry.kind === item.kind &&
+            entry.signature === item.signature,
+        )
+      ) {
+        return;
+      }
+      openHomeHelp(
+        context,
+        captureHomeHelpTarget(context),
+        t(
+          repair
+            ? "attention.gatewayHealth.repairQuestion"
+            : "attention.gatewayHealth.investigateQuestion",
+          { facts: facts.join("\n") },
+        ),
+      );
+    } catch (error) {
+      if (isCurrent()) {
+        showToast({ message: formatUiError(error), severity: "error" });
       }
     }
   }

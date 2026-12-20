@@ -37,6 +37,23 @@ and [Device pairing](/web/control-ui/connect-and-pair#device-pairing-first-conne
 Running the Gateway in Docker? See
 [Using the Control UI browser](/install/docker#using-the-control-ui-browser).
 
+## Gateway health notifications
+
+Admins can open **Notifications → System** to check the running Gateway. A
+[Node.js security recommendation](/install/node#check-your-version) is advisory:
+it does not block updates and does not apply to Bun. Other alerts cover plugin
+failures, unavailable channel credentials or message intake, exhausted reconnect
+attempts, and a failed configuration file watcher. Turning off automatic reload
+does not itself trigger an alert.
+
+The Gateway reports overload after at least a minute of continuous event loop
+pressure. Disk alerts apply to the volume holding Gateway state, not every mounted
+disk. They appear below 5% free or 1 GiB, whichever is smaller, and clear at
+7.5% free or 1.5 GiB, whichever is smaller. Allow a minute for a disk recovery
+check with the Control UI visible.
+
+Expand an alert to see the next step. Administrators can select **Investigate** for read-only checks or **Guide me through a fix** for a repair plan. Review the alert details in the Home composer and send the draft when ready. Alerts clear independently as the Gateway reports recovery.
+
 ## Serving settings
 
 | Key                                        | Type    | Default              | Description                                                                                                                             |

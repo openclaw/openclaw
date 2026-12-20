@@ -541,15 +541,13 @@ export async function executeLocalWorkspaceManifestRead(
   const root =
     capture?.root ?? (target === "canonical" ? row.projection_path : action.canonicalRoot);
   const includePaths = target === "projection" ? new Set(canonicalPaths) : undefined;
-  const needsGitIgnore =
-    !includePaths ||
-    IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some((output) => {
-      const topLevel = output.split("/", 1)[0]!;
-      return includePaths.has(topLevel) || records.has(topLevel);
-    });
-  const gitIgnore = needsGitIgnore
-    ? await readLocalWorkspaceGitExclusions(action.canonicalRoot, root, canonicalPaths)
-    : undefined;
+  const loadGitIgnore = () =>
+    readLocalWorkspaceGitExclusions(action.canonicalRoot, root, canonicalPaths);
+  const needsGitIgnore = IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some((output) => {
+    const topLevel = output.split("/", 1)[0]!;
+    return includePaths ? includePaths.has(topLevel) || records.has(topLevel) : records.has(output);
+  });
+  const gitIgnore = needsGitIgnore ? await loadGitIgnore() : undefined;
   const excluded = new Set<string>();
   const preserveDirectories = new Set<string>();
   for (const [entryPath, { node }] of records) {
@@ -600,6 +598,7 @@ export async function executeLocalWorkspaceManifestRead(
       baseCommit: row.base_commit,
       includePaths,
       gitIgnore,
+      loadGitIgnore: !includePaths && !gitIgnore ? loadGitIgnore : undefined,
       preserveDirectories,
       buildCacheInputs: new Set(retained),
       reuseFile: (entryPath, stats) => {

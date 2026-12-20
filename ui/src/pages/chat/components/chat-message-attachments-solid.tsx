@@ -492,7 +492,9 @@ function AttachmentContent(
           prop:authToken={model().media?.authToken}
           prop:sizeBytes={model().media?.sizeBytes}
           prop:serverDurationMs={model().media?.durationMs}
-          prop:voiceNote={attachment().isVoiceNote === true}
+          prop:voiceNote={attachment().isVoiceNote === true || props.item.nativeAudio === true}
+          prop:recording={props.item.nativeAudio === true}
+          prop:caption={props.item.audioCaption}
           prop:onExpand={attachment().isVoiceNote ? undefined : model().openAttachmentSidebar}
           prop:onMediaLoaded={props.onAssistantAttachmentLoaded}
         />

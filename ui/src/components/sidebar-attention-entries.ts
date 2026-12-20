@@ -20,7 +20,17 @@ type SidebarInboxEntryBase<
 
 export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   type: "attention";
-  kind: Exclude<SidebarAttentionKind, "outbox"> | "automationReset";
+  kind:
+    | Exclude<SidebarAttentionKind, "outbox">
+    | "automationReset"
+    | "nodeSecurity"
+    | "pluginHealth"
+    | "channelAuth"
+    | "channelIngress"
+    | "channelRecovery"
+    | "configWatcher"
+    | "gatewayOverload"
+    | "stateDisk";
   icon: IconName;
   label: string;
   detail: string;
@@ -28,9 +38,10 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   arrivedAtMs?: number;
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
+    | { kind: "gatewayHealth"; facts: string[]; canAsk: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdStandby" }
-    | { kind: "openClawIdBrowserApproval"; remote: boolean; label: string };
+    | { kind: "openClawIdBrowserApproval"; remote: boolean; enrollment?: boolean; label: string };
   inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };
   signature: string;
 };

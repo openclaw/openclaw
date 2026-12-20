@@ -44,6 +44,7 @@ import { createChatHeaderState, renderModelControls } from "./chat-model-control
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { switchChatModel, switchChatSetting } from "./chat-session.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
 import * as chatThread from "./chat-thread.ts";
 import { expectInlineImageOpened } from "./chat-view-media.test-support.ts";
@@ -828,14 +829,13 @@ describe("chat transcript rendering", () => {
         role: "user" as const,
         visibleContent: "text" as const,
         messages: [
-          createMessageEntry("user:attachment-run", {
-            role: "user",
-            content: "Send the attachment",
-            __openclaw: {
+          createMessageEntry(
+            "user:attachment-run",
+            untimedMessage("user", "Send the attachment", {
               id: "user:attachment-run",
               idempotencyKey: "attachment-run:user",
-            },
-          }),
+            }),
+          ),
         ],
         timestamp: 1,
         isStreaming: false,
@@ -3524,17 +3524,12 @@ describe("right-click Reply", () => {
     const onSetReply = vi.fn();
     const transcript = createTestTranscript();
     const messages = [
-      {
-        role: "user",
-        content: "hello world",
-        timestamp: 1,
-        __openclaw: {
-          id: "msg-stable-1",
-          senderId: "profile-user",
-          senderName: "User",
-          senderIdentity: { type: "profile", id: "profile-user" },
-        },
-      },
+      nativeMessage("user", "hello world", 1, {
+        id: "msg-stable-1",
+        senderId: "profile-user",
+        senderName: "User",
+        senderIdentity: { type: "profile", id: "profile-user" },
+      }),
     ];
     const container = renderChatView({ onSetReply, transcript, messages });
     const bubble = await waitForElement(container, ".chat-bubble");

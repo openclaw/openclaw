@@ -2019,7 +2019,6 @@ describe("memory plugin e2e", () => {
         status: "error",
       });
       expect(absent.content?.[0]?.text).toBe(notDeletedError);
-      expect(absent.content?.[0]?.text).not.toContain("Forgotten");
     }
 
     const queryDeleted = await forgetTool.execute("forget-query-deleted", {

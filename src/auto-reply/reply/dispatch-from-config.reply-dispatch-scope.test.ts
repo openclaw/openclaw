@@ -12,8 +12,9 @@ import {
 } from "./dispatch-from-config.shared.test-harness.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
@@ -104,7 +105,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
     "surfaces a started ACP hook %s without trying another runtime",
     async (failure) => {
       vi.useFakeTimers();
-      const started = createDeferred();
+      const started = createTestCheckpoint();
       const release = createDeferred();
       const effects: string[] = [];
       const { runner } = createHookRunnerWithRegistry([
@@ -145,7 +146,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
         (error: unknown) => error,
       );
       try {
-        await awaitGateBeforeSettlement(started.promise, pending, "ACP runtime did not start");
+        await started.waitBefore(pending, "ACP runtime did not start");
         await vi.advanceTimersByTimeAsync(5);
         expect(await outcome).toBeInstanceOf(Error);
         expect(effects).toEqual(["first-runtime"]);
@@ -469,7 +470,7 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       const entry = { sessionId: "session-1", updatedAt: 1 };
       entries.replaceSessionEntrySync({ storePath: mockSessionStorePath, sessionKey }, entry);
       sessionStoreMocks.currentEntry = entry;
-      const captured = createDeferred();
+      const captured = createTestCheckpoint();
       const release = createDeferred();
       const abort = new AbortController();
       const operatorAuthority = createTestOperatorAuthority({
@@ -497,11 +498,7 @@ describe("dispatchReplyFromConfig reply_dispatch hook", () => {
       });
       let mutation: Promise<unknown> | undefined;
       try {
-        await awaitGateBeforeSettlement(
-          captured.promise,
-          pending,
-          "Admission did not reach state read",
-        );
+        await captured.waitBefore(pending, "Admission did not reach state read");
         mutation = runSessionMutation({
           scope: mockSessionStorePath,
           identities: [sessionKey],

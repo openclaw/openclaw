@@ -9,6 +9,7 @@ import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import {
@@ -186,6 +187,7 @@ suite.define(() => {
         const fade = getComputedStyle(element, "::before");
         return {
           background: getComputedStyle(element).backgroundColor,
+          tint: fade.backgroundColor,
           blur: fade.backdropFilter,
           mask: fade.maskImage,
           pointerEvents: fade.pointerEvents,
@@ -197,6 +199,10 @@ suite.define(() => {
         mask: expect.stringContaining("linear-gradient("),
         pointerEvents: "none",
       });
+
+      const { tint } = await page.evaluate(resolveRenderedColors, { tint: backdrop.tint });
+      expect(tint!.alpha).toBeGreaterThan(0.5);
+      expect(tint!.alpha).toBeLessThan(1);
 
       const media = await page.context().newCDPSession(page);
       await media.send("Emulation.setEmulatedMedia", {

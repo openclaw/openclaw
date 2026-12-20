@@ -566,7 +566,7 @@ suite.define(() => {
       await settingsSidebar.getByRole("link", { name: "Agents", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/agents");
       const agentDefaultsRow = page.getByRole("button", {
-        name: "Agent defaults Defaults every agent inherits unless overridden.",
+        name: "Agent defaults",
       });
       await expect.poll(() => agentDefaultsRow.isVisible()).toBe(true);
       await agentDefaultsRow.click();

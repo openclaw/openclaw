@@ -284,6 +284,9 @@ export function SidebarIssueItem(props: {
   });
   const visibleFacts = createMemo(() => {
     const action = props.item.action;
+    if (action.kind === "gatewayHealth") {
+      return action.facts;
+    }
     return action.kind === "openClawIdBrowserApproval"
       ? props.item.detail.split("\n")
       : action.kind === "openClawIdRecovery"
@@ -320,7 +323,12 @@ export function SidebarIssueItem(props: {
                 <For each={visibleFacts()}>{(fact) => <li>{fact}</li>}</For>
               </ul>
             ) : null}
-            <Show when={props.item.action.kind !== "openClawIdStandby"}>
+            <Show
+              when={
+                props.item.action.kind !== "openClawIdStandby" &&
+                (props.item.action.kind !== "gatewayHealth" || props.item.action.canAsk)
+              }
+            >
               <div class="sidebar-issues-panel__actions">
                 <Show when={props.item.inlineAction}>
                   {(action) => (
@@ -346,8 +354,27 @@ export function SidebarIssueItem(props: {
                   {props.item.action.kind === "openClawIdRecovery" ||
                   props.item.action.kind === "openClawIdBrowserApproval"
                     ? props.item.action.label
-                    : askBrandLabel()}
+                    : props.item.action.kind === "gatewayHealth"
+                      ? t("attention.gatewayHealth.investigate")
+                      : askBrandLabel()}
                 </button>
+                <Show when={props.item.action.kind === "gatewayHealth" ? props.item.action : null}>
+                  {(health) => (
+                    <button
+                      ref={sidebarAttentionFocusRef()}
+                      type="button"
+                      class="sidebar-issues-panel__action"
+                      onClick={() =>
+                        props.handlers.onOpen({
+                          ...props.item,
+                          action: { ...health(), repair: true },
+                        })
+                      }
+                    >
+                      {t("attention.gatewayHealth.repair")}
+                    </button>
+                  )}
+                </Show>
               </div>
             </Show>
           </div>
