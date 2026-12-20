@@ -4,6 +4,7 @@ import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkEntry
 import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -56,6 +57,19 @@ class MainActivityTest {
         newTurnId,
       ),
     )
+  }
+
+  @Test
+  fun closingPartialTextWhileListeningDoesNotStartThinking() {
+    val streaming = realtimeSnapshot(entryStreaming = true)
+    val completed = realtimeSnapshot(entryStreaming = false)
+    val listening =
+      completed.copy(
+        realtimeTalk = completed.realtimeTalk.copy(listening = true, status = WearRealtimeTalkStatus.LISTENING),
+      )
+
+    assertNull(nextRealtimeThinkingTurnId(streaming, listening, currentTurnId = null))
+    assertEquals("prior", nextRealtimeThinkingTurnId(streaming, listening, currentTurnId = "prior"))
   }
 
   @Test

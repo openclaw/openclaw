@@ -745,7 +745,7 @@ internal fun nextRealtimeThinkingTurnId(
   currentTurnId: String?,
 ): String? {
   if (!next.realtimeTalk.active) return null
-  if (previous?.realtimeTalk?.active != true) return currentTurnId
+  if (previous?.realtimeTalk?.active != true || next.realtimeTalk.listening) return currentTurnId
   val previousFinalUserTurnIds =
     previous.realtimeTalk.conversation
       .asSequence()
