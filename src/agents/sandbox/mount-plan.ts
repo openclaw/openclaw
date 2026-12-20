@@ -242,7 +242,18 @@ export async function compareSandboxMountPlan(params: {
           ))),
   );
   if (
-    !actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") ||
+    !actual.every(
+      (mount) =>
+        mount.type === "bind" ||
+        mount.type === "tmpfs" ||
+        (!upgradesProtection &&
+          mount.type === "volume" &&
+          !added.some(
+            (target) =>
+              isPathInsideContainerRoot(target, mount.destination) ||
+              isPathInsideContainerRoot(mount.destination, target),
+          )),
+    ) ||
     managed.length + added.length !== expected.size + expectedTmpfs.size ||
     !managed.every(mountMatches)
   ) {
