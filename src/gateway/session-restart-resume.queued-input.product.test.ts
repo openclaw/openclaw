@@ -169,34 +169,35 @@ it.for([false, true])(
             withinTest(recovered.promise, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
             "the provider finishes the younger queued turn without a request kick",
           ).resolves.toBeUndefined();
+          const order = humanFirst
+            ? [human, answer, wake, wakeAnswer]
+            : [wake, wakeAnswer, human, answer];
           await vi.waitFor(
-            async () =>
+            async () => {
               expect(
                 await fixture.client.request("agent.wait", {
                   runId: queuedRunId,
                   timeoutMs: 5_000,
                 }),
-              ).toMatchObject({ status: "ok" }),
-            { timeout: 30_000 },
+              ).toMatchObject({ status: "ok" });
+              const history = await fixture.client.request<{ messages: unknown[] }>(
+                "chat.history",
+                target,
+              );
+              const messages = history.messages.map((message) => JSON.stringify(message));
+              expect(messages.flatMap((row) => order.filter((text) => row.includes(text)))).toEqual(
+                order,
+              );
+            },
+            { timeout: 30_000, interval: 250 },
           );
           expect(routeRefused).toBe(true);
-          const history = await fixture.client.request<{ messages: unknown[] }>(
-            "chat.history",
-            target,
-          );
-          const messages = history.messages.map((message) => JSON.stringify(message));
           expect(await readSessionPendingInput(session, queuedWake.id)).toBeUndefined();
           expect(
             await findTranscriptEvent(session, { kind: "idempotency", key: inputKey }),
           ).toMatchObject({
             event: { id: queuedWake.id, message: { content: queuedWake.message.content } },
           });
-          const order = humanFirst
-            ? [human, answer, wake, wakeAnswer]
-            : [wake, wakeAnswer, human, answer];
-          expect(messages.flatMap((row) => order.filter((text) => row.includes(text)))).toEqual(
-            order,
-          );
           expect(
             await fixture.client.request("cron.runs", { id: job.id, limit: 10 }),
           ).toMatchObject({
