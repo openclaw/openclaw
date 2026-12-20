@@ -4,7 +4,10 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { stream as streamModel, type Model } from "openclaw/plugin-sdk/llm";
-import * as providerTransportRuntime from "openclaw/plugin-sdk/provider-transport-runtime";
+import {
+  notifyProviderStreamOpened,
+  withProviderAcceptanceObserver,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStreamDeps } from "./stream.test-support.js";
 
@@ -124,24 +127,6 @@ describe("createAnthropicVertexStreamFn", () => {
   beforeAll(async () => {
     ({ createAnthropicVertexStreamFn, createAnthropicVertexStreamFnForModel } =
       await import("./stream-runtime.js"));
-  });
-
-  it("hands the original options and forwarded target to the SDK state owner", () => {
-    const inherit = vi.spyOn(providerTransportRuntime, "inheritModelRequestBodyState");
-    try {
-      const options = {
-        headers: { "x-test": "retained" },
-        onPayload: vi.fn((payload: unknown) => payload),
-      };
-      const forwarded = captureOptions(makeModel({ id: "claude-sonnet-4-6" }), options);
-      expect(inherit).toHaveBeenCalledOnce();
-      expect(inherit.mock.calls[0]?.[0]).toBe(options);
-      expect(inherit.mock.calls[0]?.[1]).toBe(forwarded);
-      expect(forwarded.headers).toBe(options.headers);
-      expect(forwarded.onPayload).toBe(options.onPayload);
-    } finally {
-      inherit.mockRestore();
-    }
   });
 
   it("uses resolver defaults only when no environment override is supplied", () => {
@@ -587,17 +572,11 @@ describe("createAnthropicVertexStreamFn", () => {
   it("forwards the private acceptance observer to the shared Anthropic transport", async () => {
     const acceptanceObserver = vi.fn();
     const onResponse = vi.fn();
-    const options = providerTransportRuntime.withProviderAcceptanceObserver(
-      { onResponse },
-      acceptanceObserver,
-    );
+    const options = withProviderAcceptanceObserver({ onResponse }, acceptanceObserver);
 
     const transportOptions = captureOptions(makeModel({ id: "claude-sonnet-4-6" }), options);
     expect(transportOptions.onResponse).toBe(onResponse);
-    await providerTransportRuntime.notifyProviderStreamOpened({
-      options: transportOptions,
-      cancelStream: vi.fn(),
-    });
+    await notifyProviderStreamOpened({ options: transportOptions, cancelStream: vi.fn() });
     expect(acceptanceObserver).toHaveBeenCalledWith({ kind: "provider_stream_opened" });
   });
 

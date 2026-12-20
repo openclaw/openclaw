@@ -1,14 +1,15 @@
 import crypto, { hash } from "node:crypto";
-import { syncBuiltinESMExports } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { serialize } from "node:v8";
 import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
-import {
-  getModelRequestPolicyGuard,
-  inheritModelRequestBodyState,
-} from "openclaw/plugin-sdk/provider-transport-runtime";
+import type { AssistantMessage, Context, StreamFn } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../packages/ai/src/host.js";
+import {
+  anthropicEvents,
+  createAnthropicResponse,
+} from "../../../packages/ai/src/provider-transport-parity.test-support.js";
 import {
   modelRequestBodyState,
   prepareModelRequestBody,
@@ -25,7 +26,22 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { createMediaAssistantTextCoercer } from "../../media-understanding/assistant-text.js";
+import type { PluginHookBeforeModelRequestEvent } from "../../plugins/hook-model.types.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook, createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
+import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
+import {
+  resolveBundledPluginPublicModulePath,
+  resolveRelativeBundledPluginPublicModuleId,
+} from "../../test-utils/bundled-plugin-public-surface.js";
+import { runWithImageModelFallback } from "../model-fallback-image.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
+import * as pdfNative from "../tools/pdf-native-providers.js";
+import { createCompletionModelRequestOptions } from "./model-request-hook.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
   clearProviderPromptState,
@@ -46,7 +62,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("shares return-preserving request policy state through the transport SDK", () => {
+it("shares return-preserving request policy state through the transport SDK", async () => {
+  const { getModelRequestPolicyGuard, inheritModelRequestBodyState } = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/provider-transport-runtime")
+  >("openclaw/plugin-sdk/provider-transport-runtime");
   const source = {};
   const state = modelRequestBodyState(source);
   const guard = <T>(prepare: () => T): T => prepare();
@@ -68,7 +87,10 @@ it("shares return-preserving request policy state through the transport SDK", ()
   expect(getModelRequestPolicyGuard(inherited)).toBe(replacement);
 });
 
-it("keeps policy lookup read-only and respects destination-owned state", () => {
+it("keeps policy lookup read-only and respects destination-owned state", async () => {
+  const { getModelRequestPolicyGuard, inheritModelRequestBodyState } = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/provider-transport-runtime")
+  >("openclaw/plugin-sdk/provider-transport-runtime");
   const absent = {};
   expect(getModelRequestPolicyGuard(undefined)).toBeUndefined();
   expect(getModelRequestPolicyGuard(absent)).toBeUndefined();
@@ -91,6 +113,155 @@ it("keeps policy lookup read-only and respects destination-owned state", () => {
   inheritModelRequestBodyState(source, emptyTarget);
   expect(modelRequestBodyState(emptyTarget)).toBe(emptyState);
   expect(getModelRequestPolicyGuard(emptyTarget)).toBeUndefined();
+});
+
+it("keeps Vertex screening failures terminal through the public runtime", async () => {
+  const publicSurface = { pluginId: "anthropic-vertex", artifactBasename: "api.js" };
+  const publicModulePath = resolveBundledPluginPublicModulePath(publicSurface);
+  const publicModuleId = resolveRelativeBundledPluginPublicModuleId({
+    ...publicSurface,
+    fromModuleUrl: import.meta.url,
+  });
+  const googleAuthId = createRequire(publicModulePath).resolve("google-auth-library");
+  vi.doMock(googleAuthId, async () => ({
+    ...(await vi.importActual<Record<string, unknown>>(googleAuthId)),
+    GoogleAuth: class {
+      async getClient() {
+        return {
+          projectId: "vertex-project",
+          getRequestHeaders: async () =>
+            new Headers({ authorization: "Bearer synthetic-vertex-token" }),
+        };
+      }
+    },
+  }));
+  const requests: Request[] = [];
+  const fetchFixture = vi.fn<typeof fetch>(async (input, init) => {
+    requests.push(new Request(input, init));
+    return createAnthropicResponse(anthropicEvents);
+  });
+  vi.stubGlobal("fetch", fetchFixture);
+  const nativeFallback = vi
+    .spyOn(pdfNative, "anthropicAnalyzePdf")
+    .mockResolvedValue("must not be sent");
+  let mode: "normal" | "denial" | "cyclic metadata" = "normal";
+  const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
+    if (mode === "denial") {
+      throw new Error("Vertex screening policy denied");
+    }
+    if (mode === "cyclic metadata") {
+      if (typeof event.payload !== "object" || event.payload === null) {
+        throw new Error("expected Vertex request object");
+      }
+      Reflect.set(event.payload, "metadata", { child: event.payload });
+      return { payload: event.payload };
+    }
+  });
+  const registry = createMockPluginRegistry([]);
+  addTestHook({
+    registry,
+    pluginId: "test-plugin",
+    hookName: "before_model_request",
+    handler: policy,
+  });
+  initializeGlobalHookRunner(registry);
+  try {
+    const vertex = await vi.importActual<{
+      createAnthropicVertexStreamFnForModel: (
+        model: { baseUrl?: string },
+        env?: NodeJS.ProcessEnv,
+      ) => StreamFn;
+    }>(publicModuleId);
+    const model = makeProviderModelFixture<"anthropic-messages">({
+      id: "claude-sonnet-4-6",
+      provider: "anthropic-vertex",
+      api: "anthropic-messages",
+      baseUrl: "https://vertex.example.test",
+    });
+    const context: Context = {
+      messages: [{ role: "user", content: "Inspect synthetic PDF content.", timestamp: 0 }],
+    };
+    const vertexStream = vertex.createAnthropicVertexStreamFnForModel(model, {
+      GOOGLE_CLOUD_PROJECT: "vertex-project",
+      CLOUD_ML_REGION: "us-east5",
+    });
+    const completions: AssistantMessage[] = [];
+    const coerce = createMediaAssistantTextCoercer("PDF");
+    const run = vi.fn(async (provider: string, modelId: string) => {
+      if (provider === "anthropic") {
+        return pdfNative.anthropicAnalyzePdf({
+          apiKey: "synthetic-native-key",
+          modelId,
+          prompt: "Inspect synthetic PDF content.",
+          pdfs: [{ base64: "JVBERi0=" }],
+          baseUrl: "https://native.example.test",
+        });
+      }
+      const options = createCompletionModelRequestOptions({
+        model,
+        context,
+        options: { maxTokens: 1024 },
+        hookContext: { agentId: "vertex-policy-test", trigger: "plugin-completion" },
+      });
+      const message = await (await vertexStream(model, context, options)).result();
+      completions.push(message);
+      return coerce({ message, provider, model: modelId });
+    });
+    const execute = () =>
+      runWithImageModelFallback({
+        cfg: {
+          agents: {
+            defaults: {
+              imageModel: {
+                primary: "anthropic-vertex/claude-sonnet-4-6",
+                fallbacks: ["anthropic/native-fallback"],
+              },
+            },
+          },
+        },
+        manifestPlugins: createEmptyPluginMetadataSnapshot(),
+        run,
+      });
+    const normal = await execute();
+    expect(completions[0], completions[0]?.errorMessage).toMatchObject({ stopReason: "stop" });
+    expect(normal.result).toBe("Hello world");
+    expect(requests).toHaveLength(1);
+    const request = requests[0] ?? expect.fail("expected a real Vertex SDK request");
+    expect(request.url).toContain(
+      "/projects/vertex-project/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-6:streamRawPredict",
+    );
+    expect(request.headers.get("authorization")).toBe("Bearer synthetic-vertex-token");
+    const body: unknown = await request.json();
+    expect(body).toHaveProperty("anthropic_version", "vertex-2023-10-16");
+    expect(body).not.toHaveProperty("model");
+    expect(nativeFallback).not.toHaveBeenCalled();
+
+    for (const failure of ["denial", "cyclic metadata"] as const) {
+      mode = failure;
+      requests.length = 0;
+      completions.length = 0;
+      fetchFixture.mockClear();
+      nativeFallback.mockClear();
+      policy.mockClear();
+      run.mockClear();
+      await expect(execute()).rejects.toThrow(
+        failure === "denial" ? "Vertex screening policy denied" : /circular/i,
+      );
+      expect(completions).toHaveLength(1);
+      expect(completions[0]).toMatchObject({
+        stopReason: "error",
+        errorCode: "model_request_policy_denied",
+      });
+      expect(policy).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledOnce();
+      expect(fetchFixture).not.toHaveBeenCalled();
+      expect(nativeFallback).not.toHaveBeenCalled();
+    }
+  } finally {
+    resetGlobalHookRunner();
+    vi.doUnmock(googleAuthId);
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each([undefined, 2])(
