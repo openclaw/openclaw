@@ -39,6 +39,7 @@ import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
+  isSubagentRegistryReadbackPending,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -328,60 +329,66 @@ export const finalizeResumedAnnounceGiveUp = async (
     await finishClosedDelivery();
     return;
   }
-  const settled = await settleSubagentCompletionInHistory({ subagent: entry });
+  // Once history settlement starts, registry recovery must not reopen announcement.
+  const runtimeKey = getSubagentRunRuntimeKey(entry);
+  const retryHistory = (delayMs: number) => {
+    clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
+    const timer = setTimeout(() => {
+      void runWithSubagentCleanupWorkAdmission(() =>
+        finalizeResumedAnnounceGiveUp(context, {
+          ...giveUpParams,
+          entry,
+          stateContext,
+          historyRetry: true,
+        }),
+      )
+        .catch((error: unknown) => {
+          params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          // Stop for a retired source or replaced attempt, and bound retries once committed.
+          try {
+            if (!isCurrent()) {
+              return;
+            }
+          } catch {
+            return;
+          }
+          if (entry.cleanupCompletedAt) {
+            return;
+          }
+          const failureCount = context.incrementCleanupFailureCount(entry);
+          if (entry.delivery?.status !== "pending" && failureCount > MAX_DETACHED_CLEANUP_RETRIES) {
+            return;
+          }
+          retryHistory(resolveAnnounceRetryDelayMs(failureCount));
+        })
+        .finally(() => {
+          if (context.scheduledResumeTimers.get(runtimeKey) === scheduled) {
+            context.scheduledResumeTimers.delete(runtimeKey);
+          }
+        });
+    }, delayMs);
+    timer.unref();
+    const scheduled = { timer, historyGeneration: cleanupGeneration };
+    context.scheduledResumeTimers.set(runtimeKey, scheduled);
+  };
+  let settled: Awaited<ReturnType<typeof settleSubagentCompletionInHistory>>;
+  try {
+    assertSubagentRegistryWriteOutcomeKnown([entry.runId], stateContext.admission);
+    settled = await settleSubagentCompletionInHistory({ subagent: entry });
+  } catch (error) {
+    if (!isSubagentRegistryReadbackPending(error)) {
+      throw error;
+    }
+    retryHistory(MIN_ANNOUNCE_RETRY_DELAY_MS);
+    return;
+  }
   entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
   if (isSubagentDeliveryClosed(entry)) {
     await finishClosedDelivery();
     return;
   }
   if (settled === "requesterBusy") {
-    // Retry only the history write: the announcement already ended and must not run again.
-    // A restart resumes the run through normal cleanup.
-    const runtimeKey = getSubagentRunRuntimeKey(entry);
-    const retry = (delayMs: number) => {
-      clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
-      const timer = setTimeout(() => {
-        void runWithSubagentCleanupWorkAdmission(() =>
-          finalizeResumedAnnounceGiveUp(context, {
-            ...giveUpParams,
-            entry,
-            stateContext,
-            historyRetry: true,
-          }),
-        )
-          .catch((error: unknown) => {
-            params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
-            // Stop for a retired source or replaced attempt, and bound retries once committed.
-            try {
-              if (!isCurrent()) {
-                return;
-              }
-            } catch {
-              return;
-            }
-            if (entry.cleanupCompletedAt) {
-              return;
-            }
-            const failureCount = context.incrementCleanupFailureCount(entry);
-            if (
-              entry.delivery?.status !== "pending" &&
-              failureCount > MAX_DETACHED_CLEANUP_RETRIES
-            ) {
-              return;
-            }
-            retry(resolveAnnounceRetryDelayMs(failureCount));
-          })
-          .finally(() => {
-            if (context.scheduledResumeTimers.get(runtimeKey) === scheduled) {
-              context.scheduledResumeTimers.delete(runtimeKey);
-            }
-          });
-      }, delayMs);
-      timer.unref();
-      const scheduled = { timer, historyGeneration: cleanupGeneration };
-      context.scheduledResumeTimers.set(runtimeKey, scheduled);
-    };
-    retry(MIN_ANNOUNCE_RETRY_DELAY_MS);
+    retryHistory(MIN_ANNOUNCE_RETRY_DELAY_MS);
     return;
   }
   if (!settled) {

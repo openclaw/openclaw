@@ -46,7 +46,10 @@ import {
 import type { PendingFinalDeliveryPayload } from "../registry/subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { getSubagentTerminalReplySummary } from "../registry/subagent-run-payload-facts.js";
-import { deleteSubagentSessionForCleanup } from "../registry/subagent-session-cleanup.js";
+import {
+  deleteSubagentSessionForCleanup,
+  isSubagentSessionIdleForCleanup,
+} from "../registry/subagent-session-cleanup.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../spawn/subagent-depth.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import { summarizeDeliveryError } from "./subagent-announce-delivery-retry.js";
@@ -171,6 +174,23 @@ async function runSubagentAnnounceFlowBound(
     (ownResult?.isCurrent() ?? true) &&
     isChildResultsCurrent();
   let childSessionId: string | undefined;
+  const assertChildSessionCurrent = () => {
+    if (!childSessionEffectsAllowed()) {
+      throw new Error("Subagent child-session effects are no longer current.");
+    }
+  };
+  const prepareChildDeletion = async () => {
+    const sessionId = childSessionId;
+    if (!sessionId || !(await prepareChildSessionEffects())) {
+      return false;
+    }
+    return isSubagentSessionIdleForCleanup({
+      sessionId,
+      isCurrent: childSessionEffectsAllowed,
+      countPendingDescendants: () =>
+        countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent),
+    });
+  };
   try {
     let targetRequesterSessionKey = params.requesterSessionKey;
     let targetRequesterAgentId = params.requesterAgentId;
@@ -255,11 +275,6 @@ async function runSubagentAnnounceFlowBound(
       }
 
       const childSessionCurrent = await prepareChildSessionEffects();
-      const assertChildSessionCurrent = () => {
-        if (!childSessionEffectsAllowed()) {
-          throw new Error("Subagent child-session effects are no longer current.");
-        }
-      };
       if (
         childSessionCurrent &&
         childSessionEffectsAllowed() &&
@@ -585,7 +600,7 @@ async function runSubagentAnnounceFlowBound(
     }
     if (
       shouldDeleteChildSession &&
-      (await prepareChildSessionEffects()) &&
+      (await prepareChildDeletion()) &&
       childSessionEffectsAllowed() &&
       ((await params.onBeforeDeleteChildSession?.()) ?? true) &&
       childSessionEffectsAllowed()
@@ -593,8 +608,11 @@ async function runSubagentAnnounceFlowBound(
       await deleteSubagentSessionForCleanup({
         callGateway: callSubagentLifecycleGateway,
         gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
-        prepareCurrent: prepareChildSessionEffects,
-        isCurrent: childSessionEffectsAllowed,
+        prepareCurrent: prepareChildDeletion,
+        isCurrent: () =>
+          Boolean(
+            childSessionId && childSessionEffectsAllowed() && !isSessionRunActive(childSessionId),
+          ),
         childSessionKey: params.childSessionKey,
         childAgentId: params.childAgentId,
         spawnMode: params.spawnMode,

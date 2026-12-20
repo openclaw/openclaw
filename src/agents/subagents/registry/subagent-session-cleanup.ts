@@ -9,6 +9,7 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
@@ -25,6 +26,18 @@ type CallGateway = (options: {
   assertDispatchCurrent?: () => void;
 }) => Promise<unknown>;
 type SubagentSessionCleanupOutcome = "deleted" | "changed" | "failed";
+
+export async function isSubagentSessionIdleForCleanup(params: {
+  sessionId: string;
+  isCurrent: () => boolean;
+  countPendingDescendants: () => Promise<number>;
+}): Promise<boolean> {
+  if (!params.isCurrent() || isSessionRunActive(params.sessionId)) {
+    return false;
+  }
+  const pending = await params.countPendingDescendants();
+  return params.isCurrent() && pending === 0 && !isSessionRunActive(params.sessionId);
+}
 
 export async function deleteSubagentSessionForCleanup(params: {
   callGateway: CallGateway;

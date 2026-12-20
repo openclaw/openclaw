@@ -89,7 +89,7 @@ export async function mutateSubagentRunForKill(
       throw new Error("Subagent kill settlement lost its original run");
     }
   };
-  const markKilledBestEffort = () => {
+  const markKilledBestEffort = (suppressTaskDelivery = params.suppressTaskDelivery) => {
     const selected = currentEntry();
     return selected
       ? markSubagentRunTerminatedBestEffort({
@@ -98,7 +98,7 @@ export async function mutateSubagentRunForKill(
           killClaim,
           withdrawQueuedReservation: params.withdrawQueuedReservation,
           reason: "killed",
-          suppressTaskDelivery: params.suppressTaskDelivery,
+          suppressTaskDelivery,
           suppressSessionEffects: stopAcceptance.queuedOnly,
           context: stateContext,
           assertCurrent: assertSelectedNativeRun,
@@ -128,11 +128,10 @@ export async function mutateSubagentRunForKill(
       : { killed: false };
     if (
       !retired.error &&
-      (!params.suppressTaskDelivery || retired.continuationRetired === true) &&
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
     ) {
-      await markKilledBestEffort();
+      await markKilledBestEffort(retired.continuationRetired ? params.suppressTaskDelivery : false);
     }
     if (!isCurrent()) {
       return { killed: false, superseded: true };

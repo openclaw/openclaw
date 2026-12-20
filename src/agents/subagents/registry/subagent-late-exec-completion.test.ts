@@ -607,10 +607,14 @@ describe("late command completion", () => {
           return restore(params);
         });
         vi.spyOn(persistence, "restoreUncertainSubagentWrites").mockImplementation(
-          async (...args) => {
-            await waitForReadback();
-            return restoreUncertain(...args) ?? 0;
-          },
+          (runs, runReadback) =>
+            restoreUncertain(runs, async (readback) => {
+              const gatedReadback = async () => {
+                await waitForReadback();
+                return readback();
+              };
+              return runReadback ? runReadback(gatedReadback) : gatedReadback();
+            }),
         );
       } else {
         sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
@@ -692,6 +696,7 @@ describe("late command completion", () => {
           ).rejects.toMatchObject({ outcome: "committed" });
           readbackUnavailable = false;
           await testing.sweepOnceForTests();
+          await fixture.settle();
           const dispatch = successfulDispatch();
           await f.deliver();
           expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });

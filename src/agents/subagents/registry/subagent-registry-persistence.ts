@@ -602,30 +602,43 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
   }
 }
 
-export function restoreUncertainSubagentWrites(runs: Map<string, SubagentRunRecord>) {
+export function restoreUncertainSubagentWrites(
+  runs: Map<string, SubagentRunRecord>,
+  runReadback?: (readback: () => Promise<number>) => Promise<number>,
+) {
   for (const pending of pendingWrites) {
     if (pending.uncertain) {
       const context = captureOpenClawStateWorkerContext();
       if (matchesSource(pending, context.admission)) {
+        const selected = [...pendingWrites].filter(
+          (write) => write.uncertain && matchesSource(write, context.admission),
+        );
+        const runIds = [...new Set(selected.flatMap((write) => [...write.runIds]))];
         // Unlike startup restore, readback must preserve live completion custody outside the write.
-        return withSubagentRegistryRestore(context, async () => {
-          const selected = [...pendingWrites].filter(
-            (write) => write.uncertain && matchesSource(write, context.admission),
-          );
-          const runIds = [...new Set(selected.flatMap((write) => [...write.runIds]))];
-          const restored = await readFullSubagentRuns(
+        const readback = () =>
+          withSubagentRegistryRestore(
             context,
-            { kind: "ids", runIds },
-            { current: true },
-          );
-          assertSubagentRegistryWriteSourceCurrent(context);
-          const { publish } = installRestoredSubagentRegistryRows(runs, restored, context, {
+            async () => {
+              const outstanding = selected.filter((write) => pendingWrites.has(write));
+              if (outstanding.length === 0) {
+                return 0;
+              }
+              const restored = await readFullSubagentRuns(
+                context,
+                { kind: "ids", runIds },
+                { current: true },
+              );
+              assertSubagentRegistryWriteSourceCurrent(context);
+              const { publish } = installRestoredSubagentRegistryRows(runs, restored, context, {
+                runIds,
+                pending: outstanding,
+              });
+              publish();
+              return restored.size;
+            },
             runIds,
-            pending: selected,
-          });
-          publish();
-          return restored.size;
-        });
+          );
+        return runReadback ? runReadback(readback) : readback();
       }
     }
   }
@@ -658,17 +671,37 @@ export async function restoreSubagentRunsFromDisk(params: {
 async function withSubagentRegistryRestore<T>(
   context: OpenClawStateWorkerContext,
   restore: () => Promise<T>,
+  runIds?: readonly string[],
 ): Promise<T> {
   const queue = sourceQueue(context.admission);
   const done = createDeferredCore();
-  const previous = [...queue.tails.values(), ...(queue.restore ? [queue.restore] : [])];
-  queue.restore = done.promise;
+  const previous = new Set(queue.restore ? [queue.restore] : []);
+  if (runIds) {
+    for (const id of runIds) {
+      const predecessor = queue.tails.get(id);
+      if (predecessor) {
+        previous.add(predecessor);
+      }
+      queue.tails.set(id, done.promise);
+    }
+  } else {
+    for (const predecessor of queue.tails.values()) {
+      previous.add(predecessor);
+    }
+    queue.restore = done.promise;
+  }
   try {
     await Promise.all(previous);
     assertSubagentRegistryWriteSourceCurrent(context);
     return await restore();
   } finally {
-    if (queue.restore === done.promise) {
+    if (runIds) {
+      for (const id of runIds) {
+        if (queue.tails.get(id) === done.promise) {
+          queue.tails.delete(id);
+        }
+      }
+    } else if (queue.restore === done.promise) {
       queue.restore = undefined;
     }
     done.resolve();

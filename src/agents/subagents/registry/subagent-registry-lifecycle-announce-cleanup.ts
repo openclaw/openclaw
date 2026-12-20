@@ -3,6 +3,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../../../runtime.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import { reserveSubagentCompletionControllerSource } from "../announce/subagent-announce-controller-source.js";
@@ -57,7 +58,10 @@ import { hasRequesterCompletionCohort } from "./subagent-requester-settle-identi
 import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
-import { deleteSubagentSessionForCleanup } from "./subagent-session-cleanup.js";
+import {
+  deleteSubagentSessionForCleanup,
+  isSubagentSessionIdleForCleanup,
+} from "./subagent-session-cleanup.js";
 
 type RunSubagentAnnounceFlow =
   (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
@@ -234,14 +238,28 @@ export const startSubagentAnnounceCleanupFlow = (
         if (childAuthority.status !== "verified") {
           await suppressChildSessionEffects();
         } else {
+          const sessionId = childAuthority.sessionIdentity.sessionId;
+          const deletionCurrent = () =>
+            childSessionEffectsAllowed() && !isSessionRunActive(sessionId);
+          const prepareDeletion = async () =>
+            (await prepareChildSessionEffects()) &&
+            isSubagentSessionIdleForCleanup({
+              sessionId,
+              isCurrent: deletionCurrent,
+              countPendingDescendants: () =>
+                params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent),
+            });
+          if (!(await prepareDeletion())) {
+            return;
+          }
           await commit((draft) => {
             draft.deleteCleanupDispatchedAt ??= Date.now();
           });
           const sessionCleanup = await deleteSubagentSessionForCleanup({
             callGateway: params.callGateway,
             gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
-            isCurrent: childSessionEffectsAllowed,
-            prepareCurrent: prepareChildSessionEffects,
+            isCurrent: deletionCurrent,
+            prepareCurrent: prepareDeletion,
             childSessionKey: entry.childSessionKey,
             childAgentId: childAuthority.childAgentId,
             spawnMode: entry.spawnMode,

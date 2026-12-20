@@ -95,6 +95,7 @@ import {
 import * as registryPersistence from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
+import * as registryReadCache from "./subagent-registry-read-cache.js";
 import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
 import * as subagentRegistry from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
@@ -359,6 +360,73 @@ describe("killSubagentRunAdmin", () => {
 
     expect(result).toEqual({ found: false, killed: false });
   });
+
+  it.each([false, true])(
+    "repairs an accepted Stop's session marker (claimed notice: %s)",
+    async (claimed) => {
+      const { run, storePath, childSessionKey } = await storedRun("retry-abort-marker", {
+        ...adminOwner,
+        expectsCompletionMessage: true,
+        completion: { required: true },
+      });
+      const producer = startProducer(childSessionKey, "sess-retry-abort-marker", storePath);
+      const persist = killSession.persistSubagentAbortedLastRun;
+      using marker = vi.spyOn(killSession, "persistSubagentAbortedLastRun");
+      marker.mockResolvedValueOnce(false).mockImplementation(persist);
+      expect(
+        await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+      ).toMatchObject({
+        killed: true,
+      });
+      const killed = subagentRuns.get(run.runId)!;
+      expect(killed.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+      expect(killed.killReconciliation?.suppressTaskDelivery).toBe(true);
+      const killedAt = killed.killReconciliation?.killedAt;
+      expect(loadSessionEntry({ storePath, sessionKey: childSessionKey })?.abortedLastRun).not.toBe(
+        true,
+      );
+      const notice = claimed
+        ? reserveSessionControllerSource(run.requesterSessionKey, {
+            sourceTurnId: subagentCompletionSourceId(run),
+            policy: { mode: "followup" },
+            target: captureSessionTarget({
+              storeScope: run.requesterStorePath ?? storePath,
+              physicalStorePath: run.requesterStorePath,
+              sessionKey: run.requesterSessionKey,
+              agentId: run.requesterAgentId ?? "main",
+              incarnation: "retry-notice",
+            }),
+          })
+        : undefined;
+      const claim = notice && tryClaimSessionControllerTask(notice);
+      if (claimed) {
+        expect(claim).toBeDefined();
+      }
+      try {
+        const retried = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+        expect(retried).not.toHaveProperty("continuationRetired");
+        expect(loadSessionEntry({ storePath, sessionKey: childSessionKey })?.abortedLastRun).toBe(
+          true,
+        );
+        expect(marker).toHaveBeenCalledTimes(2);
+        expect(producer.cancel).toHaveBeenCalledOnce();
+        expect(subagentRuns.get(run.runId)?.killReconciliation?.killedAt).toBe(killedAt);
+        if (notice) {
+          expect(notice.abortSignal.aborted).toBe(false);
+          expect(notice.claim).toBe(claim);
+        }
+      } finally {
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
+        if (notice) {
+          retireSessionControllerInput(notice);
+          await notice.settlement.promise;
+        }
+      }
+    },
+  );
 
   it.each(["kept", "suppressed", "rejected", "superseded", "claimed", "callback failed"] as const)(
     "preserves a pending cancellation notice unless suppression succeeds (%s)",
@@ -660,6 +728,7 @@ describe("killSubagentRunAdmin", () => {
     "before write",
     "lost receipt",
     "live sibling",
+    "held readback",
     "readback retry",
     "readback throw",
     "readback publication",
@@ -683,9 +752,10 @@ describe("killSubagentRunAdmin", () => {
       fault === "readback retry" ||
       fault === "readback throw" ||
       fault === "readback publication" ||
+      fault === "held readback" ||
       fault === "live sibling";
     const sibling =
-      fault === "live sibling"
+      fault === "live sibling" || fault === "held readback"
         ? (
             await storedRun("readback-sibling", {
               ...adminOwner,
@@ -695,6 +765,9 @@ describe("killSubagentRunAdmin", () => {
               expectsCompletionMessage: true,
               completion: { required: true, resultText: "sibling reply", capturedAt: endedAt },
               delivery: { status: "pending" },
+              ...(fault === "held readback"
+                ? { requesterSettleWake: { status: "pending" as const, attemptCount: 0 } }
+                : {}),
             })
           ).run
         : undefined;
@@ -711,13 +784,32 @@ describe("killSubagentRunAdmin", () => {
       expect(subagentRuns.isCompletionAuthorityRetired(sibling)).toBe(false);
     }
     let readbackFailed = false;
+    const readbackEntered = createDeferred();
+    const releaseReadback = createDeferred();
+    let siblingWrite: Promise<unknown> | undefined;
     const restore = registryPersistence.restoreUncertainSubagentWrites;
     using readbackFault = new DisposableStack();
+    if (fault === "held readback") {
+      fixture.wake.mockResolvedValue(false);
+      let held = false;
+      const read = registryReadCache.readFullSubagentRuns;
+      readbackFault.use(
+        vi.spyOn(registryReadCache, "readFullSubagentRuns").mockImplementation(async (...args) => {
+          const result = await read(...args);
+          if (faulted && !held && args[1]?.kind === "ids" && args[1].runIds.includes(run.runId)) {
+            held = true;
+            readbackEntered.resolve();
+            await releaseReadback.promise;
+          }
+          return result;
+        }),
+      );
+    }
     if (fault === "readback retry" || fault === "readback throw") {
       readbackFault.use(
         vi
           .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
-          .mockImplementation((runs) => {
+          .mockImplementation((...args) => {
             if (!readbackFailed) {
               readbackFailed = true;
               if (fault === "readback throw") {
@@ -725,7 +817,7 @@ describe("killSubagentRunAdmin", () => {
               }
               return Promise.reject(new Error("temporary readback failure"));
             }
-            return restore(runs);
+            return restore(...args);
           }),
       );
     }
@@ -770,6 +862,7 @@ describe("killSubagentRunAdmin", () => {
                   fault === "readback retry" ||
                   fault === "readback throw" ||
                   fault === "readback publication" ||
+                  fault === "held readback" ||
                   fault === "live sibling")
               ) {
                 faulted = true;
@@ -881,6 +974,32 @@ describe("killSubagentRunAdmin", () => {
         });
         expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
       }
+      if (fault === "held readback") {
+        await withTestTimeout(readbackEntered.promise, 10_000, "targeted readback did not start");
+        if (!sibling) {
+          throw new Error("Expected the independent sibling");
+        }
+        siblingWrite = mutateSubagentRuns([sibling.runId], (rows) => ({
+          value: undefined,
+          postimages: new Map([
+            [sibling.runId, { ...rows.get(sibling.runId)!, task: "independent write" }],
+          ]),
+        }));
+        await withTestTimeout(
+          siblingWrite,
+          5_000,
+          "independent write waited for targeted readback",
+        );
+        await vi.waitFor(() =>
+          expect(fixture.wake).toHaveBeenCalledWith(
+            expect.objectContaining({
+              settledEntry: expect.objectContaining({ runId: sibling.runId }),
+            }),
+          ),
+        );
+        expect(input.withdrawalHolds).toBe(1);
+        releaseReadback.resolve();
+      }
       fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
       publication.mockRestore();
       if (uncertain) {
@@ -913,7 +1032,7 @@ describe("killSubagentRunAdmin", () => {
         await restoreSubagentRunsFromDisk({ runs: subagentRuns });
       }
       restored = true;
-      if (sibling) {
+      if (sibling && fault !== "held readback") {
         expect(subagentRuns.isCompletionAuthorityRetired(sibling)).toBe(false);
         subagentRegistry.resumeSubagentRun(sibling.runId);
         await vi.waitFor(() =>
@@ -936,6 +1055,8 @@ describe("killSubagentRunAdmin", () => {
         expect(probeClaim).toBeDefined();
       }
     } finally {
+      releaseReadback.resolve();
+      await siblingWrite?.catch(() => {});
       stopProjection();
       stopPersistence();
       fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
@@ -1193,16 +1314,23 @@ describe("killSubagentRunAdmin", () => {
         }),
     );
     observers.use(
-      vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites").mockImplementation((runs) => {
-        if (!firstReadback) {
-          return restore(runs);
-        }
-        firstReadback = false;
-        readbackEntered.resolve();
-        return releaseReadback.promise.then(() =>
-          order === "full restore" ? restoreSubagentRunsFromDisk({ runs }) : (restore(runs) ?? 0),
-        );
-      }),
+      vi
+        .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
+        .mockImplementation((...args) => {
+          if (!firstReadback) {
+            return restore(...args);
+          }
+          firstReadback = false;
+          const [runs, runReadback] = args;
+          const readback = async () => {
+            readbackEntered.resolve();
+            await releaseReadback.promise;
+            return order === "full restore"
+              ? restoreSubagentRunsFromDisk({ runs })
+              : (restore(runs) ?? 0);
+          };
+          return runReadback ? runReadback(readback) : readback();
+        }),
     );
     const retire = subagentRegistry.retireSubagentObligations;
     observers.use(

@@ -70,6 +70,7 @@ export function createSubagentRegistrySweeper(params: {
   let sweepInProgress = false;
   let rerunRequested = false;
   let readbackPending = false;
+  let readbackWork: Promise<number | undefined> | undefined;
   const pendingWork = new Set<Promise<unknown>>();
 
   function trackWork<T>(run: () => Promise<T>): Promise<T> {
@@ -97,7 +98,7 @@ export function createSubagentRegistrySweeper(params: {
 
   function stopIfIdle() {
     const pendingRequesterSettlements = params.resumePendingRequesterSettlements();
-    if (runs.size === 0 && !pendingRequesterSettlements && !readbackPending) {
+    if (runs.size === 0 && !pendingRequesterSettlements && !readbackPending && !readbackWork) {
       stop();
     }
   }
@@ -150,6 +151,62 @@ export function createSubagentRegistrySweeper(params: {
     );
   }
 
+  function startReadback() {
+    if (readbackWork) {
+      return;
+    }
+    readbackPending = true;
+    const drainSignal = getGatewayRestartDrainSignal();
+    const failed = (error: unknown) => {
+      readbackWork = undefined;
+      if (isGatewayRestartDrainError(error)) {
+        readbackPending = false;
+        return;
+      }
+      params.warn("subagent registry readback is pending", { error });
+      if (readbackPending && !drainSignal.aborted) {
+        schedule();
+      }
+    };
+    try {
+      let readbackFailure: { error: unknown } | undefined;
+      const pending = restoreUncertainSubagentWrites(runs, (readback) =>
+        runWithGatewayDetachedWorkAdmission(async () => {
+          try {
+            return await readback();
+          } catch (error) {
+            readbackFailure = { error };
+            return 0;
+          }
+        }, "subagents:registry-readback"),
+      );
+      if (!pending) {
+        readbackPending = false;
+        return;
+      }
+      const work = trackWork(() => pending);
+      readbackWork = work;
+      void work.then((restored) => {
+        if (readbackFailure) {
+          failed(readbackFailure.error);
+          return;
+        }
+        readbackWork = undefined;
+        const resume = readbackPending;
+        readbackPending = false;
+        if (resume && !drainSignal.aborted) {
+          if (restored !== undefined) {
+            schedule({ delayMs: 0 });
+          } else {
+            stopIfIdle();
+          }
+        }
+      }, failed);
+    } catch (error) {
+      failed(error);
+    }
+  }
+
   async function sweepOnce() {
     if (sweepInProgress) {
       return;
@@ -157,16 +214,7 @@ export function createSubagentRegistrySweeper(params: {
     sweepInProgress = true;
     const drainSignal = getGatewayRestartDrainSignal();
     try {
-      try {
-        await restoreUncertainSubagentWrites(runs);
-        readbackPending = false;
-      } catch (error) {
-        readbackPending = true;
-        params.warn("subagent registry readback is pending", { error });
-        if (!drainSignal.aborted) {
-          schedule();
-        }
-      }
+      startReadback();
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);
       if (runEntries.length === 0) {

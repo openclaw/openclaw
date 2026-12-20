@@ -6,9 +6,11 @@ import { assert, beforeEach, expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../../../test/helpers/promise.js";
 import {
   appendTranscriptMessage,
+  loadTranscriptEvents,
   readLatestSessionTranscriptReport,
 } from "../../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
+import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
@@ -16,8 +18,12 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { setTestEnvValue, withEnvAsync } from "../../../test-utils/env.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
+import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
-import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
+import {
+  isSubagentRegistryWriteCommand,
+  isSubagentCompletionMutation,
+} from "../../subagent-test-fixtures.test-helpers.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import {
   announcementFixture,
@@ -30,6 +36,10 @@ import {
   updateRun,
   withUnreadableReceipt,
 } from "./subagent-announcement.test-support.js";
+import {
+  attachActiveEmbeddedRun,
+  detachActiveEmbeddedRun,
+} from "./subagent-control-native.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import * as registryPersistence from "./subagent-registry-persistence.js";
@@ -436,119 +446,141 @@ it.each([
   },
 );
 
-it("recovers a delivered announcement after its committed native receipt is unreadable", async () => {
-  const run = await registerCompletion("uncertain-announcement-receipt", {
-    cleanup: "delete",
-  });
-  const completed = createDeferred<unknown>();
-  let deleteDispatchedAt: number | undefined;
-  const gateway = fixture.gateway.getMockImplementation()!;
-  fixture.gateway.mockImplementation(async (request) => {
-    if (request.method === "sessions.delete") {
-      deleteDispatchedAt = storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt;
-      request.assertDispatchCurrent?.();
-      return {};
-    }
-    return gateway(request);
-  });
-  const readbackEntered = createDeferred();
-  const releaseReadback = createDeferred();
-  const restore = registryPersistence.restoreUncertainSubagentWrites;
-  let heldReadback = false;
-  using readback = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
-  readback.mockImplementation((...args) => {
-    if (heldReadback) {
-      return restore(...args);
-    }
-    heldReadback = true;
-    readbackEntered.resolve();
-    return releaseReadback.promise.then(() => restore(...args) ?? 0);
-  });
-  let deliveryAllowed: (() => boolean) | undefined;
-  fixture.announce.mockImplementation(async (params) => {
-    deliveryAllowed = params.isCompletionDeliveryAllowed;
+it.each(["idle", "active child", "pending descendant"] as const)(
+  "recovers a delivered announcement after its committed native receipt is unreadable (%s)",
+  async (mode) => {
+    const run = await registerCompletion("uncertain-announcement-receipt", {
+      cleanup: "delete",
+    });
+    let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
+    let descendant: Awaited<ReturnType<typeof registerCompletion>> | undefined;
+    const completed = createDeferred<unknown>();
+    let deleteDispatchedAt: number | undefined;
+    const gateway = fixture.gateway.getMockImplementation()!;
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method === "sessions.delete") {
+        deleteDispatchedAt = storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt;
+        request.assertDispatchCurrent?.();
+        return {};
+      }
+      return gateway(request);
+    });
+    const readbackEntered = createDeferred();
+    const releaseReadback = createDeferred();
+    const restore = registryPersistence.restoreUncertainSubagentWrites;
+    let heldReadback = false;
+    using readback = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
+    readback.mockImplementation((...args) => {
+      if (heldReadback) {
+        return restore(...args);
+      }
+      heldReadback = true;
+      readbackEntered.resolve();
+      return releaseReadback.promise.then(() => restore(...args) ?? 0);
+    });
+    let deliveryAllowed: (() => boolean) | undefined;
+    fixture.announce.mockImplementation(async (params) => {
+      deliveryAllowed = params.isCompletionDeliveryAllowed;
+      try {
+        const value = await nativeAnnounce.runSubagentAnnounceFlow(params);
+        completed.resolve(value);
+        return value;
+      } catch (error) {
+        completed.resolve(error);
+        throw error;
+      }
+    });
+    let lost = false;
+    const worker = vi
+      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+      .mockImplementation((context, operation, options) =>
+        withUnreadableReceipt(
+          runWorker,
+          context,
+          operation,
+          options,
+          (command) =>
+            !lost &&
+            isSubagentRegistryWriteCommand(command) &&
+            command.input.values.some((row) => {
+              const entry = rowToSubagentRunRecord(row);
+              return (
+                row.run_id === run.runId &&
+                entry?.delivery?.status === "delivered" &&
+                entry.cleanupCompletedAt === undefined
+              );
+            }),
+          () => {
+            lost = true;
+          },
+        ),
+      );
     try {
-      const value = await nativeAnnounce.runSubagentAnnounceFlow(params);
-      completed.resolve(value);
-      return value;
-    } catch (error) {
-      completed.resolve(error);
-      throw error;
+      completeRegistered(run);
+      const error = await completed.promise;
+      assert(error instanceof Error, "Expected the retained registry write failure");
+      expect(error).toMatchObject({ outcome: "committed" });
+      await withTestTimeout(readbackEntered.promise, 30_000, "delivery readback was not reached");
+      expect(lost).toBe(true);
+      expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("delivered");
+      expect(currentRun(run.runId)?.delivery?.status).toBe("pending");
+      expect(currentRun(run.runId)?.cleanupHandled).toBe(true);
+      expect(deliveryAllowed).toBeTypeOf("function");
+      expect(() => deliveryAllowed?.()).toThrow(error);
+      expect(turns.start).toHaveBeenCalledOnce();
+      expect(fixture.announce).toHaveBeenCalledOnce();
+      expect(fixture.wake).not.toHaveBeenCalled();
+      expect(
+        fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
+      ).toBe(false);
+      if (mode === "active child") {
+        activeChild = createEmbeddedRunHandle();
+        attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+      } else if (mode === "pending descendant") {
+        descendant = await registerCompletion("pending-descendant", {
+          requesterSessionKey: run.childSessionKey,
+          expectsCompletionMessage: false,
+        });
+      }
+      releaseReadback.resolve();
+      await vi.waitFor(() => expect(currentRun(run.runId)?.delivery?.status).toBe("delivered"), {
+        timeout: 10_000,
+      });
+      await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), {
+        timeout: 30_000,
+      });
+      await fixture.settle();
+      expect(storedAnnouncement(run.runId)).toBeUndefined();
+      const deletions = fixture.gateway.mock.calls
+        .map(([request]) => request)
+        .filter((request) => request.method === "sessions.delete");
+      expect(deletions).toHaveLength(mode === "idle" ? 1 : 0);
+      if (mode === "idle") {
+        expect(deletions[0]?.params).toMatchObject({
+          key: run.childSessionKey,
+          deleteTranscript: true,
+          expectedSessionId: expect.any(String),
+          expectedLifecycleRevision: expect.any(String),
+        });
+        expect(deleteDispatchedAt).toBeTypeOf("number");
+      }
+      expect(turns.start).toHaveBeenCalledOnce();
+      expect(fixture.announce).toHaveBeenCalledOnce();
+    } finally {
+      releaseReadback.resolve();
+      worker.mockRestore();
+      if (activeChild) {
+        await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+      }
+      if (descendant) {
+        completeRegistered(descendant);
+      }
+      await fixture.settle();
+      await closeOpenClawStateDatabaseAsync();
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
     }
-  });
-  let lost = false;
-  const worker = vi
-    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
-    .mockImplementation((context, operation, options) =>
-      withUnreadableReceipt(
-        runWorker,
-        context,
-        operation,
-        options,
-        (command) =>
-          !lost &&
-          isSubagentRegistryWriteCommand(command) &&
-          command.input.values.some((row) => {
-            const entry = rowToSubagentRunRecord(row);
-            return (
-              row.run_id === run.runId &&
-              entry?.delivery?.status === "delivered" &&
-              entry.cleanupCompletedAt === undefined
-            );
-          }),
-        () => {
-          lost = true;
-        },
-      ),
-    );
-  try {
-    completeRegistered(run);
-    const error = await completed.promise;
-    assert(error instanceof Error, "Expected the retained registry write failure");
-    expect(error).toMatchObject({ outcome: "committed" });
-    await withTestTimeout(readbackEntered.promise, 30_000, "delivery readback was not reached");
-    expect(lost).toBe(true);
-    expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("delivered");
-    expect(currentRun(run.runId)?.delivery?.status).toBe("pending");
-    expect(currentRun(run.runId)?.cleanupHandled).toBe(true);
-    expect(deliveryAllowed).toBeTypeOf("function");
-    expect(() => deliveryAllowed?.()).toThrow(error);
-    expect(turns.start).toHaveBeenCalledOnce();
-    expect(fixture.announce).toHaveBeenCalledOnce();
-    expect(fixture.wake).not.toHaveBeenCalled();
-    expect(
-      fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
-    ).toBe(false);
-    releaseReadback.resolve();
-    await vi.waitFor(() => expect(currentRun(run.runId)?.delivery?.status).toBe("delivered"), {
-      timeout: 10_000,
-    });
-    await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), {
-      timeout: 30_000,
-    });
-    await fixture.settle();
-    expect(storedAnnouncement(run.runId)).toBeUndefined();
-    const deletions = fixture.gateway.mock.calls
-      .map(([request]) => request)
-      .filter((request) => request.method === "sessions.delete");
-    expect(deletions).toHaveLength(1);
-    expect(deletions[0]?.params).toMatchObject({
-      key: run.childSessionKey,
-      deleteTranscript: true,
-      expectedSessionId: expect.any(String),
-      expectedLifecycleRevision: expect.any(String),
-    });
-    expect(deleteDispatchedAt).toBeTypeOf("number");
-    expect(turns.start).toHaveBeenCalledOnce();
-    expect(fixture.announce).toHaveBeenCalledOnce();
-  } finally {
-    releaseReadback.resolve();
-    worker.mockRestore();
-    await fixture.settle();
-    await closeOpenClawStateDatabaseAsync();
-    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-  }
-});
+  },
+);
 
 it("refuses an old registered wake after its descendant read outlives a successor", async () => {
   await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
@@ -720,6 +752,76 @@ it.for(["current", "successor", "revoked", "source switched"] as const)(
     }
   },
 );
+
+it("keeps history settlement separate from announcement after an unknown registry write", async () => {
+  const run = await registerCompletion("history-registry-readback");
+  fixture.announce.mockResolvedValue("undelivered");
+  let failed = false;
+  let historyCommits = 0;
+  const worker = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockImplementation((context, operation, options) =>
+      runWorker(
+        context,
+        (scope) =>
+          operation({
+            ...scope,
+            execute: async (command, executeOptions) => {
+              if (
+                isSubagentCompletionMutation(command) &&
+                command.input.mutation.kind === "settleInHistory"
+              ) {
+                historyCommits += 1;
+                if (!failed) {
+                  failed = true;
+                  throw new SqliteWorkerError(
+                    "history registry receipt unavailable",
+                    "outcome-unknown",
+                  );
+                }
+              }
+              return scope.execute(command, executeOptions);
+            },
+          }),
+        options,
+      ),
+    );
+  try {
+    completeRegistered(run);
+    await vi.waitFor(
+      () =>
+        expect(
+          storedAnnouncement(run.runId)?.cleanupCompletedAt,
+          JSON.stringify({
+            failed,
+            historyCommits,
+            announcements: fixture.announce.mock.calls.length,
+            delivery: currentRun(run.runId)?.delivery?.status,
+            cleanupHandled: currentRun(run.runId)?.cleanupHandled,
+          }),
+        ).toBeTypeOf("number"),
+      {
+        timeout: 20_000,
+      },
+    );
+    await fixture.settle();
+    expect(failed).toBe(true);
+    expect(historyCommits).toBe(2);
+    expect(fixture.announce).toHaveBeenCalledOnce();
+    const events = await loadTranscriptEvents({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "synthetic-requester-session",
+      storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
+    });
+    expect(
+      events.filter((event) => asOptionalRecord(event)?.customType === "subagent-completion"),
+    ).toHaveLength(1);
+  } finally {
+    worker.mockRestore();
+    await fixture.settle();
+  }
+});
 
 it("withdraws a history reply when Stop occurs during requester lookup", async () => {
   const run = await registerCompletion("history-lookup-stop");
