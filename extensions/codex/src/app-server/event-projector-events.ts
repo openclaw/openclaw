@@ -17,6 +17,7 @@ import {
   itemKind,
   itemName,
   itemStatus,
+  itemTerminalStatus,
   itemTitle,
   matchesCodexSnapshotTurn,
   unknownItemStatus,
@@ -113,7 +114,10 @@ export function projectNormalizedToolItem(params: {
   if (!name) {
     return undefined;
   }
-  const status = params.phase === "result" ? itemStatus(item) : "running";
+  const status =
+    params.phase === "result"
+      ? itemTerminalStatus(item, params.outputTextByItem?.get(item.id))
+      : "running";
   const args = itemToolArgs(item);
   const commandBearing = isCommandBearingToolItem(item, args);
   const meta = itemMeta(item, params.detailMode);
@@ -493,7 +497,7 @@ export class CodexEventProjection {
               ? "completed"
               : unknownItemStatus(item)
                 ? undefined
-                : itemStatus(item);
+                : itemTerminalStatus(item, this.toolProgress.outputTextByItem.get(item.id));
     const meta = subagent
       ? [
           reference,
@@ -589,7 +593,12 @@ export class CodexEventProjection {
       this.toolProgress.recordNativeToolError({ item, name, meta, status });
     }
     if (event) {
-      const activity = projectCodexToolActivity(item, params.phase, meta);
+      const activity = projectCodexToolActivity(
+        item,
+        params.phase,
+        meta,
+        this.toolProgress.outputTextByItem.get(item.id),
+      );
       if (activity && params.phase === "start") {
         this.emitAgentEvent({ stream: "item", data: activity });
       }

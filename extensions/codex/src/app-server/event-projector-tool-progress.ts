@@ -26,6 +26,7 @@ import {
   isSideEffectingNativeToolItem,
   itemName,
   itemStatus,
+  itemTerminalStatus,
 } from "./event-projector-items.js";
 import {
   itemMeta,
@@ -382,7 +383,9 @@ export class CodexToolProgressProjection {
       itemId: item.id,
       text: formatNativeToolOutput(toolName, meta, output),
       finalOutput: true,
-      isError: isNonSuccessItemStatus(itemStatus(item)),
+      isError: isNonSuccessItemStatus(
+        itemTerminalStatus(item, this.output.textByItem.get(item.id)),
+      ),
     });
   }
 
@@ -401,7 +404,7 @@ export class CodexToolProgressProjection {
     }
     const meta = itemMeta(item, this.toolProgressDetailMode());
     const existing = this.metas.get(item.id);
-    const terminalStatus = auditNativeToolTerminalStatus(item);
+    const terminalStatus = auditNativeToolTerminalStatus(item, this.output.textByItem.get(item.id));
     const isError =
       existing?.isError ??
       (terminalStatus === "completed"
