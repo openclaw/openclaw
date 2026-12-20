@@ -70,7 +70,7 @@
             "input": ["text", "image"],
             "reasoning": true,
             "contextWindow": 1048576,
-            "maxTokens": 16384,
+            "maxTokens": 262144,
             "thinkingLevelMap": {
               "off": "low",
               "minimal": "low",
@@ -93,7 +93,7 @@
             "input": ["text", "image"],
             "reasoning": true,
             "contextWindow": 1048576,
-            "maxTokens": 16384,
+            "maxTokens": 262144,
             "thinkingLevelMap": {
               "off": "low",
               "minimal": "low",
@@ -116,7 +116,7 @@
             "input": ["text", "image"],
             "reasoning": true,
             "contextWindow": 1048576,
-            "maxTokens": 16384,
+            "maxTokens": 262144,
             "thinkingLevelMap": {
               "off": "low",
               "minimal": "low",
@@ -139,7 +139,7 @@
             "input": ["text", "image"],
             "reasoning": true,
             "contextWindow": 1048576,
-            "maxTokens": 16384,
+            "maxTokens": 262144,
             "thinkingLevelMap": {
               "off": "low",
               "minimal": "low",
@@ -422,7 +422,7 @@
             "input": ["text", "image"],
             "reasoning": true,
             "contextWindow": 1048576,
-            "maxTokens": 16384,
+            "maxTokens": 131072,
             "thinkingLevelMap": {
               "low": "low",
               "high": "high",
@@ -444,7 +444,7 @@
             "input": ["text"],
             "reasoning": true,
             "contextWindow": 1048576,
-            "maxTokens": 16384,
+            "maxTokens": 131072,
             "thinkingLevelMap": {
               "off": "low",
               "minimal": "low",
@@ -472,7 +472,7 @@
             "input": ["text", "image"],
             "reasoning": true,
             "contextWindow": 1048576,
-            "maxTokens": 16384,
+            "maxTokens": 131072,
             "thinkingLevelMap": {
               "off": "low",
               "minimal": "low",

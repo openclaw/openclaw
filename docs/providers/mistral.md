@@ -47,8 +47,8 @@ openclaw models list --refresh --provider mistral
 
 | Model ref                      | Input       | Context   | OpenClaw output cap | Notes                                 |
 | ------------------------------ | ----------- | --------- | ------------------- | ------------------------------------- |
-| `mistral/mistral-5-flash`      | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-flash`              |
-| `mistral/mistral-5-nano`       | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-nano`               |
+| `mistral/mistral-5-flash`      | text, image | 1,048,576 | 262,144             | Also `mistral-5-0-flash`              |
+| `mistral/mistral-5-nano`       | text, image | 1,048,576 | 262,144             | Also `mistral-5-0-nano`               |
 | `mistral/mistral-large-latest` | text, image | 1,048,576 | 16,384              | Default; Mistral Large 4              |
 | `mistral/mistral-large-4`      | text, image | 1,048,576 | 16,384              | Mistral Large 4                       |
 | `mistral/mistral-large-4-0`    | text, image | 1,048,576 | 16,384              | Mistral Large 4.0                     |
@@ -68,9 +68,9 @@ Mistral also hosts these third-party models. Use your Mistral API key and
 
 | Model ref                          | Input       | Context   | OpenClaw output cap | Notes                                    |
 | ---------------------------------- | ----------- | --------- | ------------------- | ---------------------------------------- |
-| `mistral/zai-glm-5-4`              | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.4                             |
-| `mistral/zai-glm-5-3`              | text        | 1,048,576 | 16,384              | Z.ai GLM 5.3                             |
-| `mistral/zai-glm-5-3-flash`        | text, image | 1,048,576 | 16,384              | Z.ai GLM 5.3 Flash                       |
+| `mistral/zai-glm-5-4`              | text, image | 1,048,576 | 131,072             | Z.ai GLM 5.4                             |
+| `mistral/zai-glm-5-3`              | text        | 1,048,576 | 131,072             | Z.ai GLM 5.3                             |
+| `mistral/zai-glm-5-3-flash`        | text, image | 1,048,576 | 131,072             | Z.ai GLM 5.3 Flash                       |
 | `mistral/deepseek-v4-1-flash-1017` | text, image | 1,048,576 | 16,384              | DeepSeek V4.1 Flash 1017; public preview |
 
 [Mistral](https://docs.mistral.ai/models) has retired Medium 3.1 (`mistral-medium-2508`)
