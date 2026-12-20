@@ -865,6 +865,7 @@ async function validateProofSource(record, scope, { requireSimplification = true
     incomingCopyOid: record.incomingReviewOid,
     forProof: true,
     requireSimplification,
+    requireDocsUpdate: false,
     source: proof.workflowSource,
     workflowBinding: proof.workflowBinding,
     reviewOid: proof.sourceReviewOid,
@@ -1225,6 +1226,7 @@ async function retainedAuthority(binding, metadataDirectory = ".local") {
     const violations = validateReviewArtifacts({
       review,
       requireSimplification: false,
+      requireDocsUpdate: false,
       prMeta: {
         ...meta,
         headRefOid: record.sourceHead,

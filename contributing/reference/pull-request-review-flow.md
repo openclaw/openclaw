@@ -273,7 +273,11 @@ truth or quality of the analysis. The reviewer remains responsible for that judg
 summary. Required issue and behavior summaries must also be non-empty, and each
 finding needs a severity. Structural validity does not authorize preparation:
 `READY FOR /prepare-pr` still requires completed issue and behavior review,
-resolved substantive findings, and the applicable runtime proof.
+resolved substantive findings, and the applicable runtime proof. When the review
+records `docs: "missing"`, it is refused just like failing tests: update the user
+docs or record why none are needed (`docs: "not_applicable"`) before preparing.
+Enforcing [`AGENTS.md`](../../AGENTS.md) user-docs updates needs no new policy;
+the review already records the answer and must honor it.
 
 When a bounded investigation cannot establish or complete a safe fix for a local
 test failure, preserve `tests.result: "fail"` and record

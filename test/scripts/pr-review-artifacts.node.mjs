@@ -121,6 +121,39 @@ test("READY requires completed simplification evidence for the current head", (t
   assert.equal(f.validate().status, 0);
 });
 
+test("READY refuses docs=missing but archived reviews keep their original interpretation", (t) => {
+  const f = fixture(t);
+  f.review.recommendation = "READY FOR /prepare-pr";
+  Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
+  Object.assign(f.review.behavioralSweep, {
+    performed: true,
+    status: "not_applicable",
+    silentDropRisk: "none",
+  });
+  completeSimplification(f.review);
+  f.review.docs = "missing";
+  const current = f.validate();
+  assert.equal(current.status, 1);
+  assert.match(current.stdout, /READY FOR \/prepare-pr requires docs!=missing/);
+  f.review.docs = "up_to_date";
+  assert.equal(f.validate().status, 0);
+  f.review.docs = "not_applicable";
+  assert.equal(f.validate().status, 0);
+
+  f.review.docs = "missing";
+  const prMeta = JSON.parse(readFileSync(f.metaPath, "utf8"));
+  assert.deepEqual(
+    validateReviewArtifacts({
+      review: f.review,
+      prMeta,
+      requireSimplification: false,
+      requireDocsUpdate: false,
+    }),
+    [],
+    "archived baseline admission must not gain a new docs gate",
+  );
+});
+
 test("retained legacy READY evidence stays readable without approving a current assessment", (t) => {
   const f = fixture(t);
   f.review.recommendation = "READY FOR /prepare-pr";
