@@ -2,7 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSystemCreatedSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { serializeSidebarEntry } from "../app-navigation.ts";
+import { DEFAULT_SETTINGS_ROUTE, serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
@@ -143,14 +143,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (this.sidebarAgentsMode !== "roster" || !roster) {
       return null;
     }
-    const { result: acceptedResult, cards, involvingMe } = roster;
+    const { result: acceptedResult, agentIds, involvingMe } = roster;
     const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
-    const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
     }
     if (this.navigationVisible && this.navigationView === "sessions" && !this.contextualSidebar) {
-      const visibleIds = (this.sidebarSnapshot?.cards ?? cards).map((card) => card.id);
+      const visibleIds = this.sidebarSnapshot?.cards.map((card) => card.id) ?? agentIds;
       const previous = this.admittedRoster?.collapsedAgentIds;
       if (previous?.size !== visibleIds.length || visibleIds.some((id) => !previous.has(id))) {
         this.admittedRoster = { context, collapsedAgentIds: new Set(visibleIds) };
@@ -161,7 +160,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return null;
     }
     return this.rosterSourceMemo.read(
-      () => [context, result, collapsedAgentIds, ...agentIds],
+      () => [context, result, collapsedAgentIds, agentIds],
       () => ({ result, agentIds, collapsedAgentIds }),
     );
   }
@@ -595,7 +594,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
           }),
         );
       } else {
-        this.onNavigate?.("appearance");
+        this.onNavigate?.(DEFAULT_SETTINGS_ROUTE);
       }
     }
   }
@@ -795,13 +794,17 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.attention.readResolver();
   }
 
-  projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarHomeSession {
+  projectHomeSession(
+    row: GatewaySessionRow,
+    agentId: string,
+    navigationState = this.getSessionNavigationState(),
+  ): SidebarHomeSession {
     let memo = this.homeMemos.get(agentId);
     if (!memo) {
       memo = new SidebarProjectionMemo<SidebarHomeSession>();
       this.homeMemos.set(agentId, memo);
     }
-    return memoizedSidebarHome(memo, this, row, agentId);
+    return memoizedSidebarHome(memo, this, row, agentId, navigationState);
   }
 
   visibleHomeSession(agentId: string): SidebarRecentSession | null {
@@ -820,7 +823,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   readonly openMainSession = (agentId: string) => {
     if (!this.connected) {
-      this.onNavigate?.("appearance");
+      this.onNavigate?.(DEFAULT_SETTINGS_ROUTE);
       return;
     }
     this.clearSessionSelection();

@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const QWEN_BASE_URL = manifest.modelCatalog.providers.qwen.baseUrl;
@@ -31,6 +32,9 @@ export function isQwen38ModelId(modelId: string): boolean {
 }
 
 export function resolveQwen4MaxDefault(provider: string, modelId: string) {
+  if (provider === QWEN_TOKEN_PLAN_PROVIDER_ID) {
+    return QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS.get(modelId);
+  }
   return provider === "qwen" ? QWEN_4_MAX_DEFAULT_THINKING_LEVELS.get(modelId) : undefined;
 }
 

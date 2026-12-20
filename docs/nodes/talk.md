@@ -13,7 +13,7 @@ Talk mode covers these runtime shapes:
 - **iOS Talk (realtime)**: client-owned WebRTC for OpenAI realtime configs that select `webrtc` transport or omit transport. This path includes framed and frameless transcript/audio events. Explicit `gateway-relay`, `provider-websocket`, and non-OpenAI realtime configs stay on the Gateway-owned relay. Non-realtime configs use the native speech loop.
 - **Apple Watch standalone Talk**: native WebRTC/Opus over UDP with Gateway-owned call control (`gateway-control-v1`). The Watch uses the Gateway's configured realtime provider. It keeps tools and transcript ownership on the Gateway. Unsupported configurations fail visibly without a relay fallback.
 - **Browser Talk**: `talk.client.create` for client-owned `webrtc`/`provider-websocket` sessions, or `talk.session.create` for Gateway-owned `gateway-relay` sessions. `managed-room` is reserved for Gateway handoff and walkie-talkie rooms.
-- **Android Talk (realtime)**: Android uses Gateway-owned relay realtime when `talk.catalog` reports the realtime group ready. For supported GPT-Live models, the Gateway advertises relay capability through `talk.config`, so Android starts `talk.session.create` instead of native speech recognition and `talk.speak`. Android never opens a client-owned WebRTC session. Older Gateways without the capability hint and unlisted GPT-Live routes retain native Talk with a visible explanation. Explicit `stt-tts` mode also stays native. Relay capability is not authentication readiness: catalog and session creation still validate the selected account. Subscription-authenticated Android live audio verification remains pending.
+- **Android Talk (realtime)**: Android uses the Gateway-owned relay (`talk.session.create`) when `talk.catalog` reports the realtime group ready, including supported GPT-Live models advertised through `talk.config`. Android never opens a client-owned WebRTC session. Unlisted GPT-Live routes and explicit `stt-tts` mode use native Talk.
 - **Transcription-only clients**: `talk.session.create({ mode: "transcription", transport: "gateway-relay", brain: "none" })`, then `talk.session.appendAudio` and `talk.session.close` for captions/dictation without an assistant voice response. One-shot uploaded voice notes still use the [media understanding](/nodes/media-understanding) audio path.
 
 Control UI dictation stops capture immediately, then waits for the provider's
@@ -21,12 +21,11 @@ final transcript before inserting text. If finalization times out, disconnects,
 or fails, it preserves the text already received. Canceling, switching drafts,
 or starting another voice action discards the pending insertion.
 
-Native Talk is a continuous loop. It listens for speech. It sends the transcript to the model through the active session. It waits for the response. It then speaks the response through the configured Talk provider (`talk.speak`).
-
-While the Gateway is preparing an agent after startup, native Talk keeps the spoken
-turn pending in **Thinking…** and retries it with the same message identity. Stop
-Talk to cancel the pending turn. Other request failures keep their ordinary error
-handling; an uncertain network outcome does not trigger this startup retry.
+Native Talk is a continuous loop: it listens, sends the transcript through the
+active session, waits for the response, and speaks it through the configured
+Talk provider (`talk.speak`). While the Gateway is still preparing an agent
+after startup, the turn stays in **Thinking…** and retries; Stop Talk to cancel
+it.
 
 For replies dominated by fenced code, `talk.speak` uses a short spoken message directing the listener to the screen. Inline code and ordinary prose remain part of the spoken reply.
 
@@ -34,9 +33,7 @@ Apple Watch also retains **Talk to Claw**, the separate [one-turn companion flow
 
 ## Talk documentation pages
 
-Talk mode is documented on this page and four child pages, one per reader job.
-This page keeps the voice directives and the `talk` configuration reference.
-Open the child page that matches your task.
+This page covers voice directives and the `talk` configuration reference.
 
 | Page                                                                   | Read it when                                                                          |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -46,10 +43,6 @@ Open the child page that matches your task.
 | [Talk client UI](/nodes/talk/client-ui)                                | You need the macOS, Apple Watch, or Android client controls and behavior.             |
 
 ## Where each section moved
-
-Every section heading from the previous single-page version keeps its anchor
-here, so an existing link such as `/nodes/talk#session-ownership` still
-resolves. Each entry points at the page that now holds the content.
 
 - <a id="choose-a-talk-voice-from-chat" />[Choose a Talk voice from chat](/nodes/talk/realtime-sessions#choose-a-talk-voice-from-chat)
 - <a id="session-ownership" />[Session ownership](/nodes/talk/session-ownership#session-ownership)
@@ -140,9 +133,8 @@ To request GPT-Live-1.1 on the Codex route, select `gpt-live-1.1-codex` in
 **Settings → Talk** or set `talk.realtime.model` to that value. This selector
 requires ChatGPT sign-in and does not fall back to a Platform API key.
 
-Account-issued, unlisted routes can be set in `talk.realtime.model`, but are
-not published through catalogs or diagnostics. They never use OAuth and require
-a Platform key. GPT-Live browser Talk also requires the bundled `openai` plugin
+Account-issued, unlisted routes can be set in `talk.realtime.model`; they
+require a Platform key. GPT-Live browser Talk also requires the bundled `openai` plugin
 registered in full mode. A restrictive `plugins.allow` list fails session
 creation with "OpenAI GPT-Live
 browser session broker is unavailable".
@@ -154,14 +146,9 @@ The Codex route uses `arbor`, `breeze`, `cove`, `ember`, `juniper`, `maple`,
 to `marin` and has its own [voice list](/providers/openai/voice-and-speech).
 Choose the same model and supported voice in Talk and Discord to use the same
 voice; `cove` with the public `gpt-live-1` model falls back to `marin`.
-Unlisted routes use their account-issued voice contract; the current unlisted
-Platform profile accepts `marin` and `cedar`. A rejected session does not
-identify the cause by itself. Check the selected account, model, and voice.
-
-GPT-Live handles interruption natively and produces continuous audio without
-requiring completed-response events. Discord preserves each speaker's identity
-through delegated OpenClaw work. Its voice-model connections remain separate
-per speaker; shared room context belongs to the OpenClaw agent conversation.
+Unlisted routes accept `marin` and `cedar`. If a session is rejected, check
+the selected account, model, and voice. In Discord, each speaker has a separate
+voice-model connection and shared room context lives in the agent conversation.
 See [GPT-Live in Discord](/channels/discord/voice-channels#gpt-live-in-discord)
 for configuration and the limits on host-enforced meeting participation.
 
@@ -175,16 +162,11 @@ for configuration and the limits on host-enforced meeting participation.
 | Apple Watch standalone Talk | Gateway-controlled WebRTC implemented; physical Watch verification pending                     |
 | Android realtime Talk       | Gateway-advertised released routes use relay; Android live audio verification pending          |
 
-These rows describe implemented transport paths, not account entitlement or a
-successful live call on every device. iOS implements frameless transcripts and
-the Gateway offer exchange. Android follows the Gateway relay capability hint and retains its legacy GPT-Live model gate only when that hint is absent.
-For model capability limits, see [Discord voice policies](/channels/discord/voice-channels#voice-channels)
+These rows describe transport paths, not account entitlement. For model capability limits, see [Discord voice policies](/channels/discord/voice-channels#voice-channels)
 and [Voice Call tools](/plugins/voice-call#realtime-voice-conversations).
 
-The Gateway-owned WebRTC route keeps OAuth and Platform credentials away from
-relay clients. Backend WebSocket paths keep the Platform key on the Gateway.
-OpenClaw converts telephony G.711 u-law audio to and from GPT-Live's 24 kHz PCM
-contract.
+Credentials stay on the Gateway for Gateway-owned WebRTC and backend
+WebSocket paths.
 
 For GA `gpt-realtime-2.1`, `gpt-realtime-2.1-mini`, and `gpt-realtime-2`
 browser sessions, Platform credentials remain preferred in this order: the
@@ -195,13 +177,9 @@ broker, so the OAuth token never reaches the browser. A configured Platform
 credential that cannot be resolved blocks the request instead of silently falling
 through to OAuth.
 
-iOS client-owned WebRTC and GA Gateway relay, including Android GA realtime,
-remain Platform-key-only. GA browser Talk keeps the existing client-owned data channel
-and `talk.client.toolCall` loop. Only the credential owner and SDP exchange path
-change under OAuth. The Codex GPT-Live route remains OAuth-first with
-Platform fallback for browser and Gateway-owned WebRTC, including Android Talk
-and Discord. Public GPT-Live, direct backend sockets, and unlisted GPT-Live routes remain
-Platform-key-only.
+iOS client-owned WebRTC, GA Gateway relay (including Android GA realtime),
+public GPT-Live, direct backend sockets, and unlisted GPT-Live routes require a
+Platform key.
 
 For Gateway-backed Talk speech, a model supplied with the request takes precedence
 over the Talk provider's model setting, then its TTS model setting. When neither
@@ -234,22 +212,19 @@ The resolved `talk.config` response uses the same selection.
 | `realtime.consultRouting`                | -                                           | `provider-direct` preserves the provider's direct reply when it skips `openclaw_agent_consult`; `force-agent-consult` routes finalized user transcripts through OpenClaw instead.                                                                              |
 | `realtime.instructions`                  | -                                           | Appends provider-facing system instructions to OpenClaw's built-in realtime prompt.                                                                                                                                                                            |
 
-Realtime Talk reads `talk.realtime`; Voice Call settings do not change it. If an
-older installation inherited realtime settings from Voice Call, Doctor copies them
-into Talk while preserving explicit Talk settings and backing up the config. See [Talk realtime migration](/gateway/doctor/config-migrations#talk-realtime-inheritance).
+Realtime Talk reads `talk.realtime`; Voice Call settings do not change it. Doctor copies
+inherited Voice Call realtime settings into Talk, preserving explicit Talk settings. See [Talk realtime migration](/gateway/doctor/config-migrations#talk-realtime-inheritance).
 
-`talk.catalog` exposes primary provider ids and registry aliases. It exposes each provider's valid modes/transports/brain strategies/realtime audio formats/capability flags. It exposes the runtime-selected readiness result. First-party Talk clients should read that catalog instead of maintaining provider aliases locally. For ordinary browser Live Talk, a provider can report `authRoute` as `api-key` or `chatgpt-sign-in` for the effective model and Talk agent. The catalog does not resolve or refresh credentials. It omits this field if the route cannot be determined from configured inputs. Treat an older Gateway that omits group readiness as unverified rather than definitively unconfigured. `talk.catalog.transcription` lists enabled streaming transcription providers even before they load for a session. When media transcription is active, look under `streamingProviders` instead of `providers`. Set `talk.transcription.provider` to a streaming provider ID or to the exact value `media-understanding` to use configured audio models. This path uses the media model settings, not the session request's model override. If the media path is selected but unavailable, Talk does not fall back to streaming. When unset, Talk keeps its existing selection order, including the Voice Call streaming provider. This setting does not change Voice Call or voice notes. An explicitly selected streaming provider can use its saved API key (auth profile). Automatic selection counts only config and environment keys for Deepgram, ElevenLabs, Google, and Mistral.
+`talk.catalog` exposes provider ids and aliases, each provider's modes, transports, brain strategies, audio formats, capability flags, and readiness. Talk clients should read it instead of keeping provider aliases locally. For browser Live Talk, a provider can report `authRoute` as `api-key` or `chatgpt-sign-in`; the field is omitted when the route cannot be determined. `talk.catalog.transcription` lists enabled streaming transcription providers even before they load for a session; when media transcription is active, look under `streamingProviders` instead of `providers`. Set `talk.transcription.provider` to a streaming provider ID or to the exact value `media-understanding` to use configured audio models. This path uses the media model settings, not the session request's model override. If the media path is selected but unavailable, Talk does not fall back to streaming. When unset, Talk uses its default selection order, including the Voice Call streaming provider. This setting does not change Voice Call or voice notes. An explicitly selected streaming provider can use its saved API key (auth profile). Automatic selection counts only config and environment keys for Deepgram, ElevenLabs, Google, and Mistral.
 
-The `speech.ready` flag reflects the selected speech provider's configured state,
-not whether any other speech provider is available. Speech provider entries
-advertise `managed-room` as their supported `stt-tts` transport. Android's native
-Talk route uses device speech recognition and does not require a realtime provider.
+The `speech.ready` flag reflects only the selected speech provider. Android's
+native Talk route uses device speech recognition and does not require a
+realtime provider.
 
 ## Notes
 
 - ElevenLabs `talk.speak` uses the resolved Talk format unless the request specifies one. Browser and Android Talk play raw PCM, 8 kHz μ-law, and 8 kHz A-law without changing the bytes returned to RPC clients. Read Aloud and native Chat Listen use `tts.speak` and keep the standard ElevenLabs MP3 format.
 - Native speech recognition requires the platform's speech and microphone access. Standalone Watch realtime requires microphone access, not local speech recognition.
-- Native Talk uses the active Gateway session. macOS observes the accepted run through Gateway completion and retrieves its complete matching reply from history before speaking.
 - The gateway resolves Talk playback through `talk.speak` using the active Talk provider. Android falls back to local system TTS only when that RPC is unavailable.
 - macOS local MLX playback uses the bundled `openclaw-mlx-tts` helper when present, or an executable on `PATH`. Set `OPENCLAW_MLX_TTS_BIN` to point at a custom helper binary during development. The helper streams PCM, keeps one selected model resident, and supports Fish S2 Pro reference audio through `providers.mlx.referenceAudioPath` plus `referenceText`.
 - Voice directive value ranges (ElevenLabs): the `stability`, `similarity`, and `style` keys accept `0..1`. For `speed`, see the [ElevenLabs voice settings](/tools/tts/field-reference). The `latency_tier` key accepts `0..4`.

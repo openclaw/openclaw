@@ -4,11 +4,15 @@ import type { DatabaseSync } from "node:sqlite";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import {
   listConfiguredSessionStoreAgentIds,
+  resolveConfiguredAgentDatabaseTargets,
+  selectConfiguredAgentDatabaseOwner,
   resolveConfiguredAgentDatabaseCandidatePaths,
+  resolveConfiguredAgentDatabaseCandidates,
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
 import { readSourceSidecars } from "../infra/sqlite-readonly-location.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
@@ -25,6 +29,7 @@ import {
   listAgentDatabaseAdmissionRefusals,
   readAgentDatabaseCorruption,
   recordAgentDatabaseAdmissions,
+  skipUnownedAgentDatabaseCorruption,
 } from "./agent-database-admission.js";
 import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import type {
@@ -52,7 +57,6 @@ import {
   OpenClawDatabaseSchemaPreflightError,
 } from "./openclaw-database-preflight.messages.js";
 import type {
-  AgentDatabasePreflightStats,
   IndeterminateOpenClawDatabase,
   OpenClawDatabaseSchemaPreflight,
   OpenClawDatabasePreflightOptions,
@@ -113,10 +117,7 @@ export async function assertOpenClawDatabasesReady(
         ? {
             agentAdmissionConfig: options.config,
             configuredAgentDatabaseTargets: [],
-            configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
-              options.config,
-              { env: options.env },
-            ),
+            ...resolveConfiguredAgentDatabaseCandidates(options.config, { env: options.env }),
           }
         : {}),
       ...(options.operation === "gateway-startup"
@@ -206,7 +207,6 @@ export async function preflightOpenClawDatabaseSchemas(
   purpose: AgentDeletionJournalPurpose = "maintenance",
 ): Promise<OpenClawDatabaseSchemaPreflight> {
   const startedAt = performance.now();
-  const stateMetrics: Partial<AgentDatabasePreflightStats> = {};
   const options = isArtifactPreservingStateRead("agent")
     ? { ...inputOptions, preserveSourceArtifacts: true }
     : inputOptions;
@@ -396,7 +396,6 @@ export async function preflightOpenClawDatabaseSchemas(
           throw new Error("Missing state schema inspection result");
         }
         Object.assign(result, inspection.schemas);
-        Object.assign(stateMetrics, inspection.startupMetrics);
         stateInspectionErrors.push(...inspection.inspectionErrors);
         inspection.schemas.indeterminate.forEach((row, index) => {
           const error = inspection.inspectionErrors[index];
@@ -485,9 +484,24 @@ export async function preflightOpenClawDatabaseSchemas(
     inspection: OpenClawDatabaseSchemaPreflight,
     error: unknown,
   ): boolean => {
+    const owner =
+      skipCorrupt && admissionConfig && isSqliteCorruptionError(error)
+        ? selectConfiguredAgentDatabaseOwner(
+            resolveConfiguredAgentDatabaseTargets(admissionConfig, {
+              env: options.env,
+              registeredDatabases,
+            }),
+            nodePath.resolve(row.path),
+            row.agentId,
+          )
+        : row.agentId;
+    if (skipCorrupt && !owner && admissionConfig && isSqliteCorruptionError(error)) {
+      skipUnownedAgentDatabaseCorruption(row.path, error, options.env);
+      return true;
+    }
     const refused =
-      row.agentId && skipCorrupt
-        ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
+      owner && skipCorrupt
+        ? classifyAgentDatabaseFailure(owner, row.path, error, { env: options.env })
         : error;
     if (
       skipCorrupt &&
@@ -658,6 +672,10 @@ export async function preflightOpenClawDatabaseSchemas(
             foundVersion: agentVersion,
             supportedVersion: supportedVersions.agent,
             ...(writerAppVersion ? { writerAppVersion } : {}),
+            ...(schemaInspection.minReader !== undefined &&
+            schemaInspection.minReader < agentVersion
+              ? { readerFloor: schemaInspection.minReader }
+              : {}),
           } as const;
           if (
             !admissionTargets ||
@@ -739,6 +757,9 @@ export async function preflightOpenClawDatabaseSchemas(
             }
           }
         }
+        if (readSucceeded && options.onAgentDatabaseChecked) {
+          await options.onAgentDatabaseChecked(liveTargets.length);
+        }
       }
       return undefined;
     },
@@ -756,7 +777,6 @@ export async function preflightOpenClawDatabaseSchemas(
   stats.schemaProcessCount += prestartedReader?.processCount ?? 0;
   options.onAgentInspection?.({
     ...stats,
-    ...stateMetrics,
     statePreflightMs: agentStartedAt - startedAt,
     agentPreflightMs: performance.now() - agentStartedAt,
   });

@@ -175,6 +175,10 @@ describe("worker-owned startup recovery", () => {
     "remove",
     "change owner",
     "disable queued",
+    "rename queued",
+    "edit then rename",
+    "edit then restore",
+    "restore before recovery",
     "defer",
     "default agent",
     "exhausted",
@@ -287,8 +291,30 @@ describe("worker-owned startup recovery", () => {
       storePath: store.storePath,
       jobs: action === "remove" ? [] : [saved],
     });
-    await store.recover();
+    if (action !== "restore before recovery") {
+      await store.recover();
+    }
     recovered = true;
+    if (
+      action === "restore before recovery" ||
+      action === "rename queued" ||
+      action === "edit then rename" ||
+      action === "edit then restore"
+    ) {
+      const state = makeCronRecoveryState(logger, store.storePath, now + 4_000);
+      if (action !== "rename queued") {
+        await update(state, entry.id, {
+          payload: { kind: "agentTurn", message: "Run a different report" },
+        });
+      }
+      await update(
+        state,
+        entry.id,
+        action === "edit then restore" || action === "restore before recovery"
+          ? { payload: { kind: "agentTurn", message: "resume the recorded work" } }
+          : { name: "Renamed report" },
+      );
+    }
     if (action === "disable queued") {
       await update(makeCronRecoveryState(logger, store.storePath, now), entry.id, {
         enabled: false,
@@ -299,13 +325,19 @@ describe("worker-owned startup recovery", () => {
     const resumed = (await drain()).launches;
     if (
       action === "finish" ||
+      action === "rename queued" ||
       action === "restart again" ||
       action === "crash during resume" ||
       action === "defer" ||
       action === "default agent"
     ) {
       expect(resumed).toHaveLength(1);
-      expect(resumed[0]!.runReceipt).toMatchObject(first.runReceipt);
+      if (action === "rename queued") {
+        expect(resumed[0]!.job.name).toBe("Renamed report");
+        expect(resumed[0]!.runReceipt.receiptId).toBe(first.runReceipt.receiptId);
+      } else {
+        expect(resumed[0]!.runReceipt).toMatchObject(first.runReceipt);
+      }
       expect(resumed[0]!.job.ownerProfileId).toBe("original-owner");
       expect(resumed[0]!.job.state.restartResume).toMatchObject({
         phase: "running",
@@ -344,7 +376,21 @@ describe("worker-owned startup recovery", () => {
     expect(final).toHaveLength(1);
     expect(final[0]).toMatchObject({ id: suspended[0]!.id, runId });
     expect(final[0]!.endedAt).toBeDefined();
-    if (action === "finish" || action === "defer" || action === "default agent") {
+    if (
+      action === "edit then rename" ||
+      action === "edit then restore" ||
+      action === "restore before recovery"
+    ) {
+      const [terminalRun] = await readCronRunHistoryRecords(store.storeKey, [suspended[0]!.id]);
+      expect(terminalRun?.status).toBe("failed");
+      expect(terminalRun?.summary).not.toBe("Waiting to resume after Gateway restart.");
+    }
+    if (
+      action === "finish" ||
+      action === "defer" ||
+      action === "default agent" ||
+      action === "rename queued"
+    ) {
       expect(final[0]!.status).toBe("succeeded");
       expect((await store.history())[0]!.summary).toContain("Resumed after restart");
     }

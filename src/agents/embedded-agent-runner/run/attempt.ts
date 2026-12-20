@@ -343,6 +343,7 @@ async function runEmbeddedAttemptOwned(
     const preparedBootstrap = await prepare("attempt.bootstrap", () =>
       prepareEmbeddedAttemptBootstrap({
         attempt: params,
+        modelProfile: params.runtimePlan?.modelProfile,
         setup,
         hasReadTool: toolsEnabled && toolsRaw.some((tool) => tool.name === "read"),
         isRawModelRun,
@@ -398,16 +399,12 @@ async function runEmbeddedAttemptOwned(
     const { effectiveTools, toolSearch, toolSearchRunPlan, deferredDirectoryToolsCallable } =
       preparedToolCatalog;
     toolSearchCatalogApplied = toolSearch.catalogRegistered;
-    const prepareSystemPrompt = (
-      getUsageRanking: () =>
-        | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
-        | undefined,
-      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
-    ) =>
+    const prepareSystemPrompt: Parameters<
+      typeof prepareEmbeddedAttemptSessionRuntime
+    >[0]["prepareSystemPrompt"] = (promptInputs) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
-          getUsageRanking,
-          readTurnInstructionReferenceSupport,
+          ...promptInputs,
           activeContextEngine,
           attempt: params,
           setup,

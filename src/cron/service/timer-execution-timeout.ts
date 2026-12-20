@@ -20,6 +20,11 @@ import type {
 } from "../types.js";
 import type { CronIdleAdmissionSource, CronIdleAdmissionWait, CronServiceState } from "./state.js";
 
+export type CronExecutionSettlement = Pick<
+  CronRunOutcome,
+  "hadPotentialSideEffects" | "sessionId" | "sessionKey"
+>;
+
 export type TimedCronRunOutcome = CronJobExecutionResult & {
   remainingTimeoutMs?: number;
   jobId: string;
@@ -31,7 +36,7 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   activeJobMarker?: CronActiveJobMarker;
   runReceipt?: CronRunReceiptHandle;
   runReceiptContext?: OpenClawStateWorkerContext;
-  executionSettlement?: Promise<{ hadPotentialSideEffects?: boolean } | void>;
+  executionSettlement?: Promise<CronExecutionSettlement | void>;
   request?: {
     executionJob: CronJob;
     preserveCadence: boolean;

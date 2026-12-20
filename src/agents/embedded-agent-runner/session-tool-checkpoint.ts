@@ -12,6 +12,7 @@ import {
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
+import type { ToolSearchConfig } from "../tool-search-protocol.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
@@ -80,7 +81,7 @@ export function resolveSessionToolPolicyDigest(
   participantSeries?: ParticipationCeiling,
   advertisedLimits?:
     | { codeModeExecBudget: CodeModeExecBudget }
-    | { toolSearchDefaultLimit: number },
+    | { toolSearchDefaultLimit: number; toolSearchInclude?: ToolSearchConfig["include"] },
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;

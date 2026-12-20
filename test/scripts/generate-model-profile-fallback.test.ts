@@ -265,6 +265,7 @@ it.each([
   ["mistral", "api-reasoning", "medium"],
   ["ollama", "cloud-thinking", "minimal"],
   ["qwen", "qwen-4-max", "adaptive"],
+  ["qwen", "token-plan-qwen-4-max", "adaptive"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
   ["zai", "glm-binary", "high"],
@@ -274,6 +275,7 @@ it.each([
   ["meta", "muse-spark-1.3", "off"],
   ["meta", "muse-spark-standard", "max"],
   ["meta", "embedded-spark-standard", "max"],
+  ["meta", "embedded-max-capable", "adaptive"],
 ])("rejects %s/%s when the provider would discard %s", async (plugin, name, level) => {
   files.clear();
   setBuiltinLevel(plugin, name, level);
@@ -295,6 +297,7 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
 });
 
 it.each([
+  { providerId: "meta", slug: "embedded-max-capable", ids: ["muse-spark-1.3", "muse-wonder-1.0"] },
   {
     providerId: "meta",
     slug: "embedded-spark-standard",
@@ -332,6 +335,7 @@ it.each([
     ],
   },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
   { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
   {
