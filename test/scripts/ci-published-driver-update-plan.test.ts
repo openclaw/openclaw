@@ -414,7 +414,7 @@ it("allows an exact beta version through the generated driver preamble, not the 
   }
 });
 
-it("checks the exact sealed beta tuple before using the driver", () => {
+function sealedBetaFixture() {
   const f = fixture("cutover-sealed-beta");
   const source = "a".repeat(40),
     version = "2026.12.14-beta.2";
@@ -460,6 +460,11 @@ it("checks the exact sealed beta tuple before using the driver", () => {
       packageCommit: source,
     }),
   );
+  return { f, version, source, t, n, previous, next };
+}
+
+it("checks the exact sealed beta tuple before using the driver", () => {
+  const { f, version, source, t, n, previous, next } = sealedBetaFixture();
   f.file(
     "check.mjs",
     "const {inputs}=await import(process.env.QUALIFIER); await inputs(process.cwd(),process.env.SELECTED);",
@@ -489,6 +494,114 @@ it("checks the exact sealed beta tuple before using the driver", () => {
     }),
   );
   expect(run(version).status).not.toBe(0);
+});
+
+it.each([
+  ["digest", "driver-inputs", 1],
+  ["npm", "install-driver", 37],
+  ["identity", "installed-identity", 1],
+  ["fresh", "postgres-fresh", 1],
+  ["cleanup", "seed-state", 23],
+] as const)("retains the generated installed driver's first failure: %s", (fault, phase, code) => {
+  const { f, version, source, t, n, previous } = sealedBetaFixture();
+  const stock = path.resolve("scripts/e2e/lib/upgrade-survivor/published-driver.mjs");
+  const kit = path.join(path.dirname(stock), "postgres-cutover");
+  expect(
+    f.run('python3 -B "$RENDER" "$REPO" projected', {
+      RENDER: path.join(kit, "render.py"),
+      REPO: path.resolve("."),
+    }).status,
+  ).toBe(0);
+  const generated = f
+    .read("projected/published-driver.mjs")
+    .replaceAll('"/inputs', '"' + path.dirname(f.file("t.tgz")))
+    .replaceAll('"/proof/qualify.mjs"', JSON.stringify(path.join(kit, "qualify.mjs")))
+    .replace('"/.dockerenv"', JSON.stringify(f.file("container", "")))
+    .replace("os.userInfo().homedir", "process.env.HOME")
+    .replace('"/home/appuser"', JSON.stringify(f.file("home")));
+  f.file("entry.mjs", generated);
+  f.file(
+    "mount.mjs",
+    `
+    import {readFileSync} from "node:fs";
+    import {registerHooks} from "node:module";
+    import {pathToFileURL} from "node:url";
+    registerHooks({load(url,ctx,next){
+      return url===pathToFileURL(process.env.STOCK).href
+        ? {format:"module",source:readFileSync(process.env.ENTRY,"utf8"),shortCircuit:true}
+        : next(url,ctx);
+    }});
+  `,
+  );
+  const db = "cutover_reuse_0123456789ab";
+  f.file(
+    "pg.cjs",
+    `
+    exports.Client=class {
+      async connect(){ ${fault === "fresh" ? 'throw new Error("private-fixture-canary")' : ""} }
+      async query(sql){return {rows:sql.includes("pg_roles")?[{db:"${db}",role:"${db}",rolsuper:false,
+        rolcreatedb:false,rolcreaterole:false,rolreplication:false,rolbypassrls:false}]:[]}}
+      async end(){}
+    };
+  `,
+  );
+  f.executable("npm", [
+    "#!/bin/sh",
+    fault === "npm" ? "echo private-fixture-canary >&2; exit 37" : ":",
+    'p="$npm_config_prefix/lib/node_modules/openclaw"; mkdir -p "$p/dist" "$p/node_modules/pg"',
+    "cp " +
+      JSON.stringify(f.file("previous.json", JSON.stringify(previous))) +
+      ' "$p/package.json"',
+    "cp " +
+      JSON.stringify(
+        f.file(
+          "installed.json",
+          JSON.stringify({
+            ...previous,
+            buildId: fault === "identity" ? "other" : previous.buildId,
+          }),
+        ),
+      ) +
+      ' "$p/dist/build-info.json"',
+    "cp " + JSON.stringify(f.file("pg.cjs")) + ' "$p/node_modules/pg/index.js"',
+  ]);
+  f.executable("failed-stop", [
+    "#!/bin/sh",
+    'dir=$(dirname "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG")',
+    'cat "$dir/phase.txt" >"$dir/phase-at-cleanup.txt"',
+    "exit 54",
+  ]);
+  f.executable("openclaw", [
+    "#!/bin/sh",
+    'cp "$(command -v failed-stop)" "$npm_config_prefix/bin/systemctl"',
+    "exit 23",
+  ]);
+  mkdirSync(f.file("tmp"));
+  const result = f.run(
+    'node --import ./mount.mjs "$STOCK" "$PWD/next.tgz" "$PWD/raw" "$VERSION" >driver.out 2>driver.err',
+    {
+      STOCK: stock,
+      ENTRY: f.file("entry.mjs"),
+      VERSION: version,
+      HOME: f.file("home"),
+      TMPDIR: f.file("tmp"),
+      CUTOVER_MODE: "reuse",
+      CUTOVER_T_COMMIT: source,
+      CUTOVER_T_SHA256: t,
+      CUTOVER_NEXT_SHA256: fault === "digest" ? "0".repeat(64) : n,
+      OPENCLAW_UPGRADE_TEST_POSTGRES_DSN: "postgres://fixture.invalid/" + db,
+      CELL_DEADLINE_EPOCH_SECONDS: String(Math.floor(Date.now() / 1000) + 180),
+    },
+  );
+  expect(result.status).toBe(code);
+  expect(f.read("raw/phase.txt")).toBe(phase + "\n");
+  if (fault === "digest") {
+    expect(existsSync(f.file("raw/install-driver-exit.json"))).toBe(false);
+  }
+  if (fault === "cleanup") {
+    expect(JSON.parse(f.read("raw/stop-service-exit.json")).exitCode).toBe(54);
+    expect(f.read("raw/phase-at-cleanup.txt")).toBe("seed-state\n");
+  }
 });
 
 it("publishes a fixed fallback phase without overwriting detailed driver failure evidence", () => {
@@ -611,7 +724,8 @@ function runFakeCutover(
       'if [[ $1 == create ]]; then echo pg; elif [[ $1 == inspect ]]; then echo \'[{"HostConfig":{"PortBindings":{},"Tmpfs":{"/var/lib/postgresql/data":""}},"Mounts":[]}]\'; fi; }',
       "docker_e2e_build_or_reuse() { :; }",
       'docker_e2e_docker_run_cmd() { echo marker >"$work/inputs/next.tgz"; cp "$PWD/builder.json" "$work/inputs/fixture.json"; case "$BAD_OUTPUT" in next.tgz|fixture.json) mv "$work/inputs/$BAD_OUTPUT" "$work/inputs/local-alias"; ln -s local-alias "$work/inputs/$BAD_OUTPUT";; esac; }',
-      'docker_e2e_run_with_harness() { printf "%s" "$MARKER" >"$raw/phase.txt"; echo "Authorization: Bearer secret-canary" >&2; echo "postgresql://user:secret-canary@fixture/db"; return 37; }',
+      'docker_e2e_run_with_harness() { if [[ "$BAD_OUTPUT" == entry ]]; then while [[ "$1" != bash ]]; do shift; done; local cell="${3//\\/tmp\\/cutover-evidence/$raw}"; node() { return 33; }; (export -f node; bash -euc "$cell" "$4" "$5"); return; fi',
+      'if [[ "$BAD_OUTPUT" == detail-unavailable ]]; then driver_phase() { return 86; }; fi; printf "%s" "$MARKER" >"$raw/phase.txt"; echo "Authorization: Bearer secret-canary" >&2; echo "postgresql://user:secret-canary@fixture/db"; return 37; }',
     ].join("\n"),
   );
   const result = f.run(
@@ -690,7 +804,29 @@ it.each(["invalid-build", "unbound-build", "invalid-schema", "oversize-fixture"]
 );
 
 it.each([
+  ["entry", "app-entry", 33],
+  ["detail-unavailable", "unknown", 37],
+] as const)(
+  "exports wrapper status when the installed driver fails at %s",
+  (fault, phase, exitCode) => {
+    const { f, result } = runFakeCutover("prepare\n", fault);
+    expect(result.status).toBe(exitCode);
+    expect(JSON.parse(f.read("evidence/public/failure.json"))).toEqual({
+      stage: "installed-driver",
+      mode: "reuse",
+      phase,
+      exitCode,
+    });
+    expect(JSON.parse(f.read("evidence/public/cleanup.json")).resourcesAbsent).toBe(true);
+  },
+);
+
+it.each([
   ["prepare\n", "prepare"],
+  ["app-entry\n", "app-entry"],
+  ["driver-inputs\n", "driver-inputs"],
+  ["installed-identity\n", "installed-identity"],
+  ["postgres-fresh\n", "postgres-fresh"],
   ["", "unknown"],
   ["prepare\nsecret-canary\n", "unknown"],
   ["postgresql://user:secret-canary@fixture/db\n", "unknown"],

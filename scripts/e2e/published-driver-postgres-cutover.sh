@@ -126,16 +126,23 @@ driver_phase() {
   if [[ -f "$file" && ! -L "$file" && -r "$file" ]] && bytes=$(stat -c %s -- "$file") &&
     (( bytes > 0 && bytes <= 64 )) && IFS= read -r -n 64 name <"$file"; then
     case "$name" in
-      install-driver|fixture|seed-state|install-service|before-ready|gateway-before|before-build|seed-ack|seed-read|prepare-target|prepare|after-capture-build|after-capture-pid|after-capture-read|after-capture-ack|after-capture-reread|ack-pid|activate|rollback-ready|rollback-build|rollback-pid|rollback-read|rollback-workspace-read|ledger|recorded-run|restored-write|restored-reread|stop-service|assertions)
+      app-entry|driver-inputs|install-driver|installed-identity|postgres-fresh|fixture|seed-state|install-service|before-ready|gateway-before|before-build|seed-ack|seed-read|prepare-target|prepare|after-capture-build|after-capture-pid|after-capture-read|after-capture-ack|after-capture-reread|ack-pid|activate|rollback-ready|rollback-build|rollback-pid|rollback-read|rollback-workspace-read|ledger|recorded-run|restored-write|restored-reread|stop-service|assertions)
         if cmp -s -- "$file" <(printf '%s\n' "$name"); then printf '%s' "$name"; return; fi ;;
     esac
   fi
   printf 'unknown'
 }
 
+write_failure() {
+  jq -n --arg stage "$stage" --arg mode "$active_mode" --arg phase "$2" --argjson rc "$1" \
+    '{stage:$stage,mode:$mode,phase:$phase,exitCode:$rc}' >"$work/wrapper-failure.json" &&
+    mv -fT -- "$work/wrapper-failure.json" "$public/failure.json"
+}
+
 finish() {
   local rc=$? cleanup=true images phase=unknown
   trap - EXIT INT TERM HUP
+  if (( rc != 0 )); then write_failure "$rc" unknown || :; fi
   clean_resources || cleanup=false
   if [[ "$owned_image" == true ]]; then
     images=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag") || cleanup=false
@@ -147,9 +154,8 @@ finish() {
     '{exitCode:$rc, resourcesAbsent:$cleaned}' >"$public/cleanup.json" || exit 1
   if [[ "$rc" == 0 && "$cleanup" != true ]]; then rc=1; stage=cleanup; fi
   if [[ "$rc" != 0 ]]; then
-    if [[ "$cleanup" == true && "$stage" == installed-driver ]]; then phase=$(driver_phase); fi
-    jq -n --arg stage "$stage" --arg mode "$active_mode" --arg phase "$phase" --argjson rc "$rc" \
-      '{stage:$stage,mode:$mode,phase:$phase,exitCode:$rc}' >"$public/failure.json" || exit 1
+    if [[ "$cleanup" == true && "$stage" == installed-driver ]]; then phase=$(driver_phase) || phase=unknown; fi
+    if [[ "$phase" != unknown || ! -s "$public/failure.json" ]]; then write_failure "$rc" "$phase" || :; fi
   fi
   exit "$rc"
 }
@@ -234,6 +240,7 @@ for CUTOVER_MODE in reuse recapture; do
     -v "$work/projected/published-driver.mjs:/app/scripts/e2e/lib/upgrade-survivor/published-driver.mjs:ro" \
     -v "$raw:/tmp/cutover-evidence" "$bare" bash -euc '
       umask 022
+      printf "app-entry\n" >/tmp/cutover-evidence/phase.txt
       node scripts/e2e/lib/upgrade-survivor/published-driver.mjs /inputs/next.tgz /tmp/cutover-evidence "$1"
       cd /tmp/cutover-evidence
       for f in migration-*.json state-before.json pre-activation.json captured.json state-restored.json product-evidence.json stop-service-exit.json; do

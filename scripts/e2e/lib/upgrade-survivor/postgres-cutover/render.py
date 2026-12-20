@@ -91,7 +91,18 @@ def driver(repo):
     source = section(source, "const requestedDriver = parseReleaseVersion(driverTag);", "const candidate = fs.realpathSync(candidateArg);")
     source = replace(source, "const env = {", """const env = {
   OPENCLAW_DATABASE_DSN: process.env.OPENCLAW_UPGRADE_TEST_POSTGRES_DSN,""")
+    marker = r'fs.writeFileSync(path.join(artifacts, "phase.txt"), `${name}\n`);'
+    source = replace(source, marker, "markPhase(name);")
+    source = replace(source, "let commandSignal;", """let commandSignal;
+let phaseFrozen = false;
+function markPhase(name) {
+  if (!phaseFrozen) { """ + marker + """ }
+}""")
+    source = replace(source, "  return result;\n}\n\nfunction output", '  markPhase("assertions");\n  return result;\n}\n\nfunction output')
+    source = replace(source, r'fs.writeFileSync(path.join(artifacts, "phase.txt"), `${failures[0].command ?? "assertions"}\n`);',
+                     'markPhase(failures[0].command ?? "assertions");')
     source = section(source, "    let driverVersion = driverTag;", "    const updateTo = async", """
+    markPhase("driver-inputs");
     const { qualify, inputs, assertFresh } = await import("/proof/qualify.mjs");
     const bound = await inputs("/inputs", driverTag);
     assert.equal(candidate, "/inputs/next.tgz");
@@ -99,11 +110,14 @@ def driver(repo):
     assert(!legacySqlite && !scopedRestore && !linkedRoot && !ownedPrefix && !followUp && !crashGateway);
     assert(env.OPENCLAW_DATABASE_DSN);
     await run("install-driver", "npm", ["install", "-g", "/inputs/t.tgz", "--no-fund", "--no-audit"]);
+    markPhase("installed-identity");
     assert.equal(readJson(path.join(packageRoot, "package.json")).version, driverTag);
     const driverBuild = readJson(path.join(packageRoot, "dist/build-info.json"));
     assert.equal(driverBuild.buildId, bound.previous.buildId);
     assert.equal(driverBuild.commit, bound.previous.commit);
+    markPhase("postgres-fresh");
     await assertFresh(packageRoot, env.OPENCLAW_DATABASE_DSN, process.env.CUTOVER_MODE);
+    markPhase("assertions");
     const driverVersion = driverTag, reportsRun = true;
 """)
     source = section(source, '    if (differential && driverVersion === "2026.9.9")', "    const port = await freePort();")
@@ -111,10 +125,12 @@ def driver(repo):
       database: {engine: "postgres", postgres: {connection: {source:"env", provider:"default", id:"OPENCLAW_DATABASE_DSN"},
         schemaPrefix:"cutover_"+randomUUID().replaceAll("-","").slice(0,8)}},
       update: {checkOnStart:false},""")
-    return section(source, "    const sessions = [];", "  } catch (error) {\n    if (!failures.includes(error))", """
+    source = section(source, "    const sessions = [];", "  } catch (error) {\n    if (!failures.includes(error))", """
     await qualify({bound, mode:process.env.CUTOVER_MODE, state, artifacts, packageRoot, bin, env, run, updateTo,
       ready, port, probe, gateway, servicePid, beforePid, workspace:config.agents.entries.main.workspace, writeJson, output});
 """)
+    return replace(source, "  } catch (error) {\n    if (!failures.includes(error))",
+                   "  } catch (error) {\n    phaseFrozen = true;\n    if (!failures.includes(error))")
 
 
 def has_logical_min_reader(ddl):
