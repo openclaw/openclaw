@@ -82,11 +82,6 @@ async function writeShortTermStore(
   });
 }
 
-export function resolveStoreReferenceMs(nowIso: string): number {
-  const parsed = Date.parse(nowIso);
-  return Number.isFinite(parsed) ? parsed : Date.now();
-}
-
 export function resolveStorePath(workspaceDir: string): string {
   return memoryCoreStateReference(SHORT_TERM_RECALL_NAMESPACE, workspaceDir);
 }
@@ -103,7 +98,7 @@ export async function readStore(
     await readShortTermStore(workspaceDir, "recall", nowIso),
     nowIso,
   );
-  enforceShortTermRecallStoreRetention(store, { nowMs: resolveStoreReferenceMs(nowIso) });
+  enforceShortTermRecallStoreRetention(store);
   return store;
 }
 
@@ -160,6 +155,6 @@ export async function writePhaseSignalStore(
 
 export async function writeStore(workspaceDir: string, store: ShortTermRecallStore): Promise<void> {
   enforceShortTermRecallSnippetCap(store);
-  enforceShortTermRecallStoreRetention(store, { nowMs: resolveStoreReferenceMs(store.updatedAt) });
+  enforceShortTermRecallStoreRetention(store);
   await writeShortTermStore(workspaceDir, "recall", store);
 }

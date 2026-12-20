@@ -7,7 +7,12 @@ export function filterConsolidationCandidates(
   return candidates.filter(isConsolidationCandidateEligible);
 }
 
-export { isPromotionOriginBlocked } from "./short-term-promotion-utils.js";
+export function isPromotionOriginBlocked(
+  candidate: Pick<PromotionCandidate, "provenance">,
+): boolean {
+  const originClass = candidate.provenance?.originClass;
+  return originClass === "untrusted" || originClass === "system";
+}
 
 export function isConsolidationCandidateEligible(candidate: PromotionCandidate): boolean {
   const trustedOrigin =
