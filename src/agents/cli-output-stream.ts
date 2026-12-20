@@ -27,6 +27,7 @@ import { createClaudeNativeReplies } from "./cli-output-native-replies.js";
 import {
   claudeSnapshotEndsAtTool,
   decodeCliRecords,
+  isClaudeAssistantDiagnostic,
   isClaudeStreamJsonDialect,
   createClaudeTaskResultFilter,
   isClaudeSyntheticNoResponse,
@@ -364,8 +365,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         : undefined;
     if (assistant) {
       if (claudeStreamJson) {
-        if (parsed.error === "authentication_failed") {
+        if (isClaudeAssistantDiagnostic(parsed)) {
           params.onAssistantMessage?.(assistant);
+          if (assistant.model === "<synthetic>") {
+            params.onObservedModel?.(assistant.model);
+            sawClaudeSyntheticNoResponse ||= isClaudeSyntheticNoResponse(parsed);
+          }
           return;
         }
         const messageId = typeof assistant.id === "string" ? assistant.id : undefined;
@@ -387,9 +392,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       params.onAssistantMessage?.(assistant);
       params.onObservedModel?.(assistant.model);
-      if (claudeStreamJson && isClaudeSyntheticNoResponse(parsed)) {
-        sawClaudeSyntheticNoResponse = true;
-      }
     }
     const geminiErrorText = geminiStreamJson && readGeminiCliStreamJsonError(parsed);
     if (

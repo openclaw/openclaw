@@ -145,6 +145,15 @@ export function supportsCliJsonlToolEvents(params: {
   );
 }
 
+export function isClaudeAssistantDiagnostic(record: Record<string, unknown>): boolean {
+  return (
+    record.type === "assistant" &&
+    (record.isApiErrorMessage === true ||
+      (typeof record.error === "string" && record.error.trim() !== "") ||
+      (isRecord(record.message) && record.message.model === "<synthetic>"))
+  );
+}
+
 export function isClaudeSyntheticNoResponse(parsed: Record<string, unknown>): boolean {
   if (parsed.type !== "assistant" || !isRecord(parsed.message)) {
     return false;

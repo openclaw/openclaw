@@ -222,6 +222,11 @@ describe("parseCliJson", () => {
           type: "assistant",
           message: { content: [{ type: "text", text: "partial answer" }] },
         },
+        {
+          type: "assistant",
+          error: "rate_limit",
+          message: { content: [{ type: "text", text: "Usage limit reached." }] },
+        },
         stoppedResult(),
       ),
       { command: "claude", output: "json", sessionIdFields: ["session_id"] },

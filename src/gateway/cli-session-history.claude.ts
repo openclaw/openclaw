@@ -12,6 +12,7 @@ import {
   readCliImageTurnContext,
   stripCliImageTurnContext,
 } from "../agents/cli-image-turn-correlation.js";
+import { isClaudeAssistantDiagnostic } from "../agents/cli-output-records.js";
 import { hashCliReseedPrompt, parseCliReseedPrompt } from "../agents/cli-runner/reseed-envelope.js";
 import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { resolveClaudeCliProjectsDir } from "../agents/command/claude-cli-project-dir.js";
@@ -311,7 +312,7 @@ export function parseClaudeCliHistoryEntry(
   if ((type !== "user" && type !== "assistant") || role !== type) {
     return null;
   }
-  if (type === "assistant" && entry.message.model === "<synthetic>") {
+  if (isClaudeAssistantDiagnostic(entry)) {
     return null;
   }
 

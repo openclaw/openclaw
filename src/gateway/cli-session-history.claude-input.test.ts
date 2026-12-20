@@ -238,6 +238,16 @@ it.each(["[Request interrupted by user]", "[Request interrupted by user for tool
   },
 );
 
+it("imports only the authored copy of text also used in a Claude API error", async () => {
+  const authored = assistantTurn("Usage limit reached. Switch models to continue.");
+  const seed = await readSeed([
+    { ...authored, isApiErrorMessage: true },
+    { ...authored, error: "rate_limit" },
+    authored,
+  ]);
+  expect(seed?.recentTurns).toMatchObject([authored.message]);
+});
+
 it.each(["null", "not json"])("ignores non-record or malformed activity row %s", (line) => {
   expect(classify(line)).toEqual({ humanTurn: false });
 });

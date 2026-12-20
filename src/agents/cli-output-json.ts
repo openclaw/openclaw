@@ -6,6 +6,7 @@ import {
   collectExplicitCliErrorText,
   createClaudeTaskResultFilter,
   decodeCliRecords,
+  isClaudeAssistantDiagnostic,
   isClaudeCliProvider,
   isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
@@ -78,6 +79,10 @@ export function parseCliJson(
     const errorText = shouldClassifyError ? collectExplicitCliErrorText(parsed) : "";
     if (errorText) {
       return { text: "", sessionId, usage, diagnosticUsage, errorText };
+    }
+    if (claudeDialect && isClaudeAssistantDiagnostic(parsed)) {
+      sawStructuredOutput = true;
+      continue;
     }
     const nextText =
       collectCliText(parsed.message) ||

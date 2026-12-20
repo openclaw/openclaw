@@ -6,7 +6,6 @@ import {
   isClaudeStopHookFeedbackRecord,
   isClaudeStopHookNotification,
   isClaudeSubagentRecord,
-  isClaudeSyntheticNoResponse,
   isClaudeToolUseBlockType,
 } from "./cli-output-records.js";
 
@@ -85,16 +84,9 @@ export function createClaudeNativeReplies(
       if (!sessionId || !externalId) {
         return false;
       }
-      const raw =
-        Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
-          ? content
-              .flatMap((block) =>
-                isRecord(block) && block.type === "text" && typeof block.text === "string"
-                  ? [block.text]
-                  : [],
-              )
-              .join("")
-          : "";
+      const raw = blocks
+        .map((block) => (block.type === "text" && typeof block.text === "string" ? block.text : ""))
+        .join("");
       const text = claudeVisibleText(raw);
       if (!text) {
         return false;
