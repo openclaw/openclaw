@@ -1,4 +1,4 @@
-import { isReplyPayloadStatusNotice } from "../../auto-reply/reply-payload.js";
+import { isHostNoticePayload } from "../../auto-reply/reply-payload.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -96,9 +96,7 @@ export function scheduleChatDashboardSessionTitle(
           (replies) =>
             replies
               ?.map(({ input }) => readChatSendReplyPayload(input))
-              .filter(
-                (payload) => payload.isReasoning !== true && !isReplyPayloadStatusNotice(payload),
-              )
+              .filter((payload) => payload.isReasoning !== true && !isHostNoticePayload(payload))
               .map((payload) =>
                 projectSessionDisplayMessage(
                   { ...payload, role: "assistant", content: payload.text },

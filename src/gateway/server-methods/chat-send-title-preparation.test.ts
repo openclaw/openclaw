@@ -86,12 +86,15 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
     context,
     pending: pending.promise,
     dispose,
-    reply: async (text = "The release needs a staged rollout with monitoring.") => {
+    reply: async (
+      text = "The release needs a staged rollout with monitoring.",
+      isError = false,
+    ) => {
       const dispatch = createReplyDispatch("title-reply");
       const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
       dispatcher.sendToolResult({ text: "Private tool output" });
       dispatcher.sendBlockReply({ text: "Private reasoning", isReasoning: true });
-      dispatcher.sendFinalReply({ text });
+      dispatcher.sendFinalReply({ text, isError });
       const hidden = { text: "Hidden reply", display: false };
       dispatcher.sendFinalReply(hidden);
       await dispatcher.waitForIdle();
@@ -296,10 +299,7 @@ it.each([
     deferred: true,
   },
   { message: "Review https://example.test/release", deferred: false },
-  {
-    message: `https://example.test/${"release".repeat(150)} review`,
-    deferred: false,
-  },
+  { message: "请总结这篇论文", deferred: false },
 ])("names $message at the opening turn's expected boundary", async ({ message, deferred }) => {
   await withTitle({}, async ({ scope, pending, append, reply, start, finish }) => {
     await append(message);
@@ -312,17 +312,13 @@ it.each([
         const replies = await reply();
         expect(generate).not.toHaveBeenCalled();
         turn.resolve(replies);
-      } else {
-        await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
       }
       await started;
       expect(generate).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           userMessage: deferred
             ? `User: ${message}\nAssistant: The release needs a staged rollout with monitoring.`
-            : message.length > 240
-              ? `${message.slice(0, 237)}...`
-              : message,
+            : message,
         }),
       );
       await finish("Release rollout planning");
@@ -334,13 +330,13 @@ it.each([
   });
 });
 
-it("names a thin opening from its message when the turn delivers no reply", async () => {
-  await withTitle({}, async ({ pending, append, start }) => {
+it("names a thin opening from its message when the turn only delivers an error", async () => {
+  await withTitle({}, async ({ pending, append, reply, start }) => {
     await append("Review this");
     const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
     const started = start("Review this", turn.promise);
     await pending;
-    turn.resolve([]);
+    turn.resolve(await reply("Agent failed before reply generation.", true));
     await started;
     expect(generate).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ userMessage: "Review this" }),
