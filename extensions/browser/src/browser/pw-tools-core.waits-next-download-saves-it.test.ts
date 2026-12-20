@@ -219,7 +219,7 @@ describe("pw-tools-core", () => {
     await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("next");
   });
 
-  it.each(["policy denial", "temporary DNS failure"])(
+  it.each(["policy denial", "temporary DNS failure", "guard cleanup failure"])(
     "continues recovery after a %s",
     async (mode) => {
       createDownloadEventHarness();
@@ -234,8 +234,17 @@ describe("pw-tools-core", () => {
       const failure =
         mode === "policy denial"
           ? new SsrFBlockedError("download URL blocked by policy")
-          : Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" });
-      navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(failure);
+          : mode === "temporary DNS failure"
+            ? Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" })
+            : new Error("Browser navigation did not settle before authority cleanup");
+      if (mode === "guard cleanup failure") {
+        sessionMocks.withPageNavigationRequestGuard.mockImplementationOnce(async ({ action }) => {
+          await action("https://example.test/");
+          throw failure;
+        });
+      } else {
+        navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(failure);
+      }
 
       await expect(waitForDownload({ ssrfPolicy: strictPolicy })).rejects.toBe(failure);
       const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });

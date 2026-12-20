@@ -80,8 +80,7 @@ function createExplicitDownloadCapture(
     params.state.armIdDownload = bumpDownloadArmId();
   }
   const armId = params.state.armIdDownload;
-  let rejected = false;
-  const capture = createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
+  return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
     pendingDownload: params.pendingDownload,
     outputPath: params.outPath,
@@ -92,48 +91,20 @@ function createExplicitDownloadCapture(
       if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
-      try {
-        if (params.ssrfPolicy !== undefined || params.browserProxyMode !== undefined) {
-          await assertBrowserNavigationResultAllowed({
-            url: download.url,
-            ssrfPolicy: params.ssrfPolicy,
-            browserProxyMode: params.browserProxyMode,
-            signal,
-          });
-        }
-        await params.beforeSave?.(download);
-        if (!pending && params.state.armIdDownload !== armId) {
-          throw new Error("Download was superseded by another waiter");
-        }
-      } catch (error) {
-        rejected = !signal?.aborted && isPolicyDenyNavigationError(error);
-        throw error;
+      if (params.ssrfPolicy !== undefined || params.browserProxyMode !== undefined) {
+        await assertBrowserNavigationResultAllowed({
+          url: download.url,
+          ssrfPolicy: params.ssrfPolicy,
+          browserProxyMode: params.browserProxyMode,
+          signal,
+        });
+      }
+      await params.beforeSave?.(download);
+      if (!pending && params.state.armIdDownload !== armId) {
+        throw new Error("Download was superseded by another waiter");
       }
     },
   });
-  if (pending) {
-    const retire = () => {
-      const index = params.state.unreportedDownloads?.indexOf(pending) ?? -1;
-      if (index >= 0) {
-        params.state.unreportedDownloads?.splice(index, 1);
-      }
-    };
-    capture.promise = capture.promise.then(
-      (result) => {
-        retire();
-        return result;
-      },
-      (error: unknown) => {
-        if (rejected) {
-          retire();
-        } else {
-          pending.claimed = false;
-        }
-        throw error;
-      },
-    );
-  }
-  return capture;
 }
 
 function resolveImplicitDownloadRoot(): string {
@@ -352,12 +323,14 @@ export async function waitForDownloadViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, policyDenial.signal])
     : policyDenial.signal;
+  let pendingDownload: PendingBrowserDownload | undefined;
+  let retirePendingDownload = false;
   const waitForCapture = async () => {
     if (opts.assertCurrent) {
       await assertInteractionCurrent(opts);
     }
     signal.throwIfAborted();
-    const pendingDownload = state.unreportedDownloads?.find((download) => !download.claimed);
+    pendingDownload = state.unreportedDownloads?.find((download) => !download.claimed);
     if (pendingDownload) {
       pendingDownload.claimed = true;
     }
@@ -371,29 +344,45 @@ export async function waitForDownloadViaPlaywright(
       ...navigationPolicy,
       pendingDownload,
     });
-    const result = await capture.promise;
+    return await capture.promise.catch((error: unknown) => {
+      retirePendingDownload = !signal.aborted && isPolicyDenyNavigationError(error);
+      throw error;
+    });
+  };
+  try {
+    const result = !hasInteractionNavigationPolicy(navigationPolicy)
+      ? await waitForCapture()
+      : await withPageNavigationRequestGuard({
+          page,
+          ...navigationPolicy,
+          onPolicyDenied: (event) => {
+            if (event.state === "detected") {
+              policyDenial.abort(
+                event.error instanceof Error
+                  ? event.error
+                  : new Error("Browser navigation blocked by policy", { cause: event.error }),
+              );
+            }
+          },
+          action: waitForCapture,
+        });
+    retirePendingDownload = true;
     if (pendingDownload && !fileExists(result.path)) {
       throw new Error("Saved download is no longer available");
     }
     return result;
-  };
-  if (!hasInteractionNavigationPolicy(navigationPolicy)) {
-    return await waitForCapture();
-  }
-  return await withPageNavigationRequestGuard({
-    page,
-    ...navigationPolicy,
-    onPolicyDenied: (event) => {
-      if (event.state === "detected") {
-        policyDenial.abort(
-          event.error instanceof Error
-            ? event.error
-            : new Error("Browser navigation blocked by policy", { cause: event.error }),
-        );
+  } finally {
+    if (pendingDownload) {
+      if (retirePendingDownload) {
+        const index = state.unreportedDownloads?.indexOf(pendingDownload) ?? -1;
+        if (index >= 0) {
+          state.unreportedDownloads?.splice(index, 1);
+        }
+      } else {
+        pendingDownload.claimed = false;
       }
-    },
-    action: waitForCapture,
-  });
+    }
+  }
 }
 
 export async function downloadViaPlaywright(
