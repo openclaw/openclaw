@@ -11,6 +11,7 @@ vi.mock(import("./qr-image.js"), () => ({
 vi.mock(import("./session.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   createWaSocket: vi.fn(),
+  logoutWeb: vi.fn(async () => false),
   readWebAuthExistsForDecision: vi.fn(),
   waitForWaConnection: vi.fn(),
 }));
@@ -82,6 +83,38 @@ it.each([
     expect(closeNewer).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  {
+    failure: "unstable auth",
+    authState: { outcome: "unstable" },
+    force: false,
+    expected: { code: "whatsapp-auth-unstable" },
+  },
+  {
+    failure: "failed forced relink",
+    authState: { outcome: "stable", exists: true },
+    force: true,
+    expected: { message: expect.stringContaining("existing auth could not be cleared") },
+  },
+] as const)("keeps the pending sign-in after $failure", async ({ authState, force, expected }) => {
+  const accountId = `overlap-rejected-${force}`;
+  const opening = createAsyncGate();
+  const connect = pendingConnection();
+  const close = queueSocket("first", opening.wait);
+  const first = startWebLoginWithQr({ accountId });
+  await opening.entered;
+
+  auth.mockResolvedValueOnce(authState);
+  const second = await startWebLoginWithQr({ accountId, force });
+  opening.release();
+
+  expect(second).toMatchObject(expected);
+  expect((await first).qrDataUrl).toBe("image:first");
+  expect(close).not.toHaveBeenCalled();
+  await connect(accountId);
+  expect(close).toHaveBeenCalledOnce();
+});
 
 it("keeps the newer QR when a forced start finishes checking auth late", async () => {
   const accountId = "overlap-auth";

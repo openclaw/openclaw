@@ -40,7 +40,7 @@ type StartOptions = {
   assertCredentialPersistenceCurrent?: () => void;
 };
 
-const startingLogins = new Map<string, symbol>();
+const startingLogins = new Map<string, Set<symbol>>();
 const qrLinkedAccounts = new Set<string>();
 
 export async function startWebLoginWithQr(
@@ -48,13 +48,14 @@ export async function startWebLoginWithQr(
 ): Promise<StartWebLoginWithQrResult> {
   const cfg = await captureRuntimeConfigAsyncReader()();
   const account = resolveWhatsAppAccount({ cfg, accountId: opts.accountId });
+  const starts = startingLogins.get(account.accountId) ?? new Set<symbol>();
   const start = Symbol("WhatsApp QR login");
-  startingLogins.set(account.accountId, start);
-  const isCurrentStart = () => startingLogins.get(account.accountId) === start;
+  starts.add(start);
+  startingLogins.set(account.accountId, starts);
   try {
-    return await startLogin(account, opts, isCurrentStart);
+    return await startLogin(account, opts, starts, start);
   } finally {
-    if (isCurrentStart()) {
+    if (starts.delete(start) && starts.size === 0) {
       startingLogins.delete(account.accountId);
     }
   }
@@ -63,9 +64,11 @@ export async function startWebLoginWithQr(
 async function startLogin(
   account: ResolvedWhatsAppAccount,
   opts: StartOptions,
-  isCurrentStart: () => boolean,
+  starts: Set<symbol>,
+  start: symbol,
 ): Promise<StartWebLoginWithQrResult> {
   const runtime = opts.runtime ?? defaultRuntime;
+  const isCurrentStart = () => starts.has(start);
   const beforeBootstrapPersistence = async () => {
     await opts.beforeCredentialPersistence?.();
     opts.assertCredentialPersistenceCurrent?.();
@@ -114,6 +117,13 @@ async function startLogin(
         message: `WhatsApp login failed: ${formatError(err)}`,
       };
     }
+  }
+
+  for (const pending of starts) {
+    if (pending === start) {
+      break;
+    }
+    starts.delete(pending);
   }
 
   let existing = getActiveLogin(account.accountId);
