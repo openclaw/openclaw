@@ -396,6 +396,33 @@ describe("Vibe app-server harness", () => {
     expect(inputs[1]).not.toContain("recall:admitted-first");
   });
 
+  it("refreshes changed workspace instructions without replaying unchanged files", async () => {
+    const { run, requests } = setup();
+    const workspaceDir = await mkdtemp(join(workspace, "refresh-"));
+    const agents = join(workspaceDir, "AGENTS.md");
+    const user = join(workspaceDir, "USER.md");
+    await writeFile(agents, "original guideline");
+    await writeFile(user, "stable preference");
+    expect(terminal(await run({ workspaceDir })).kind).toBe("ok");
+    await writeFile(agents, "replacement guideline");
+    expect(terminal(await run({ workspaceDir })).kind).toBe("ok");
+    expect(terminal(await run({ workspaceDir })).kind).toBe("ok");
+    await rm(user);
+    expect(terminal(await run({ workspaceDir })).kind).toBe("ok");
+    const log = await requests();
+    expect(log.filter((r) => r.method === "session/start")).toHaveLength(1);
+    const inputs = log
+      .filter((r) => r.method === "turn/start")
+      .map((r) => JSON.stringify(r.params.message));
+    expect(inputs[0]).toContain("original guideline");
+    expect(inputs[0]).toContain("stable preference");
+    expect(inputs[1]).toContain("replacement guideline");
+    expect(inputs[1]).not.toContain("stable preference");
+    expect(inputs[2]).not.toContain("workspace context");
+    expect(inputs[3]).toContain("USER.md");
+    expect(inputs[3]).not.toContain("stable preference");
+  });
+
   it("checks automatic recall against the current turn's callable tools", async () => {
     const { tool } = lookupTool();
     const { run, requests } = setup({ tools: [tool] });
@@ -529,6 +556,7 @@ describe("Vibe app-server harness", () => {
 
   it.each([false, true])("compacts only the matching session (idle: %s)", async (idle) => {
     const { run, harness, params, bindings, requests } = setup(idle ? { idleReleaseMs: 20 } : {});
+    await writeFile(join(workspace, "AGENTS.md"), "compact guideline");
     await run({ resolvedApiKey: "test" });
     const input = {
       sessionId: params.sessionId,
@@ -575,6 +603,10 @@ describe("Vibe app-server harness", () => {
     }
     await run({ resolvedApiKey: "test" });
     const calls = await requests();
+    await rm(join(workspace, "AGENTS.md"));
+    expect(
+      JSON.stringify(calls.findLast((r) => r.method === "turn/start")?.params.message),
+    ).toContain("compact guideline");
     expect(calls.filter((r) => r.method === "session/compact").map((r) => r.params)).toEqual([
       { sessionId: saved, extraInstructions: "Keep decisions" },
     ]);

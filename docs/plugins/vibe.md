@@ -89,6 +89,9 @@ OpenClaw runtime.
   for replies, tools and approvals. After two idle minutes the channel closes.
   The process exits when the last channel closes. The next message resumes
   the saved session.
+- **Workspace instructions.** Edits to files such as `AGENTS.md` and `USER.md`
+  reach the next turn, even after a restart. Removing a file tells Vibe to stop
+  using it but does not erase its earlier contents from chat history.
 - **Stop.** Stopping a reply normally affects only that chat. If its connection
   stops responding, OpenClaw tries to reconnect to that session and cancel the
   turn. If shutdown is still unconfirmed, new chats use a fresh process. Other

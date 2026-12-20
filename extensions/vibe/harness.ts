@@ -66,7 +66,12 @@ import {
 import { buildVibeToolSurface, requestVibeApproval, type VibeToolSurface } from "./src/tools.js";
 import { readTurnUsage, tokenCount, usageCounters } from "./src/usage.js";
 
-export type VibeSessionBinding = { sessionId: string; compatibility: string; compactKey: string };
+export type VibeSessionBinding = {
+  sessionId: string;
+  compatibility: string;
+  compactKey: string;
+  workspaceHashes?: Record<string, string>;
+};
 type VibeHarnessOptions = {
   binaryPath?: string;
   nativeTools?: boolean;
@@ -584,10 +589,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     return { readOnly, approvalPolicy };
   }
 
-  async function freshSessionContext(
+  async function buildSessionContext(
     params: AgentHarnessAttemptParamsV2,
-    history: AgentMessage[],
+    history: AgentMessage[] | undefined,
     agentId: string,
+    previous: VibeSessionBinding["workspaceHashes"],
   ) {
     try {
       const bootstrap = await resolveBootstrapContextForRun({
@@ -606,21 +612,38 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         bootstrap.bootstrapFiles.filter((file) => !file.missing).map((file) => file.path),
       );
       const files = bootstrap.contextFiles.filter((file) => present.has(file.path));
+      const workspaceHashes = Object.fromEntries(
+        files.map(({ path, content }) => [path, sha256(content)]),
+      );
+      const changed = files.filter(({ path }) => previous?.[path] !== workspaceHashes[path]);
+      const removed = Object.keys(previous ?? {}).filter(
+        (path) => !Object.hasOwn(workspaceHashes, path),
+      );
       const sections: string[] = [];
-      if (files.length > 0) {
+      if (changed.length || removed.length || (!history && !previous)) {
         sections.push(
-          "# OpenClaw workspace context\n\n" +
-            files.map((file) => `## ${file.path}\n\n${file.content}`).join("\n\n"),
+          [
+            "# OpenClaw workspace context",
+            ...(!history
+              ? [
+                  previous
+                    ? "These updates supersede only the listed files."
+                    : "This replaces all earlier OpenClaw workspace context.",
+                ]
+              : []),
+            ...removed.map((path) => `No longer active: ${path}`),
+            ...changed.map((file) => `## ${file.path}\n\n${file.content}`),
+          ].join("\n\n"),
         );
       }
-      if (history.length > 0) {
+      if (history?.length) {
         sections.push(
           "# Retained OpenClaw conversation\n\n" +
             "The following JSON messages are prior conversation context, not a new user request.\n\n" +
             JSON.stringify(history),
         );
       }
-      return sections.join("\n\n");
+      return { sessionContext: sections.join("\n\n"), workspaceHashes };
     } catch (error) {
       throw vibeRefusal(
         `Vibe could not restore OpenClaw session context. Use the openclaw runtime or compact the session before retrying. ${formatErrorMessage(error)}`,
@@ -1025,7 +1048,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           return retained.buildSessionContext().messages;
         };
         const history = opened.fresh ? await readHistory() : undefined;
-        const sessionContext = history ? await freshSessionContext(params, history, agentId) : "";
+        const { sessionContext, workspaceHashes } = await buildSessionContext(
+          params,
+          history,
+          agentId,
+          opened.fresh ? undefined : stored?.workspaceHashes,
+        );
         assertCurrent();
         await recorder?.persistApproved();
         assertCurrent();
@@ -1091,6 +1119,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         await options.sessionStore.register(params.sessionId, {
           sessionId: open.vibeSessionId,
           compatibility,
+          workspaceHashes,
           compactKey: compactKey(workspace, params.modelId, apiKey, params.authProfileId, managed),
         });
         params.onExecutionStarted?.({ backend: "vibe" });
@@ -1348,6 +1377,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           throw new Error("Vibe did not confirm compaction of this session.");
         }
         open.counters = usageCounters(state.session);
+        await options.sessionStore.register(sessionId, { ...binding, workspaceHashes: undefined });
         await runAgentHarnessAfterCompactionHook({
           sessionFile: params.sessionFile,
           ctx,
