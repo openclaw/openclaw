@@ -287,21 +287,21 @@ it("hands a running history command back to process without losing its activity 
   }));
   const who = { ...caller, sessionExec, workspaceDir: process.cwd(), toolName: "crabbox_history" };
   try {
-    const result = await service.execute(who, { action: "history" });
-    expect(result).toMatchObject({
+    const handoff = await service.execute(who, { action: "history" });
+    expect(handoff).toMatchObject({
       status: "running",
       state: "handed_off",
       sessionId: "example-process",
       followUp: "Use process poll to collect the result.",
       warningText: "Authorization: [redacted]",
     });
-    expect(result).not.toHaveProperty("ok");
-    expect(result).not.toHaveProperty("tail");
-    if (!("operationId" in result)) {
+    expect(handoff).not.toHaveProperty("ok");
+    expect(handoff).not.toHaveProperty("tail");
+    if (!("operationId" in handoff)) {
       throw new Error("Missing handoff receipt");
     }
     const activity = { ...who, toolName: "crabbox_activity" };
-    const get = { action: "get", operationId: result.operationId };
+    const get = { action: "get", operationId: handoff.operationId };
     const receipt = await service.execute(activity, get);
     expect(receipt).toMatchObject({
       state: "handed_off",
