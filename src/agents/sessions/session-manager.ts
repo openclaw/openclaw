@@ -200,7 +200,12 @@ export class SessionManager extends SessionManagerBranching {
       "compaction" in this.boundedContextLimits ||
       this.pendingDeliberateAppend
     ) {
-      return buildInitialContext(this[sessionManagerReadTranscriptBranch](), undefined, restore);
+      return buildInitialContext(
+        this[sessionManagerReadTranscriptBranch](),
+        undefined,
+        restore,
+        this.pendingWritableTranscriptEntries,
+      );
     }
     const initial = this.captureTranscriptView();
     const target = this.persistenceTarget;
@@ -593,7 +598,10 @@ export class SessionManager extends SessionManagerBranching {
           ]);
         if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
           manager.preparedInitialContext = {
-            branch: projectSessionModelContextEntries(branch),
+            branch: projectSessionModelContextEntries(
+              branch,
+              manager.pendingWritableTranscriptEntries,
+            ),
             writeToken,
             view: manager.captureTranscriptView(),
           };

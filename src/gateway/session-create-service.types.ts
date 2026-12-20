@@ -56,6 +56,7 @@ export type PreparedGatewaySessionLifecycle = {
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
   repositoryWorkspaceId?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
+  worktreeSetupSource?: string;
   withCommit?: <T>(
     run: (assertSourceCurrent: SessionSourceAssertion, signal?: AbortSignal) => Promise<T>,
   ) => Promise<T>;

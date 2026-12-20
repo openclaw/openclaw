@@ -3,6 +3,7 @@ import { channel } from "node:diagnostics_channel";
 import { isMainThread, threadId } from "node:worker_threads";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { observeGcSamples } from "../gc-observer.js";
+import { pruneMapToMaxSize } from "../map-size.js";
 import type { SqlConnection, SqlStatement } from "../sql-connection.js";
 import type { DatabaseEngineId } from "./types.js";
 
@@ -183,49 +184,144 @@ export function startSqliteStatementTiming(collectGc = false) {
   };
 }
 
-function normalizeSql(engine: DatabaseEngineId, sql: string): string {
-  let normalized = "";
+const MAX_NORMALIZED_SQL_CACHE_ENTRIES = 2048;
+const MAX_NORMALIZED_SQL_CACHE_CHARS = 16_384;
+const normalizedSqlCaches: Record<DatabaseEngineId, Map<string, string>> = {
+  sqlite: new Map(),
+  postgres: new Map(),
+};
+
+const SQL_LINE_COMMENT_RE = /--[^\r\n]*/y;
+const SQL_PG_ESCAPED_LITERAL_RE = /[eE]'(?:\\[\s\S]|''|[^'\\])*(?:'|$)/y;
+const SQL_LITERAL_RE = /(?:[uU]&)?'(?:''|[^'])*(?:'|$)/y;
+const SQL_DOLLAR_RE = /\$(?:[A-Za-z_][\w]*)?\$/y;
+const SQL_IDENTIFIER_RE = /"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]/y;
+const SQL_NUMBER_RE = /(?:0x[\da-f]+|\d+(?:\.\d*)?(?:e[+-]?\d+)?)(?!\w)/iy;
+
+function isWordOrDollarCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+function matchSticky(re: RegExp, sql: string, index: number): string | undefined {
+  re.lastIndex = index;
+  return re.exec(sql)?.[0];
+}
+
+function computeNormalizedSql(engine: DatabaseEngineId, sql: string): string {
+  const parts: string[] = [];
+  let plainStart = 0;
+  const flushPlain = (end: number) => {
+    if (end > plainStart) {
+      parts.push(sql.slice(plainStart, end));
+    }
+  };
   for (let i = 0; i < sql.length;) {
-    const rest = sql.slice(i);
-    if (rest.startsWith("/*")) {
+    const code = sql.charCodeAt(i);
+    if (code === 47 && sql.charCodeAt(i + 1) === 42) {
+      flushPlain(i);
       let depth = 1;
       i += 2;
       while (i < sql.length && depth) {
-        if (sql.startsWith("/*", i)) {
+        if (sql.charCodeAt(i) === 47 && sql.charCodeAt(i + 1) === 42) {
           depth++;
           i += 2;
-        } else if (sql.startsWith("*/", i)) {
+        } else if (sql.charCodeAt(i) === 42 && sql.charCodeAt(i + 1) === 47) {
           depth--;
           i += 2;
         } else {
           i++;
         }
       }
-      normalized += " ";
+      parts.push(" ");
+      plainStart = i;
       continue;
     }
-    const comment = /^--[^\r\n]*/.exec(rest)?.[0];
-    const escapedLiteral =
-      engine === "postgres" ? /^[eE]'(?:\\[\s\S]|''|[^'\\])*(?:'|$)/.exec(rest)?.[0] : undefined;
-    const literal = escapedLiteral ?? /^(?:[uU]&)?'(?:''|[^'])*(?:'|$)/.exec(rest)?.[0];
-    const dollar = /^\$(?:[A-Za-z_][\w]*)?\$/.exec(rest)?.[0];
-    const identifier = /^(?:"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])/.exec(rest)?.[0];
-    const number = !/[\w$]/.test(sql[i - 1] ?? "")
-      ? /^(?:0x[\da-f]+|\d+(?:\.\d*)?(?:e[+-]?\d+)?)(?!\w)/i.exec(rest)?.[0]
-      : undefined;
-    if (dollar) {
-      const end = sql.indexOf(dollar, i + dollar.length);
-      i = end < 0 ? sql.length : end + dollar.length;
-      normalized += "?";
-    } else if (comment || literal || identifier || number) {
-      const token = comment ?? literal ?? identifier ?? number ?? "";
-      i += token.length;
-      normalized += comment ? " " : identifier ? token : "?";
-    } else {
-      normalized += sql[i++];
+    if (code === 45 && sql.charCodeAt(i + 1) === 45) {
+      const token = matchSticky(SQL_LINE_COMMENT_RE, sql, i);
+      if (token) {
+        flushPlain(i);
+        i += token.length;
+        parts.push(" ");
+        plainStart = i;
+        continue;
+      }
     }
+    if (
+      code === 39 ||
+      (engine === "postgres" && (code === 101 || code === 69) && sql.charCodeAt(i + 1) === 39) ||
+      ((code === 117 || code === 85) &&
+        sql.charCodeAt(i + 1) === 38 &&
+        sql.charCodeAt(i + 2) === 39)
+    ) {
+      const token =
+        (engine === "postgres" ? matchSticky(SQL_PG_ESCAPED_LITERAL_RE, sql, i) : undefined) ??
+        matchSticky(SQL_LITERAL_RE, sql, i);
+      if (token) {
+        flushPlain(i);
+        i += token.length;
+        parts.push("?");
+        plainStart = i;
+        continue;
+      }
+    }
+    if (code === 36) {
+      const dollar = matchSticky(SQL_DOLLAR_RE, sql, i);
+      if (dollar) {
+        flushPlain(i);
+        const end = sql.indexOf(dollar, i + dollar.length);
+        i = end < 0 ? sql.length : end + dollar.length;
+        parts.push("?");
+        plainStart = i;
+        continue;
+      }
+    }
+    if (code === 34 || code === 96 || code === 91) {
+      const token = matchSticky(SQL_IDENTIFIER_RE, sql, i);
+      if (token) {
+        flushPlain(i);
+        i += token.length;
+        parts.push(token);
+        plainStart = i;
+        continue;
+      }
+    }
+    if (code >= 48 && code <= 57 && (i === 0 || !isWordOrDollarCode(sql.charCodeAt(i - 1)))) {
+      const token = matchSticky(SQL_NUMBER_RE, sql, i);
+      if (token) {
+        flushPlain(i);
+        i += token.length;
+        parts.push("?");
+        plainStart = i;
+        continue;
+      }
+    }
+    i++;
   }
-  return normalized.replace(/\s+/g, " ").trim();
+  flushPlain(sql.length);
+  return parts.join("").replace(/\s+/g, " ").trim();
+}
+
+function normalizeSql(engine: DatabaseEngineId, sql: string): string {
+  if (sql.length > MAX_NORMALIZED_SQL_CACHE_CHARS) {
+    return computeNormalizedSql(engine, sql);
+  }
+  const cache = normalizedSqlCaches[engine];
+  const cached = cache.get(sql);
+  if (cached !== undefined) {
+    cache.delete(sql);
+    cache.set(sql, cached);
+    return cached;
+  }
+  const normalized = computeNormalizedSql(engine, sql);
+  cache.set(sql, normalized);
+  pruneMapToMaxSize(cache, MAX_NORMALIZED_SQL_CACHE_ENTRIES);
+  return normalized;
 }
 
 function completeStatementObservation(params: {

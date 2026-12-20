@@ -7,6 +7,7 @@ import type {
   ProviderFastModePolicyContext,
 } from "openclaw/plugin-sdk/provider-model-types";
 import {
+  isGoogleGemini25ThinkingBudgetModel,
   isGoogleGemini3ProModel,
   isGoogleThinkingLevelModel,
 } from "openclaw/plugin-sdk/provider-thinking-runtime";
@@ -169,12 +170,13 @@ export function resolveGoogleThinkingProfile({
     return undefined;
   }
 
+  const isGemini25ThinkingBudgetModel = isGoogleGemini25ThinkingBudgetModel(normalizedModelId);
   const levels: ProviderThinkingProfile["levels"] = [
     { id: "off" },
     ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
     { id: "low" },
     { id: "medium" },
-    { id: "adaptive" },
+    ...(isGemini25ThinkingBudgetModel ? [{ id: "adaptive" as const }] : []),
     { id: "high" },
     ...(isGeminiThinkingLevelModel && effectiveThinkingLevelMap?.xhigh === "xhigh"
       ? [{ id: "xhigh" as const }]

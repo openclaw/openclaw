@@ -106,11 +106,14 @@ function derivedWorkspaceSegmentPattern(includeLegacyAgp: boolean, includeLegacy
 
 export const IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS = ["dist", ".cache/openclaw-bun"] as const;
 
-export function isIgnoredWorkspaceBuildOutput(relative: string, ignored: ReadonlySet<string>) {
-  const buildOutput = IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some(
+export function isWorkspaceBuildOutput(relative: string): boolean {
+  return IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some(
     (root) => relative === root || relative.startsWith(root + "/"),
   );
-  if (!buildOutput) {
+}
+
+export function isIgnoredWorkspaceBuildOutput(relative: string, ignored: ReadonlySet<string>) {
+  if (!isWorkspaceBuildOutput(relative)) {
     return false;
   }
   let candidate = relative;

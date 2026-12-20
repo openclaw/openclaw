@@ -119,11 +119,20 @@ export function* decodeSseFrames<T>(
   }
 }
 
-export async function* iterateSseFrames(
+export function iterateSseFrames(
   read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
   limit?: Parameters<typeof decodeSseFrames>[1],
 ): AsyncGenerator<{ frame: string; terminated: boolean }> {
-  const decoder = decodeSseFrames((frame, terminated) => ({ frame, terminated }), limit);
+  return iterateSseEvents(
+    read,
+    decodeSseFrames((frame, terminated) => ({ frame, terminated }), limit),
+  );
+}
+
+export async function* iterateSseEvents<T>(
+  read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
+  decoder: Generator<T | undefined, void, ReadableStreamReadResult<Uint8Array>>,
+): AsyncGenerator<T> {
   for (let next = decoder.next(); !next.done;) {
     if (next.value === undefined) {
       next = decoder.next(await read());
@@ -131,6 +140,42 @@ export async function* iterateSseFrames(
       yield next.value;
       next = decoder.next();
     }
+  }
+}
+
+export function* coalesceSseReadEvents<T, TDelta extends T>(
+  source: Generator<T | undefined, void, ReadableStreamReadResult<Uint8Array>>,
+  isTextDelta: (event: T) => event is TDelta,
+  merge: (previous: TDelta, current: TDelta) => boolean,
+): Generator<T | undefined, void, ReadableStreamReadResult<Uint8Array>> {
+  let pending: TDelta | undefined;
+  try {
+    for (let next = source.next(); !next.done;) {
+      const event = next.value;
+      const text = event !== undefined && isTextDelta(event) ? event : undefined;
+      if (pending !== undefined && (text === undefined || !merge(pending, text))) {
+        const previous = pending;
+        pending = undefined;
+        yield previous;
+      }
+      if (text !== undefined) {
+        pending ??= text;
+      } else if (event === undefined) {
+        next = source.next(yield undefined);
+        continue;
+      } else {
+        yield event;
+      }
+      next = source.next();
+    }
+  } catch (error) {
+    if (pending !== undefined) {
+      yield pending;
+    }
+    throw error;
+  }
+  if (pending !== undefined) {
+    yield pending;
   }
 }
 

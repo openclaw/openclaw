@@ -243,9 +243,14 @@ export function createSessionLifecyclePublisher(
             publishedModelInputs.set(runContext, modelInput);
           }
         };
-        void withPreparedSessionEventRow(projection, sessionKey, agentId, publishPrepared).catch(
-          (error: unknown) =>
-            logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
+        void withPreparedSessionEventRow(
+          projection,
+          sessionKey,
+          agentId,
+          publishPrepared,
+          `chat-lifecycle:${phase}:${event.runId}:${clientRunId}:${agentId ?? ""}\0${sessionKey}`,
+        ).catch((error: unknown) =>
+          logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
         );
       }
     }
