@@ -116,25 +116,28 @@ function matchFailureAlertTarget(
   if (!to || !primary.to) {
     return to === primary.to ? "recipient" : undefined;
   }
-  const transport:
-    | {
-        configuredDeliveryTargetsMatch?: (
-          params: Pick<Parameters<typeof deliveryRoutesShareConversation>[0], "left" | "right">,
-        ) => boolean | undefined;
-      }
-    | undefined = loadOptionalBundledChannelPublicArtifact({
-    channelId: channel,
-    artifactBasename: "thread-binding-api.js",
-  });
+  const routes = {
+    left: { to: primary.to, threadId: primary.threadId, transport: true },
+    right: { to, threadId, transport: true },
+  };
+  let configuredMatch: boolean | undefined;
   try {
-    const routes = {
-      left: { to: primary.to, threadId: primary.threadId, transport: true },
-      right: { to, threadId, transport: true },
-    };
-    if (
-      transport?.configuredDeliveryTargetsMatch?.(routes) ||
-      deliveryRoutesShareConversation({ channel, ...routes })
-    ) {
+    const transport:
+      | {
+          configuredDeliveryTargetsMatch?: (
+            params: Pick<Parameters<typeof deliveryRoutesShareConversation>[0], "left" | "right">,
+          ) => boolean | undefined;
+        }
+      | undefined = loadOptionalBundledChannelPublicArtifact({
+      channelId: channel,
+      artifactBasename: "thread-binding-api.js",
+    });
+    configuredMatch = transport?.configuredDeliveryTargetsMatch?.(routes);
+  } catch {
+    configuredMatch = undefined;
+  }
+  try {
+    if (configuredMatch || deliveryRoutesShareConversation({ channel, ...routes })) {
       return "conversation";
     }
     const recipient = normalizeTargetForProvider(channel, to) ?? to;
