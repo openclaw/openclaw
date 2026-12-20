@@ -140,7 +140,7 @@ export async function retireSubagentObligationsInContext(
     return false;
   }
   const workerContext = captureOpenClawStateWorkerContext();
-  const restoreActiveCleanup = context.captureActiveCleanupForReadback(entry);
+  let restoreActiveCleanup = () => {};
   let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   let uncertain = false;
   const retirement = await mutateSubagentRuns(
@@ -155,6 +155,8 @@ export async function retireSubagentObligationsInContext(
       ) {
         return { value: undefined };
       }
+      // Earlier queued writes may have started cleanup while this retirement waited.
+      restoreActiveCleanup = context.captureActiveCleanupForReadback(current);
       const next = { ...current };
       const cancelled = cancelLateExecCompletion(next, current);
       const newlyCancelled = cancelled && !isSubagentDeliveryClosed(current);

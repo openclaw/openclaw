@@ -1,6 +1,5 @@
 import { getRuntimeConfig } from "../../../config/config.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -37,9 +36,12 @@ import {
   getSubagentRunsForCollectorGroup,
   subagentRuns,
 } from "./subagent-registry-memory.js";
-import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
+import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { createSubagentRegistryPublicApi } from "./subagent-registry-public-api.js";
-import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import {
+  subscribeSubagentRegistryReadbackNeeded,
+  subscribeSubagentRunChanges,
+} from "./subagent-registry-publication.js";
 import {
   countPendingDescendantRuns,
   getLatestLiveSubagentRunByChildSessionKey,
@@ -540,23 +542,7 @@ const testing = {
 } as const;
 
 export const markSubagentRunTerminated = subagentRunManager.markSubagentRunTerminated;
-export async function retireSubagentObligations(
-  ...args: Parameters<typeof subagentLifecycleController.retireSubagentObligations>
-) {
-  try {
-    return await subagentLifecycleController.retireSubagentObligations(...args);
-  } catch (error) {
-    if (
-      hasSqliteWorkerOutcomeUnknown(error) ||
-      (error instanceof SubagentRegistryWriteError &&
-        error.outcome === "committed" &&
-        error.publication === "superseded")
-    ) {
-      scheduleSubagentRegistrySweep({ delayMs: 0 });
-    }
-    throw error;
-  }
-}
+export const retireSubagentObligations = subagentLifecycleController.retireSubagentObligations;
 
 const publicApi = createSubagentRegistryPublicApi({
   runs: subagentRuns,
@@ -705,3 +691,4 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 import "./subagent-registry-maintenance.js";
 
 subscribeSubagentRunChanges("persistence", stopEndedSubagentProcesses);
+subscribeSubagentRegistryReadbackNeeded(() => scheduleSubagentRegistrySweep({ delayMs: 0 }));

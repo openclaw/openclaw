@@ -77,7 +77,7 @@ export function scheduleResumeSubagentRun(
   delayMs: number,
   cleanupGeneration?: number,
   stateContext = captureOpenClawStateWorkerContext(),
-  options: { waitForPendingDelivery?: boolean } = {},
+  options: { waitForRegistryOutcome?: boolean } = {},
 ): void {
   const params = context.options;
   const runtimeKey = getSubagentRunRuntimeKey(entry);
@@ -85,10 +85,14 @@ export function scheduleResumeSubagentRun(
     assertSubagentRegistryWriteSourceCurrent(stateContext);
     const current = getCurrentSubagentRunOwner(params.runs, entry);
     if (
-      options.waitForPendingDelivery &&
+      options.waitForRegistryOutcome &&
       (!current ||
         current.cleanupCompletedAt ||
-        !hasPendingRequesterDelivery(current) ||
+        !(
+          hasPendingRequesterDelivery(current) ||
+          (current.suppressCompletionDelivery === true &&
+            current.delivery?.status === "not_required")
+        ) ||
         isDeliverySuspended(current))
     ) {
       return undefined;
@@ -114,7 +118,7 @@ export function scheduleResumeSubagentRun(
       if (!current) {
         return;
       }
-      if (options.waitForPendingDelivery) {
+      if (options.waitForRegistryOutcome) {
         assertSubagentRegistryWriteOutcomeKnown([current.runId], stateContext.admission);
       }
       if (current.cleanupHandled) {
@@ -135,14 +139,14 @@ export function scheduleResumeSubagentRun(
         return;
       }
       context.scheduledResumeTimers.delete(runtimeKey);
-      if (options.waitForPendingDelivery) {
+      if (options.waitForRegistryOutcome) {
         assertSubagentRegistryWriteOutcomeKnown([current.runId], stateContext.admission);
       }
       params.resumedRuns.delete(runtimeKey);
       params.resumeSubagentRun(current.runId);
     })
       .catch((err: unknown) => {
-        if (options.waitForPendingDelivery && hasSqliteWorkerOutcomeUnknown(err)) {
+        if (options.waitForRegistryOutcome && hasSqliteWorkerOutcomeUnknown(err)) {
           scheduleResumeSubagentRun(
             context,
             entry,
@@ -221,7 +225,7 @@ export function runDetachedCleanupAttempt(
             resolveAnnounceRetryDelayMs(1),
             cleanupGeneration,
             stateContext,
-            { waitForPendingDelivery: true },
+            { waitForRegistryOutcome: true },
           );
           return;
         }

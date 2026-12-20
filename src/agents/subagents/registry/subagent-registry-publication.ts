@@ -10,6 +10,15 @@ const listeners = {
   projection: new Set<(event: Publication) => void>(),
   persistence: new Set<(event: Publication) => void>(),
 };
+const readbackListeners = new Set<() => void>();
+
+export function subscribeSubagentRegistryReadbackNeeded(listener: () => void) {
+  return registerListener(readbackListeners, listener);
+}
+
+export function requestSubagentRegistryReadback(): void {
+  notifyListeners(readbackListeners, undefined);
+}
 
 export function subscribeSubagentRunChanges(
   phase: keyof typeof listeners,

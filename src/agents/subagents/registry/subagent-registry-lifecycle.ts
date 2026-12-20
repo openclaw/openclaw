@@ -365,7 +365,11 @@ export class SubagentLifecycleController {
         !this.isCleanupGenerationCurrent(entry, generation) ||
         current.cleanupHandled ||
         current.cleanupCompletedAt ||
-        !hasPendingRequesterDelivery(current) ||
+        !(
+          hasPendingRequesterDelivery(current) ||
+          (current.suppressCompletionDelivery === true &&
+            current.delivery?.status === "not_required")
+        ) ||
         isDeliverySuspended(current)
       ) {
         return;
