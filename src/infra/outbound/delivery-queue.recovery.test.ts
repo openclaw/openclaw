@@ -800,14 +800,11 @@ describe("delivery-queue recovery", () => {
       platformSendStartedAt: Date.now(),
     });
     const reconcileUnknownSend = vi.fn();
-    resolveOutboundChannelMessageAdapterMock.mockReturnValue({
-      durableFinal: {
-        admitDeferredDelivery: () => ({
-          status: "permanent_rejection",
-          reason: "unsupported_enterprise_slack_delivery",
-        }),
-        reconcileUnknownSend,
-      },
+    installReconciler(reconcileUnknownSend, {
+      admitDeferredDelivery: () => ({
+        status: "permanent_rejection",
+        reason: "unsupported_enterprise_slack_delivery",
+      }),
     });
     deliver = vi.fn();
     expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
@@ -1129,66 +1126,110 @@ describe("delivery-queue recovery", () => {
     });
     expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
   });
-  it("acks unknown-after-send entries reconciled as already sent before commit hooks", async () => {
-    const { auditEvents, unsubscribe } = captureAuditEvents();
-    const id = await enqueue({
-      accountId: "acct-1",
-      payloads: [{ text: "maybe sent" }],
-      reply: { source: "implicit", replyToId: "root-message", mode: "all" },
-      threadId: "thread-1",
-      silent: true,
-      maxRetries: 1,
-    });
-    await reserveDeliveryAttempt(id, 1, tmpDir());
-    await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), {
-      replyToId: "hooked-root-message",
-    });
-    await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
-    const order: string[] = [];
-    const afterCommit = vi.fn(() => {
-      order.push("afterCommit");
-    });
-    const reconcileUnknownSend = vi.fn().mockResolvedValue(reconciledSent("platform-1", 1));
-    installReconciler(
-      reconcileUnknownSend,
-      {},
-      {
-        send: {
-          lifecycle: {
-            afterCommit,
+  it.each([true, false])(
+    "acks unknown-after-send entries reconciled as already sent before commit hooks with thread support=%s",
+    async (threads) => {
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      const id = await enqueue({
+        accountId: "acct-1",
+        payloads: [{ text: "maybe sent" }],
+        reply: { source: "implicit", replyToId: "root-message", mode: "all" },
+        threadId: "thread-1",
+        silent: true,
+        maxRetries: 1,
+      });
+      await reserveDeliveryAttempt(id, 1, tmpDir());
+      await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), {
+        replyToId: "hooked-root-message",
+      });
+      await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
+      const order: string[] = [];
+      const afterCommit = vi.fn(() => {
+        order.push("afterCommit");
+      });
+      const reconcileUnknownSend = vi.fn().mockResolvedValue(reconciledSent("platform-1", 1));
+      installReconciler(
+        reconcileUnknownSend,
+        {},
+        {
+          send: {
+            lifecycle: {
+              afterCommit,
+            },
           },
         },
-      },
-    );
-    const { result } = await recover({ deliver });
-    unsubscribe();
-    expect(deliver).not.toHaveBeenCalled();
-    expect(result).toEqual(RECOVERY_SUMMARY.recovered);
-    const reconcileInput = mockCallRecord(reconcileUnknownSend);
-    expect(reconcileInput.cfg).toBe(baseCfg);
-    expect(reconcileInput.payloads).toEqual([{ text: "maybe sent" }]);
-    const route = { to: "+1", accountId: "acct-1", threadId: "thread-1", silent: true };
-    expect(reconcileInput).toMatchObject({
-      ...route,
-      queueId: id,
-      channel: "demo-channel-a",
-      replyToId: "root-message",
-      effectiveReplyToId: "hooked-root-message",
-      retryCount: 0,
-    });
-    expect(mockCallRecord(afterCommit)).toMatchObject({
-      ...route,
-      deliveryQueueId: id,
-      kind: "text",
-      replyToId: "hooked-root-message",
-      result: { messageId: "platform-1" },
-    });
-    expect(order).toEqual(["afterCommit"]);
-    expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
-    expectPayloadAudits(auditEvents, id, [
-      { status: "succeeded", outcome: "sent", messageId: "platform-1", resultCount: 1 },
-    ]);
-  });
+      );
+      if (!threads) {
+        resolveDeliveryPluginMock.mockReturnValue({
+          id: "demo-channel-a",
+          capabilities: { threads: true },
+          threading: { acceptsThreadId: false },
+        });
+      }
+      const { result } = await recover({ deliver });
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      expect(reconcileUnknownSend).toHaveBeenCalledOnce();
+      unsubscribe();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(result).toEqual(RECOVERY_SUMMARY.recovered);
+      const reconcileInput = mockCallRecord(reconcileUnknownSend);
+      expect(reconcileInput.cfg).toBe(baseCfg);
+      expect(reconcileInput.payloads).toEqual([{ text: "maybe sent" }]);
+      const route = { to: "+1", accountId: "acct-1", threadId: "thread-1", silent: true };
+      expect(reconcileInput).toMatchObject({
+        ...route,
+        queueId: id,
+        channel: "demo-channel-a",
+        replyToId: "root-message",
+        effectiveReplyToId: "hooked-root-message",
+        retryCount: 0,
+      });
+      expect(mockCallRecord(afterCommit)).toMatchObject({
+        ...route,
+        deliveryQueueId: id,
+        kind: "text",
+        replyToId: "hooked-root-message",
+        result: { messageId: "platform-1" },
+      });
+      expect(order).toEqual(["afterCommit"]);
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      expectPayloadAudits(auditEvents, id, [
+        { status: "succeeded", outcome: "sent", messageId: "platform-1", resultCount: 1 },
+      ]);
+    },
+  );
+  it.each([
+    ["not_sent", "failed"],
+    ["unresolved", "unknown"],
+  ] as const)(
+    "blocks replay after %s when the channel stops supporting threads",
+    async (status, outcome) => {
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      const id = await enqueue({
+        payloads: [{ text: "final" }],
+        accountId: "work",
+        threadId: "007",
+        retryAmbiguousFinalText: true,
+      });
+      await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads: true },
+        threading: { acceptsThreadId: false },
+      });
+      const reconcile = reconcileAs({ status });
+      const { result } = await recover({ deliver });
+      expect(result).toEqual(RECOVERY_SUMMARY.failed);
+      await expectRemoved(id);
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      unsubscribe();
+      expect(reconcile).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ threadId: "007", accountId: "work" }),
+      );
+      expect(deliver).not.toHaveBeenCalled();
+      expectPayloadAudits(auditEvents, id, [{ outcome, failureStage: "queue" }]);
+    },
+  );
   it("moves unknown-after-send entries to failed when adapter reports not sent", async () => {
     const id = await enqueueUnknown({ text: "not sent" });
     reconcileAs({ status: "not_sent" });

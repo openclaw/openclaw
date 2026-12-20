@@ -8,7 +8,11 @@ import { resolveOutboundDeliveryChannel } from "./channel-resolution.js";
 export async function prepareDeferredDeliveryAdmission(
   params: ChannelMessageDeferredDeliveryAdmissionContext,
   owner?: { agentId?: string; assertCurrent?: () => void },
-): Promise<() => ChannelMessageDeferredDeliveryAdmissionResult> {
+): Promise<
+  (options?: {
+    reconcile: boolean;
+  }) => ChannelMessageDeferredDeliveryAdmissionResult & { replayIssue?: string }
+> {
   const { plugin, adapter } = await resolveOutboundDeliveryChannel({
     channel: params.channel,
     cfg: params.cfg,
@@ -16,12 +20,15 @@ export async function prepareDeferredDeliveryAdmission(
     allowBootstrap: true,
     assertCurrent: owner?.assertCurrent,
   });
-  return () => {
+  return (options) => {
     owner?.assertCurrent?.();
     const reason = plugin && deliveryThreadIssue(plugin, params.threadId);
-    if (reason) {
+    if (reason && !options?.reconcile) {
       return { status: "permanent_rejection", reason };
     }
-    return adapter?.durableFinal?.admitDeferredDelivery?.(params) ?? { status: "allowed" };
+    const result = adapter?.durableFinal?.admitDeferredDelivery?.(params) ?? {
+      status: "allowed" as const,
+    };
+    return reason && result.status === "allowed" ? { ...result, replayIssue: reason } : result;
   };
 }

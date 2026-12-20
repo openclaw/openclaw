@@ -527,6 +527,7 @@ async function drainQueuedEntry(
   opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
+  replayIssue?: string,
 ): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
   const { entry, owner } = opts;
   const deliver: DeliverFn = internalDeliver
@@ -626,15 +627,14 @@ async function drainQueuedEntry(
         : settleQueuedFailure({ ...opts, error }, stateContext);
     }
     replay = decision.mode;
-    opts.log.info(
-      replay === "blind"
-        ? `Delivery entry ${entry.id} retrying an unconfirmed final text reply`
-        : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
-    );
   }
   // Recheck after the wait and any reconciliation. Only an actual replay
   // may move a prepared or ambiguous owner back to queued.
-  const ownerState = await resolveCompletedOwnerBeforeRecovery(opts, stateContext, "replay");
+  const ownerState = await resolveCompletedOwnerBeforeRecovery(
+    opts,
+    stateContext,
+    replayIssue ? "denied" : "replay",
+  );
   if (typeof ownerState === "object") {
     opts.onFailed?.(entry, ownerState.lookupError);
     return replay ? "failed" : recordRecoveryFailure(owner, ownerState.lookupError);
@@ -644,6 +644,24 @@ async function drainQueuedEntry(
   }
   if (opts.shouldContinue?.() === false) {
     return "stopped";
+  }
+  if (replayIssue) {
+    opts.onFailed?.(entry, replayIssue);
+    return settleQueuedFailure(
+      {
+        ...opts,
+        error: replayIssue,
+        ...(replay === "proven" ? { rejectionError: replayIssue } : {}),
+      },
+      stateContext,
+    );
+  }
+  if (replay) {
+    opts.log.info(
+      replay === "blind"
+        ? `Delivery entry ${entry.id} retrying an unconfirmed final text reply`
+        : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
+    );
   }
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
   const messageSentEvents: IndexedMessageSentEvent[] = [];
@@ -1090,7 +1108,8 @@ async function processQueuedRecovery(
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const admission = resolveAdmission();
+  const needsReconciliation = needsUnknownSendReconciliation(entry);
+  const admission = resolveAdmission({ reconcile: needsReconciliation });
   const decision =
     admission.status === "allowed" && context.kind === "drain"
       ? context.selectEntry(entry, Date.now())
@@ -1101,9 +1120,9 @@ async function processQueuedRecovery(
   }
   const maxRetries = resolveMaxRetries(entry);
   const attemptCount = resolveDeliveryQueueAttemptCount(entry);
-  const needsReconciliation = needsUnknownSendReconciliation(entry);
   const exhausted = attemptCount >= maxRetries && !needsReconciliation;
-  const replayDenied = admission.status !== "allowed" || exhausted;
+  const replayDenied =
+    admission.status !== "allowed" || admission.replayIssue !== undefined || exhausted;
   // Admission controls another platform attempt. A completed owner still
   // needs its original outcome acknowledged, even when replay is forbidden.
   const owner = createQueuedDeliveryOwner(
@@ -1218,7 +1237,12 @@ async function processQueuedRecovery(
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const result = await drainQueuedEntry(recovery, stateContext, internalDeliver);
+  const result = await drainQueuedEntry(
+    recovery,
+    stateContext,
+    internalDeliver,
+    admission.replayIssue,
+  );
   return result === "stopped" ? "stop" : "continue";
 }
 
