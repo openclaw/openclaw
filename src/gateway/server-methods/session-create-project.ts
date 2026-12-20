@@ -12,6 +12,7 @@ import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/workt
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
@@ -365,8 +366,7 @@ function sameSetupIntent(
   return (
     before !== undefined &&
     after !== undefined &&
-    before.sessionId === after.sessionId &&
-    before.lifecycleRevision === after.lifecycleRevision &&
+    isSameSessionOccurrence(before, after) &&
     before.projectId === after.projectId &&
     before.pendingProjectGitUrl === after.pendingProjectGitUrl &&
     before.sandbox === after.sandbox &&
@@ -500,20 +500,15 @@ export async function prepareSessionWorkspaceForRun(params: {
             }
           : undefined,
       );
-      if (
-        !initial ||
-        initial.sessionId !== entry.sessionId ||
-        initial.lifecycleRevision !== entry.lifecycleRevision
-      ) {
+      if (!initial || !isSameSessionOccurrence(initial, entry)) {
         throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
       }
       let saved = initial;
-      const assertSavedWorkspaceIntent = (current: Partial<typeof saved> | undefined) => {
+      const assertSavedWorkspaceIntent = (current: InternalSessionEntry | undefined) => {
         assertRunOwnership();
         if (
           !current ||
-          current.sessionId !== entry.sessionId ||
-          current.lifecycleRevision !== entry.lifecycleRevision ||
+          !isSameSessionOccurrence(current, entry) ||
           current.projectId !== saved.projectId ||
           current.pendingProjectGitUrl !== saved.pendingProjectGitUrl ||
           !isDeepStrictEqual(current.pendingWorktree, saved.pendingWorktree)

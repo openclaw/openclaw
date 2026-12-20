@@ -559,13 +559,19 @@ describe("sessions.files RPC handlers", () => {
     const [event] = events;
     expect(event?.operation).toBe("sessions.files.list");
     expect(Object.keys(event?.phaseDurationsMs ?? {}).toSorted()).toEqual([
+      "detail.touchedFiles",
+      "detail.workspaceAccess",
+      "detail.workspaceList",
       "load",
       "read",
       "root",
       "scopedRead",
       "send",
     ]);
-    const slowest = Object.entries(event!.phaseDurationsMs).toSorted(([, a], [, b]) => b - a)[0];
+    expect(event!.phaseDurationsMs["detail.workspaceList"]).toBeGreaterThanOrEqual(50);
+    const slowest = Object.entries(event!.phaseDurationsMs)
+      .filter(([phase]) => !phase.startsWith("detail."))
+      .toSorted(([, a], [, b]) => b - a)[0];
     expect(slowest?.[0]).toBe("read");
     expect(slowest?.[1]).toBeGreaterThanOrEqual(50);
   });

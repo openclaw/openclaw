@@ -213,7 +213,12 @@ export type SqliteArchiveOneShotWorkerData = (
       snapshot: DatabasePathIdentity | undefined;
       sessionIds: string[];
     }
-  | { operation: "cold-embed-snapshot"; snapshotPath: string; sourceStorePath: string }
+  | {
+      operation: "cold-embed-snapshot";
+      snapshotPath: string;
+      sourceStorePath: string;
+      trajectoryDirectory?: string;
+    }
 ) & { type: "sqlite-transcript-archive-v2" };
 
 export type SqliteArchiveSessionRequest = SqliteArchiveOperation & {

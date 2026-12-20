@@ -358,6 +358,12 @@ class WearChatEventFlowTest {
       flow.clickAppAction("Retry")
       flow.idle()
       assertEquals(originalKey, flow.state.selectedSession?.key)
+      flow.emit("delta", text = "Still working", sessionKey = originalKey)
+      flow.dropTerminal("completedRunId")
+      flow.vm.refreshFromControls()
+      flow.idle()
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      assertFalse(flow.state.hasActiveStream)
       flow.vm.refreshFromControls()
       flow.idle()
       assertEquals("agent:other:phone", flow.state.selectedSession?.key)
@@ -1250,6 +1256,8 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  @Config(qualifiers = "en-rUS-w227dp-h227dp-round-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun lostTerminalWithoutAssistantTextAllowsFollowUpInSameChat() {
     val terminals =
       listOf(
@@ -1259,8 +1267,10 @@ class WearChatEventFlowTest {
       )
     for ((field, outcome) in terminals) {
       withFlow { flow ->
+        flow.observeApp(initialPage = WearHomePage.Controls)
         flow.historyTerminal = field to "earlier-run"
         flow.send()
+        flow.emit("delta", text = "Still working")
         assertEquals(flow.runId, flow.state.pendingReply?.runId)
         flow.historyMessages = """[{"role":"user","content":"Hello","idempotencyKey":"${flow.runId}:user"}]"""
         flow.dropTerminal(field)
@@ -1268,7 +1278,12 @@ class WearChatEventFlowTest {
           flow.abortAccepted = false
           flow.vm.abort()
         } else {
-          flow.vm.refresh()
+          flow.scrollAppTo(8)
+          assertFalse(
+            "Refresh must remain available to reconcile a missing terminal",
+            SemanticsProperties.Disabled in flow.appAction("Refresh").config,
+          )
+          flow.clickAppAction("Refresh")
         }
         flow.idle()
         assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
@@ -4297,14 +4312,17 @@ class WearChatEventFlowTest {
       idle()
     }
 
-    fun observeApp(autoSpeak: Boolean = false) {
+    fun observeApp(
+      autoSpeak: Boolean = false,
+      initialPage: WearHomePage = WearHomePage.Chat,
+    ) {
       val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
       replyObserver = controller
       val speaker = WearReplySpeaker(app)
       val settings = WearSettingsStore(app)
       settings.writeAutoSpeak(autoSpeak)
       controller.get().setContent {
-        OpenClawWearApp(vm, settings, speaker)
+        OpenClawWearApp(vm, settings, speaker, initialPage = initialPage)
       }
       idle()
     }

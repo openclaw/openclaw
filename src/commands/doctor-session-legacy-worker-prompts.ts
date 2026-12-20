@@ -1,3 +1,4 @@
+import nodePath from "node:path";
 import {
   repairWorkerPromptRow,
   type LegacyWorkerPromptRepair,
@@ -15,6 +16,7 @@ import { restoreSessionColdTranscript } from "../config/sessions/session-cold-st
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import {
   listExistingAgentDatabaseTargets,
   resolveTargetSqliteOptions,
@@ -163,10 +165,17 @@ export async function planLegacyWorkerPrompts(params: {
       for (const { target, affected } of repairs) {
         scans?.delete(target.sqlitePath);
         assertAccess();
-        const prepareSnapshot = await prepareSessionArchiveSnapshot(target.sqlitePath);
-        assertAccess();
-        const backup = await backupDoctorSqliteRepair(target.sqlitePath, "transcript-directives", {
-          prepareSnapshot,
+        const backup = await withSessionColdBackupCustody(async () => {
+          await using archive = await prepareSessionArchiveSnapshot(
+            target.sqlitePath,
+            nodePath.dirname(target.sqlitePath),
+          );
+          assertAccess();
+          return await backupDoctorSqliteRepair(
+            target.sqlitePath,
+            "transcript-directives",
+            archive,
+          );
         });
         changes.push(`Saved pre-repair SQLite backup: ${backup}`);
         for (const { sessionId, cold, snapshot, edits } of affected) {
