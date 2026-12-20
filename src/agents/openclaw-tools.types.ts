@@ -70,6 +70,7 @@ export type OpenClawSharedToolsOptions = {
   allowGatewaySubagentBinding?: boolean;
   runtimeToolAllowlist?: string[];
   fixedToolListing?: boolean;
+  agentHarnessId?: string;
   githubPublicationAvailable?: boolean;
   sessionProjectMoveEligible?: boolean;
   cronCreatorAuthorityUnavailableReason?: CronToolOptions["creatorAuthorityUnavailableReason"];

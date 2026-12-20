@@ -65,6 +65,8 @@ type OpenClawPluginToolContextBase = {
   toolBindings?: Readonly<Record<string, unknown>>;
   activeProjectKeys?: readonly string[];
   conversationRecall?: ConversationRecallContext;
+  /** Selected execution harness on admitted agent turns. May be absent during discovery or outside a turn. Require an explicit match for harness-specific tools. */
+  agentHarnessId?: string;
   activeModel?: OpenClawPluginActiveModelContext;
   browser?: {
     sandboxBridgeUrl?: string;

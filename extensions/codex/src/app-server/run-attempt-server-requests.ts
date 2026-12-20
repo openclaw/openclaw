@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { withVideoAudio } from "../video-inspect.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { isCodexAppServerApprovalRequest } from "./client.js";
@@ -19,7 +20,7 @@ import { recordCodexDynamicToolResult } from "./dynamic-tool-result-projection.j
 import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
-import type { JsonValue } from "./protocol.js";
+import type { CodexDynamicToolCallResponse, JsonValue } from "./protocol.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
@@ -71,6 +72,10 @@ export function createCodexAttemptServerRequestController(
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
   } = lifecycle;
+  const videoReplies = new WeakMap<
+    object,
+    { wire: CodexDynamicToolCallResponse; projection: CodexDynamicToolCallResponse }
+  >();
   let refreshDrain: ReturnType<typeof createDeferred<void>> | undefined;
   let refreshStopping = false;
   const settlePluginRuntimeRefresh = async (turnId: string) => {
@@ -188,7 +193,8 @@ export function createCodexAttemptServerRequestController(
         markCurrentTurnRequestProgress();
         const response = await replayedExecution;
         await settlePluginRuntimeRefresh(turnId);
-        return toCodexDynamicToolProtocolResponse(response) as JsonValue;
+        return (videoReplies.get(response)?.wire ??
+          toCodexDynamicToolProtocolResponse(response)) as JsonValue;
       }
       const toolCallOrdinal = allocateCodexToolOutcomeOrdinal?.(call.callId);
       markCurrentTurnRequestProgress();
@@ -294,17 +300,23 @@ export function createCodexAttemptServerRequestController(
               });
             },
           });
-          recordCodexDynamicToolResult(
-            projector,
-            call,
-            response,
-            toCodexDynamicToolProtocolResponse(response),
-          );
+          let projection = toCodexDynamicToolProtocolResponse(response);
+          const wire = withVideoAudio(projection);
+          if (wire !== projection) {
+            projection = {
+              ...wire,
+              contentItems: wire.contentItems.filter((item) => item.type !== "inputAudio"),
+            };
+            videoReplies.set(response, { wire, projection });
+          }
+          recordCodexDynamicToolResult(projector, call, response, projection);
           await projector?.transcriptCheckpoint.flush();
           return response;
         });
         const response = await execution;
-        const protocolResponse = toCodexDynamicToolProtocolResponse(response);
+        const videoReply = videoReplies.get(response);
+        const protocolResponse =
+          videoReply?.projection ?? toCodexDynamicToolProtocolResponse(response);
         if (!protocolResponse.success && toolCallOrdinal !== undefined) {
           suppressedDynamicToolOutcomeOrdinals.add(toolCallOrdinal);
           params.onToolOutcome?.({
@@ -366,7 +378,7 @@ export function createCodexAttemptServerRequestController(
         } else {
           recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
         }
-        return protocolResponse as JsonValue;
+        return (videoReply?.wire ?? protocolResponse) as JsonValue;
       } catch (error) {
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
         recordDynamicToolResult({

@@ -324,3 +324,24 @@ entries. Ordinary questions retain their four-option limit. Choices and semantic
 over-limit fields refuse the entire form before any question is published.
 Answers retain the originating request's turn correlation, cancellation, and
 live execution authority.
+
+## Inspect a short video with audio
+
+On an owner session using the Codex harness with GPT-6.3 Astra, allow the
+optional `codex_video_inspect` tool in the agent's tool policy. Install FFmpeg
+in a trusted system directory on the Gateway host. The tool is unavailable
+in sandboxed workspaces. Keep sandbox protections enabled where required.
+
+For example, place `demo.mp4` in the workspace and ask:
+
+> Use codex_video_inspect on demo.mp4 with start 0, duration 5 and fps 1.
+> What changes on screen while the speaker is talking?
+
+The tool accepts a relative MP4 path (up to 32 MiB), a start time and duration
+in seconds, and a sampling rate of 0.1 to 4 frames per second. Request at most
+10 seconds and eight frames per call. Labels indicate requested sample times.
+The audio is mono. Missing audio samples do not establish that a scene was silent.
+
+The selected frames and sound go to the active model. Only use clips you can
+share with that provider. OpenClaw does not include the audio bytes in its
+tool progress or transcript. Codex has its own thread and retention settings.

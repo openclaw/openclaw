@@ -37,6 +37,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "config"
   | "fsPolicy"
   | "modelProvider"
+  | "agentHarnessId"
   | "modelId"
   | "modelContextWindowTokens"
   | "requesterSenderId"
@@ -178,6 +179,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       toolBindings,
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
+      agentHarnessId: options?.agentHarnessId,
       activeModel,
       browser: {
         sandboxBridgeUrl: options?.sandboxBrowserBridgeUrl,
