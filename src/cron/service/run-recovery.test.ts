@@ -178,6 +178,7 @@ describe("worker-owned startup recovery", () => {
     "rename queued",
     "edit then rename",
     "edit then restore",
+    "restore before recovery",
     "defer",
     "default agent",
     "exhausted",
@@ -290,9 +291,12 @@ describe("worker-owned startup recovery", () => {
       storePath: store.storePath,
       jobs: action === "remove" ? [] : [saved],
     });
-    await store.recover();
+    if (action !== "restore before recovery") {
+      await store.recover();
+    }
     recovered = true;
     if (
+      action === "restore before recovery" ||
       action === "rename queued" ||
       action === "edit then rename" ||
       action === "edit then restore"
@@ -306,7 +310,7 @@ describe("worker-owned startup recovery", () => {
       await update(
         state,
         entry.id,
-        action === "edit then restore"
+        action === "edit then restore" || action === "restore before recovery"
           ? { payload: { kind: "agentTurn", message: "resume the recorded work" } }
           : { name: "Renamed report" },
       );
@@ -372,6 +376,15 @@ describe("worker-owned startup recovery", () => {
     expect(final).toHaveLength(1);
     expect(final[0]).toMatchObject({ id: suspended[0]!.id, runId });
     expect(final[0]!.endedAt).toBeDefined();
+    if (
+      action === "edit then rename" ||
+      action === "edit then restore" ||
+      action === "restore before recovery"
+    ) {
+      const [terminalRun] = await readCronRunHistoryRecords(store.storeKey, [suspended[0]!.id]);
+      expect(terminalRun?.status).toBe("failed");
+      expect(terminalRun?.summary).not.toBe("Waiting to resume after Gateway restart.");
+    }
     if (
       action === "finish" ||
       action === "defer" ||

@@ -229,7 +229,18 @@ function reconcileChangedCronRuns(
         continue;
       }
     }
-    if (previous.state.queuedAtMs === undefined || (keepsSchedule && !ownsResume)) {
+    if (previous.state.queuedAtMs === undefined) {
+      if (
+        ownsResume &&
+        resume.phase === "pending" &&
+        current?.state.restartResume?.receiptId === receipt.receiptId
+      ) {
+        delete current.state.restartResume;
+        updateCronRuntimeRow(db, input.storeKey, current);
+      }
+      continue;
+    }
+    if (keepsSchedule && !ownsResume) {
       continue;
     }
     const error = keepsSchedule
