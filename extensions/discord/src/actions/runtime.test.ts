@@ -418,7 +418,7 @@ describe("handleDiscordAction messaging", () => {
       if (conversationReadOrigin === "delegated" && requesterAccountId === "default") {
         expect(canViewDiscordGuildChannel).toHaveBeenCalledWith("111", "55", "sender-1", {
           cfg,
-          requireKnownVisibility: true,
+          listedPrivateThreadParentId: "222",
         });
       } else {
         expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();

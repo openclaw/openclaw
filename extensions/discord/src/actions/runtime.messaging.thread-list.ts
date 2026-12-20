@@ -65,7 +65,7 @@ export async function projectDiscordThreadPage(params: {
   limit?: number;
   parent?: DiscordReadTargetContext;
   isAllowed: (target: DiscordReadTargetContext) => boolean;
-  canViewPrivate: (threadId: string) => Promise<boolean>;
+  canViewPrivate: (threadId: string, parentId: string) => Promise<boolean>;
 }) {
   const response = asOptionalRecord(params.value);
   if (
@@ -132,7 +132,7 @@ export async function projectDiscordThreadPage(params: {
     }
     if (
       channelType === ChannelType.PrivateThread &&
-      (archived || !(await params.canViewPrivate(id)))
+      (archived || !(await params.canViewPrivate(id, parentId)))
     ) {
       continue;
     }

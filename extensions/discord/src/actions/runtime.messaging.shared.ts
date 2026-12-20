@@ -533,7 +533,7 @@ export function createDiscordMessagingActionContext(params: {
         limit: directOperator
           ? (page.limit ?? (page.before ? 100 : undefined))
           : Math.min(page.limit ?? 100, 100),
-        canViewPrivate: async (threadId) =>
+        canViewPrivate: async (threadId, parentId) =>
           directOperator ||
           Boolean(
             sender &&
@@ -541,7 +541,7 @@ export function createDiscordMessagingActionContext(params: {
               page.guildId,
               threadId,
               sender,
-              { ...withOpts(), requireKnownVisibility: true },
+              { ...withOpts(), listedPrivateThreadParentId: parentId },
             )),
           ),
         isAllowed: (target) =>

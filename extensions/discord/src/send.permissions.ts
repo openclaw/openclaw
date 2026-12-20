@@ -152,7 +152,7 @@ export async function fetchMemberGuildPermissionsDiscord(
   }
 }
 
-type ChannelVisibilityOptions = DiscordReactOpts & { requireKnownVisibility?: boolean };
+type ChannelVisibilityOptions = DiscordReactOpts & { listedPrivateThreadParentId?: string };
 
 async function checkMemberChannelPermissions(
   guildId: string,
@@ -167,8 +167,26 @@ async function checkMemberChannelPermissions(
 ): Promise<boolean> {
   const rest = resolveDiscordRest(opts);
   try {
+    const parentId = opts.listedPrivateThreadParentId;
     const channel = await getChannel(rest, channelId);
+    if (
+      parentId &&
+      (channel.id !== channelId ||
+        channel.type !== ChannelType.PrivateThread ||
+        channel.parent_id !== parentId ||
+        channel.guild_id !== guildId)
+    ) {
+      throw new Error("Discord returned inconsistent private thread metadata.");
+    }
     const permissionChannel = await resolveChannelPermissionSubject(rest, channel);
+    if (
+      parentId &&
+      (permissionChannel.id !== parentId ||
+        permissionChannel.type !== ChannelType.GuildText ||
+        permissionChannel.guild_id !== guildId)
+    ) {
+      throw new Error("Discord returned inconsistent private thread parent metadata.");
+    }
     if (!("guild_id" in permissionChannel) || permissionChannel.guild_id !== guildId) {
       return false;
     }
@@ -191,7 +209,7 @@ async function checkMemberChannelPermissions(
       rest,
     );
   } catch (error) {
-    if (opts.requireKnownVisibility) {
+    if (opts.listedPrivateThreadParentId) {
       opts.callerSignal?.throwIfAborted();
       opts.signal?.throwIfAborted();
       if (
@@ -216,6 +234,7 @@ async function canViewChannel(
   channel: APIChannel,
   rest: RequestClient,
   userId: string,
+  verifyMembership = false,
 ): Promise<boolean> {
   if (!hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel)) {
     return false;
@@ -224,7 +243,10 @@ async function canViewChannel(
     channel.type === ChannelType.PrivateThread &&
     !hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)
   ) {
-    await getThreadMember(rest, channel.id, userId);
+    const member = await getThreadMember(rest, channel.id, userId);
+    if (verifyMembership && (member.id !== channel.id || member.user_id !== userId)) {
+      throw new Error("Discord returned inconsistent private thread membership.");
+    }
   }
   return true;
 }
@@ -240,7 +262,8 @@ export async function canViewDiscordGuildChannel(
     channelId,
     userId,
     opts,
-    (permissions, channel, rest) => canViewChannel(permissions, channel, rest, userId),
+    (permissions, channel, rest) =>
+      canViewChannel(permissions, channel, rest, userId, Boolean(opts.listedPrivateThreadParentId)),
   );
 }
 

@@ -13,6 +13,11 @@ const defaultScenario = {
   guildPermissions: ViewChannel | SendMessagesInThreads,
   locked: false,
   memberStatus: 200,
+  membership: { id: "1701", user_id: "sender-1" },
+  parentGuild: "G1",
+  parentId: "P1",
+  privateParent: "P1",
+  missingCode: 10007,
   type: ChannelType.GuildPublicThread as ChannelType,
 };
 const scenario = { ...defaultScenario };
@@ -61,17 +66,15 @@ beforeAll(async () => {
       }
       if (isGet && request.path?.endsWith(Routes.threadMembers("1701", "sender-1"))) {
         if (scenario.memberStatus === 404) {
-          return { code: 10007, message: "Unknown Member" };
+          return { code: scenario.missingCode, message: "Lookup failed" };
         }
-        return scenario.memberStatus === 200
-          ? { id: "1701", user_id: "sender-1" }
-          : { message: "Lookup failed" };
+        return scenario.memberStatus === 200 ? scenario.membership : { message: "Lookup failed" };
       }
       if (isGet && request.path?.endsWith(Routes.channel("P1"))) {
         return {
-          id: "P1",
+          id: scenario.parentId,
           type: ChannelType.GuildText,
-          guild_id: "G1",
+          guild_id: scenario.parentGuild,
           permission_overwrites: scenario.denyView
             ? [{ id: "sender-1", type: 1, deny: ViewChannel.toString() }]
             : [],
@@ -91,7 +94,7 @@ beforeAll(async () => {
         id: request.path?.endsWith(Routes.channel("1701")) ? "1701" : "T1",
         type: scenario.type,
         guild_id: "G1",
-        parent_id: "P1",
+        parent_id: scenario.privateParent,
         thread_metadata: {
           archived: isGet || JSON.parse(request.body ?? "{}").archived,
           locked: scenario.locked,
@@ -120,20 +123,73 @@ beforeEach(() => {
 });
 
 describe("registered Discord thread-list visibility", () => {
+  function listThreads() {
+    return handleDiscordMessageAction({
+      action: "thread-list",
+      params: { guildId: "G1" },
+      cfg,
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+      requesterSenderId: "sender-1",
+      toolContext: { currentChannelProvider: "discord", currentChannelId: "P1" },
+    });
+  }
+
+  function membershipLookups() {
+    return loopback.requests.filter(({ path }) =>
+      path?.endsWith(Routes.threadMembers("1701", "sender-1")),
+    );
+  }
+
+  it.each([
+    ["empty membership", { membership: {} }, 1],
+    ["wrong member", { membership: { id: "1701", user_id: "other" } }, 1],
+    ["wrong thread", { membership: { id: "1702", user_id: "sender-1" } }, 1],
+    ["missing guild", { parentGuild: undefined }, 0],
+    ["different guild", { parentGuild: "G2" }, 0],
+    ["different parent", { parentId: "P2" }, 0],
+    ["changed ancestry", { privateParent: "P2" }, 0],
+    ["non-private lookup", { type: ChannelType.PublicThread }, 0],
+  ] as const)(
+    "rejects inconsistent private visibility for %s",
+    async (_name, overrides, lookups) => {
+      Object.assign(scenario, { type: ChannelType.PrivateThread }, overrides);
+      await expect(listThreads()).rejects.toThrow("retry this listing");
+      expect(membershipLookups()).toHaveLength(lookups);
+      expect(loopback.requests.every(({ method }) => method === "GET")).toBe(true);
+    },
+  );
+
+  it("rejects an unrelated 404 during membership lookup", async () => {
+    scenario.type = ChannelType.PrivateThread;
+    scenario.memberStatus = 404;
+    scenario.missingCode = 10003;
+    await expect(listThreads()).rejects.toThrow("retry this listing");
+    expect(membershipLookups()).toHaveLength(1);
+  });
+
+  it.each([true, false])(
+    "uses verified manager visibility without membership when hidden is %s",
+    async (hidden) => {
+      scenario.type = ChannelType.PrivateThread;
+      scenario.guildPermissions = ViewChannel | ManageThreads;
+      scenario.denyView = hidden;
+      const ids = (hidden ? ["1700"] : ["1701", "1700"]).map((id) => ({ id }));
+      expect((await listThreads()).details).toMatchObject({
+        complete: true,
+        hasMore: false,
+        returnedCount: ids.length,
+        threads: { threads: ids, members: ids },
+      });
+      expect(membershipLookups()).toHaveLength(0);
+    },
+  );
   it.each([200, 404, 403, 503])(
     "checks private thread membership before reporting a complete listing on HTTP %s",
     async (status) => {
       scenario.type = ChannelType.PrivateThread;
       scenario.memberStatus = status;
-      const result = handleDiscordMessageAction({
-        action: "thread-list",
-        params: { guildId: "G1" },
-        cfg,
-        conversationReadOrigin: "delegated",
-        requesterAccountId: "default",
-        requesterSenderId: "sender-1",
-        toolContext: { currentChannelProvider: "discord", currentChannelId: "P1" },
-      });
+      const result = listThreads();
       if (status === 200 || status === 404) {
         const ids = (status === 200 ? ["1701", "1700"] : ["1700"]).map((id) => ({ id }));
         expect((await result).details).toMatchObject({
@@ -146,11 +202,7 @@ describe("registered Discord thread-list visibility", () => {
         await expect(result).rejects.toThrow("retry this listing");
       }
       expect(loopback.requests.every((request) => request.method === "GET")).toBe(true);
-      expect(
-        loopback.requests.some((request) =>
-          request.path?.endsWith(Routes.threadMembers("1701", "sender-1")),
-        ),
-      ).toBe(true);
+      expect(membershipLookups().length).toBeGreaterThan(0);
     },
   );
 });
