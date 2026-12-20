@@ -65,6 +65,6 @@ export async function offerProtectedCommandInput(
     return prompt;
   } catch {
     prompt.cancel();
-    return null;
+    return prompt;
   }
 }

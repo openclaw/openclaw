@@ -23,7 +23,7 @@ export function createProtectedCommandSubmissions() {
   let closed = false;
   const drop = (id: string, entry: Entry) => {
     entry.gate.cancel();
-    entry.finish("denied");
+    entry.finish(entry.claimed ? "unconfirmed" : "denied");
     entries.delete(id);
   };
   return {
