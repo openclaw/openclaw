@@ -15,7 +15,10 @@ import {
   type InputProvenance,
 } from "../../../sessions/input-provenance.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
+import {
+  mergeAcceptedSessionSpawnsForRun,
+  retireAcceptedSessionSpawnCompletionForRun,
+} from "../../accepted-session-spawn.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { transferFollowupCohort } from "../completion/session-followup-cohort.js";
 import {
@@ -335,6 +338,30 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     return isSameSubagentRunOwner(this.get(entry.runId), entry)
       ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.requesterCompletion
       : undefined;
+  }
+
+  resolveRequesterRunId(entry: SubagentRunRecord): string | undefined {
+    if (entry.requesterTurnRunId !== undefined) {
+      return entry.requesterTurnRunId;
+    }
+    const instance = this.getRequesterRunInstance(entry);
+    const requester = this.getRequesterCompletion(entry);
+    if (
+      instance &&
+      mergeAcceptedSessionSpawnsForRun(instance).some(
+        (spawn) =>
+          spawn.runId === (entry.taskRunId ?? entry.runId) &&
+          spawn.childSessionKey === entry.childSessionKey &&
+          spawn.expectsCompletionMessage === true,
+      )
+    ) {
+      return requester?.runId ?? instance.runId;
+    }
+    const wake = entry.requesterSettleWake;
+    if (wake?.requesterYieldBatch === true && wake.batchRunIds?.includes(entry.runId) === true) {
+      return wake.requesterRunId;
+    }
+    return undefined;
   }
 
   getProducingRunModel(entry: SubagentRunRecord) {

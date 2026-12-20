@@ -201,6 +201,10 @@ export async function mutateSubagentRunForKill(
           assertCurrent: () => {
             assertState();
             params.cancellationControl.assertCurrent();
+            const current = currentEntry();
+            if (!current || !params.isCurrent(current)) {
+              throw new Error("Subagent ownership changed before kill claim; retry.");
+            }
           },
         });
         killClaim = claim;
@@ -279,7 +283,11 @@ export async function mutateSubagentRunForKill(
   };
   const killSettlement = createSubagentKillSettlementOwner({
     currentEntry,
-    isCurrent,
+    isCurrent: () => {
+      const current = currentEntry();
+      // Accepted cancellation still settles after retirement releases requester custody.
+      return current !== undefined && (stopAcceptance.accepted || params.isCurrent(current));
+    },
     assertState,
     targetState,
     getClaim: () => killClaim,
@@ -627,7 +635,13 @@ export async function mutateSubagentRunForKill(
     },
     finalize: async () => {
       if (killClaim && killSettlement.ownsIntent(currentEntry(), killClaim)) {
-        params.withdrawQueuedReservation();
+        try {
+          if (!stopAcceptance.accepted && preparationResult?.superseded === true) {
+            await releaseKillClaim(killClaim);
+          }
+        } finally {
+          params.withdrawQueuedReservation();
+        }
       }
     },
   });
