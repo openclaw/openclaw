@@ -8,7 +8,10 @@ import {
   type WhatsAppReplyTransportContext,
 } from "./deliver-reply.js";
 
-vi.mock("openclaw/plugin-sdk/web-media", () => ({ loadWebMedia: vi.fn() }));
+vi.mock("openclaw/plugin-sdk/web-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/web-media")>()),
+  loadWebMedia: vi.fn(),
+}));
 
 function attemptReply(
   sendMedia: WhatsAppReplyTransportContext["sendMedia"],

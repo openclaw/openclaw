@@ -90,6 +90,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
   });
 
   it("retries an unusable compact hello without negotiation after the catalog import failed", async () => {
+    // mock-isolation: The catalog import itself must fail before any exports are available.
     vi.doMock("./gateway-hello-feature-catalog.ts", () => {
       throw new Error("catalog chunk unavailable");
     });
