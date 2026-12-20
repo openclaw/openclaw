@@ -1,17 +1,13 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import {
-  resolveAgentModelFallbackValues,
-  resolveAgentModelPrimaryValue,
-} from "../config/model-input.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   allowsPluginModelNormalization,
   hasExactConfiguredProviderModel,
 } from "./configured-provider-model.js";
-import { DEFAULT_PROVIDER } from "./defaults.js";
 import {
   findConfiguredImageModelRefs,
   resolveConfiguredImageModelRefs,
@@ -26,9 +22,9 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { type ModelManifestNormalizationContext, normalizeProviderId } from "./model-ref-shared.js";
 import { normalizeModelRef } from "./model-selection-normalize.js";
 import {
-  buildModelAliasIndex,
   resolveConfiguredModelFallbacks,
   resolveFallbackModelSelection,
+  resolveImageModelSelection,
   resolveModelAliasFromPair,
   resolveModelRefFromString,
 } from "./model-selection-resolve.js";
@@ -85,16 +81,10 @@ type ImageRouteParams = {
 } & ModelManifestNormalizationContext;
 
 function collectImageCandidates(params: ImageRouteParams, independentRetries: boolean) {
-  const primary = resolveAgentModelPrimaryValue(params.cfg?.agents?.defaults?.imageModel);
-  let defaultProvider = DEFAULT_PROVIDER;
-  let aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg ?? {},
-    defaultProvider,
-    manifestPlugins: params.manifestPlugins,
-  });
+  const { primary, defaultProvider, aliasIndex } = resolveImageModelSelection(params);
   const { candidates, addCandidate } = createModelCandidateCollector();
 
-  const resolve = (raw: string, routeOrigin?: ModelFallbackRouteOrigin) => {
+  const resolve = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
     const selection = {
       cfg: params.cfg,
       raw,
@@ -116,23 +106,13 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
       }
     }
     if (!resolved) {
-      if (routeOrigin) {
-        log.warn(
-          `Unresolved image model "${sanitizeForLog(raw)}"; skipped ${routeOrigin} candidate.`,
-        );
-      }
+      log.warn(
+        `Unresolved image model "${sanitizeForLog(raw)}"; skipped ${routeOrigin} candidate.`,
+      );
       return undefined;
     }
     return resolved.ref;
   };
-  if (primary?.trim()) {
-    defaultProvider = resolve(primary)?.provider ?? DEFAULT_PROVIDER;
-    aliasIndex = buildModelAliasIndex({
-      cfg: params.cfg ?? {},
-      defaultProvider,
-      manifestPlugins: params.manifestPlugins,
-    });
-  }
   const requested = params.modelOverride?.trim();
   const origin = requested ? "requested" : "configured-primary";
   const start = requested || primary?.trim();

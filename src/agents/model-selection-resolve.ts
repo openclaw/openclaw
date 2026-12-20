@@ -80,6 +80,34 @@ export function resolveAllowedModelRefCore(
   });
 }
 
+export function resolveImageModelSelection(
+  params: { cfg: OpenClawConfig | undefined } & ModelManifestNormalizationContext,
+) {
+  const primary = resolveAgentModelPrimaryValue(params.cfg?.agents?.defaults?.imageModel);
+  let defaultProvider = DEFAULT_PROVIDER;
+  if (primary?.trim()) {
+    const primaryAliasIndex = buildModelAliasIndex({
+      cfg: params.cfg ?? {},
+      defaultProvider: DEFAULT_PROVIDER,
+      manifestPlugins: params.manifestPlugins,
+    });
+    const resolvedPrimary = resolveModelRefFromString({
+      cfg: params.cfg,
+      raw: primary,
+      defaultProvider: DEFAULT_PROVIDER,
+      aliasIndex: primaryAliasIndex,
+      manifestPlugins: params.manifestPlugins,
+    });
+    defaultProvider = resolvedPrimary?.ref.provider || DEFAULT_PROVIDER;
+  }
+  const aliasIndex = buildModelAliasIndex({
+    cfg: params.cfg ?? {},
+    defaultProvider,
+    manifestPlugins: params.manifestPlugins,
+  });
+  return { primary, defaultProvider, aliasIndex };
+}
+
 export function resolveFallbackModelSelection(
   params: {
     cfg: OpenClawConfig | undefined;

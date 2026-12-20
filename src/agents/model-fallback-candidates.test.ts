@@ -221,19 +221,34 @@ describe("resolveImageFallbackCandidates", () => {
     },
   );
 
-  it("keeps the primary provider for explicit bare overrides shared by image providers", async () => {
-    const cfg: OpenClawConfig = {
-      ...imageConfig({ primary: "ollama/moondream" }),
-      models: {
-        providers: {
-          ollama: configuredModels("ollama", ["qwen2.5vl:7b"], ["text", "image"]),
-          other: configuredModels("other", ["qwen2.5vl:7b"], ["text", "image"]),
+  it.each([
+    ["ollama/moondream", "qwen2.5vl:7b", "ollama/qwen2.5vl:7b"],
+    ["moondream", "gpt-4.1-mini", "openai/gpt-4.1-mini"],
+    ["moondream", "ollama/moondream", "openai/gpt-4.1-mini"],
+  ])(
+    "retains provider context for primary %s and override %s",
+    async (primary, modelOverride, ref) => {
+      const cfg: OpenClawConfig = {
+        ...imageConfig({ primary, fallbacks: ["gpt-4.1-mini"] }),
+        models: {
+          providers: {
+            ollama: configuredModels("ollama", ["moondream", "qwen2.5vl:7b"], ["text", "image"]),
+            other: configuredModels("other", ["qwen2.5vl:7b"], ["text", "image"]),
+          },
         },
-      },
-    };
-    const result = await runImage(cfg, undefined, { modelOverride: "qwen2.5vl:7b" });
-    expect(result.result).toBe("ollama/qwen2.5vl:7b");
-  });
+      };
+      const result = await runImage(cfg, undefined, {
+        modelOverride,
+        run: async (provider, model) => {
+          if (model === "moondream") {
+            throw new Error("model unavailable");
+          }
+          return `${provider}/${model}`;
+        },
+      });
+      expect(result.result).toBe(ref);
+    },
+  );
 
   it("retains compatibility refs ahead of matching configured image models", async () => {
     const cfg: OpenClawConfig = {
