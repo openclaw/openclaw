@@ -508,6 +508,52 @@ describe("provider usage auth boundary", () => {
     expect(auths).toEqual([{ provider: "deepseek", token: "sk-literal-usage-key" }]);
   });
 
+  it.each([undefined, "deepseek:active"])(
+    "resolves the bound profile once and honors a requested account (%s)",
+    async (requiredAuthProfileId) => {
+      const bound = "deepseek:manual";
+      const active = "deepseek:active";
+      const store = seed(
+        {
+          [bound]: { type: "api_key", provider: "deepseek", key: "bound-key" },
+          [active]: { type: "api_key", provider: "deepseek", key: "active-key" },
+        },
+        { deepseek: [active, bound] },
+      );
+      resolveKey.mockImplementation(async ({ profileId }) => ({
+        apiKey: profileId === bound ? "bound-key" : "active-key",
+        provider: "deepseek",
+      }));
+      let candidates: string[] | undefined;
+      let legacy: string | undefined;
+      resolvePlugin.mockImplementationOnce(async ({ context }) => {
+        candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.({});
+        legacy = context.resolveApiKeyFromConfigAndStore({});
+        return { handled: true };
+      });
+      await resolveProviderAuths({
+        providers: ["deepseek"],
+        env: {},
+        config: {
+          models: {
+            providers: {
+              deepseek: { baseUrl: "https://api.deepseek.com", apiKey: bound, models: [] },
+            },
+          },
+        },
+        requiredAuthProfileId,
+        store,
+      });
+      expect(candidates).toEqual(
+        requiredAuthProfileId ? ["active-key"] : ["bound-key", "active-key"],
+      );
+      expect(legacy).toBe(candidates?.[0]);
+      expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual(
+        requiredAuthProfileId ? [active] : [bound, active],
+      );
+    },
+  );
+
   it("keeps the supplied store when direct credentials admit a legacy usage hook", async () => {
     const profileId = "anthropic:scoped";
     const store: AuthProfileStore = {
