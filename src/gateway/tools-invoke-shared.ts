@@ -329,6 +329,7 @@ async function invokeGatewayToolWithSignal(
           cfg: params.cfg,
           key: sessionKey,
           agentId: selectedAgentId,
+          signal: params.signal,
           assertActive: assertInvocationCurrent,
         })
       ).entry;
