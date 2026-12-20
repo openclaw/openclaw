@@ -86,12 +86,13 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
+  // Internal events (exec completions, woken system events) are ordinary session turns:
+  // the session mailbox orders them, then they share `main` at normal priority.
   const runLane = turn.followupRun.run.scheduledAutomation
     ? CommandLane.CronNested
-    : turn.followupRun.run.internalEventExecution
-      ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
-        ? CommandLane.RestartRecovery
-        : CommandLane.CronNested
+    : turn.followupRun.run.internalEventExecution &&
+        turn.followupRun.run.inputProvenance?.sourceTool === "restart"
+      ? CommandLane.RestartRecovery
       : CommandLane.Main;
   let queuedUserMessagePersistedAcrossFallback = false;
   const messageToolDeliveryState: MessageToolDeliveryState = {
