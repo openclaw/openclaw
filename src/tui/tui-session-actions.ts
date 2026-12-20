@@ -1,6 +1,7 @@
 import type { TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
@@ -97,7 +98,19 @@ export function createSessionActions(context: SessionActionContext) {
     onSessionSelection,
   } = context;
   let historyLoadGeneration = 0;
+  let historyRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let historyRetryDelayMs = 2_000;
   let lastSessionDefaults: SessionInfoDefaults | null = null;
+
+  const clearHistoryRetry = (resetDelay = false) => {
+    if (historyRetryTimer) {
+      clearTimeout(historyRetryTimer);
+      historyRetryTimer = null;
+    }
+    if (resetDelay) {
+      historyRetryDelayMs = 2_000;
+    }
+  };
 
   const applySessionSelection = (nextSelection: { key: string; agentId: string }) => {
     if (
@@ -109,6 +122,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
 
+    clearHistoryRetry(true);
     context.flushEditorSubmit?.();
     client.cancelPendingRequests?.(captureTuiSessionSelection(state));
     invalidateRunOwnership?.();
@@ -388,6 +402,7 @@ export function createSessionActions(context: SessionActionContext) {
     if (!matchesTuiSessionSelection(state, requestSelection)) {
       return false;
     }
+    clearHistoryRetry(true);
     onSessionSelection?.();
     if (!result?.entry) {
       return false;
@@ -423,6 +438,7 @@ export function createSessionActions(context: SessionActionContext) {
   const loadHistory = async ({
     preserveBtw = false,
   }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    clearHistoryRetry();
     const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     const generation = ++historyLoadGeneration;
     const sessionGeneration = state.sessionGeneration ?? 0;
@@ -591,6 +607,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
       const openingSession = !state.historyLoaded;
       state.historyLoaded = true;
+      clearHistoryRetry(true);
       if (record.runtimePluginsPrewarm?.status === "failed") {
         chatLog.addSystem(
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,
@@ -643,11 +660,35 @@ export function createSessionActions(context: SessionActionContext) {
           : {}),
       };
     } catch (err) {
+      const retrying =
+        isCurrentLoad() &&
+        !isAbortError(err) &&
+        !state.historyLoaded &&
+        err instanceof GatewayClientRequestError &&
+        err.gatewayCode === "UNAVAILABLE" &&
+        err.retryable;
+      if (retrying) {
+        const retryAfterMs =
+          typeof err.retryAfterMs === "number" ? Math.min(err.retryAfterMs, 30_000) : 0;
+        const delayMs = Math.max(historyRetryDelayMs, retryAfterMs);
+        historyRetryDelayMs = Math.min(historyRetryDelayMs * 2, 30_000);
+        historyRetryTimer = setTimeout(() => {
+          historyRetryTimer = null;
+          if (!state.historyLoaded) {
+            void loadHistory({ preserveBtw });
+          }
+        }, delayMs);
+        historyRetryTimer.unref?.();
+      }
       if (isCurrentLoad() && !isAbortError(err)) {
-        chatLog.addSystem(`history failed: ${formatTuiErrorMessage(err)}`);
+        chatLog.addSystem(
+          `history failed: ${formatTuiErrorMessage(err)}${
+            retrying ? " — retrying automatically" : ""
+          }`,
+        );
         tui.requestRender(true);
       }
-      return { loaded: false };
+      return retrying ? { loaded: false, retrying: true } : { loaded: false };
     }
   };
 
@@ -665,7 +706,13 @@ export function createSessionActions(context: SessionActionContext) {
   const abortActive = async (params?: { wholeSession?: boolean }) => {
     const admission = submit.resolveTuiSessionActionAdmission(state);
     if (admission.status === "blocked") {
-      chatLog.addSystem(submit.tuiSessionActionBlockedMessage(admission, opts.local === true));
+      chatLog.addSystem(
+        submit.tuiSessionActionBlockedMessage(
+          admission,
+          opts.local === true,
+          state.currentSessionKey,
+        ),
+      );
       tui.requestRender();
       return;
     }

@@ -114,9 +114,10 @@ export function resolveTuiSessionActionAdmission(params: {
 export function tuiSessionActionBlockedMessage(
   admission: Exclude<TuiSessionActionAdmission, { status: "allowed" }>,
   local: boolean,
+  sessionKey?: string,
 ): string {
   return admission.reason === "session-loading"
-    ? "session history not ready — wait or retry /session"
+    ? `session history not ready — wait, or retry with /session ${sessionKey ?? "<key>"}`
     : local
       ? "local runtime not ready — message not sent"
       : "not connected to gateway — message not sent";

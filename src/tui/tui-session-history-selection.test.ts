@@ -251,7 +251,7 @@ it.each([
     await commands.handleCommand(command);
     expect(commands.client[backend]).not.toHaveBeenCalled();
     expect(commands.addSystem).toHaveBeenCalledWith(
-      "session history not ready — wait or retry /session",
+      `session history not ready — wait, or retry with /session ${key}`,
     );
   }
 });

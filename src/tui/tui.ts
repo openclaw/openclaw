@@ -1124,6 +1124,9 @@ async function runTuiUnlocked(
       preserveBtw: reason !== undefined,
     });
     if (result.loaded) {
+      if (state.connectionStatus.startsWith("session history unavailable")) {
+        setConnectionStatus(readyStatus, 4000);
+      }
       reconcileMembership(result.activeRunIds);
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
@@ -1483,6 +1486,7 @@ async function runTuiUnlocked(
       if (reconnected) {
         reconnectStreamingWatchdog();
       }
+      let historyResult: Awaited<ReturnType<typeof loadHistory>> | undefined;
       for (const initialize of [
         refreshAgents,
         () => sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection),
@@ -1493,7 +1497,9 @@ async function runTuiUnlocked(
           return refreshQuestions();
         },
         () => refreshPendingPrompts(isCurrent),
-        () => loadHistory(reconnected ? "reconnect" : undefined),
+        async () => {
+          historyResult = await loadHistory(reconnected ? "reconnect" : undefined);
+        },
       ]) {
         await initialize();
         if (!isCurrent()) {
@@ -1505,10 +1511,18 @@ async function runTuiUnlocked(
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
-      setConnectionStatus(
-        isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
-        4000,
-      );
+      if (historyResult && !historyResult.loaded) {
+        setConnectionStatus(
+          historyResult.retrying
+            ? "session history unavailable — retrying"
+            : "session history unavailable",
+        );
+      } else {
+        setConnectionStatus(
+          isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
+          4000,
+        );
+      }
       tui.requestRender();
       scheduleDynamicSlashCommandsRefresh();
       if (!state.autoMessageSent && autoMessage && !sessionRestore.pending) {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { ChatLog } from "./components/chat-log.js";
 import type { TuiBackend } from "./tui-backend.js";
@@ -1260,6 +1261,35 @@ describe("tui session actions", () => {
       expect(requestRender.mock.calls).toEqual(expectedRenders);
     },
   );
+
+  it("retries exhausted retryable history failures until the session is ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const loadHistoryBackend = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "session history read timed out; retry shortly",
+            retryable: true,
+          }),
+        )
+        .mockResolvedValueOnce({ messages: [] });
+      const { loadHistory, state, addSystem } = createHarness({
+        backend: { loadHistory: loadHistoryBackend },
+      });
+
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      expect(state.historyLoaded).toBe(false);
+      expect(addSystem).toHaveBeenCalledWith(expect.stringContaining("retrying automatically"));
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
+      expect(state.historyLoaded).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("ignores stale session info after switching away and back to the same key", async () => {
     const firstHistoryA = createDeferred<unknown>();
