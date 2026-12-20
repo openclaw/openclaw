@@ -62,6 +62,19 @@ function downloadEvent(
   return { url: () => url, suggestedFilename: () => filename, saveAs, cancel };
 }
 
+async function savedDownload(download: ReturnType<typeof downloadEvent>) {
+  const savedPath = path.join(tempDirs.make("openclaw-recovered-download-"), "saved.bin");
+  await fs.writeFile(savedPath, "saved download");
+  return {
+    download,
+    saved: Promise.resolve({
+      url: download.url(),
+      suggestedFilename: download.suggestedFilename(),
+      path: savedPath,
+    }),
+  };
+}
+
 describe("pw-tools-core", () => {
   installPwToolsCoreTestHooks();
 
@@ -148,25 +161,54 @@ describe("pw-tools-core", () => {
     }),
   );
 
-  it("lets only the latest overlapping explicit waiter save the download", async () => {
-    const harness = createDownloadEventHarness();
-    const state = sessionMocks.ensurePageState();
-    const cancel = vi.fn(async () => {});
-    const saveAs = writer("latest-content");
-    const first = waitForDownload();
-    void first.catch(() => {});
-    const latest = waitForDownload();
+  it.each(["future", "saved"])(
+    "lets only the latest overlapping waiter claim a %s download",
+    async (mode) => {
+      const harness = createDownloadEventHarness();
+      const state = sessionMocks.ensurePageState();
+      const cancel = vi.fn(async () => {});
+      const saveAs = writer("latest-content");
+      const download = downloadEvent(saveAs, "latest.bin", undefined, cancel);
+      if (mode === "saved") {
+        Object.assign(state, {
+          unreportedDownloads: [await savedDownload(download)],
+        });
+      }
+      const first = waitForDownload();
+      void first.catch(() => {});
+      const latest = waitForDownload();
 
-    await Promise.resolve();
-    expect(state.downloadWaiterDepth).toBe(2);
-    await harness.deliver(downloadEvent(saveAs, "latest.bin", undefined, cancel));
+      await Promise.resolve();
+      if (mode === "future") {
+        expect(state.downloadWaiterDepth).toBe(2);
+        await harness.deliver(download);
+      }
 
-    await expect(first).rejects.toThrow("superseded by another waiter");
-    await expect(latest).resolves.toMatchObject({ suggestedFilename: "latest.bin" });
-    expect(cancel).not.toHaveBeenCalled();
-    expect(saveAs).toHaveBeenCalledOnce();
-    expect(state.downloadWaiterDepth).toBe(0);
-    expect(harness.activeHandlerCount()).toBe(0);
+      await expect(first).rejects.toThrow("superseded by another waiter");
+      await expect(latest).resolves.toMatchObject({ suggestedFilename: "latest.bin" });
+      expect(cancel).not.toHaveBeenCalled();
+      expect(saveAs).toHaveBeenCalledTimes(mode === "future" ? 1 : 0);
+      expect(state.downloadWaiterDepth).toBe(0);
+      expect(harness.activeHandlerCount()).toBe(0);
+    },
+  );
+
+  it("recovers the next saved download after rejecting a policy-denied candidate", async () => {
+    createDownloadEventHarness();
+    const denied = downloadEvent(writer("denied"), "denied.bin");
+    const allowed = downloadEvent(writer("allowed"), "allowed.bin");
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [await savedDownload(denied), await savedDownload(allowed)],
+    });
+    const blocked = new Error("download URL blocked by policy");
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(blocked);
+
+    await expect(waitForDownload({ ssrfPolicy: strictPolicy })).rejects.toBe(blocked);
+    const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
+    expect(recovered.suggestedFilename).toBe("allowed.bin");
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("saved download");
+    expect(denied.saveAs).not.toHaveBeenCalled();
+    expect(allowed.saveAs).not.toHaveBeenCalled();
   });
 
   it(

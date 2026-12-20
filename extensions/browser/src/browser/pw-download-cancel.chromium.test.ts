@@ -240,6 +240,73 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     ]);
   }
 
+  it("recovers a saved download after its click returns without repeating the export", async () => {
+    const rootDir = tempDirs.make("openclaw-delayed-download-");
+    const payload = Buffer.from("delayed export contents\n");
+    const preparation = Promise.withResolvers<ServerResponse>();
+    let exports = 0;
+    const server = createServer((request, response) => {
+      if (request.url === "/prepare") {
+        preparation.resolve(response);
+      } else if (request.url === "/export.txt") {
+        exports += 1;
+        sendDownload(response, payload, "export.txt");
+      } else {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        response.end(
+          `<button onclick="fetch('/prepare').then(() => location.href = '/export.txt')">Export</button>` +
+            '<a href="/export.txt" download>Download again</a>',
+        );
+      }
+    });
+    const port = await listen(server);
+    cleanup.push(async () => {
+      server.closeAllConnections();
+      await closeServer(server);
+    });
+    const { page, cdpUrl, targetId } = await createDownloadPage(
+      rootDir,
+      `http://localhost:${port}/`,
+    );
+    const target = {
+      cdpUrl,
+      targetId,
+      cdpPolicy: {},
+      ssrfPolicy: { dangerouslyAllowPrivateNetwork: false, allowedHostnames: ["localhost"] },
+    };
+    const controlled = await getPageForTargetId(target);
+    const snapshot = await snapshotRoleViaPlaywright(target);
+    const ref = Object.entries(snapshot.refs).find(([, entry]) => entry.name === "Export")?.[0];
+    if (!ref) {
+      throw new Error("Missing export button ref");
+    }
+    const click = await executeActViaPlaywright({
+      ...target,
+      action: { kind: "click", ref },
+    });
+    expect(click).not.toHaveProperty("downloads");
+    const started = controlled.waitForEvent("download");
+    (await preparation.promise).end("ready");
+    const savedPath = await (await started).path();
+    if (!savedPath) {
+      throw new Error("Expected the passive download to be saved");
+    }
+    cleanup.push(async () => await fs.rm(savedPath, { force: true }));
+    await expect(fs.readFile(savedPath)).resolves.toEqual(payload);
+
+    const recovered = await waitForDownloadViaPlaywright({ ...target, timeoutMs: 1_000 });
+    expect(recovered).toMatchObject({ path: savedPath, suggestedFilename: "export.txt" });
+    expect(exports).toBe(1);
+
+    const nextPath = path.join(rootDir, "next.txt");
+    const next = waitForDownloadViaPlaywright({ ...target, path: nextPath, timeoutMs: 5_000 });
+    await expect.poll(() => ensurePageState(controlled).downloadWaiterDepth).toBe(1);
+    await page.getByRole("link", { name: "Download again" }).click();
+    await expect(next).resolves.toMatchObject({ path: nextPath });
+    await expect(fs.readFile(nextPath)).resolves.toEqual(payload);
+    expect(exports).toBe(2);
+  });
+
   it("saves a guarded ref download within a short timeout while browser-level interception never starts", async () => {
     const rootDir = tempDirs.make("openclaw-download-hung-start-");
     const payload = Buffer.from("hung start download proof\n");

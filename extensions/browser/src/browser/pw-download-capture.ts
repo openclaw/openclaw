@@ -11,6 +11,11 @@ type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
 };
 
+export type PendingBrowserDownload = {
+  download: Download;
+  saved: Promise<BrowserDownloadResult>;
+};
+
 type BrowserDownloadPage = {
   on(event: "download", handler: (download: Download) => void): unknown;
   on(event: "close", handler: () => void): unknown;
@@ -20,6 +25,7 @@ type BrowserDownloadPage = {
 
 export type BrowserDownloadCaptureOptions = {
   beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+  pendingDownload?: PendingBrowserDownload;
   cancelOnBeforeSaveError?: (error: unknown) => boolean;
   mode?: "passive" | "explicit";
   outputPath?: string;
@@ -54,6 +60,12 @@ export async function saveBrowserDownload(
   }
   opts.signal?.throwIfAborted();
   const requestedPath = readNonBlankString(opts.outputPath);
+  if (opts.pendingDownload && !requestedPath) {
+    const result = await opts.pendingDownload.saved;
+    opts.signal?.throwIfAborted();
+    onReadyToPublish?.();
+    return result;
+  }
   const implicitRoot = opts.outputRoot ?? DEFAULT_DOWNLOAD_DIR;
   const managedPath = requestedPath || buildManagedDownloadPath(implicitRoot, suggestedFilename);
   const savedPath = await writeExternalFileWithinOutputRoot({
@@ -160,6 +172,8 @@ export function createDownloadCaptureForPage(
     opts.signal?.addEventListener("abort", abort, { once: true });
     if (opts.signal?.aborted) {
       abort();
+    } else if (opts.pendingDownload) {
+      handler(opts.pendingDownload.download);
     }
   });
 

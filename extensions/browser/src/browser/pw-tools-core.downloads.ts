@@ -17,7 +17,10 @@ import {
   parseBrowserNavigationUrl,
 } from "./navigation-guard.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
-import { createDownloadCaptureForPage } from "./pw-download-capture.js";
+import {
+  createDownloadCaptureForPage,
+  type PendingBrowserDownload,
+} from "./pw-download-capture.js";
 import {
   armObservedDialogResponseOnPage,
   ensurePageState,
@@ -67,12 +70,14 @@ function createExplicitDownloadCapture(
     rootDir?: string;
     signal?: AbortSignal;
     beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+    pendingDownload?: PendingBrowserDownload;
   },
 ) {
   params.state.armIdDownload = bumpDownloadArmId();
   const armId = params.state.armIdDownload;
   return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
+    pendingDownload: params.pendingDownload,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
@@ -81,17 +86,28 @@ function createExplicitDownloadCapture(
       if (params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
-      if (params.ssrfPolicy !== undefined || params.browserProxyMode !== undefined) {
-        await assertBrowserNavigationResultAllowed({
-          url: download.url,
-          ssrfPolicy: params.ssrfPolicy,
-          browserProxyMode: params.browserProxyMode,
-          signal: params.signal,
-        });
-      }
-      await params.beforeSave?.(download);
-      if (params.state.armIdDownload !== armId) {
-        throw new Error("Download was superseded by another waiter");
+      try {
+        if (params.ssrfPolicy !== undefined || params.browserProxyMode !== undefined) {
+          await assertBrowserNavigationResultAllowed({
+            url: download.url,
+            ssrfPolicy: params.ssrfPolicy,
+            browserProxyMode: params.browserProxyMode,
+            signal: params.signal,
+          });
+        }
+        await params.beforeSave?.(download);
+        if (params.state.armIdDownload !== armId) {
+          throw new Error("Download was superseded by another waiter");
+        }
+      } finally {
+        if (
+          params.pendingDownload &&
+          params.state.armIdDownload === armId &&
+          !params.signal?.aborted &&
+          params.state.unreportedDownloads?.[0] === params.pendingDownload
+        ) {
+          params.state.unreportedDownloads.shift();
+        }
       }
     },
   });
@@ -317,6 +333,7 @@ export async function waitForDownloadViaPlaywright(
     if (opts.assertCurrent) {
       await assertInteractionCurrent(opts);
     }
+    signal.throwIfAborted();
     const capture = createExplicitDownloadCapture({
       page,
       state,
@@ -325,6 +342,7 @@ export async function waitForDownloadViaPlaywright(
       rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
       signal,
       ...navigationPolicy,
+      pendingDownload: state.unreportedDownloads?.[0],
     });
     return await capture.promise;
   };
