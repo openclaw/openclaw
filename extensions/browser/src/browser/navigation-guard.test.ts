@@ -113,6 +113,53 @@ describe("browser navigation guard", () => {
     await expect(checkHostname(hostname, pattern, lookupFn)).resolves.toBeUndefined();
   });
 
+  it("allows a private wildcard match only with the explicit browser opt-in", async () => {
+    const lookupFn = createLookupFn("192.168.15.250");
+    await expect(
+      assertBrowserNavigationAllowed({
+        url: "https://observatory.nexus.lan/observatory/",
+        lookupFn,
+        ssrfPolicy: {
+          dangerouslyAllowPrivateNetwork: false,
+          allowedHostnames: ["*.nexus.lan"],
+          allowWildcardHostnamePrivateNetwork: true,
+        },
+      }),
+    ).resolves.toBeUndefined();
+    // Without the opt-in the same stored wildcard entry stays destination-checked.
+    await expect(
+      assertBrowserNavigationAllowed({
+        url: "https://observatory.nexus.lan/observatory/",
+        lookupFn,
+        ssrfPolicy: strictPolicy(["*.nexus.lan"]),
+      }),
+    ).rejects.toBeInstanceOf(SsrFBlockedError);
+    // The apex is not covered by the wildcard, even with the opt-in.
+    await expect(
+      assertBrowserNavigationAllowed({
+        url: "https://nexus.lan/",
+        lookupFn,
+        ssrfPolicy: {
+          dangerouslyAllowPrivateNetwork: false,
+          allowedHostnames: ["*.nexus.lan"],
+          allowWildcardHostnamePrivateNetwork: true,
+        },
+      }),
+    ).rejects.toThrow(/dns rebinding protections are unavailable/i);
+    // Metadata destinations stay blocked for wildcard matches.
+    await expect(
+      assertBrowserNavigationAllowed({
+        url: "https://metadata.nexus.lan/",
+        lookupFn: createLookupFn("169.254.169.254"),
+        ssrfPolicy: {
+          dangerouslyAllowPrivateNetwork: false,
+          allowedHostnames: ["*.nexus.lan"],
+          allowWildcardHostnamePrivateNetwork: true,
+        },
+      }),
+    ).rejects.toBeInstanceOf(SsrFBlockedError);
+  });
+
   it.each(["example.com", "evil-example.com"])(
     "does not match %s against a wildcard allowlist entry",
     async (hostname) => {

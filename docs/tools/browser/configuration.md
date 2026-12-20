@@ -28,6 +28,7 @@ Extension relay configuration still requires a Gateway restart.
     ssrfPolicy: {
       // dangerouslyAllowPrivateNetwork: true, // opt in only for trusted private-network access
       // allowedHostnames: ["localhost"],
+      // allowWildcardHostnamePrivateNetwork: true, // wildcard entries may reach private addresses
       // allowRfc2544BenchmarkRange: true, // trusted fake-IP proxy range
       // allowIpv6UniqueLocalRange: true, // trusted fake-IP proxy IPv6 range
     },
@@ -237,7 +238,7 @@ main model can read the screenshot directly.
 - Leave `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset (the default) to allow public hostname URLs while blocking direct navigation to private destinations, apart from the local preview exception above. **Default-mode redirect limitation:** Chrome MCP and raw CDP fallback do not inspect intermediate redirects. A permitted public URL can redirect to a private destination before the final-URL check rejects the result; rejection cannot undo a request already sent.
 - Setting `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: false` explicitly enables stricter checks: `http(s)` navigation requires an IP address in the URL unless the hostname is listed in `allowedHostnames`. Destination checks still apply. Strict mode also requires redirect-hop inspection, which `existing-session` (Chrome MCP) profiles cannot provide, so those profiles refuse `http(s)` navigation and tab opens before dispatch in this mode. The raw CDP fallback likewise refuses network tab creation before dispatch. Use the managed browser with driver `openclaw` for strict navigation.
 - Set `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: true` only when private-network browser access is intentionally trusted.
-- `browser.ssrfPolicy.allowedHostnames` grants exact hosts while the rest of the private network remains blocked.
+- `browser.ssrfPolicy.allowedHostnames` grants exact hosts while the rest of the private network remains blocked. Wildcard entries such as `*.nexus.lan` permit hostname navigation subject to destination checks; they reach private addresses only when `browser.ssrfPolicy.allowWildcardHostnamePrivateNetwork: true` is also set. Existing wildcard entries do not become private-network grants on upgrade, the apex is not covered by a wildcard, and loopback, link-local, and cloud-metadata destinations stay blocked.
 - `browser.ssrfPolicy.allowRfc2544BenchmarkRange` and `browser.ssrfPolicy.allowIpv6UniqueLocalRange` narrowly allow trusted fake-IP proxy ranges.
 
 </Accordion>

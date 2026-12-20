@@ -22,6 +22,7 @@ import {
   ModelsConfigSchema,
   SecretInputSchema,
   SecretsConfigSchema,
+  BrowserSsrFPolicyConfigSchema,
   SsrFPolicyConfigSchema,
   TtsConfigSchema,
 } from "./zod-schema.core.js";
@@ -235,7 +236,7 @@ export const OpenClawSchemaShape = {
       attachOnly: z.boolean().optional(),
       defaultProfile: z.string().optional(),
       snapshotDefaults: BrowserSnapshotDefaultsSchema,
-      ssrfPolicy: SsrFPolicyConfigSchema.optional(),
+      ssrfPolicy: BrowserSsrFPolicyConfigSchema.optional(),
       get profiles() {
         return browserProfilesSchema.value;
       },

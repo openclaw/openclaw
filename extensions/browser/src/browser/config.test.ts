@@ -648,6 +648,19 @@ describe("browser config", () => {
       expected: { dangerouslyAllowPrivateNetwork: false },
     },
     {
+      name: "keeps the wildcard private-network opt-in when configured",
+      config: {
+        ssrfPolicy: {
+          allowedHostnames: ["*.nexus.lan"],
+          allowWildcardHostnamePrivateNetwork: true,
+        },
+      },
+      expected: {
+        allowedHostnames: ["*.nexus.lan"],
+        allowWildcardHostnamePrivateNetwork: true,
+      },
+    },
+    {
       name: "keeps allowlist-only browser SSRF policy strict by default",
       config: {
         ssrfPolicy: { allowedHostnames: ["example.com", "*.example.com"] },

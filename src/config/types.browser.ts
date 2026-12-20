@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { SsrFPolicyConfig } from "./types.ssrf.js";
+import type { BrowserSsrFPolicyConfig } from "./types.ssrf.js";
 import type { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
 
 type BrowserSchemaInput = NonNullable<z.input<typeof OpenClawSchemaShape.browser>>;
@@ -9,7 +9,7 @@ export type BrowserProfileConfig = NonNullable<BrowserSchemaInput["profiles"]>[s
   color?: string;
 };
 
-export type BrowserSsrFPolicyConfig = SsrFPolicyConfig;
+export type { BrowserSsrFPolicyConfig };
 
 export type BrowserConfig = Omit<BrowserSchemaInput, "profiles" | "ssrfPolicy"> & {
   /** @deprecated Doctor-only legacy input; canonical schema rejects this field. */

@@ -42,6 +42,13 @@ export const SsrFPolicyConfigSchema = z.strictObject({
   blockedHostnames: z.array(z.string()).optional(),
 });
 
+// Browser only: wildcard allowedHostnames entries may reach private
+// addresses. Other SSRF policy surfaces keep wildcard entries as
+// navigation/fetch patterns subject to destination checks.
+export const BrowserSsrFPolicyConfigSchema = SsrFPolicyConfigSchema.extend({
+  allowWildcardHostnamePrivateNetwork: z.boolean().optional(),
+});
+
 const SecretsEnvProviderSchema = z.strictObject({
   source: z.literal("env"),
   allowlist: z.array(z.string().regex(ENV_SECRET_REF_ID_RE)).max(256).optional(),
