@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -7,7 +7,6 @@ import type { BrowserPanelTab } from "./browser-client.ts";
 import { setupAnnotationCapture } from "./browser-panel-capture.test-support.ts";
 import {
   createBrowserClient,
-  createBrowserPanelTestController,
   createBrowserPanelTestMetrics as metrics,
   createBrowserPanelTestTab as makeTab,
   createInspectedNode,
@@ -20,7 +19,7 @@ import {
 } from "./browser-panel-controller-test-support.ts";
 import { panelScenario } from "./browser-panel-stream.test-support.ts";
 
-setupBrowserPanelTestCleanup();
+const createBrowserPanelTestController = setupBrowserPanelTestCleanup();
 const { receive, stubCanvas } = setupAnnotationCapture();
 const INITIAL_URL = "https://example.test/initial";
 const REJECTED_URL = "https://example.test/rejected";
@@ -46,6 +45,28 @@ function documentRoutes(read: () => ReturnType<typeof stableTab>) {
 }
 
 describe("BrowserPanel tab and lifecycle ownership", () => {
+  it("retires scheduled browser work before restoring the test environment", async () => {
+    const { client, request } = createBrowserClient(async () => ({ running: true, tabs: [] }));
+    const controller = createBrowserPanelTestController(client, "tab-a");
+    let refresh: (() => void) | undefined;
+    vi.spyOn(window, "setTimeout").mockImplementation((callback) => {
+      if (typeof callback !== "function") {
+        throw new Error("Expected a browser refresh callback");
+      }
+      refresh = () => callback();
+      return 0;
+    });
+
+    await controller.runAction(async () => {});
+
+    expect(refresh).toBeTypeOf("function");
+    onTestFinished(async () => {
+      refresh?.();
+      await flush();
+      expect(request).not.toHaveBeenCalled();
+    });
+  });
+
   it("reports a display failure after the screenshot data reaches the image element", async () => {
     stubScreenshotMedia();
     const decode = vi.fn();

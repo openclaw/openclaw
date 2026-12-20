@@ -2,13 +2,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   createBrowserClient,
-  createBrowserPanelTestController,
   createBrowserPanelTestMetrics as metrics,
   setupBrowserPanelTestCleanup,
   stubScreenshotMedia,
 } from "./browser-panel-controller-test-support.ts";
 
-setupBrowserPanelTestCleanup();
+const createBrowserPanelTestController = setupBrowserPanelTestCleanup();
 beforeEach(() => vi.useFakeTimers());
 
 const latestUrl = "https://example.test/latest";

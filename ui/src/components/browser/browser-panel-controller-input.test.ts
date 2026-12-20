@@ -7,7 +7,6 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
   createBrowserClient,
-  createBrowserPanelTestController,
   createBrowserPanelTestMetrics as metrics,
   createBrowserPanelTestTab as makeTab,
   createInspectedNode,
@@ -21,7 +20,7 @@ import {
 } from "./browser-panel-controller-test-support.ts";
 import { BrowserPanelChrome } from "./browser-panel-render.tsx";
 
-setupBrowserPanelTestCleanup();
+const createBrowserPanelTestController = setupBrowserPanelTestCleanup();
 
 const initialUrl = "https://example.test/initial";
 const destinationUrl = "https://example.test/destination";

@@ -1,12 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createBrowserClient,
-  createBrowserPanelTestController,
   setupBrowserPanelTestCleanup,
 } from "./browser-panel-controller-test-support.ts";
 import type { BrowserPanel } from "./browser-panel-owner.ts";
 
-setupBrowserPanelTestCleanup();
+const createBrowserPanelTestController = setupBrowserPanelTestCleanup();
 
 function pointer(type: string, pointerId: number, clientX: number, clientY: number): PointerEvent {
   const event = new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY });

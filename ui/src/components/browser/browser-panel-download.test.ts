@@ -2,13 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   createBrowserClient,
-  createBrowserPanelTestController,
   createView,
   setupBrowserPanelTestCleanup,
   type BrowserRequestEnvelope,
 } from "./browser-panel-controller-test-support.ts";
 
-setupBrowserPanelTestCleanup();
+const createBrowserPanelTestController = setupBrowserPanelTestCleanup();
 
 describe("Browser panel downloads", () => {
   const source = "https://assets.example.test/Design%20review.mp4?signature=fixture";

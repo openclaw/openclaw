@@ -37,12 +37,23 @@ export type BrowserRequestEnvelope = {
   tabScope?: { sessionKey: string; referencedTabs?: readonly BrowserTabTarget[] };
 };
 
-export function setupBrowserPanelTestCleanup(): void {
+export function setupBrowserPanelTestCleanup() {
+  const controllers: BrowserPanel[] = [];
   afterEach(() => {
+    for (const controller of controllers.splice(0)) {
+      controller.suspendView();
+    }
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
+  return (client: GatewayBrowserClient, targetId: string, url?: string): BrowserPanel => {
+    const controller = new TestBrowserPanelHost(client).createPanel();
+    controllers.push(controller);
+    controller.activeTargetId = targetId;
+    controller.view = createView(targetId, url);
+    return controller;
+  };
 }
 
 export function createBrowserClient(
@@ -127,17 +138,6 @@ export function createView(targetId: string, url = "https://example.test/page"):
     url,
     metrics: { cssWidth: 100, cssHeight: 100, title: BROWSER_PANEL_TEST_PAGE_TITLE, url },
   };
-}
-
-export function createBrowserPanelTestController(
-  client: GatewayBrowserClient,
-  targetId: string,
-  url?: string,
-): BrowserPanel {
-  const controller = new TestBrowserPanelHost(client).createPanel();
-  controller.activeTargetId = targetId;
-  controller.view = createView(targetId, url);
-  return controller;
 }
 
 export function createInspectedNode(name: string): BrowserInspectedNode {
