@@ -1,6 +1,6 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { InferResult } from "kysely";
-import { jsonFirstStringValue } from "../../infra/database-engine/json-values.js";
+import { jsonObjectFieldsForScan } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -9,7 +9,9 @@ import {
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
+  conversationThreadFields,
   isBindableConversationAddress,
+  readConversationThreadFields,
   normalizeStoredConversationRef,
   selectUniqueConversationRows,
   type MappedConversationRow,
@@ -45,14 +47,13 @@ export function selectConversationRowsFromDatabase(
       "c.created_at as conversation_created_at",
       "c.updated_at as conversation_updated_at",
     ])
-    .select((eb) => [
-      jsonFirstStringValue(database.db, eb.ref("c.metadata_json"), ["threadSource"]).as(
-        "thread_source",
-      ),
-      jsonFirstStringValue(database.db, eb.ref("c.metadata_json"), ["threadOwnerId"]).as(
-        "thread_owner",
-      ),
-    ]);
+    .select((eb) =>
+      jsonObjectFieldsForScan(
+        database.db,
+        eb.fn.coalesce("c.metadata_json", eb.val("{}")),
+        conversationThreadFields,
+      ).as("thread_metadata"),
+    );
   const channel = normalizeOptionalLowercaseString(options.channel);
   if (channel) {
     catalog = catalog.where("c.channel", "=", channel);
@@ -73,8 +74,7 @@ export function selectConversationRowsFromDatabase(
       ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
       ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
       ...(row.label ? { label: row.label } : {}),
-      ...(typeof row.thread_owner === "string" ? { threadOwnerId: row.thread_owner } : {}),
-      ...(row.thread_source === "imported" ? { importedThread: true as const } : {}),
+      ...readConversationThreadFields(row.thread_metadata),
       firstSeenAt: row.conversation_created_at,
       lastSeenAt: row.conversation_updated_at,
     };

@@ -1,5 +1,27 @@
+import {
+  readJsonPredicateScalar,
+  scanJsonObjectFields,
+} from "../../state/json-predicate-fields.js";
 import { resolveDeliveryConversationKind, type ConversationKind } from "./conversation-identity.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
+
+export const conversationThreadFields = { threadOwnerId: true, threadSource: true } as const;
+const threadKeys = Object.keys(conversationThreadFields);
+
+export function readConversationThreadFields(
+  json: string | null,
+): Pick<ConversationRecord, "threadOwnerId" | "importedThread"> {
+  if (!json) {
+    return {};
+  }
+  const { first } = scanJsonObjectFields(json, threadKeys);
+  const owner = readJsonPredicateScalar(first.get("threadOwnerId"));
+  const source = readJsonPredicateScalar(first.get("threadSource"));
+  return {
+    ...(typeof owner === "string" ? { threadOwnerId: owner } : {}),
+    ...(source === "imported" ? { importedThread: true as const } : {}),
+  };
+}
 
 export function isBindableConversationAddress<
   Row extends { kind: string; channel: string; delivery_target: string },
