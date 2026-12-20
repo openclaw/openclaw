@@ -134,7 +134,7 @@ type SidebarPresentationHost = Pick<
   mainSessionRow(agentId: string): GatewaySessionRow | null;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
   agentUnreadCount(agentId: string): number;
-  otherAgentsHaveUnread(): boolean;
+  otherAgentsHaveUnread(agents: readonly { id: string }[]): boolean;
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
   isSessionChildrenFullyShown(key: string): boolean;
 };
@@ -209,7 +209,8 @@ export class SidebarSessionProjection {
       }
     }
     const sessionsVisible = host.navigationView === "sessions" && !host.contextualSidebar;
-    const chip = host.activeChipAgent();
+    const chip = host.sidebarAgentsMode === "chip" ? host.activeChipAgent() : null;
+    const menu = host.sidebarMenus.agentMenuPosition ? (chip ?? host.activeChipAgent()) : null;
     const replacement =
       sessionsVisible && host.sessionDataContext?.plugins.selectedReplacement("session-list");
     const sections = sessionsVisible ? readers.sections() : [];
@@ -246,11 +247,11 @@ export class SidebarSessionProjection {
         sameSidebarPresentation,
       ),
       host.sessionDataContext?.agents.state.agentsList,
-      host.sidebarAgentsMode === "chip" ? chip.identity : null,
-      host.sidebarAgentsMode === "chip" && host.otherAgentsHaveUnread(),
-      host.sidebarMenus.agentMenuPosition !== null
-        ? chip.agents.map(({ id }) => [
-            chip.identities.get(normalizeAgentId(id)),
+      chip?.identity ?? null,
+      chip !== null && host.otherAgentsHaveUnread(chip.agents),
+      menu
+        ? menu.agents.map(({ id }) => [
+            menu.identities.get(normalizeAgentId(id)),
             host.agentUnreadCount(id),
           ])
         : null,
@@ -491,13 +492,6 @@ export class SidebarSessionProjection {
     return rows.filter(
       (row) => row.unread && !row.archived && host.sessionNavigationAgentId(row) === agentId,
     ).length;
-  }
-
-  otherAgentsHaveUnread(host: SidebarPresentationHost): boolean {
-    const active = host.expandedAgentId();
-    return host
-      .activeChipAgent()
-      .agents.some(({ id }) => normalizeAgentId(id) !== active && host.agentUnreadCount(id) > 0);
   }
 
   revision = 0;
