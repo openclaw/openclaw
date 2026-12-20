@@ -203,22 +203,36 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
         retireUpdateTarget(next, campaign, lifecycle);
         return;
       }
+      const autoCampaign =
+        getGatewayUpdateSchedule(getConfig(), refreshedChannel).autoEnabled &&
+        !isGatewayExternallySupervised() &&
+        canRunDevGitCampaign(update.git);
+      if (autoCampaign) {
+        campaign?.reconcileTarget(update.target);
+      } else {
+        campaign?.clear();
+      }
+      // Discovery awaited Git metadata; publish install facts onto the live schedule.
+      const live = getUpdateSchedule();
+      const published = withUpdateInstallStatus(
+        live?.channel === refreshedChannel ? live : current,
+        status,
+        true,
+        installReceipt,
+        root,
+      );
+      if (campaign?.getState()) {
+        // An open campaign keeps the commit and preview it announced until it ends.
+        publishSchedule(published);
+        return;
+      }
       setUpdateAvailableCache({
         next: update.available,
         onUpdateAvailableChange: lifecycle.onUpdateAvailableChange,
       });
-      publishSchedule({ ...next, target: update.target });
-      if (
-        getGatewayUpdateSchedule(getConfig(), refreshedChannel).autoEnabled &&
-        !isGatewayExternallySupervised() &&
-        canRunDevGitCampaign(update.git)
-      ) {
-        campaign?.refreshGitTarget(update.target);
-        if (!campaign?.getState()) {
-          await lifecycle.announceDevGitUpdate?.(update.target, { root, status, installReceipt });
-        }
-      } else {
-        campaign?.clear();
+      publishSchedule({ ...published, target: update.target });
+      if (autoCampaign) {
+        await lifecycle.announceDevGitUpdate?.(update.target, { root, status, installReceipt });
       }
     })
     .finally(() => {
