@@ -249,6 +249,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   if (middle && saved) {
     const message = {
       ...makeUserMessage(captioned ? openingRequest : "", Date.now()),
+      ...(captioned && { idempotencyKey: "captioned-stop:user" }),
       __openclaw: screenshotMedia(captioned ? [saved.id, middle.id] : [saved.id]),
     };
     requesterId = await SessionManager.appendMessageToTranscriptAsync(parent, message);
@@ -257,6 +258,14 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       __openclaw: { steerTargetRunId: context.params.runId },
     };
     await SessionManager.appendMessageToTranscriptAsync(parent, correction);
+    if (captioned) {
+      const stopped = await appendInjectedAssistantMessageToTranscript({
+        ...parent,
+        message: "Stopped screenshot reply",
+        abortMeta: { aborted: true, origin: "rpc", runId: "captioned-stop" },
+      });
+      assert(stopped.ok);
+    }
   }
   await appendUser("unrelated queued input");
   const sessionKey = "agent:main:fork";
@@ -678,10 +687,11 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       12 * 1024,
     );
     if (captioned) {
-      const sent = opening.forkImages.slice(0, 1);
-      await executePreparedCliRun(context, undefined, { forkImages: sent });
-      expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages).toEqual(sent);
-      expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...steered, ...sent]);
+      for (const sent of [opening.forkImages.slice(0, 1), []]) {
+        await executePreparedCliRun(context, undefined, { forkImages: sent });
+        expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual(sent);
+        expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...steered, ...sent]);
+      }
     }
     const checkpointOpening = await loadCliSessionPromptContext({
       ...context.params,

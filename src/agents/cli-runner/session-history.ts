@@ -689,8 +689,8 @@ function renderCliPreservedTurns(
     isRequesterInput(entry, slot, url) ||
     (replayBinding?.forkNextResume === true &&
       !inherited &&
-      entry.message.role === "user" &&
-      !isRequesterInput(entry));
+      sentImages === undefined &&
+      entry.message.role === "user");
   const turns = candidates.flatMap((entry) => {
     const turn = renderTurn(entry, isImageInput);
     return turn && (!freshOpening || turn.images?.length) ? [turn] : [];
