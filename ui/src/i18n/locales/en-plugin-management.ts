@@ -431,7 +431,7 @@ const enPluginManagement = {
     discoveryOffline: "Reconnect to browse plugins from ClawHub.",
     discoveryDisconnectedTitle: "Plugin catalog unavailable",
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
-    noDiscoveryResults: "No plugins match your search.",
+    noDiscoveryResults: "No plugins found.",
     noDiscoveryResultsHint: "Try a different search or choose another filter.",
     allDiscoveryInstalled: "Everything here is already installed.",
     allDiscoveryInstalledHint: "Installed plugins are listed under Installed.",

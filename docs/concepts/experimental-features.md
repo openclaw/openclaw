@@ -38,12 +38,14 @@ Open **Settings → Labs** to manage experiments that have a
 Control UI switch. Enabling or disabling a lab patches the saved Gateway
 config immediately without restarting the Gateway.
 
-Labs includes Speech bubbles, Decision assistance, Composer predictions,
+Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions,
 Usage-ranked tool index,
 This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop. Under the default reload mode,
 desktop availability updates in connected Control UI pages. The Cloud device desktop lab
 controls access to existing desktop-capable workers; changing a profile’s
 `settings.desktop` affects only newly provisioned workers.
+
+**Audio recordings** is off by default. Turn it on to [record and send a sound clip](/web/control-ui/chat#send-a-recording) with the Chat or New Session microphone instead of dictating text. Turning the lab off does not remove recordings from chat history.
 
 <a id="advisor" />Advisor has graduated from Labs. It stays off by default;
 turn it on in **Settings → Plugins → Advisor**. See
@@ -384,8 +386,8 @@ remote access**, or in config:
 ```
 
 No service URL has a production default yet; the Gateway reports
-`unconfigured` until `relayUrl` is set. Changes apply without a restart. See the
-[`openclawId` configuration keys](/gateway/config-gateway) for the full list.
+`unconfigured` until a relay is set. The default v1 settings apply without a restart.
+[OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol) requires an explicit protocol choice and a Gateway restart.
 
 ### Member roles
 

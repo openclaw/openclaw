@@ -123,7 +123,7 @@ async function fixture(content: string) {
     > & { mode?: "install" | "update" } = {},
   ) =>
     installExtractedSkillRoot({ workspaceDir, extractedRoot, slug, mode: "install", ...options });
-  return { root, workspaceDir, extractedRoot, install };
+  return { workspaceDir, extractedRoot, install };
 }
 
 afterEach(async () => {

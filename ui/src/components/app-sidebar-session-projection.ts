@@ -11,7 +11,11 @@ import {
   type SidebarSessionSection,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
-import { areUiSessionKeysEquivalent, normalizeAgentId } from "../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  normalizeAgentId,
+  normalizeDefaultMainSessionAliasForUi,
+} from "../lib/sessions/session-key.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { SidebarChildExpansion } from "./app-sidebar-child-expansion.ts";
 import { sidebarPresencePresentation, type SidebarPresenceScope } from "./app-sidebar-presence.ts";
@@ -150,7 +154,9 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 }
 
 export class SidebarSessionProjection {
-  private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
+  #mainRows: readonly GatewaySessionRow[] | undefined;
+  #mainRowsByKey = new Map<string, GatewaySessionRow | null>();
+  #mainRowKeys: string[] = [];
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
   readonly #pluginPresentation = new SidebarProjectionMemo<string>();
@@ -421,12 +427,39 @@ export class SidebarSessionProjection {
     rows: readonly GatewaySessionRow[],
     lineage: GatewaySessionRow | null,
   ): GatewaySessionRow | null {
-    return (
-      this.mainRowMemo.read(
-        () => [rows, mainKey],
-        () => rows.find((row) => areUiSessionKeysEquivalent(row.key, mainKey)) ?? null,
-      ) ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null)
-    );
+    // Team cards alternate Home keys on the same roster. Cache only roster
+    // hits and misses so a routed lineage change can still supply a new row.
+    if (this.#mainRows !== rows) {
+      this.#mainRows = rows;
+      this.#mainRowKeys = [];
+      this.#mainRowsByKey = new Map();
+    }
+    let row = this.#mainRowsByKey.get(mainKey);
+    if (row === undefined) {
+      let normalized: string | undefined;
+      row = null;
+      let index = 0;
+      for (const candidate of rows) {
+        let key = this.#mainRowKeys[index];
+        if (key === undefined) {
+          const raw = candidate.key;
+          if (raw === mainKey && raw.trim()) {
+            row = candidate;
+            break;
+          }
+          key = normalizeDefaultMainSessionAliasForUi(raw);
+          this.#mainRowKeys[index] = key;
+        }
+        normalized ??= normalizeDefaultMainSessionAliasForUi(mainKey);
+        if (normalized && key === normalized) {
+          row = candidate;
+          break;
+        }
+        index++;
+      }
+      this.#mainRowsByKey.set(mainKey, row);
+    }
+    return row ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null);
   }
 
   agentUnreadCount(
