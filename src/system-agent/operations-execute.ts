@@ -654,7 +654,11 @@ export async function executeSystemAgentOperation(
       const commands = await import("../commands/onboard-recommendations.js");
       if (operation.kind === "onboard-recommendations") {
         await commands.onboardRecommendationsCommand(
-          { ...(operation.json ? { json: true } : {}), ...(agent ? { agent } : {}) },
+          {
+            readOnly: true,
+            ...(operation.json ? { json: true } : {}),
+            ...(agent ? { agent } : {}),
+          },
           runtime,
         );
         return { applied: false };

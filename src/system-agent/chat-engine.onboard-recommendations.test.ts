@@ -80,12 +80,36 @@ describe("delegated onboarding recommendations", () => {
   });
 
   it("reads the stored offer without approval or the helper model", async () => {
-    await withDelegatedEngine(async ({ engine, prepareInference }) => {
+    await withDelegatedEngine(async ({ engine, store, prepareInference }) => {
+      const before = await store.read();
       const listed = await engine.handle("onboard recommendations --json");
       expect(JSON.parse(listed.text)).toEqual([
         { id: "diffs", source: "official-plugin", tier: "recommended" },
         { id: "brave", source: "official-plugin", tier: "optional" },
       ]);
+      expect(await store.read()).toEqual(before);
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(prepareInference).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ["onboard recommendations --json", "[]"],
+    ["onboard recommendations", "No stored onboarding recommendations."],
+  ])("hides but preserves a mixed legacy offer on %s", async (command, expected) => {
+    await withDelegatedEngine(async ({ engine, store, prepareInference }) => {
+      const legacy = match("notes", "optional");
+      legacy.candidate.source = "clawhub-skill";
+      const before = await store.writeOffer({
+        inventory: [{ label: "Diffs" }, { label: "Notes" }],
+        matches: [match("diffs", "recommended"), legacy],
+        answered: false,
+        nowMs: 2,
+      });
+
+      const listed = await engine.handle(command);
+      expect(listed.text).toBe(expected);
+      expect(await store.read()).toEqual(before);
       expect(engine.getPendingOperatorProposal()).toBeNull();
       expect(prepareInference).not.toHaveBeenCalled();
     });

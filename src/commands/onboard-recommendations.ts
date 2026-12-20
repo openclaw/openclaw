@@ -70,13 +70,15 @@ export async function onboardRecommendationsCommand(
   opts: {
     agent?: string;
     json?: boolean;
+    readOnly?: boolean;
   },
   runtime: RuntimeEnv,
 ): Promise<void> {
   const store = await createDefaultOnboardingRecommendationsStore(opts.agent);
   const stored = await store.read();
   const hasLegacyClawHubId = stored?.matches.some(isLegacyBareClawHubId);
-  if (hasLegacyClawHubId && stored && stored.acceptedAt == null) {
+  // Delegated reads hide ambiguous offers but leave cleanup to the CLI or onboarding rescan.
+  if (!opts.readOnly && hasLegacyClawHubId && stored && stored.acceptedAt == null) {
     const cleared = await store.clearPending({
       expected: stored,
     });
