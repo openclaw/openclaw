@@ -93,10 +93,11 @@ export function prepareAgentRunTerminalReply(params: {
 }): PreparedAgentRunTerminalReply {
   const rawText = params.rawText ?? "";
   const tagged = readTaggedReplyControl(rawText);
+  // The tagged reader already classified the original envelope body once;
+  // its prepared remainder is visible by contract and must not be
+  // reclassified here.
   const text = tagged
-    ? isModelFramedSilentReplyText(tagged.text)
-      ? undefined
-      : tagged.text
+    ? tagged.text
     : isSilentAfterClosedReasoning(rawText)
       ? undefined
       : prepareAgentRunReplyText(rawText);

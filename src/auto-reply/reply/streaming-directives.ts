@@ -154,7 +154,22 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     }
     if (!protocolResolved) {
       pendingProtocol += prepared;
-      const close = insideFinalEnvelope ? pendingProtocol.indexOf("<") : -1;
+      // Locate the actual envelope closer; model framing markers such as
+      // <channel|> inside the body are not the closer.
+      let close = -1;
+      if (insideFinalEnvelope) {
+        for (
+          let index = pendingProtocol.indexOf("<");
+          index >= 0;
+          index = pendingProtocol.indexOf("<", index + 1)
+        ) {
+          const tail = pendingProtocol.slice(index).trimEnd().toLowerCase();
+          if ("</final>".startsWith(tail) || tail.startsWith("</final>")) {
+            close = index;
+            break;
+          }
+        }
+      }
       const closingTail = close < 0 ? "" : pendingProtocol.slice(close).trimEnd().toLowerCase();
       const candidateText =
         close >= 0 &&

@@ -172,4 +172,15 @@ describe("model special token streaming", () => {
     expect(tokenScanCharacters).toBeGreaterThan(0);
     expect(tokenScanCharacters).toBeLessThan(source.length * 4);
   });
+
+  it("keeps ordinary appends after a token incremental and still catches a split marker", () => {
+    const projection = createTextProjection([modelSpecialTokensTextFilter]);
+    const prose = "ordinary prose about the release. ".repeat(200);
+    expect(projection.append(`<|assistant|>${prose}`).text).toBe(prose);
+    for (let index = 0; index < 50; index++) {
+      expect(projection.append("more prose. ").delta).toBe("more prose. ");
+    }
+    projection.append("<chan");
+    expect(projection.append("nel|>done").text.endsWith(" done")).toBe(true);
+  });
 });

@@ -392,6 +392,14 @@ it("holds split model-framed silent replies without streaming them", () => {
   expect(accumulator.consume("", { final: true })).toBeNull();
 });
 
+it("holds model-framed silence inside a split final envelope", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  for (const chunk of ["<final>", "<channel|>NO_REPLY", "</final>"]) {
+    expect(accumulator.consume(chunk)).toBeNull();
+  }
+  expect(accumulator.consume("", { final: true })).toBeNull();
+});
+
 it("releases split model framing when visible text follows", () => {
   const accumulator = createStreamingDirectiveAccumulator();
   expect(accumulator.consume("<chan")).toBeNull();
