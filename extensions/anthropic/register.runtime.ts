@@ -47,7 +47,11 @@ import {
   applyAnthropicConfigDefaults,
   normalizeAnthropicProviderConfigForProvider,
 } from "./config-defaults.js";
-import { resolveFastModeSupport, setLearnedFastModeUnsupported } from "./fast-mode-policy.js";
+import {
+  resolveFastModeSupport,
+  setLearnedFastModeUnsupported,
+  whenFastModeAnswersLoaded,
+} from "./fast-mode-policy.js";
 import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
 import { resolveModelProfileClasses } from "./model-profile-policy.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -570,12 +574,13 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     warn: (message) => api.logger.warn?.(message),
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
-  const fastModeUnsupported = createFastModeUnsupportedModels({
-    openStore: () =>
-      api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
-    warn: (message) => api.logger.warn?.(message),
-  });
-  setLearnedFastModeUnsupported(fastModeUnsupported);
+  setLearnedFastModeUnsupported(
+    createFastModeUnsupportedModels({
+      openStore: () =>
+        api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
+      warn: (message) => api.logger.warn?.(message),
+    }),
+  );
   api.registerProvider({
     ...buildAnthropicProvider(),
     wrapStreamFn: (ctx) => {
@@ -588,10 +593,7 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
       return async (...args) => {
         const stream = await loadStream();
         if (args[0].provider === PROVIDER_ID) {
-          // A later load, such as a prepared model runtime, may have installed its record and
-          // been retired since; the registration serving this request reinstalls its own.
-          setLearnedFastModeUnsupported(fastModeUnsupported);
-          await fastModeUnsupported.ready();
+          await whenFastModeAnswersLoaded();
         }
         return stream(...args);
       };

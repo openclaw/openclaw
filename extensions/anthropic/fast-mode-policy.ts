@@ -15,12 +15,14 @@ type LearnedFastModeUnsupported = {
   record(modelId: string): void;
 };
 
-// Set at registration and again by the registration serving each request;
-// policy-only loads keep the static answer.
 let learnedUnsupported: LearnedFastModeUnsupported | undefined;
 
 export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
   learnedUnsupported = models;
+}
+
+export function whenFastModeAnswersLoaded(): Promise<void> {
+  return learnedUnsupported?.ready() ?? Promise.resolve();
 }
 
 export function recordFastModeUnsupported(modelId: string): void {
