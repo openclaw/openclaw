@@ -76,14 +76,16 @@ it.each(["docker", "podman"] as const)(
       path.join(packageRoot, "docs/escape-dir"),
       "dir",
     );
-    using _packageDiscovery = vi
-      .spyOn(packageRoots, "resolveOpenClawPackageRoot")
-      .mockResolvedValue(packageRoot);
+    using fixtureResources = new DisposableStack();
+    fixtureResources.use(
+      vi.spyOn(packageRoots, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot),
+    );
     using build = vi
       .spyOn(version, "resolveRuntimeServiceBuildId")
       .mockReturnValue("fixture-build-a");
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
-      using _owner = custody.acquireOwner(root);
+      using stateOwner = new DisposableStack();
+      stateOwner.use(custody.acquireOwner(root));
       const config = custody.createConfig(
         { backend, workspaceAccess: "none", workspaceRoot: path.join(root, "sandboxes") },
         {
@@ -205,20 +207,28 @@ it.each(["docker", "podman"] as const)(
         const original = await fsp.stat(staged);
         await writePackageFile("docs/guide.md", "UPDATED_GUIDE\n");
         await fsp.unlink(path.join(packageRoot, "docs/plugins/reference/public.md"));
+        await fsp.unlink(path.join(packageRoot, "docs/docs.json"));
         using directoryReads = vi.spyOn(fsp, "readdir");
         const warm = await prepare();
         try {
           expect(prepareResources).toHaveBeenCalledTimes(1);
           const corpusRoots = [path.join(packageRoot, "docs"), path.dirname(staged)];
           expect(
-            directoryReads.mock.calls.filter(([directory]) =>
+            directoryReads.mock.calls.filter(([requestedDirectory]) =>
               corpusRoots.some(
-                (root) =>
-                  String(directory) === root || String(directory).startsWith(`${root}${path.sep}`),
+                (corpusRoot) =>
+                  String(requestedDirectory) === corpusRoot ||
+                  String(requestedDirectory).startsWith(`${corpusRoot}${path.sep}`),
               ),
             ),
           ).toEqual([]);
           expect(warm?.readOnlyResourceMounts).toEqual(context.readOnlyResourceMounts);
+          expect(
+            (await resolveOpenClawReferencePaths({ workspaceDir, sandbox: warm })).docsPath,
+          ).toBe(references.docsPath);
+          await expect(
+            warm?.fsBridge?.readFile({ filePath: `${references.docsPath}/docs.json` }),
+          ).resolves.toEqual(Buffer.from('{"name":"installed-release-docs"}\n'));
           expect(JSON.stringify(await readDocs("guide.md"))).toContain("PUBLIC_GUIDE");
           expect(JSON.stringify(await readDocs("plugins/reference/public.md"))).toContain(
             "PUBLIC_PLUGIN",
@@ -226,6 +236,7 @@ it.each(["docker", "podman"] as const)(
         } finally {
           warm?.[Symbol.dispose]?.();
         }
+        await writePackageFile("docs/docs.json", '{"name":"installed-release-docs"}\n');
         containerExists = false;
         const refreshed = await prepare();
         try {
@@ -300,7 +311,8 @@ it.each(["docker", "podman"] as const)(
       registerSandboxBackend(backend, { factory, capabilities: { readOnlyResourceMounts: true } }),
     );
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
-      using _owner = custody.acquireOwner(root);
+      using stateOwner = new DisposableStack();
+      stateOwner.use(custody.acquireOwner(root));
       const config = custody.createConfig(
         { backend, workspaceAccess: "none", workspaceRoot: path.join(root, "sandboxes") },
         { agents: { defaults: { skipBootstrap: true } }, skills: { load: { watch: false } } },

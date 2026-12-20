@@ -29,12 +29,7 @@ function isPublicDocumentationPath(relativePath: string): boolean {
   );
 }
 
-async function resolvePackageDocumentation() {
-  const packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-  if (!packageRoot) {
-    return undefined;
-  }
-  const source = await root(await fs.realpath(packageRoot));
+async function resolvePackageDocumentationSelection(source: Root) {
   const manifest: { files?: unknown } = JSON.parse(
     (
       await source.read("package.json", { symlinks: "reject", hardlinks: "allow" })
@@ -79,7 +74,7 @@ async function resolvePackageDocumentation() {
     }
     return undefined;
   });
-  return marker?.isFile() ? { source, published } : undefined;
+  return marker?.isFile() ? published : undefined;
 }
 
 async function collectPackageDocumentation(
@@ -168,12 +163,12 @@ export async function declareSandboxDocumentation(params: {
   | undefined
 > {
   params.assertCurrent?.();
-  const documentation = await resolvePackageDocumentation();
+  const packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   params.assertCurrent?.();
-  if (!documentation) {
+  if (!packageRoot) {
     return undefined;
   }
-  const { source, published } = documentation;
+  const source = await root(await fs.realpath(packageRoot));
   const generation = hashTextSha256(
     JSON.stringify([
       source.rootDir,
@@ -199,11 +194,11 @@ export async function declareSandboxDocumentation(params: {
     beforeCreate: () =>
       documentationQueue.enqueue(hostPath, async () => {
         params.assertCurrent?.();
-        const files = await collectPackageDocumentation(source, published);
+        const published = await resolvePackageDocumentationSelection(source);
+        const files = published
+          ? await collectPackageDocumentation(source, published)
+          : new Map<string, Buffer>();
         params.assertCurrent?.();
-        if (!files.size) {
-          throw new Error("Installed documentation is no longer available; retry sandbox setup.");
-        }
         const target = await root(hostPath, defaults);
         await reconcileDocumentation(target, files, params.assertCurrent);
         params.assertCurrent?.();
