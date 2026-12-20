@@ -131,10 +131,10 @@ describe("runTui progressive non-blocking startup", () => {
     await vi.waitFor(() => {
       expect(terminalRef.current?.started).toBe(true);
       expect(ctrl.backend.start).toHaveBeenCalledOnce();
+      expect(terminalRef.current?.renderedText()).toContain("openclaw tui");
     });
 
     const term = terminalRef.current!;
-    expect(term.renderedText()).toContain("openclaw tui");
 
     term.emitInput("draft typed before connect");
     await vi.waitFor(() => {
