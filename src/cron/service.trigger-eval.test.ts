@@ -367,6 +367,11 @@ describe("cron trigger evaluation", () => {
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob,
     });
+    const unbound = await h.cron.add(watcher({}));
+    await expect(h.cron.update(unbound.id, { deleteAfterRun: true })).rejects.toThrow(
+      "Create a temporary watch from the chat",
+    );
+    await h.cron.remove(unbound.id);
     const job = await h.cron.add(watcher({}), {
       sourceConversation: { sessionKey: "agent:main:change", sessionId: "change" },
     });

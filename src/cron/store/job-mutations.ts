@@ -471,7 +471,7 @@ export function planCronJobMutation(
       isTemporaryWatch(nextJob) &&
       (mutation.kind === "add" ||
         (mutation.patch.deleteAfterRun === true &&
-          (nextJob.schedule.kind === "event" || nextJob.sourceConversation)) ||
+          (!nextJob.trigger?.once || nextJob.sourceConversation)) ||
         previousJob?.sourceConversation?.watchSchedulerId)
     ) {
       const source =

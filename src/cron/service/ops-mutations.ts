@@ -170,7 +170,7 @@ async function commitWatchChange<T>(
   previous: CronStoredJob | undefined,
   mutation: Extract<CronJobMutation, { kind: "add" | "update" }>,
   source: ReturnType<typeof captureCronJobMutationSource>,
-  commitGuard: CronAddOptions["commitGuard"],
+  options: Pick<CronAddOptions, "commitGuard" | "onPlanRejected"> | undefined,
   commit: () => Promise<T>,
 ) {
   const trigger = job.trigger;
@@ -193,7 +193,7 @@ async function commitWatchChange<T>(
   return async () => {
     const assertProposedJobCurrent = () => {
       source.assertCurrent();
-      commitGuard?.();
+      options?.commitGuard?.();
       const current = state.store?.jobs.find((entry) => entry.id === job.id);
       if ((current && resolveCronJobConfigRevision(current)) !== previousRevision) {
         throw new TypeError(
@@ -201,45 +201,50 @@ async function commitWatchChange<T>(
         );
       }
     };
-    assertProposedJobCurrent();
-    if (!trigger) {
-      await state.deps.validateEventWatch?.(job, assertProposedJobCurrent);
-    } else {
-      const evaluate = state.deps.evaluateCronTrigger;
-      if (!evaluate) {
-        throw new TypeError("Watch not saved. Condition checks are unavailable.");
-      }
-      const occurrence = await admitCronOccurrence(
-        state,
-        job,
-        resolveCronJobEffectiveAgentId(job, resolveCurrentDefaultAgentId(state)),
-      );
-      try {
-        const paused = resolvePausedOccurrence(job, occurrence);
-        if (paused) {
-          throw new TypeError(paused.error);
+    try {
+      assertProposedJobCurrent();
+      if (!trigger) {
+        await state.deps.validateEventWatch?.(job, assertProposedJobCurrent);
+      } else {
+        const evaluate = state.deps.evaluateCronTrigger;
+        if (!evaluate) {
+          throw new TypeError("Watch not saved. Condition checks are unavailable.");
         }
-        const check = await evaluate({
-          occurrence,
+        const occurrence = await admitCronOccurrence(
+          state,
           job,
-          script: trigger.script,
-          state: job.state.triggerState,
-          deliveryAttemptFence: null,
-          assertProposedJobCurrent,
-        });
-        if (check.kind === "error" || check.checks?.some((item) => "requestRepair" in item)) {
-          throw new TypeError(
-            "Watch not saved. The source could not be checked. Use a read-only tool that can access it. If access is missing, explain what needs to be connected.",
-          );
+          resolveCronJobEffectiveAgentId(job, resolveCurrentDefaultAgentId(state)),
+        );
+        try {
+          const paused = resolvePausedOccurrence(job, occurrence);
+          if (paused) {
+            throw new TypeError(paused.error);
+          }
+          const check = await evaluate({
+            occurrence,
+            job,
+            script: trigger.script,
+            state: job.state.triggerState,
+            deliveryAttemptFence: null,
+            assertProposedJobCurrent,
+          });
+          if (check.kind === "error" || check.checks?.some((item) => "requestRepair" in item)) {
+            throw new TypeError(
+              "Watch not saved. The source could not be checked. Use a read-only tool that can access it. If access is missing, explain what needs to be connected.",
+            );
+          }
+          if (!check.fire && Object.hasOwn(check, "state") && !job.requiresOperatorSource) {
+            const change = mutation.kind === "add" ? mutation.input : mutation.patch;
+            change.state = { ...change.state, triggerState: check.state };
+            job.state.triggerState = check.state;
+          }
+        } finally {
+          occurrence.release();
         }
-        if (!check.fire && Object.hasOwn(check, "state") && !job.requiresOperatorSource) {
-          const change = mutation.kind === "add" ? mutation.input : mutation.patch;
-          change.state = { ...change.state, triggerState: check.state };
-          job.state.triggerState = check.state;
-        }
-      } finally {
-        occurrence.release();
       }
+    } catch (error) {
+      options?.onPlanRejected?.();
+      throw error;
     }
     return await locked(state, async () => {
       assertProposedJobCurrent();
@@ -361,7 +366,7 @@ export async function add(
       existing,
       mutation,
       source,
-      opts?.commitGuard,
+      opts,
       async () => {
         source.assertCurrent();
         if (existing && plan.updated) {
@@ -568,36 +573,28 @@ async function updateLoadedJob(params: {
         patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
     });
   }
-  return await commitWatchChange(
-    state,
-    nextJob,
-    previousJob,
-    mutation,
-    source,
-    opts?.commitGuard,
-    async () => {
-      source.assertCurrent();
-      const committedJob = await persistUpdatedJob({
-        state,
-        previousJob,
-        nextJob,
-        editorProfileId: opts?.editorProfileId,
-        source,
-        commitGuard: opts?.commitGuard,
-        streamAuthority: opts,
-        agentId:
-          patch.agentId !== undefined
-            ? resolveCronJobEffectiveAgentId(nextJob, resolveCurrentDefaultAgentId(state))
-            : undefined,
-        preconditionJob: precondition ? job : undefined,
-        mutationMethod: "cron.update",
-        jobMutation: mutation,
-        jobMutationSnapshot: mutationSnapshot,
-      });
-      const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
-      return warning ? { ...committedJob, warning } : committedJob;
-    },
-  );
+  return await commitWatchChange(state, nextJob, previousJob, mutation, source, opts, async () => {
+    source.assertCurrent();
+    const committedJob = await persistUpdatedJob({
+      state,
+      previousJob,
+      nextJob,
+      editorProfileId: opts?.editorProfileId,
+      source,
+      commitGuard: opts?.commitGuard,
+      streamAuthority: opts,
+      agentId:
+        patch.agentId !== undefined
+          ? resolveCronJobEffectiveAgentId(nextJob, resolveCurrentDefaultAgentId(state))
+          : undefined,
+      preconditionJob: precondition ? job : undefined,
+      mutationMethod: "cron.update",
+      jobMutation: mutation,
+      jobMutationSnapshot: mutationSnapshot,
+    });
+    const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
+    return warning ? { ...committedJob, warning } : committedJob;
+  });
 }
 
 export async function update(

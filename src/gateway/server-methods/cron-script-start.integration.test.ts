@@ -215,7 +215,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
                 createdActor: { type: "human", source: "profile", id: profile.id },
               },
             );
-            const watch = await add({
+            const proposed: CronJobCreate = {
               ...settings,
               name: "Report changes",
               sessionKey,
@@ -225,7 +225,13 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               trigger: {
                 script: "const r = await ls({}); return { fire: false, state: r.content };",
               },
+            };
+            await expect(
+              add({ ...proposed, trigger: { script: "return {fire:false}" } }),
+            ).rejects.toMatchObject({
+              details: { mutationAccepted: false },
             });
+            const watch = await add(proposed);
             expect((await cron.readJob(watch.id))?.state.triggerState).toBe("report.csv");
           }
           const ordinary = await add({
