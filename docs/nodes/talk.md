@@ -223,7 +223,8 @@ realtime provider.
 
 ### Gemini Live Duplex 1
 
-In Settings → Talk, select Google, `gemini-live-duplex-1`, and WebRTC.
+In Settings → Talk, select Google and `gemini-live-duplex-1`. A supported browser
+uses WebRTC when transport is automatic. You can also select WebRTC explicitly.
 Choose **Tap to talk** and speak first. Use **Turn camera on** to share the selected
 camera with Gemini. Turning the camera off or stopping Talk ends capture.
 

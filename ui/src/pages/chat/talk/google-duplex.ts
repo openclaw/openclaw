@@ -231,6 +231,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
               }
               case "error":
               case "interaction.cancelled":
+                if (this.aborting && event.event_type === "interaction.cancelled") return;
                 throw new DuplexBrowserError("Gemini Live Duplex disconnected. Start Talk again.");
               case "function_call":
                 if (
@@ -312,7 +313,8 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     } else {
       return;
     }
-    if (text && (!this.closing || final)) {
+    // An empty final withdraws a prior interim caption and settles its persistence reservation.
+    if (final || (text && !this.closing)) {
       this.ctx.callbacks.onTranscript?.({
         role: track.role,
         text,
@@ -320,8 +322,6 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
         textMode: "snapshot",
         itemId: id,
       });
-    } else if (final) {
-      this.ctx.callbacks.onTranscriptItem?.({ type: "settled", itemId: id });
     }
   }
 

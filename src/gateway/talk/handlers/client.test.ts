@@ -242,7 +242,15 @@ it("mints a provider-specific WebRTC session only for clients supporting its sig
     }),
   );
   Object.assign(fixture.client.connect, { caps: [protocol] });
-  await fixture.create({ transport: "webrtc" });
+  const pinned = {
+    ...fixture.context.getRuntimeConfig(),
+    talk: { realtime: { transport: "gateway-relay" } },
+  };
+  vi.spyOn(fixture.context, "getRuntimeConfig").mockReturnValueOnce(pinned);
+  await fixture.create();
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+  expectErrorResponse(fixture.respond, expect.stringContaining("talk.session.create"));
+  await fixture.create();
   expect(fixture.createBrowserSession).toHaveBeenCalledOnce();
   expectBrowserResponse(fixture.respond, { protocol, providerSessionId: "fixture-interaction" });
   ownedVoiceSessionId = fixture.respond.mock.calls.at(-1)?.[1].voiceSessionId;

@@ -44,6 +44,16 @@ describe("realtime Talk conversation", () => {
     });
   });
 
+  it("removes a withdrawn keyed interim while keeping finalized speech", () => {
+    const snapshot = { itemId: "u", textMode: "snapshot" as const };
+    update("user", "first guess", false, snapshot);
+    update("user", "", true, snapshot);
+    expect(state.entries).toEqual([]);
+    update("user", "committed", true, snapshot);
+    update("user", "", true, snapshot);
+    expect(state.entries).toMatchObject([{ text: "committed", isStreaming: false }]);
+  });
+
   it("keeps each caption at the history position where it started", () => {
     update("user", "Hello", false, { afterMessageId: "m-1" });
     update("assistant", "Hi", false, { itemId: "a", afterMessageId: "m-1" });

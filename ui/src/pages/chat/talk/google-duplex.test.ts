@@ -279,7 +279,10 @@ describe("Google Duplex WebRTC Talk", () => {
   it("ends an explicit abort without waiting for a completion event", async () => {
     const { transport, callbacks } = await setup();
     const first = leg();
-    first.cancel.mockImplementationOnce(first.drain);
+    first.cancel.mockImplementationOnce(async () => {
+      await first.emit({ event_type: "interaction.cancelled" });
+      await first.drain();
+    });
     sdk.connect.mockResolvedValueOnce(first);
     const starting = transport.start();
     await first.emit({ event_type: "interaction.connected" });
@@ -288,6 +291,32 @@ describe("Google Duplex WebRTC Talk", () => {
     expect(first.cancel).toHaveBeenCalledOnce();
     expect(first.complete).not.toHaveBeenCalled();
     expect(callbacks.onStatus).not.toHaveBeenCalledWith("error", expect.anything());
+  });
+
+  it("withdraws an interim-only transcript without committing it", async () => {
+    const { transport, callbacks } = await setup();
+    const first = leg();
+    sdk.connect.mockResolvedValueOnce(first);
+    const starting = transport.start();
+    await first.emit({ event_type: "interaction.connected" });
+    await starting;
+    await first.emit({ event_type: "output.transcript.start", transcript_id: "u", source: "user" });
+    await first.emit({
+      event_type: "output.transcript.delta",
+      transcript_id: "u",
+      transcription_type: "interim",
+      text: "guess",
+    });
+    await first.emit({ event_type: "output.transcript.stop", transcript_id: "u" });
+    await first.emit({ event_type: "interaction.completed" });
+    await transport.stop();
+    expect(callbacks.onTranscript).toHaveBeenLastCalledWith({
+      role: "user",
+      text: "",
+      final: true,
+      textMode: "snapshot",
+      itemId: "u",
+    });
   });
 
   it("detaches an accepted consult when the provider disconnects", async () => {
