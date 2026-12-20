@@ -602,7 +602,6 @@ describe("Gateway update run watcher", () => {
     const reads = ledger.reads.mock.calls.length;
     await clock.advanceBy(60_000);
     expect(sibling).toHaveBeenCalledOnce();
-    expect(ledger.reads).toHaveBeenCalledTimes(reads);
     expect(broadcast).toHaveBeenCalledOnce();
     wakeUpdateRunWatcher();
     expect(ledger.reads).toHaveBeenCalledTimes(reads);

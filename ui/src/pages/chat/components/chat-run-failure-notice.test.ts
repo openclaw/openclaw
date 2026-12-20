@@ -554,13 +554,13 @@ it("retires only the answered request and keeps newer actions and inline guidanc
     role: "custom",
     openclawRunError: item.runError,
   }));
-  const answer = (runId: string, sourceTurnId?: string) => ({
+  const answer = (runId: string, sourceTurnId?: string, final = true) => ({
     role: "assistant",
     stopReason: "stop",
     content: "The command finished.",
     __openclaw: { runId },
     ...(sourceTurnId
-      ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true, sourceTurnId } }
+      ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", final, sourceTurnId } }
       : {}),
   });
   const openModels = vi.fn();
@@ -587,6 +587,10 @@ it("retires only the answered request and keeps newer actions and inline guidanc
   expect(query(".chat-run-failure-row")).not.toBeNull();
   draw(newer);
   expect(part("title")?.textContent).toBe("Sign-in failed");
+
+  messages[messages.length - 1] = answer("run-a", "run-a", false);
+  draw(first);
+  expect(query(".chat-run-failure-row")).not.toBeNull();
 
   messages[messages.length - 1] = answer("run-a");
   draw(first);

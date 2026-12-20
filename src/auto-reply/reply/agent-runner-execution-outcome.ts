@@ -12,6 +12,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   captureCurrentExecRequestOwners,
+  matchesExecRequestTurn,
   setExecRequestOwnersUnansweredUserReply,
   withExecRequestTurn,
 } from "../../infra/exec-request-context.js";
@@ -189,7 +190,6 @@ export function suppressPendingExecFailureNotice(params: AgentTurnParams, runId:
     !sessionKey ||
     isSubagentSessionKey(sessionKey) ||
     !isInteractiveVisibleUserTurn(params) ||
-    input.protocolRunId !== runId ||
     input.custody.rpcAccepted !== true ||
     source?.input !== input ||
     source?.adapter.kind !== "chat-send" ||
@@ -213,7 +213,7 @@ export function suppressPendingExecFailureNotice(params: AgentTurnParams, runId:
   if (
     !owner ||
     !target ||
-    owner.identity.runId !== runId ||
+    !matchesExecRequestTurn(owner.identity, { runId, sessionId: operation.sessionId }) ||
     !matchesSessionTranscriptAddress(owner.identity, {
       agentId: run.agentId,
       sessionKey,

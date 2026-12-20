@@ -6,7 +6,11 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import { readExecRequestOwners, type ExecRequestOwner } from "../infra/exec-request-context.js";
+import {
+  matchesExecRequestTurn,
+  readExecRequestOwners,
+  type ExecRequestOwner,
+} from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -847,7 +851,7 @@ export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
     return (
       owners?.length === 1 &&
       owners[0] === owner &&
-      session.startedByRunId === owner.identity.runId &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId: owner.identity.runId }) &&
       session.backgrounded &&
       !session.independentService &&
       !session.durable &&

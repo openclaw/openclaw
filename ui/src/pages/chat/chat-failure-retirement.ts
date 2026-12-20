@@ -43,12 +43,14 @@ type FailureRetirementInput = {
 
 function isDeliveredTerminalAnswer(message: Record<string, unknown> | null): boolean {
   const provenance = asNullableRecord(message?.provenance);
+  const deliveryMirror = asNullableRecord(message?.openclawDeliveryMirror);
   const display = message && projectAssistantDisplayContent(message);
   return Boolean(
     message &&
     resolveMessageRole(message) === "assistant" &&
     message.display !== false &&
     message.endTurn !== false &&
+    (deliveryMirror?.kind !== "message-tool-source-reply" || deliveryMirror.final === true) &&
     !message.openclawRunError &&
     provenance?.kind !== "internal_system" &&
     provenance?.kind !== "inter_session" &&
