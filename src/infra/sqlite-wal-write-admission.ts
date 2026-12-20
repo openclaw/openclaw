@@ -12,6 +12,7 @@ export type SqliteWalPeriodicRequest = {
   maxPages: number;
   continuation?: boolean;
   scheduled?: boolean;
+  emergency?: boolean;
   checkpointMode: SqliteWalCheckpointMode;
   checkpoint?: SqliteWalCheckpointSnapshot;
 };

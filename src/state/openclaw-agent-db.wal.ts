@@ -79,7 +79,11 @@ export function registerOpenClawAgentWalMaintenance(
                 assertCurrent,
                 "Agent WAL maintenance authority expired",
               ),
-              (worker) => worker.execute({ type: "database.walMaintenance", input: request }),
+              (worker) =>
+                worker.execute({
+                  type: "database.walMaintenance",
+                  input: emergencyWalPressure ? { ...request, emergency: true } : request,
+                }),
             );
             assertCurrent();
             execution.assertCurrent();

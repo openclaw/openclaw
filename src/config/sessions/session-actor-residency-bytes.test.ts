@@ -177,6 +177,10 @@ describe("session actor residency budget and byte estimator", () => {
     expect(sharedBytes).toBeLessThan(768 * 1024);
     expect(clonedBytes).toBeGreaterThan(sharedBytes + 400 * 1024);
     expect(largerBytes).toBeGreaterThan(sharedBytes + 500 * 1024);
+    shared.hot.entry!.skillsSnapshot!.prompt = "界".repeat(512 * 1024);
+    expect(estimateSessionActorStoredStateBytes(shared)).toBeGreaterThanOrEqual(
+      sharedBytes + 512 * 1024,
+    );
   });
 
   it("retains 64 concurrent warm sessions under a 32 MiB budget without thrashing", () => {

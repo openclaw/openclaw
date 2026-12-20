@@ -574,7 +574,11 @@ describe("idle WAL checkpoint ticks", () => {
   it("arms slow-checkpoint backoff and returns deferred for scheduled worker maintainPeriodic calls", async () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
-    const { writer, maintenance } = fixture({ checkpointIntervalMs: 0, autoCheckpointPages: 0 });
+    const { writer, maintenance, sibling, databasePath } = fixture({
+      checkpointIntervalMs: 0,
+      autoCheckpointPages: 0,
+    });
+    const peer = maintain(sibling, { databasePath, checkpointIntervalMs: 0 });
     let cost = 400;
     const statements = observeCheckpoints(writer, () => setElapsed(cost));
 
@@ -584,6 +588,9 @@ describe("idle WAL checkpoint ticks", () => {
     expect(statements.counts.checkpoint).toBe(1);
 
     writer.exec("INSERT INTO events VALUES ('during-backoff')");
+    expect(peer.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true })?.deferred).toBe(
+      true,
+    );
     const skipped = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
     expect(skipped?.deferred).toBe(true);
     expect(statements.counts.checkpoint).toBe(1);

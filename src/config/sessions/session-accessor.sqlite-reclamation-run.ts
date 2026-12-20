@@ -501,6 +501,7 @@ function prepareReclamationWorkerTransferList(plan: SqliteArchiveReclamationPlan
 
 const BACKGROUND_RECLAMATION_PLAN_KINDS = new Set<SqliteArchiveReclamationPlan["kind"]>([
   "maintenance-pages",
+  "history-eviction",
   "maintenance-finalize",
   "lifecycle-projection-plan",
   "lifecycle-projection-commit",

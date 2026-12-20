@@ -30,15 +30,18 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
   if (value === null || value === undefined) {
     return 8;
   }
-  const kind = typeof value;
-  if (kind === "string") {
-    return 32 + (value as string).length;
+  if (typeof value === "string") {
+    return 32 + value.length * (/[\u0100-\u{10ffff}]/u.test(value) ? 2 : 1);
   }
+  const kind = typeof value;
   if (kind === "number" || kind === "boolean" || kind === "bigint" || kind === "symbol") {
     return 8;
   }
-  if (kind !== "object" || depth >= MAX_ESTIMATE_DEPTH) {
+  if (kind !== "object") {
     return 64;
+  }
+  if (depth >= MAX_ESTIMATE_DEPTH) {
+    return LARGE_RESIDENCY_BYTES + 1;
   }
   if (seen) {
     if (seen.has(value)) {

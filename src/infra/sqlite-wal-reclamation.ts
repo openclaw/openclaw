@@ -13,6 +13,7 @@ const vacuumPageBudgets = new WeakMap<DatabaseSync, number>();
 
 export type SqliteWalReclamationOptions = {
   maxPages?: number;
+  yieldAfterCheckpointMs?: number;
   checkpointMode?: SqliteWalCheckpointMode;
   beforeMutation?: () => void;
   onCommit?: () => void;
@@ -100,7 +101,11 @@ export function reclaimSqliteWalFreePages(
     return result;
   }
   return runWithSqliteBusyTimeout(database, 0, () => {
-    if (!checkpoint() || options.maxPages === 0) {
+    if (
+      !checkpoint() ||
+      options.maxPages === 0 ||
+      result.checkpointMs >= (options.yieldAfterCheckpointMs ?? Infinity)
+    ) {
       return result;
     }
     const before = readSqliteFreePageCount(database, result);
