@@ -111,11 +111,7 @@ struct GatewayChannelDisconnectTests {
             })
         })
         let disconnects = GatewayChannelDisconnectProbe()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+        let channel = try session.identityFreeOperatorChannel(
             disconnectHandler: { reason, _ in await disconnects.record(reason) })
 
         try await channel.connect()
@@ -169,16 +165,12 @@ struct GatewayChannelDisconnectTests {
         let disconnects = GatewayChannelDisconnectProbe()
         let cleanupGate = GatewayChannelDisconnectGate()
         let snapshots = GatewayChannelCountProbe()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
+        let channel = try session.identityFreeOperatorChannel(
             pushHandler: { push, _ in
                 if case .snapshot = push {
                     await snapshots.record()
                 }
             },
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
             disconnectHandler: { reason, _ in
                 await disconnects.record(reason)
                 await cleanupGate.wait()
@@ -291,16 +283,12 @@ struct GatewayChannelDisconnectTests {
                 })
         })
         let snapshots = GatewayChannelCountProbe()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
+        let channel = try session.identityFreeOperatorChannel(
             pushHandler: { push, _ in
                 if case .snapshot = push {
                     await snapshots.record()
                 }
             },
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
             disconnectHandler: { _, _ in })
 
         try await channel.connect()
@@ -334,10 +322,7 @@ struct GatewayChannelDisconnectTests {
         let snapshots = GatewayChannelCountProbe()
         let events = GatewayChannelCountProbe()
         let seqGapGate = GatewayChannelDisconnectGate()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
+        let channel = try session.identityFreeOperatorChannel(
             pushHandler: { push, _ in
                 switch push {
                 case .snapshot:
@@ -348,7 +333,6 @@ struct GatewayChannelDisconnectTests {
                     await seqGapGate.wait()
                 }
             },
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
             disconnectHandler: { _, _ in })
 
         try await channel.connect()
@@ -376,16 +360,12 @@ struct GatewayChannelDisconnectTests {
     @Test func `generation bound send never reconnects onto replacement socket`() async throws {
         let session = GatewayTestWebSocketSession()
         let snapshots = GatewayChannelCountProbe()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
+        let channel = try session.identityFreeOperatorChannel(
             pushHandler: { push, _ in
                 if case .snapshot = push {
                     await snapshots.record()
                 }
             },
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
             disconnectHandler: { _, _ in })
 
         try await channel.connect()
@@ -430,16 +410,12 @@ struct GatewayChannelDisconnectTests {
         let disconnects = GatewayChannelDisconnectProbe()
         let cleanupGate = GatewayChannelDisconnectGate()
         let snapshots = GatewayChannelCountProbe()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
+        let channel = try session.identityFreeOperatorChannel(
             pushHandler: { push, _ in
                 if case .snapshot = push {
                     await snapshots.record()
                 }
             },
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
             disconnectHandler: { reason, _ in
                 await disconnects.record(reason)
                 await cleanupGate.wait()

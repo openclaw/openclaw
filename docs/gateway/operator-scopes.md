@@ -61,37 +61,46 @@ with `raw` and `parsed` set to `null`.
 
 ### Automations
 
-`operator.cron` lets a fresh authenticated conversation turn create automations
-and manage jobs owned by that conversation and account. Editing, pausing,
-running, deleting, or changing scratch of your own automations through the
-Control UI, CLI, or Gateway API requires `operator.write` in both your role and
-your paired device grant; `operator.read`, `operator.cron`, or ownership alone
-is not enough. Other people's automations stay read-only without `operator.admin`. `operator.cron` does not make the
-requester a Gateway owner. Combine it with `operator.sessions.write` to also
-start conversations. Read-only and session-only scopes do not imply
-`operator.cron`.
+`operator.cron` lets a fresh authenticated turn create automations and manage
+that conversation's jobs for the same account. Add `operator.sessions.write`
+to start conversations. Neither read nor session access grants `operator.cron`.
 
-| Action                                  | Requirement                                                                        |
-| --------------------------------------- | ---------------------------------------------------------------------------------- |
-| Global scheduler status                 | `operator.read`                                                                    |
-| Global creation and administration      | `operator.admin`                                                                   |
-| Manage automations across conversations | Fresh admin chat turn from the Control UI or a native app UI with `operator.admin` |
-| Deployment-wide caller-only restriction | `tools.gatewayPolicy.automations.scope: "caller"`; overrides admin management      |
+Verified owners need `operator.write` in their role and paired device grant
+to edit, pause, resume, run, or remove jobs and change scratch data.
+Shared Gateway profiles don't prove ownership. Admins can reassign jobs.
 
-The **Owner** field under **Agent** shows the human responsible for an
-automation. The current owner or an administrator can select another existing
-profile. Transferring ownership pauses the automation, cancels any active
-occurrence, and retires captured operator authority; the recipient must
-recapture runtime authority when required before resuming model execution.
-Model execution uses the owning agent's credentials or the automation's explicit
-`model@profile` pin. Jobs without trusted creator provenance remain
-administrator-managed.
+Command jobs, on-exit jobs, and Gateway-hosted streams require `operator.admin`
+for executable changes, enabling, and manual runs. Owners can still rename,
+pause, delete, or transfer eligible jobs with `operator.write`.
 
-Human ownership does not grant host command execution, arbitrary session
-routing, or bypass tool and approval policies. Scheduled continuations keep the
-creator's actual scopes and do not become admin runs. Browser and native UI
-(macOS, Linux, iOS, Android) administrator turns use the same automation
-delegation policy; timing-only edits cannot upgrade a job's delegation.
+| Action                                               | Requirement                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------------- |
+| Scheduler status                                     | `operator.read`                                                 |
+| Direct creation or managing others' jobs             | `operator.admin`                                                |
+| Cross-conversation management                        | Fresh Control UI or native app admin turn with `operator.admin` |
+| Restrict everyone, including admins, to caller scope | `tools.gatewayPolicy.automations.scope: "caller"`               |
+
+Change **Agent** > **Owner**. Paused jobs stay paused.
+Active jobs transfer immediately when admins choose their personal profile
+or owner-only changes preserve the recipient's personal authorization.
+Pending acceptance, ownership and schedule stay unchanged.
+Save or discard edits. On conflict, copy edits before **Cancel**
+to review settings or exit if the job disappeared.
+Owners can cancel. **Accept and use my account** preserves the next run without starting one.
+Suspended offers stay visible. Reauthorize before accepting or canceling.
+
+Only the OpenClaw ID owner signed in as **Shared owner** with admin access
+can accept for that profile. Tokens and passwords alone don't qualify.
+Choose a personal profile for paused system events or disabled OpenClaw ID.
+For a linked profile, cancel the offer and select that profile.
+
+Without an offer, verified Shared owner admins can take paused agent turns by
+selecting **Shared owner** and saving all settings.
+
+Only admins manage jobs without trusted creator provenance. Models use the owning
+agent's credentials or the job's `model@profile` pin. Ownership preserves host command,
+routing, tool and approval restrictions. Scheduled runs retain creator scopes.
+Browser and native apps delegate identically. Timing edits never expand access.
 
 ### Self-service exceptions
 
@@ -263,12 +272,11 @@ access, **Settings > Profile > Your access** hides **Request admin**: ask an
 administrator to change the role, then reconnect. The optional
 `hello-ok.auth.roleAllowsAdmin` field reports this for presentation only.
 
-When `gateway.roles.default` is set, identity-authenticated operator connections
-do not receive reusable device or bootstrap tokens. Device-token or
-bootstrap-token authentication without a verified user identity is rejected for
-operator connections and HTTP requests. Reconnect through the trusted proxy or
-another verified identity, such as Tailscale; a device-token connection through
-Tailscale Serve carries the Tailscale identity. Node connections and
+With `gateway.roles.default`, operator device and bootstrap tokens require a
+verified identity over WebSocket and HTTP. For trusted proxy and Tailscale Serve
+sign-ins, the Control UI signs in again when a promotion unlocks approved device
+scopes. The old token gains no permissions. A promotion cannot restore scopes
+removed by rotating a personal token with narrower explicit scopes. Node and
 shared-secret/password access are unaffected.
 
 ### Access policy plugins
@@ -678,8 +686,6 @@ host:
 - A role with `operator.write` or `operator.admin` can call `node.invoke` (for
   example `system.run`) on a paired node directly. Node command policy and
   approvals still apply. The stock guest preset lacks these scopes.
-- `worker-turn` cloud workers receive the agent's shared GitHub identity
-  regardless of `allowInSandbox`. Keep restricted people off worker profiles.
 - `sessions.others: "view"` exposes complete shared transcripts. Keep sensitive
   work in draft sessions.
 - Gateway-brokered GitHub publication uses the shared account. See

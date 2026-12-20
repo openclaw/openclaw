@@ -238,6 +238,20 @@ describe("Systems workspace", () => {
     await waitForContent(page, "h1", "Command center");
   });
 
+  it("shows SSH machines on demand without counting them as online or paired", async () => {
+    const { controller } = harness(
+      async () => [host, environment("node:ssh:Cedar", "node", "Cedar")],
+      () => [],
+    );
+    const { page, sidebar } = await mount(controller);
+    await waitForContent(page, ".systems-fleet", "Cedar");
+    expect(text(page, ".systems-band__stats dd")).toBe("1of 2");
+    sidebarButton(sidebar, "Cedar")!.click();
+    await waitForContent(page, "h1", "Cedar");
+    expect(page.textContent).toContain("Connects when a command runs");
+    expect(page.textContent).not.toContain("Paired device");
+  });
+
   it("invites a second machine while only the Gateway is online", async () => {
     const { controller } = harness(
       async () => [host],

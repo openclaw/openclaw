@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
+import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
+import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import * as subagentArchive from "../config/sessions/session-subagent-archive.js";
+import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isGatewayWorkAdmissionClosed,
@@ -188,6 +193,107 @@ describe("startGatewayMaintenanceTimers", () => {
     prunePlaybackTranscodeCacheMock.mockReset().mockResolvedValue(undefined);
     startDevicePairSetupMaintenanceMock.mockReset().mockResolvedValue(0);
     cleanupManagedOutgoingMediaRecordsMock.mockReset().mockResolvedValue(undefined);
+  });
+
+  function startArchiveSweep() {
+    const clock = createGatewaySchedulerClock();
+    const stores = [
+      { agentId: "first", storePath: "first.sqlite" },
+      { agentId: "second", storePath: "second.sqlite" },
+    ];
+    vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue(stores);
+    const page = { archived: 0, unresolved: 0, samples: [] };
+    const reconcile = vi
+      .spyOn(subagentArchive, "reconcileSubagentArchivePage")
+      .mockResolvedValue(page);
+    const deps = createMaintenanceTimerDeps();
+    const timers = startGatewayMaintenanceTimers({
+      ...deps,
+      isNixMode: true,
+      scheduler: createTestGatewayScheduler(clock.clock),
+    });
+    return {
+      page,
+      reconcile,
+      errors: deps.logHealth.error,
+      tick: () => clock.advanceBy(1_000),
+      visits: () =>
+        reconcile.mock.calls.map(([{ store, afterSessionKey }]) => [
+          store.agentId,
+          afterSessionKey,
+        ]),
+      stop: () => stopMaintenanceTimers(timers),
+    };
+  }
+
+  it("rechecks the same archive page on the next tick after a preservation change", async () => {
+    const sweep = startArchiveSweep();
+    try {
+      sweep.reconcile
+        .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "a" })
+        .mockRejectedValueOnce(
+          new SqliteSessionMutationConflictError("personal session pins changed"),
+        )
+        .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "b" })
+        .mockRejectedValueOnce(
+          new SqliteSessionMutationConflictError("unfinished GitHub publications changed"),
+        );
+      await sweep.tick();
+      await sweep.tick();
+      expect(sweep.visits()).toEqual([
+        ["first", undefined],
+        ["first", "a"],
+      ]);
+      for (let i = 0; i < 4; i++) {
+        await sweep.tick();
+      }
+      expect(sweep.visits().slice(2)).toEqual([
+        ["first", "a"],
+        ["first", "b"],
+        ["first", "b"],
+        ["second", undefined],
+      ]);
+      expect(sweep.errors).not.toHaveBeenCalled();
+    } finally {
+      await sweep.stop();
+    }
+  });
+
+  it.each([
+    {
+      failure: "repeated conflict",
+      error: new SqliteSessionMutationConflictError("personal session pins changed"),
+      attempts: 2,
+    },
+    {
+      failure: "unrelated conflict",
+      error: new SqliteSessionMutationConflictError("session maintenance"),
+      attempts: 1,
+    },
+    {
+      failure: "matching message only",
+      error: new Error("Session state changed while preparing personal session pins changed"),
+      attempts: 1,
+    },
+  ])("defers the failing archive store on $failure", async ({ error, attempts }) => {
+    const sweep = startArchiveSweep();
+    try {
+      for (let i = 0; i < attempts; i++) {
+        sweep.reconcile.mockRejectedValueOnce(error);
+      }
+      for (let i = 0; i <= attempts; i++) {
+        await sweep.tick();
+      }
+      expect(sweep.visits()).toEqual([
+        ...Array.from({ length: attempts }, () => ["first", undefined]),
+        ["second", undefined],
+      ]);
+      expect(sweep.errors).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Subagent archive maintenance deferred a store"),
+      );
+    } finally {
+      await sweep.stop();
+    }
   });
 
   it.each(["deferred", "same-clock", "health-first"] as const)(
@@ -625,6 +731,46 @@ describe("startGatewayMaintenanceTimers", () => {
       expect(deps.logHealth.error).toHaveBeenCalledWith(
         "managed worktree cleanup failed: cleanup error",
       );
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+  });
+
+  it("samples interrupted creations in health logs and keeps the full receipt", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      const progress = new WorktreeGcProgress();
+      for (let i = 0; i < 70; i++) {
+        const path = `worktrees/task-${i}`;
+        progress.result.retiredCheckoutPaths.push(path);
+        progress.record(
+          "orphans",
+          "failed",
+          `Interrupted creation at ${path}`,
+          `task-${i}`,
+          "retained-creation",
+        );
+      }
+      progress.record("snapshots", "failed", "snapshot unavailable", "latest");
+      const { result } = progress;
+      const original = structuredClone(result);
+      start.mock.calls[0]![0].onComplete(result);
+      const message = deps.logHealth.error.mock.calls[0]![0];
+      expect(message).toContain("preserved 70 checkout paths, first: worktrees/task-0");
+      expect(message).toContain("task-0: Interrupted creation");
+      expect(message).not.toContain("worktrees/task-1");
+      expect(message).toContain("latest: snapshot unavailable");
+      expect(message).toContain("orphans (70 failed)");
+      expect(message).toContain("plus 69 more");
+      expect(result).toEqual(original);
+      const full = formatWorktreeGcResult(result);
+      expect(full).toContain("preserved checkout: worktrees/task-69");
+      expect(full).toContain("task-1: Interrupted creation");
+      expect(full).toContain("plus 7 more");
     } finally {
       await maintenance.stop();
       await deps.scheduler.stop();

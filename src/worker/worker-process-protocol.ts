@@ -9,7 +9,6 @@ import { WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH } from "../../packages/gateway-pr
 import { parseWorkerLaunchDescriptor, type WorkerLaunchPlan } from "./launch-descriptor.js";
 import { hasExactOwnKeys, workerProtocolObject } from "./protocol-record.js";
 import { WorkerAdmissionDeadlineResultSchema } from "./worker-connection-contract.js";
-import { WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES } from "./worker-connection-endpoint.js";
 import {
   WorkerProcessObservationRequestSchema,
   WorkerProcessObservationResultSchema,
@@ -38,27 +37,6 @@ export function buildWorkerProcessTurn<T extends WorkerLaunchPlan>(
       ? { terminalEvidence: true as const }
       : {}),
   };
-}
-
-export function measureWorkerProcessTurnBytes(
-  plan: WorkerLaunchPlan,
-  idleRetention = false,
-): number {
-  return (
-    Buffer.byteLength(
-      JSON.stringify(
-        buildWorkerProcessTurn(
-          { ...plan, connectionEndpoint: null },
-          idleRetention,
-          true,
-          true,
-          true,
-        ),
-      ),
-    ) -
-    "null".length +
-    WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES
-  );
 }
 
 export function serializeWorkerProcessInput(message: WorkerProcessInput): string {
@@ -244,10 +222,6 @@ export function parseWorkerProcessRequest(value: unknown) {
     );
   }
   throw new Error("invalid managed worker request");
-}
-
-export function parseWorkerRuntimeResult(value: unknown): WorkerRuntimeResult | null {
-  return RuntimeResultSchema.safeParse(value).data ?? null;
 }
 
 export function parseWorkerProcessMessage(value: unknown): WorkerProcessMessage | null {

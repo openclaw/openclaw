@@ -69,6 +69,7 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import {
   createToolResultPromptProjectionState,
@@ -693,7 +694,7 @@ describe("history guard compaction at the request boundary", () => {
   });
 
   it.each([false, true, "summary-only"] as const)(
-    "reports an omitted active slice after an oversized tool result (prior checkpoint: %s)",
+    "recovers the full active slice before summarizing an oversized tool result (prior checkpoint: %s)",
     async (priorCheckpoint) => {
       const { scope, writer } = await stored();
       const selectedModel = { ...guardModel, id: "retained-reasoning-model", reasoning: true };
@@ -757,6 +758,9 @@ describe("history guard compaction at the request boundary", () => {
         provider: selectedModel.provider,
         modelId: selectedModel.id,
       });
+      if (priorCheckpoint === "summary-only") {
+        await manager.reloadPersistedTranscriptAsync();
+      }
       replies = ["summary"];
       await expect(f.prepareRequest(100)).rejects.toMatchObject({
         name: "RequestBoundaryCompactedSignal",
@@ -765,8 +769,10 @@ describe("history guard compaction at the request boundary", () => {
         priorCheckpoint ? "Preserve earlier history." : "rolling history marker 0",
       );
       expect(completedCompactions(f.events)).toMatchObject([
-        { reason: "history_guard", outcome: { historyDropped: true, qualityDegraded: true } },
+        { reason: "history_guard", outcome: { status: "completed" } },
       ]);
+      expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.historyDropped");
+      expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
       expect(JSON.stringify(requests)).toContain("large result");
       const savedState = (await SessionManager.openAsync(scope)).buildSessionContext();
       expect(savedState.thinkingLevel).toBe("high");
@@ -780,7 +786,8 @@ describe("history guard compaction at the request boundary", () => {
         "stored compaction checkpoint",
       );
       expect(checkpoint.firstKeptEntryId).toBe(checkpoint.id);
-      expect(checkpoint.details).toMatchObject({ historyDropped: true, qualityDegraded: true });
+      expect(checkpoint.details).not.toHaveProperty("historyDropped");
+      expect(checkpoint.details).not.toHaveProperty("qualityDegraded");
       expect(reopened.buildSessionContext().thinkingLevel).toBe("high");
       expect(reopened.buildSessionContext().model).toEqual({
         provider: selectedModel.provider,
@@ -831,9 +838,9 @@ describe("history guard compaction at the request boundary", () => {
       replayCurrentTranscript: true,
       initialHistoryGuard: true,
     });
-    first.onModelRequest.mockImplementation((active, context) =>
-      resolvePersistedRequestAnchor(context.messages, active),
-    );
+    first.onModelRequest.mockImplementation((active, context) => ({
+      previousRequest: resolvePersistedRequestAnchor(context.messages, active),
+    }));
     replies = ["summary"];
     await first.submit(message.content);
     expect(first.events.filter((event) => event.type === "compaction_end")).toMatchObject([
@@ -989,9 +996,9 @@ describe("warm text compaction at the request boundary", () => {
         replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
       });
       if (retry === "measured") {
-        f.onModelRequest.mockImplementationOnce((active, context) =>
-          resolvePersistedRequestAnchor(context.messages, active),
-        );
+        f.onModelRequest.mockImplementationOnce((active, context) => ({
+          previousRequest: resolvePersistedRequestAnchor(context.messages, active),
+        }));
       }
       const description = "Read a record. ".repeat(1_400);
       f.session.agent.state.tools[0]!.description = description;
@@ -1310,6 +1317,35 @@ describe("warm text compaction at the request boundary", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(JSON.stringify(requests[0]?.messages)).toContain("Keep the codeword copper.");
     expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
+  it("labels warm and cold checkpoint requests without changing the following tool turn", async () => {
+    const f = await fixture();
+    const policy = vi.fn((_event: unknown) => {});
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_model_request", handler: policy }]),
+    );
+    try {
+      f.session.agent.streamFn = wrapStreamFnWithModelRequestGate(
+        f.session.agent.streamFn!,
+        { sessionId: f.session.sessionId },
+        "turn",
+      );
+      replies = ["length", "summary", "tool", "done"];
+      await f.submit();
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      await f.submit();
+      expect(f.session.getLastAssistantText()).toBe("done");
+      expect(requests.map(isSummaryRequest)).toEqual([true, true, false, false]);
+      expect(policy.mock.calls.map(([event]) => event)).toMatchObject([
+        { requestKind: "compaction" },
+        { requestKind: "compaction" },
+        { requestKind: "turn" },
+        { requestKind: "turn" },
+      ]);
+    } finally {
+      resetGlobalHookRunner();
+    }
   });
 
   it("sends the cached prefix unchanged plus one unmarked summarize item", async () => {
@@ -2071,6 +2107,22 @@ describe("idle summary held by keep-warm", () => {
     expect(completedCompactions(recovery.events)).toHaveLength(1);
     expect(recovery.retry).not.toHaveBeenCalled();
     expect(heldFor(reopened)).toBeUndefined();
+  });
+
+  it("discards a cold idle summary and compacts once under the history guard", async () => {
+    const f = await idleSession();
+    vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValueOnce({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+    expect(heldFor(f.manager)).toBeUndefined();
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(compactionEntries(f.manager)).toHaveLength(1);
   });
 
   it("commits a held summary on a cold return without a summary request", async () => {

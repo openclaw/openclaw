@@ -1,4 +1,5 @@
 import { beforeAll, expect, it, vi } from "vitest";
+import * as catalogNegotiation from "../../../packages/gateway-client/src/model-catalog-connect.js";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -56,12 +57,13 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
   const initialPublished = createDeferred();
   const releaseInitialModels = createDeferred();
   const publishModels = startupModels.publishConfiguredModelRuntimeSnapshots;
-  using _ = vi
+  using startupPublicationSpy = vi
     .spyOn(startupModels, "publishConfiguredModelRuntimeSnapshots")
     .mockImplementationOnce(async (...args) => {
       await releaseInitialModels.promise;
       await publishModels(...args);
     });
+  void startupPublicationSpy;
   signal.addEventListener("abort", () => releaseInitialModels.resolve(), { once: true });
   await using state = await createModelsTestState("models-connect-publication", {
     env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS },
@@ -183,6 +185,45 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
     releaseInitialModels.resolve();
     await withinTest(initialPublished.promise, signal);
     expect(publications).toMatchObject(snapshot({ agentId: "alpha" }, [model("first")]));
+    expect(publications[0]).not.toHaveProperty("revision");
+    expect(publications[0]).not.toHaveProperty("unchanged");
+    const resolveCatalog = catalogNegotiation.resolveModelCatalogConnect;
+    let knownRevision = "";
+    const receiptClient = async (agentId: string) => {
+      const modelCatalog = { agentId };
+      using _ = vi
+        .spyOn(catalogNegotiation, "resolveModelCatalogConnect")
+        .mockImplementation((params) =>
+          resolveCatalog(
+            params.modelCatalog === modelCatalog
+              ? { ...params, knownModelCatalogRevision: knownRevision }
+              : params,
+          ),
+        );
+      return await connect({ modelCatalog });
+    };
+    {
+      await using prime = await receiptClient("alpha");
+      await withinTest(prime.published, signal);
+      const revision = prime.snapshots[0]?.revision;
+      expect(revision).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      knownRevision = revision!;
+    }
+    {
+      await using warm = await receiptClient("alpha");
+      await withinTest(warm.published, signal);
+      expect(warm.snapshots[0]).toMatchObject({ unchanged: true, revision: knownRevision });
+      expect(warm.snapshots[0]).not.toHaveProperty("catalog");
+    }
+    {
+      await using changed = await receiptClient("bravo");
+      await withinTest(changed.published, signal);
+      expect(changed.snapshots[0]).toMatchObject({
+        scope: { agentId: "bravo" },
+        catalog: { models: [expect.objectContaining(model("second"))] },
+      });
+      expect(changed.snapshots[0]).not.toHaveProperty("unchanged");
+    }
     for (const selection of [
       { hint: "bravo", agentId: "bravo", modelId: "second" },
       { hint: "missing", agentId: "alpha", modelId: "first" },
@@ -250,7 +291,7 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
         caps: ["model-selection-policy"],
       });
       await saved.published;
-      expect(saved.snapshots[0]?.catalog.models).toHaveLength(2);
+      expect(saved.snapshots[0]).toHaveProperty("catalog.models.length", 2);
       expect(saved.snapshots).toMatchObject(
         snapshot(
           { agentId: "alpha", sessionKey },
@@ -344,7 +385,7 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
         },
       });
       for (const publication of racingClient.snapshots) {
-        expect(publication.catalog.accountSelection).toMatchObject(replacementAccount);
+        expect(publication).toMatchObject({ catalog: { accountSelection: replacementAccount } });
       }
     } finally {
       releasePublication.resolve();

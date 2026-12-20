@@ -311,6 +311,7 @@ describe("keep-warm eligibility", () => {
     middleProvider?: string;
     signedReasoning?: number;
     copiedFork?: true;
+    idleView?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
     const target = params.cacheRoute ?? {
@@ -405,7 +406,9 @@ describe("keep-warm eligibility", () => {
             text:
               turn === 0 && params.firstAnswer
                 ? "x".repeat(params.firstAnswer.bytes)
-                : `earlier answer ${turn}. `.repeat(200),
+                : turn === 1 && params.idleView
+                  ? "x".repeat(200_000)
+                  : `earlier answer ${turn}. `.repeat(200),
           },
         ],
         api: target.api,
@@ -644,6 +647,9 @@ describe("keep-warm eligibility", () => {
         usage,
         stopReason: "stop",
         timestamp: params.replyTimestamp,
+        // The last turn was a cold return served an idle view: it kept the goal and the latest
+        // exchange, and left out the large turn between them.
+        ...(params.idleView ? { __openclaw: { contextHandoff: { omitted: 2, idle: true } } } : {}),
       });
     }
     promptCacheKeepWarmState.candidates.set(`main\u0000${params.sessionKey}`, {
@@ -1426,6 +1432,11 @@ describe("keep-warm eligibility", () => {
       slot: "summary",
     },
     { name: "a large session after two pings", slot: "summary", persists: true },
+    {
+      name: "a session above the history guard threshold",
+      firstAnswer: { provider: "openai", bytes: 14_000_000 },
+      slot: "none",
+    },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",
@@ -1482,6 +1493,9 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    // Its requests continue its own idle return view: the summary compacts that view, so the
+    // next cold return applies it instead of opening another view.
+    { name: "a large session inside its own idle return view", idleView: true, slot: "summary" },
     // Another model's large answer makes this route's next request a switch view, so it pings.
     {
       name: "a large session another model answered earlier, beyond the switch cap",
@@ -1600,6 +1614,7 @@ describe("keep-warm eligibility", () => {
           ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
           ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),
+          ...("idleView" in row ? { idleView: true as const } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
@@ -1898,6 +1913,15 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("idleView" in row) {
+          // The summary reads only the view, so it must not quote the request the view left out,
+          // whose outcome it cannot see.
+          const instruction = expectDefined(
+            forkSpy.mock.calls.find(([params]) => params.cachedReply)?.[0].prompt,
+            "summary instruction",
+          );
+          expect(instruction).not.toContain("earlier question 1");
+        }
         if ("switchByLocator" in row) {
           const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const locator = {

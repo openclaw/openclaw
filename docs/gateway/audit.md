@@ -545,7 +545,7 @@ administrative change history. By default this is SQLite at
 `state/openclaw.sqlite` under the state directory. Check the Gateway's
 effective `state` engine (`database.families.state.engine`, or
 `database.engine` if unset). On PostgreSQL, that path is a
-[local anchor](/reference/database-engines#anchors-and-backups), not a SQLite
+[local anchor](/gateway/postgresql#what-stays-local), not a SQLite
 copy of the audit rows; the matched PostgreSQL schema stores them.
 
 The shared-state worker executes audit writes and maintenance off the Gateway

@@ -15,7 +15,11 @@ Run `openclaw automations --help` for the full command surface. See [Automations
 </Tip>
 
 <Note>
-With `operator.write`, owners can run, edit, pause, resume or remove their jobs. Creation and managing other jobs require `operator.admin`. CLI scratch commands still request `operator.admin`; direct owner scratch writes require `operator.write`. Command jobs run in the Gateway, not through agent `tools.exec` or its approvals.
+Verified owners with `operator.write` can edit, pause, resume, run, and delete their jobs. Shared profiles don't prove ownership. Creating jobs and managing others' jobs require `operator.admin`.
+
+Command jobs, on-exit jobs, and Gateway-hosted streams require `operator.admin` for executable changes, enabling, and manual runs. Owners can pause, rename, delete, or [transfer eligible jobs](/gateway/operator-scopes#automations).
+
+CLI scratch commands request `operator.admin`. Direct owner scratch writes require `operator.write`.
 </Note>
 
 Every automation subcommand accepts the shared Gateway connection options. Use
@@ -72,9 +76,9 @@ openclaw automations create "*/15 * * * *" \
 
 `--command <shell>` stores the Gateway host's shell: `argv: ["sh", "-lc", <shell>]` on macOS and Linux, or `argv: ["cmd.exe", "/d", "/s", "/c", <shell>]` on Windows, where the command uses `cmd.exe` syntax such as `%VAR%`. If the Gateway cannot report its platform, the command fails and asks for `--command-argv`. A Windows job that fails with `spawn sh ENOENT` has a stored `sh -lc` argv; rerun `openclaw cron edit <job-id> --command <shell>` to store the Windows shell. Use `--command-argv '["node","scripts/report.mjs"]'` for exact argv execution. Command jobs capture stdout/stderr, record normal run history, and route output through the same `announce`, `webhook`, or `none` delivery modes as isolated jobs. A command that prints only `NO_REPLY` is suppressed.
 
-`automations add|edit --display-name <name>` sets a label shown in list and
-detail views instead of the stable name.
-`automations edit <job-id> --clear-display-name` removes it. Do not combine the two.
+`automations add|edit --display-name <name>` labels list and detail views.
+For on-exit and Gateway-hosted stream prompts, a non-admin owner's `--name` changes only this label.
+Run `automations edit <job-id> --clear-display-name` separately to remove it.
 
 ## Schedule types
 

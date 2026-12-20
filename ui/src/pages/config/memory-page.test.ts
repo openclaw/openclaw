@@ -76,7 +76,7 @@ it("restores Memory Core at the switched revision if any import fails", async ()
         details: {
           persistedConfig: {
             hash: "deferred",
-            config: { plugins: { slots: { memory: "knowledge" } } },
+            config: patches.length === 2 ? { plugins: { slots: { memory: "knowledge" } } } : {},
           },
           application: { status: "deferred" },
         },
@@ -104,7 +104,7 @@ it("restores Memory Core at the switched revision if any import fails", async ()
         if (patches.length === 1 && !(await save.promise)) {
           throw new Error("Write failed");
         }
-        if (patches.length === 2) {
+        if (patches.length === 2 || patches.length === 5) {
           return deferredWrite.request(method, params);
         }
         return { hash: "switched" };
@@ -167,7 +167,7 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     "hash-2",
   );
   button().click();
-  await waitText(element, "Knowledge couldn’t start");
+  await waitText(element, "Memory Core is back on. Knowledge couldn’t start");
   expect(run).not.toHaveBeenCalled();
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
   expect(patches[2]).toEqual({
@@ -175,8 +175,9 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
   });
   button().click();
-  await waitText(element, "Memory Core is back on. Birch can’t read its notes.");
+  await waitText(element, "Birch can’t read its notes.");
   await waitText(element, "Couldn’t switch to Knowledge");
+  expect(element.textContent).not.toMatch(/restart/i);
   expect(button().textContent?.trim()).toBe("Try again");
   expect(patches[4]).toEqual({
     baseHash: "switched",

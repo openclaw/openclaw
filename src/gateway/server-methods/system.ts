@@ -167,6 +167,11 @@ async function collectSystemInfo(
     osLabel: resolveRuntimeOsLabel(),
     ...(lanAddress ? { lanAddress } : {}),
     port,
+    runtime: process.versions.bun
+      ? "bun"
+      : process.release.name === "node" && process.versions.node
+        ? "node"
+        : undefined,
     nodeVersion: process.version,
     pid: process.pid,
     processInstanceId: getGatewayProcessInstanceId(),

@@ -1182,6 +1182,19 @@ describe("config cli", () => {
   });
 
   describe("path hardening", () => {
+    it.each([
+      ["get", ["."]],
+      ["unset", ["."]],
+      ["set", [".", "{}"]],
+    ])("names the key path fix when config %s gets the root path", async (command, args) => {
+      setSnapshot({ gateway: { port: 18789 } });
+      await expect(runConfigCommand(["config", command, ...args])).rejects.toThrow(ExitError);
+      expectErrorIncludes(
+        'Invalid path ".": a config path names a setting such as gateway.port, not the whole config.',
+      );
+      expect(mockWriteConfigFile).not.toHaveBeenCalled();
+    });
+
     it("rejects impractical array indexes for config set", async () => {
       setSnapshot({ agents: { entries: {} } });
       await expect(runConfigSet("agents.list.4294967294.id", '"main"')).rejects.toThrow(ExitError);

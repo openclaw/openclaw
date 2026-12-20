@@ -6,6 +6,7 @@ import {
   PlatformMessageNotDispatchedError,
   type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
 
@@ -45,10 +46,7 @@ function send(overrides: Partial<Parameters<typeof sendCronAnnouncePayloadStrict
 
 describe("sendCronAnnouncePayloadStrict", () => {
   let capturedQueueContext: ReturnType<typeof deliveryQueue.captureDeliveryQueueStateContext>;
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   beforeEach(() => {
     vi.clearAllMocks();
