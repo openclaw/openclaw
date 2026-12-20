@@ -100,7 +100,7 @@ const cases: Array<{
     name: "commentary-only assistant",
     events: [
       user("question", null),
-      { ...root, message: { ...root.message, phase: "commentary" } },
+      { ...root, message: Object.assign({}, root.message, { phase: "commentary" }) },
       user("reply", "root"),
     ],
     present: true,
@@ -257,7 +257,11 @@ describe.each(["sqlite", "memory"] as const)("%s context text presence", (backen
       };
       const created = await createSessionEntryWithTranscript(scope, () => ({
         ok: true,
-        entry: { sessionId: scope.sessionId, updatedAt: 1, incognito },
+        entry: {
+          sessionId: scope.sessionId,
+          updatedAt: 1,
+          ...(incognito ? { incognito: true as const } : {}),
+        },
         transcriptEvents: [
           { type: "session", id: scope.sessionId, version: 3, timestamp },
           ...events,

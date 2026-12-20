@@ -423,22 +423,23 @@ export function normalizeSlackOutboundText(
 
 export function normalizeSlackRetrievedText(
   text: string,
-  emojiDefinitions: Readonly<Record<string, string>>,
+  normalizeEmoji?: (text: string) => string,
 ): string {
   let activeMarker: SlackCodeMarker | undefined;
   let plain = "";
   const parts: string[] = [];
   const flush = () => {
     if (plain) {
-      parts.push(
-        plain.replace(
-          /(?:https?:\/\/|mailto:|tel:|slack:\/\/)[^\s<>]+|:([a-z0-9_+-]+):/g,
-          (match: string, name: string | undefined) =>
-            name && Object.hasOwn(emojiDefinitions, name)
-              ? (emojiDefinitions[name] ?? match)
-              : match,
-        ),
-      );
+      if (normalizeEmoji) {
+        let start = 0;
+        for (const match of plain.matchAll(/(?:https?:\/\/|mailto:|tel:|slack:\/\/)[^\s<>]+/g)) {
+          parts.push(normalizeEmoji(plain.slice(start, match.index)), match[0]);
+          start = match.index + match[0].length;
+        }
+        parts.push(normalizeEmoji(plain.slice(start)));
+      } else {
+        parts.push(plain);
+      }
       plain = "";
     }
   };

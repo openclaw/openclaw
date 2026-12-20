@@ -8,8 +8,9 @@ import {
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
 it("normalizes retrieved links and known emoji without losing literal text", async () => {
-  const { default: emojiDefinitions } = await import("markdown-it-emoji/lib/data/full.mjs");
-  const normalize = (text: string) => normalizeSlackRetrievedText(text, emojiDefinitions);
+  const { createSlackEmojiNormalizer } = await import("./format-emoji.runtime.js");
+  const normalizeEmoji = createSlackEmojiNormalizer();
+  const normalize = (text: string) => normalizeSlackRetrievedText(text, normalizeEmoji);
   const url = "https://example.test/";
   expect(normalize(`See <${url}>`)).toBe(`See ${url}`);
   expect(normalize(`See <${url}|${url}>`)).toBe(`See ${url}`);
@@ -17,6 +18,21 @@ it("normalizes retrieved links and known emoji without losing literal text", asy
   expect(normalize(`See \`<${url}>\``)).toBe(`See \`<${url}>\``);
   expect(normalize("See <https://example.test/edited>")).not.toBe(normalize(`See <${url}>`));
   expect(normalize("Confirmed :tada:")).toBe(normalize("Confirmed 🎉"));
+  for (const [unicode, shortcode] of [
+    ["👍🏽", ":+1::skin-tone-4:"],
+    ["🤔", ":thinking_face:"],
+    ["🤖", ":robot_face:"],
+    ["👩‍💻", ":female-technologist:"],
+    ["👩🏽‍💻", ":female-technologist::skin-tone-4:"],
+  ]) {
+    expect(normalize(`Confirmed ${shortcode}`)).toBe(normalize(`Confirmed ${unicode}`));
+  }
+  expect(normalize(":+1::skin-tone-4:")).not.toBe(normalize(":+1::skin-tone-3:"));
+  expect(normalize(":robot_face::skin-tone-4:")).toBe(":robot_face::skin-tone-4:");
+  expect(normalize(":+1::skin-tone-04:")).toBe(":+1::skin-tone-04:");
+  expect(normalize(":point_up:")).toBe(normalize("☝"));
+  expect(normalize(":point_up:")).toBe(normalize("☝️"));
+  expect(normalize("A\uFE0F")).not.toBe(normalize("A"));
   expect(normalize(":workspace_party: :constructor:")).toBe(":workspace_party: :constructor:");
   expect(normalize("`:tada:` ```:tada:``` ")).toBe("`:tada:` ```:tada:```");
   expect(normalize("`:tada:`")).not.toBe(normalize("`🎉`"));

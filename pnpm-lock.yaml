@@ -2436,12 +2436,12 @@ importers:
       '@slack/web-api':
         specifier: 8.6.0
         version: 8.6.0
+      emoji-datasource:
+        specifier: 16.0.0
+        version: 16.0.0
       get-east-asian-width:
         specifier: 1.7.0
         version: 1.7.0
-      markdown-it-emoji:
-        specifier: 3.1.0
-        version: 3.1.0
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -7876,6 +7876,9 @@ packages:
 
   electron-to-chromium@1.5.458:
     resolution: {integrity: sha512-/hIH2gRSmxrf4/X4Nw/t/Wc8PVS22l8/3HnWjWTWsTOM5dsnMUPZF/+u+yr3LqweNuTBJE1rq6qAQzKkZVwMfA==}
+
+  emoji-datasource@16.0.0:
+    resolution: {integrity: sha512-/qHKqK5Nr3+8zhgO6kHmF43Fm5C8HNn0AaFRIpgw8HF3+uF0Vfc8jgLI1ZQS5ba1vBzksS8NBCjHejwLb2D/Sg==}
 
   emoji-regex@8.0.0:
     resolution: {integrity: sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==}
@@ -15759,6 +15762,8 @@ snapshots:
 
   electron-to-chromium@1.5.458:
     optional: true
+
+  emoji-datasource@16.0.0: {}
 
   emoji-regex@8.0.0: {}
 

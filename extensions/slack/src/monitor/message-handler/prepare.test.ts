@@ -1579,6 +1579,29 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       phase: undefined,
     },
     {
+      name: "link unfurl",
+      authoredRoot: "See https://example.test/docs",
+      slackRoot: "See <https://example.test/docs>",
+      phase: undefined,
+      attachments: [
+        {
+          from_url: "https://example.test/docs",
+          original_url: "https://example.test/docs",
+          title: "Example documentation",
+          title_link: "https://example.test/docs",
+          text: "Read the documentation",
+          service_name: "Example",
+          image_url: "https://example.test/preview.png",
+        },
+      ],
+    },
+    {
+      name: "Slack aliases and skin tone",
+      authoredRoot: "Confirmed 👍🏽 🤔 🤖 👩‍💻",
+      slackRoot: "Confirmed :+1::skin-tone-4: :thinking_face: :robot_face: :female-technologist:",
+      phase: undefined,
+    },
+    {
       name: "commentary",
       authoredRoot: "Checking Saturday 12:30pm meeting with Alice",
       slackRoot: "Checking Saturday 12:30pm meeting with Alice",
@@ -1586,11 +1609,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   ])(
     "does not repeat a recorded bot root across answered ordinary DM thread turns ($name)",
-    async ({ authoredRoot, slackRoot, phase }) => {
+    async (scenario) => {
+      const { authoredRoot, slackRoot, phase } = scenario;
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       const root = {
         text: slackRoot,
+        ...("attachments" in scenario ? { attachments: scenario.attachments } : {}),
         bot_id: "B1",
         ts: ((now - 1_000) / 1_000).toFixed(6),
       };

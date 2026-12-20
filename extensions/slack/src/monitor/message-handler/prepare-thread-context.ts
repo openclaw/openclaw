@@ -23,7 +23,10 @@ import type { SlackMediaResult } from "../media-types.js";
 import { resolveSlackThreadHistory, type SlackThreadStarter } from "../thread.js";
 import { formatSlackUnavailableMedia, resolveSlackUserMentions } from "./prepare-content.js";
 import { createSlackHistoryMediaResolver } from "./prepare-room-history.js";
-import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
+import {
+  hasSlackThreadHistoryMedia,
+  isSlackThreadAuthorCurrentBot,
+} from "./prepare-thread-context-root.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
@@ -393,15 +396,16 @@ export async function resolveSlackThreadContextData(params: {
             chunking,
             { resolveMarkdownTableMode },
             { resolveTextChunksWithFallback },
-            { default: emojiDefinitions },
           ] = await Promise.all([
             import("../../format.js"),
             import("openclaw/plugin-sdk/reply-chunking"),
             import("openclaw/plugin-sdk/markdown-table-runtime"),
             import("openclaw/plugin-sdk/reply-payload"),
-            import("markdown-it-emoji/lib/data/full.mjs"),
           ]);
-          const normalizedBody = format.normalizeSlackRetrievedText(body, emojiDefinitions);
+          const normalizeEmoji = /:[a-z0-9_+-]+:/.test(body)
+            ? (await import("../../format-emoji.runtime.js")).createSlackEmojiNormalizer()
+            : undefined;
+          const normalizedBody = format.normalizeSlackRetrievedText(body, normalizeEmoji);
           const textChunkLimit = Math.min(
             chunking.resolveTextChunkLimit(params.ctx.cfg, "slack", params.account.accountId, {
               fallbackLimit: SLACK_TEXT_LIMIT,
@@ -435,7 +439,7 @@ export async function resolveSlackThreadContextData(params: {
               );
               return resolveTextChunksWithFallback(trimmed, chunks).some(
                 (chunk) =>
-                  format.normalizeSlackRetrievedText(chunk, emojiDefinitions) === normalizedBody,
+                  format.normalizeSlackRetrievedText(chunk, normalizeEmoji) === normalizedBody,
               );
             },
           });
@@ -480,8 +484,10 @@ export async function resolveSlackThreadContextData(params: {
         const formatted = formatHistoryMessage(historyMsg, `${msgSenderName} (${role})`);
         historyParts.push(formatted);
         if (
-          historyMsg.files?.length ||
-          historyMsg.attachments?.length ||
+          hasSlackThreadHistoryMedia(
+            historyMsg,
+            isCurrentBot && historyMsg.ts === currentBotRootTs,
+          ) ||
           remainingMessageIds?.has(historyMsg.ts)
         ) {
           reusedHistoryParts.push(formatted);

@@ -3,3 +3,8 @@ declare module "markdown-it-emoji" {
 
   export const full: PluginWithOptions<{ shortcuts?: Record<string, string | string[]> }>;
 }
+
+declare module "markdown-it-emoji/lib/data/full.mjs" {
+  const definitions: Readonly<Record<string, string>>;
+  export default definitions;
+}
