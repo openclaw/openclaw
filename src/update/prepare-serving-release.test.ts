@@ -495,6 +495,41 @@ describe("preparing the selected Git release", () => {
     }
   });
 
+  it("updates from the selected release when a finished trial names another one", async () => {
+    const fixture = await selectedRelease();
+    const previous = await createUpdateRunAsync({ trigger: "cli" });
+    await writeTrial({
+      v: 2,
+      runId: previous.runId,
+      phase: "rolled-back",
+      target: path.relative(fixture.prefix, fixture.updater),
+      previous: path.relative(fixture.prefix, fixture.updater),
+      version: targetVersion,
+      buildId: "candidate-build",
+      createdAt: 0,
+      attempts: 2,
+      reported: true,
+      outcome: { status: "rolled-back", reason: "candidate failed to start", at: Date.now() },
+    });
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+
+    expect(
+      await prepareUpdate({
+        runId: run.runId,
+        runningRoot: fixture.updater,
+        runningVersion: targetVersion,
+        channel: "dev",
+        sha: fixture.targetSha,
+        node,
+      }),
+    ).toMatchObject({ status: "pending" });
+    expect(await readTrial()).toMatchObject({
+      runId: run.runId,
+      phase: "pending",
+      previous: fixture.serving,
+    });
+  });
+
   it.each(["committed", "rolled-back"] as const)(
     "settles a %s trial before replacing its only receipt",
     async (phase) => {
