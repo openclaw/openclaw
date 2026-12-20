@@ -208,6 +208,7 @@ export async function sessionsCommand(
       agentId: target.agentId,
       storePath: target.storePath,
       projection: "list",
+      includeParticipants: !opts.statusOnly,
       clone: false,
     })
       .filter(({ entry }) => activeSince === undefined || entry.updatedAt >= activeSince)
