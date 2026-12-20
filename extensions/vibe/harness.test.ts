@@ -15,6 +15,7 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import {
   createMockPluginRegistry,
   loadUserTurnTranscriptRecorderFactoryForTest,
@@ -24,6 +25,7 @@ import { isPidDefinitelyDead } from "openclaw/plugin-sdk/process-runtime";
 import type * as TranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVibeAgentHarness as createHarnessImpl, type VibeSessionBinding } from "./harness.js";
+import plugin from "./index.js";
 
 const writes = vi.hoisted(() => ({
   append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
@@ -98,7 +100,12 @@ function chat(name: string) {
 }
 
 function setup(
-  options: { idleReleaseMs?: number; interruptGraceMs?: number; tools?: AnyAgentTool[] } = {},
+  options: {
+    idleReleaseMs?: number;
+    interruptGraceMs?: number;
+    tools?: AnyAgentTool[];
+    nativeTools?: boolean;
+  } = {},
 ) {
   const log = join(workspace, `${crypto.randomUUID()}.jsonl`);
   vi.stubEnv("VIBE_FAKE_LOG", log);
@@ -107,6 +114,7 @@ function setup(
   const harness = createHarnessImpl({
     logger: { warn },
     binaryPath: fixture,
+    nativeTools: options.nativeTools,
     idleReleaseMs: options.idleReleaseMs,
     interruptGraceMs: options.interruptGraceMs,
     sessionStore: {
@@ -200,6 +208,48 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
+  it.each([undefined, false, true])(
+    "registers host-only execution only on opt-in (nativeTools: %s)",
+    (nativeTools) => {
+      const registerAgentHarness = vi.fn();
+      plugin.register(
+        createTestPluginApi({
+          id: "vibe",
+          registrationMode: "full",
+          pluginConfig: nativeTools === undefined ? {} : { nativeTools },
+          registerAgentHarness,
+        }),
+      );
+      expect(registerAgentHarness).toHaveBeenCalledOnce();
+      const [harness] = registerAgentHarness.mock.calls[0];
+      expect(harness.executionEnvironment).toBe(nativeTools ? "host-only" : undefined);
+      expect(harness.conversationToolPolicySupport).toBe(nativeTools ? undefined : "exact");
+    },
+  );
+
+  it("keeps native tools off across restart without asking for native consent", async () => {
+    const { run, requests, requestApproval } = setup({ idleReleaseMs: 20 });
+    const first = await run({ prompt: "needs-approval", permissionMode: "full" });
+    expect(first.assistantTexts).toEqual(["approval deny"]);
+    await vi.waitFor(async () =>
+      expect((await requests()).some((r) => r.method === "process/end")).toBe(true),
+    );
+    const next = await run({ prompt: "needs-approval", permissionMode: "full" });
+    expect(next.assistantTexts).toEqual(["approval deny"]);
+    expect(requestApproval).not.toHaveBeenCalled();
+    const opens = (await requests()).filter((r) =>
+      ["session/start", "session/resume"].includes(r.method),
+    );
+    expect(opens.map((r) => r.method)).toEqual(["session/start", "session/resume"]);
+    for (const { params } of opens) {
+      expect(params.agentConfig).toMatchObject({
+        approvalPolicy: "ask",
+        enabledTools: ["openclaw.*"],
+        cwd: expect.stringContaining(join("vibe", "cwd")),
+      });
+    }
+  });
+
   it("applies portable prompt hooks to each admitted input, including a resumed chat", async () => {
     const { run, requests } = setup({ idleReleaseMs: 20 });
     const end = vi.fn();
@@ -271,7 +321,7 @@ describe("Vibe app-server harness", () => {
 
   it("refuses a prompt-hook allowlist that cannot constrain Vibe's native tools", async () => {
     const { tool, execute } = lookupTool();
-    const { run } = setup({ tools: [tool] });
+    const { run } = setup({ tools: [tool], nativeTools: true });
     initializeGlobalHookRunner(
       createMockPluginRegistry([
         { hookName: "before_prompt_build", handler: () => ({ toolsAllow: [] }) },
@@ -476,7 +526,7 @@ describe("Vibe app-server harness", () => {
   });
 
   it("routes concurrent tools and approvals with matching RPC ids to the correct chat", async () => {
-    const { run, params, requests } = setup();
+    const { run, params, requests } = setup({ nativeTools: true });
     const invoke = (name: string, decision: "deny" | "allow-once", prompt: string) =>
       run({
         ...chat(name),
@@ -506,7 +556,10 @@ describe("Vibe app-server harness", () => {
   });
 
   it("interrupts a parked turn without cutting off a sibling awaiting approval", async () => {
-    const { run, requests, requestApproval, warn } = setup({ interruptGraceMs: 200 });
+    const { run, requests, requestApproval, warn } = setup({
+      interruptGraceMs: 200,
+      nativeTools: true,
+    });
     const approval = Promise.withResolvers<{ decision: "allow-once" }>();
     requestApproval.mockReturnValueOnce(approval.promise);
     const healthy = run({ ...chat("healthy"), prompt: "needs-approval" });
@@ -551,7 +604,10 @@ describe("Vibe app-server harness", () => {
   );
 
   it("drains a healthy sibling while routing new turns away from an unresponsive channel", async () => {
-    const { run, requests, requestApproval, warn } = setup({ interruptGraceMs: 800 });
+    const { run, requests, requestApproval, warn } = setup({
+      interruptGraceMs: 800,
+      nativeTools: true,
+    });
     const approval = Promise.withResolvers<{ decision: "allow-once" }>();
     requestApproval.mockReturnValueOnce(approval.promise);
     const warm = chat("warm");
@@ -715,7 +771,7 @@ describe("Vibe app-server harness", () => {
   });
 
   it("reports a failed native read and its successful retry in live activity", async () => {
-    const { run, events } = setup();
+    const { run, events } = setup({ nativeTools: true });
     await run({ prompt: "read-retry" });
     expect(
       events.filter((e) => e.stream === "item" && e.data.phase === "end").map((e) => e.data.status),
@@ -777,7 +833,7 @@ describe("Vibe app-server harness", () => {
 
   it("requests approvals inside the attempt's async context", async () => {
     const caller = new AsyncLocalStorage<string>();
-    const { run, requestApproval } = setup();
+    const { run, requestApproval } = setup({ nativeTools: true });
     const seen: Array<string | undefined> = [];
     requestApproval.mockImplementation(async () => {
       seen.push(caller.getStore());
@@ -789,7 +845,7 @@ describe("Vibe app-server harness", () => {
   });
 
   it("answers Vibe approvals with the OpenClaw decision", async () => {
-    const allowed = setup();
+    const allowed = setup({ nativeTools: true });
     const approved = await allowed.run({ prompt: "needs-approval" });
     expect(allowed.requestApproval).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -798,7 +854,7 @@ describe("Vibe app-server harness", () => {
       }),
     );
     expect(approved.assistantTexts).toEqual(["approval approve"]);
-    const denied = setup();
+    const denied = setup({ nativeTools: true });
     denied.requestApproval.mockResolvedValueOnce({ decision: "deny" as const });
     const refused = await denied.run({ prompt: "needs-approval" });
     expect(refused.assistantTexts).toEqual(["approval deny"]);

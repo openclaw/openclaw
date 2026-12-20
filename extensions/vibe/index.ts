@@ -18,12 +18,10 @@ export default definePluginEntry({
         maxEntries: 5000,
         defaultTtlMs: 90 * 24 * 60 * 60 * 1000,
       }));
-    const binaryPath =
-      isRecord(api.pluginConfig) && typeof api.pluginConfig.binaryPath === "string"
-        ? api.pluginConfig.binaryPath
-        : undefined;
+    const config = isRecord(api.pluginConfig) ? api.pluginConfig : {};
     const harness = createVibeAgentHarness({
-      binaryPath,
+      binaryPath: typeof config.binaryPath === "string" ? config.binaryPath : undefined,
+      nativeTools: config.nativeTools === true,
       sessionStore: {
         register: (key, value, options) => getStore().register(key, value, options),
         lookup: (key) => getStore().lookup(key),

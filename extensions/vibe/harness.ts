@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import {
   buildCurrentInboundPrompt,
@@ -68,6 +68,7 @@ import { readTurnUsage, tokenCount, usageCounters } from "./src/usage.js";
 export type VibeSessionBinding = { sessionId: string; compatibility: string; compactKey: string };
 type VibeHarnessOptions = {
   binaryPath?: string;
+  nativeTools?: boolean;
   sessionStore: Pick<PluginStateKeyedStore<VibeSessionBinding>, "lookup" | "register" | "delete">;
   logger?: Pick<PluginLogger, "warn">;
   idleReleaseMs?: number;
@@ -173,8 +174,15 @@ function compactKey(
   model: string | undefined,
   apiKey: string | undefined,
   profile: string | undefined,
+  managed: boolean,
 ) {
-  return JSON.stringify([workspace, model, profile, apiKey ? sha256(apiKey) : "vibe-login"]);
+  return JSON.stringify([
+    workspace,
+    model,
+    profile,
+    apiKey ? sha256(apiKey) : "vibe-login",
+    ...(managed ? ["managed"] : []),
+  ]);
 }
 
 function vibeMessage(text: string, images: AgentHarnessAttemptParamsV2["images"]) {
@@ -211,6 +219,7 @@ function turnError(turn: Record<string, unknown>, authProfileId?: string): Error
 }
 
 export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnessV2 {
+  const managed = options.nativeTools !== true;
   const binaryPath = options.binaryPath ?? "vibe-app-server";
   const idleReleaseMs = options.idleReleaseMs ?? DEFAULT_IDLE_RELEASE_MS;
   const interruptGraceMs = options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS;
@@ -239,10 +248,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         cwd,
         env: {
           ...process.env,
+          ...(managed ? { AGENTS_HOME: join(resolveStateDir(), "vibe", "agents") } : {}),
           VIBE_ENABLE_CONNECTORS: "false",
           VIBE_ENABLE_AUTO_UPDATE: "false",
           ...(apiKey
-            ? { MISTRAL_API_KEY: apiKey }
+            ? {
+                MISTRAL_API_KEY: apiKey,
+                ...(managed ? { VIBE_HOME: join(resolveStateDir(), "vibe", "managed") } : {}),
+              }
             : { VIBE_HOME: join(resolveStateDir(), "vibe", "login"), VIBE_TOKEN_STORE: "file" }),
         },
       },
@@ -353,7 +366,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     await release(input.sessionId);
     const root = await ensureVibePluginRoot();
     input.signal?.throwIfAborted();
-    const server = await startServer(root.builtinRoot, input.workspace, input.scope, input.apiKey);
+    const cwd = managed
+      ? join(resolveStateDir(), "vibe", "cwd", sha256(input.workspace))
+      : input.workspace;
+    if (managed) {
+      await mkdir(cwd, { recursive: true, mode: 0o700 });
+      input.signal?.throwIfAborted();
+    }
+    const server = await startServer(root.builtinRoot, cwd, input.scope, input.apiKey);
     const { channel } = server;
     let open: OpenSession | undefined;
     channel.onNotification = (method, params) => open?.attempt?.onNotification(method, params);
@@ -410,7 +430,18 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       if (!input.apiKey && initialized.cliAuthMechanism !== "oidc") {
         throw vibeRefusal("Sign in to Mistral Vibe in Models or select a Mistral API key.");
       }
-      const agentConfig = { cwd: input.workspace, approvalPolicy: input.approvalPolicy };
+      const agentConfig = {
+        cwd,
+        approvalPolicy: input.approvalPolicy,
+        ...(managed
+          ? {
+              enabledTools: ["openclaw.*"],
+              instructions: input.definitions.length
+                ? "Native tools are disabled. Use only the available tools.openclaw functions via run_typescript."
+                : "No tools are available. Answer without calling tools.",
+            }
+          : {}),
+      };
       let result: Record<string, unknown> | undefined;
       let fresh = true;
       if (input.resumeId) {
@@ -648,7 +679,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         config: params.config,
         agentId: params.agentId,
       });
-      const { readOnly, approvalPolicy } = await resolvePolicy(params, sessionAgentId);
+      const { readOnly, approvalPolicy } = managed
+        ? { readOnly: false, approvalPolicy: "ask" as const }
+        : await resolvePolicy(params, sessionAgentId);
       params.hostCapabilities.assertActive();
       const hookContext = {
         runId: params.runId,
@@ -881,13 +914,20 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           params.sessionFile,
           sessionAgentId,
         );
-        tools = await buildVibeToolSurface(params, signal, assertCurrent, (cleanup) => {
-          cleanups.push(cleanup);
-        });
+        tools = await buildVibeToolSurface(
+          params,
+          signal,
+          assertCurrent,
+          (cleanup) => {
+            cleanups.push(cleanup);
+          },
+          managed,
+        );
         const identity = apiKey ? sha256(apiKey) : "vibe-login";
         assertCurrent();
         const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
         const compatibility = JSON.stringify([
+          ...(managed ? ["managed"] : []),
           workspace,
           params.modelId,
           approvalPolicy,
@@ -929,7 +969,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         session.attempt = {
           tools,
-          approve: createApprovalHandler(params, readOnly, signal, assertCurrent),
+          approve: createApprovalHandler(params, managed || readOnly, signal, assertCurrent),
           onNotification: (method, event) => {
             if (
               method === "session/statsUpdated" &&
@@ -1012,7 +1052,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             build: ({ hasToolRestrictions }) => {
               if (hasToolRestrictions) {
                 throw vibeRefusal(
-                  "Vibe cannot enforce a prompt-hook tool restriction on native tools. Use the openclaw runtime.",
+                  "Vibe cannot apply a prompt-hook tool restriction after session setup. Use the openclaw runtime.",
                 );
               }
               return params.extraSystemPrompt;
@@ -1052,7 +1092,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         await options.sessionStore.register(params.sessionId, {
           sessionId: open.vibeSessionId,
           compatibility,
-          compactKey: compactKey(workspace, params.modelId, apiKey, params.authProfileId),
+          compactKey: compactKey(workspace, params.modelId, apiKey, params.authProfileId, managed),
         });
         params.onExecutionStarted?.({ backend: "vibe" });
         if (signal.aborted) {
@@ -1245,7 +1285,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         disposed ||
         !params.model ||
         !binding?.sessionId ||
-        binding.compactKey !== compactKey(workspace, params.model, apiKey, params.authProfileId) ||
+        binding.compactKey !==
+          compactKey(workspace, params.model, apiKey, params.authProfileId, managed) ||
         (existing && existing.vibeSessionId !== binding.sessionId)
       ) {
         return { ok: false, compacted: false, reason: "missing_thread_binding" };
@@ -1362,8 +1403,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         readCatalog(AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30_000)])),
       );
     },
-    executionEnvironment: "host-only",
-    conversationToolPolicyNativeTools: ["exec", "read", "write", "edit"],
+    ...(managed
+      ? { conversationToolPolicySupport: "exact" as const }
+      : {
+          executionEnvironment: "host-only" as const,
+          conversationToolPolicyNativeTools: ["exec", "read", "write", "edit"],
+        }),
     supports: (ctx) =>
       ctx.requestedRuntime === "vibe" &&
       ctx.provider === "mistral" &&

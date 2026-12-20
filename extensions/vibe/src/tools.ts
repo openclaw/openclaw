@@ -100,6 +100,7 @@ export async function buildVibeToolSurface(
   signal: AbortSignal,
   assertCurrent: () => void,
   registerCleanup: (cleanup: (reason: string) => Promise<void>) => void,
+  managed: boolean,
 ): Promise<VibeToolSurface> {
   const agentId = params.agentId;
   if (!agentId) {
@@ -182,8 +183,8 @@ export async function buildVibeToolSurface(
           modelHasVision: false,
           includeToolSearchControls: false,
           toolConstructionPlan: {
-            includeBaseCodingTools: false,
-            includeShellTools: false,
+            includeBaseCodingTools: managed,
+            includeShellTools: managed,
             includeChannelTools: false,
             includeOpenClawTools: true,
             includePluginTools: true,
@@ -195,8 +196,7 @@ export async function buildVibeToolSurface(
   const tools = applyEmbeddedAttemptToolsAllow(
     constructed.filter(
       (tool) =>
-        tool.name !== "web_search" &&
-        tool.name !== "image_generate" &&
+        (managed || (tool.name !== "web_search" && tool.name !== "image_generate")) &&
         tool.name !== "sessions_yield",
     ),
     runContext.runtimeToolAllowlist,
