@@ -9,10 +9,19 @@ index 9f140c1e40970032b3e20e0dc8ebd85467ea6b46..e7eb55ebe775291efe53227799c76e8e
 +      observeBeforeClose?.();
 diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76969ef4eb
+index 0000000000000000000000000000000000000000..15cf60f786eb75119414ae467a1829fa3d9eb739
 --- /dev/null
 +++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,778 @@
++import { arch } from "node:os";
++import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
++import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
++import { SYSTEM_PROMPT_RELOCATABLE_BOUNDARY, SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END } from "../../packages/ai/src/utils/system-prompt-cache-boundary.js";
++import { buildSessionRuntimeLine } from "../agents/system-prompt-runtime.js";
++import { resolveRuntimeAgentName, resolveSystemPromptRepoRoot } from "../agents/system-prompt-params.js";
++import { resolveRuntimeShell } from "../agents/shell-utils.js";
++import { getMachineDisplayName } from "../infra/machine-name.js";
++import { resolveRuntimeOsLabel } from "../infra/os-summary.js";
 +import { createHash } from "node:crypto";
 +import { lstat, writeFile, rename } from "node:fs/promises";
 +import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -256,32 +265,132 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +  return outer;
 +}
 +
-+function currentQueueMarker(body: string, p: Inputs) {
-+  const input = obj(JSON.parse(body)).input;
-+  if (!Array.isArray(input)) { return undefined; }
-+  for (let i=input.length-1; i>=0; i--) {
-+    const item = obj(input[i]);
-+    if (item.type !== "message" || !["user","developer","system"].includes(str(item.role))) { return undefined; }
-+    if (!Array.isArray(item.content) || !item.content.length ||
-+        !item.content.every((part) => obj(part).type === "input_text" && typeof obj(part).text === "string")) { return undefined; }
-+    const text = item.content.map((part) => str(obj(part).text)).join("\n");
-+    const carrierText = text.trim();
-+    const lines = carrierText.split("\n");
++type QueueWireBinding = { model: string; runtimeLines: ReadonlySet<string> };
++type QueueMissReason = "json_unreadable" | "model_mismatch" | "input_not_array" | "item_barrier" |
++  "parts_barrier" | "no_current_item" | "nonuser_barrier" | "unbound_runtime_part" |
++  "current_not_decoded" | "current_not_marker" | "different_marker";
++type QueueWireShape = {
++  reason: QueueMissReason; inputForm: "absent" | "array" | "string" | "other";
++  items: number; skipped: number; itemType: "none" | "missing" | "message" | "function_call" | "function_call_output" | "other";
++  role: "none" | "user" | "developer" | "system" | "assistant" | "other";
++  contentForm: "none" | "string" | "empty" | "text_parts" | "other"; parts: number;
++  tailForm: "none" | "separate_runtime_line" | "bound_runtime_line";
++  envelope: "none" | "timestamped" | "marked_info" | "assembled" | "runtime_current" | "inline_sender" | "standalone_carrier" | "other_text";
++};
++const shapeCount = (n: number) => Math.min(31, n);
++
++function currentQueueMarker(body: string, p: Inputs, wire?: QueueWireBinding,
++  witness?: { want: "root" | "A"; miss: (shape: QueueWireShape) => void }) {
++  const shape: QueueWireShape = { reason:"no_current_item", inputForm:"absent",items:0,skipped:0,
++    itemType:"none",role:"none",contentForm:"none",parts:0,tailForm:"none",envelope:"none" };
++  const miss = (reason: QueueMissReason) => {
++    witness?.miss({ ...shape, reason });
++    return undefined;
++  };
++  let payload: Record<string, unknown>;
++  try { payload = obj(JSON.parse(body)); }
++  catch { miss("json_unreadable"); throw new Gate("wire_json"); }
++  const input = payload.input;
++  shape.inputForm = Array.isArray(input) ? "array" : typeof input === "string" ? "string" : input === undefined ? "absent" : "other";
++  if (Array.isArray(input)) { shape.items = shapeCount(input.length); }
++  if (wire && payload.model !== wire.model) { return miss("model_mismatch"); }
++  if (!Array.isArray(input)) { return miss("input_not_array"); }
++  const firstUser = input.findIndex((v) => obj(v).type === "message" && obj(v).role === "user" && Array.isArray(obj(v).content));
++  for (let i = input.length - 1; i >= 0; i--) {
++    const item = obj(input[i]), role = item.role, kind = item.type, parts = item.content;
++    shape.itemType = kind === "message" || kind === "function_call" || kind === "function_call_output" ? kind : kind === undefined ? "missing" : "other";
++    shape.role = role === "user" || role === "developer" || role === "system" || role === "assistant" ? role : role === undefined ? "none" : "other";
++    shape.parts = Array.isArray(parts) ? shapeCount(parts.length) : 0;
++    shape.contentForm = typeof parts === "string" ? "string" : parts == null ? "none" :
++      Array.isArray(parts) && !parts.length ? "empty" : "other";
++    shape.tailForm = "none"; shape.envelope = "none";
++    if (kind !== "message" || (role !== "user" && role !== "developer" && role !== "system")) { return miss("item_barrier"); }
++    if (!Array.isArray(parts) || !parts.length || !parts.every((part) =>
++      obj(part).type === "input_text" && typeof obj(part).text === "string")) { return miss("parts_barrier"); }
++    shape.contentForm = "text_parts";
++    // Reject split envelopes before decoding text or skipping a context carrier.
++    if (parts.length > 1) {
++      const lastText = str(obj(parts.at(-1)).text);
++      if (!lastText.startsWith("Runtime: ")) { return miss("parts_barrier"); }
++      shape.tailForm = "separate_runtime_line";
++      if (i !== firstUser || role !== "user" || parts.length !== 2 || !wire?.runtimeLines.has(lastText)) {
++        return miss("unbound_runtime_part");
++      }
++      shape.tailForm = "bound_runtime_line";
++    }
++    const authored = [parts[0]!];
++    const text = str(obj(authored[0]).text);
++    const carrierText = text.trim(), lines = carrierText.split("\n");
 +    const currentCarrier = lines[0] === RUNTIME_CONTEXT_HEADER && lines.at(-1) === RUNTIME_CONTEXT_FOOTER &&
 +      lines.indexOf(RUNTIME_CONTEXT_FOOTER) === lines.length-1;
 +    const legacyCarrier = hasLegacyRuntimeContextEnvelope(carrierText) &&
 +      lines.indexOf(RUNTIME_CONTEXT_END_MARKER) === lines.length-1;
-+    if (currentCarrier || legacyCarrier) { continue; }
-+    if (item.role !== "user") { return undefined; }
-+    // A projected conversation can quote the marker; only its current request counts.
++    if (currentCarrier || legacyCarrier) { shape.envelope = "standalone_carrier"; shape.skipped = shapeCount(shape.skipped+1); continue; }
++    if (role !== "user") { return miss("nonuser_barrier"); }
++    const afterStamp = text.replace(queueTimestamp, "");
++    shape.envelope = afterStamp.startsWith(queueInfoLabel) ? "marked_info" : afterStamp.startsWith(queueAssembled) || afterStamp.startsWith(queueHistoryOpen) ? "assembled" :
++      afterStamp.startsWith("OpenClaw runtime context for this turn:\n") ? "runtime_current" : afterStamp.startsWith("[user sender=") ? "inline_sender" :
++      afterStamp !== text ? "timestamped" : "other_text";
 +    const current = queueCurrentText(text);
-+    if (current === undefined) { return undefined; }
++    if (current === undefined) { return miss("current_not_decoded"); }
 +    const markers = [["root",p.prompt],["A",p.texts[0]!],["B",p.texts[1]!]] as const;
-+    // Never pass history to the stock marker search. An unknown current item is a barrier.
-+    return readLatestUserMarker({input:[item]},markers.filter(([,marker]) => marker === current));
++    const marker = readLatestUserMarker({input:[{...item,content:authored}]},markers.filter(([,m]) => m === current));
++    if (!marker) { return miss("current_not_marker"); }
++    if (witness && marker !== witness.want) { miss("different_marker"); }
++    return marker;
 +  }
-+  return undefined;
++  return miss("no_current_item");
 +}
++
++function checkQueueWireShapes() {
++  const p = packet("control"), model = makeProviderModel("openai-responses", "mock-openai", "queue-pair-control-fixture",
++    { baseUrl:"http://127.0.0.1:1/v1", reasoning:false });
++  const ref = model.provider + "/" + model.id, info = {
++    agentId:target.agentId,sessionKey:target.sessionKey,host:"fixture-host",model:ref,defaultModel:ref,
++  };
++  const line = buildSessionRuntimeLine(info);
++  const wire = { model:model.id,runtimeLines:new Set([line]) };
++  const question = (content: string) => ({role:"user" as const,content,timestamp:1});
++  const build = (texts: string[], runtime = line) => buildOpenAIResponsesParams(model,{
++    systemPrompt:"## Runtime" + SYSTEM_PROMPT_RELOCATABLE_BOUNDARY + runtime + SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
++    messages:texts.map(question),
++  },undefined);
++  const root = build([p.prompt]);
++  const rows = root.input;
++  need(Array.isArray(rows), "wire_shape_controls");
++  const user = rows.findIndex((v) => obj(v).type === "message" && obj(v).role === "user");
++  const item = obj(rows[user]), parts = item.content;
++  need(user >= 0 && Array.isArray(parts) && parts.length === 2 && obj(parts[0]).text === p.prompt &&
++    obj(parts[1]).text === line, "wire_shape_controls");
++  const run = (req: unknown) => currentQueueMarker(JSON.stringify(req),p,wire);
++  const part = (text: string) => ({type:"input_text",text});
++  const change = (textParts: unknown[]) => ({...root,input:rows.map((v,i) => i === user ? {...item,content:textParts} : v)});
++  const history = build([p.prompt,p.texts[1]!]);
++  const later = { ...item,content:[part(p.texts[0]!),part(line)] };
++  const metadataLine = buildSessionRuntimeLine({...info,host:p.prompt});
++  const metadataOnly = build(["Different current request."],metadataLine);
++  const carrier = {type:"message",role:"user",content:[part(labelRuntimeContextText(p.texts[1]!))]};
++  need(currentQueueMarker(JSON.stringify(metadataOnly),p,{model:model.id,runtimeLines:new Set([metadataLine])}) === undefined &&
++    run({...root,input:[...rows,carrier]}) === "root", "wire_shape_controls");
++  need(run(root) === "root" && run(build([p.texts[0]!])) === "A" && run(history) === "B", "wire_shape_controls");
++  for (const req of [
++    {...root,model:"wrong-fixture-model"}, change([part(p.prompt),part(line + " additional words")]),
++    change([part(p.prompt + "\n" + line)]), change([part(line),part(p.prompt)]),
++    change([part(p.prompt),part(line),part(line)]), metadataOnly,
++    change([part("OpenClaw runtime context for this turn:"), part(line), part("\nCurrent user request:\n" + p.prompt)]),
++    change([part("OpenClaw runtime context for this turn:\n" + line), part("\nCurrent user request:\n" + p.prompt)]),
++    { ...root, input: [...rows, { ...carrier, content: [part(RUNTIME_CONTEXT_HEADER), part(RUNTIME_CONTEXT_FOOTER)] }] },
++    {...root,input:[...rows,later]}, build([p.prompt,"Different current request."]),
++    {...root,input:[...rows,{type:"function_call_output",call_id:"fixture",output:p.prompt}]},
++  ]) { need(run(req) === undefined, "wire_shape_controls"); }
++  const samples: QueueWireShape[] = [];
++  currentQueueMarker(JSON.stringify(change([part(p.prompt),part("Runtime: unrelated")])),p,wire,
++    {want:"root",miss:(shape) => samples.push(shape)});
++  need(samples.length === 1 && samples[0]!.reason === "unbound_runtime_part" &&
++    samples[0]!.contentForm === "text_parts" && samples[0]!.tailForm === "separate_runtime_line" &&
++    samples[0]!.parts === 2, "wire_shape_controls");
++}
++
 +function checkQueueSenderMarkers() {
 +  const p = packet("control");
 +  const timestamp = 1717570800000;
@@ -339,7 +448,7 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +export async function queueCleanCase(signal: AbortSignal) {
 +  const output = process.env.CC_QUEUE_REPORT;
 +  if (output) { need(isAbsolute(output) && relative(process.cwd(),output).startsWith(".." + sep),"report_location"); }
-+  const report = { version: 3, seed, senderMarkerControlsPassed: false, outcome: "inconclusive", stage: "initial", runs: [] as Record<string,unknown>[] };
++  const report = { version: 3, seed, senderMarkerControlsPassed: false, wireShapeControlsPassed: false, outcome: "inconclusive", stage: "initial", runs: [] as Record<string,unknown>[] };
 +  let initialWrite = true;
 +  const save = async () => {
 +    if (!output) { return; }
@@ -370,6 +479,13 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +        return Boolean(before && now && unconsumed(now) && equal(now,before) && !occurrences(s,p.runs[i]!).length);
 +      };
 +      let expectedProvider = "", expectedModel = "", rootPhase = "none", rootErrorKind = "none";
++      let localWorkspace = "", localAgentName: string | undefined, wireBinding: QueueWireBinding | undefined;
++      let missCount = 0, firstMiss: QueueWireShape | undefined, lastMiss: QueueWireShape | undefined;
++      const noteMiss = (s: QueueWireShape) => {
++        missCount = Math.min(255, missCount + 1);
++        firstMiss ??= s;
++        lastMiss = s;
++      };
 +      const terminalStates = new Set<string>();
 +      const fixture = createChatFixture("queue-pair-" + tag, {
 +        configure: (cfg, model) => {
@@ -383,6 +499,7 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +          need(url.protocol === "http:" && url.hostname === "127.0.0.1" && Boolean(url.port) &&
 +            url.pathname === "/v1" && !url.username && !url.password && !url.search && !url.hash, "fixture_route");
 +          expectedProvider = model.providerId; expectedModel = model.modelId;
++          localWorkspace = str(defaults?.workspace); localAgentName = resolveRuntimeAgentName(cfg, target.agentId);
 +          result.fixtureRoutePinned = true;
 +          return { ...cfg, agents: { ...cfg.agents, defaults: { ...defaults, utilityModel: "",
 +            models: { ...defaults?.models, [model.modelRef]: { ...selected, agentRuntime: { id: "openclaw" } } } } },
@@ -403,7 +520,8 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +          }
 +        },
 +        async respond(body,_session,response) {
-+          const marker = currentQueueMarker(body,p);
++          const want = waitingRoot && !root ? "root" : mixedWindow ? "A" : undefined;
++          const marker = currentQueueMarker(body,p,wireBinding,want ? {want,miss:noteMiss} : undefined);
 +          if (waitingRoot && !root && marker === "root") {
 +            root = response; result.currentPromptMatched=true; entered.resolve(); return undefined;
 +          }
@@ -436,6 +554,17 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +        need(expectedProvider && expectedModel && resolved.modelProvider === expectedProvider &&
 +          resolved.model === expectedModel, "published_model_binding");
 +        result.publishedModelMatched = true;
++        at("wire_shape_binding");
++        need(localWorkspace && localWorkspace === join(gatewayHome,"openclaw"), "wire_shape_binding");
++        const [host, shell, repoRoot] = await Promise.all([
++          getMachineDisplayName(), resolveRuntimeShell(), resolveSystemPromptRepoRoot({workspaceDir:localWorkspace,cwd:localWorkspace}),
++        ]);
++        const modelRef = expectedProvider + "/" + expectedModel;
++        const facts = { agentId:target.agentId,agentName:localAgentName,sessionKey:target.sessionKey,
++          host,os:resolveRuntimeOsLabel(),arch:arch(),node:process.version,model:modelRef,defaultModel:modelRef,repoRoot };
++        wireBinding = { model:expectedModel,runtimeLines:new Set([
++          buildSessionRuntimeLine(facts),buildSessionRuntimeLine({...facts,shell}),
++        ]) };
 +        need(fixture.requests.length === 0 && fixture.errors.length === 0, "setup_provider_activity");
 +        const send = (runId: string, message: string, followup = false) =>
 +          fixture.client.request<{runId: string;status: string}>("chat.send",{ ...target,message,idempotencyKey: runId,
@@ -494,7 +623,7 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +          result.decision = decision; arm = decision.chosen;
 +          need(!replay || replay === arm,"replay_decision"); await save();
 +          if (arm === "finish-predecessor") {
-+            at("mixed_window"); mixedWindow = true;
++            at("mixed_window"); missCount=0; firstMiss=undefined; lastMiss=undefined; mixedWindow = true;
 +            const observed = arrival.promise.then((response) => {
 +              if (!mixedWatch || signal.aborted || response.destroyed || response.writableEnded) { return false; }
 +              const s = snapshot(file,physical,p,principal), a = occurrences(s,p.runs[0]!);
@@ -579,6 +708,14 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +      } catch (err) {
 +        result.stoppedAt=report.stage;
 +        primary=err instanceof Gate ? err : new Gate(report.stage);
++        const rootUnattributed = primary.message === "provider_wait_timeout" && report.stage === "provider_witness" &&
++          result.rootAckMatched === true && result.currentPromptMatched === false && result.matchedResponseOpen === null &&
++          typeof result.providerRequestCount === "number" && result.providerRequestCount > 0;
++        const mixedUnattributed = primary.message === "mixed_window" && report.stage === "mixed_window" &&
++          arm === "finish-predecessor" && mixedWindow && result.mixedObserved === false;
++        if ((rootUnattributed || mixedUnattributed) && firstMiss && lastMiss && missCount) {
++          result.unattributedWire = {window:report.stage,count:missCount,samples:missCount===1 ? [firstMiss] : [firstMiss,lastMiss]};
++        }
 +        if (primary.message === "provider_wait_timeout" && result.rootAckMatched === true &&
 +            result.providerRequestCount === 0 && result.providerErrorCount === 0 && !signal.aborted) {
 +          const diagnostic: Record<string,unknown> = {
@@ -632,6 +769,9 @@ index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76
 +    report.stage="sender_marker_controls";
 +    checkQueueSenderMarkers();
 +    report.senderMarkerControlsPassed=true;
++    report.stage="wire_shape_controls";
++    checkQueueWireShapes();
++    report.wireShapeControlsPassed=true;
 +    await save();
 +    const control=await run("control");
 +    need(control.verdict==="exact" && control.logical.dispositions.every((d)=>d.outcome==="completed"),"normal_control");
