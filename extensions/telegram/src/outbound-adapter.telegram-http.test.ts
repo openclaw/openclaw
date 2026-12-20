@@ -35,12 +35,14 @@ import { apiThrottler } from "./bot.runtime.js";
 import { deliverReplies } from "./bot/delivery.js";
 import { telegramPlugin } from "./channel.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
+import { sendTelegramPayloadMessages } from "./outbound-adapter.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramAccountThrottlersForTest,
   resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
+import { reactMessageTelegram, sendLocationTelegram, sendMessageTelegram } from "./send.js";
 import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
@@ -559,17 +561,36 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     },
   );
 
+  it("keeps the payload preview veto over an explicit send default", async () => {
+    await sendTelegramPayloadMessages({
+      send: sendMessageTelegram,
+      sendLocation: sendLocationTelegram,
+      react: reactMessageTelegram,
+      to: "123",
+      baseOpts: { cfg, linkPreview: true },
+      payload: {
+        text: "https://example.invalid/info",
+        channelData: { telegram: { linkPreview: false } },
+      },
+    });
+    expectMethods("sendMessage");
+    expect(requestFields().link_preview_options).toEqual({ is_disabled: true });
+  });
+
   it("keeps the native reply on the location after its origin marker", async () => {
     await sendPayload(
       {
         text: "[origin: another conversation]",
         location: { ...location, accuracy: 5 },
-        channelData: { telegram: { quoteText: "exact quote", messageEffectId: effectId } },
+        channelData: {
+          telegram: { quoteText: "exact quote", messageEffectId: effectId, linkPreview: false },
+        },
       },
       { replyToId: "888" },
     );
     expectMethods("sendMessage", "sendLocation");
     expect(requests[0]!.fields.text).toBe("[origin: another conversation]");
+    expect(requestFields().link_preview_options).toEqual({ is_disabled: true });
     expect(requests[0]!.fields.reply_parameters).toBeUndefined();
     expect(requests[0]!.fields.reply_to_message_id).toBeUndefined();
     expect(requestFields().message_effect_id).toBeUndefined();
@@ -780,6 +801,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     );
 
     it.each([
+      ["addressed", "123:topic:89", "original"],
       ["addressed", "123:topic:89", "renewed"],
       ["addressed", "123:topic:89", "replaced"],
       ["addressed", "123:topic:89", "moved"],
@@ -838,7 +860,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         expect(JSON.stringify(entries)).not.toContain(cfg.channels.telegram.botToken);
         if (change === "moved") {
           account.apiRoot += "/other";
-        } else {
+        } else if (change !== "original") {
           await useBot(change === "renewed" ? "123456:renewed" : "654321:replacement");
         }
         const warn = await drainRecap();
@@ -852,9 +874,12 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           );
         } else {
           expectMethods("sendMessage");
-          expect(endpoints).toEqual([
-            forum ? "/bot654321:replacement/sendMessage" : "/bot123456:renewed/sendMessage",
-          ]);
+          const recipient = forum
+            ? "654321:replacement"
+            : change === "original"
+              ? cfg.channels.telegram.botToken
+              : "123456:renewed";
+          expect(endpoints).toEqual([`/bot${recipient}/sendMessage`]);
           expectFields({ chat_id: forum ? "-1001" : "123", message_thread_id: 89, text: "Ready" });
         }
         expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);

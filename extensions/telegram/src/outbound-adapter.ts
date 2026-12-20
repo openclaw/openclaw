@@ -217,6 +217,7 @@ export async function sendTelegramPayloadMessages(params: {
   }
   const baseOpts = {
     ...params.baseOpts,
+    ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
     ...(telegramData?.expectedApiEndpointId !== undefined
       ? { expectedApiEndpointId: telegramData.expectedApiEndpointId }
       : {}),
@@ -254,7 +255,6 @@ export async function sendTelegramPayloadMessages(params: {
     ? { promptContextProjectionPlan: { cursor: projectionCursor, finalPart: true } }
     : {};
   const payloadOpts = {
-    ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
     ...baseOpts,
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
