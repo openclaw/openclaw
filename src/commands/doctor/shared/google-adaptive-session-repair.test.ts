@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { resolveConfiguredThinkingDefaultCore } from "../../../agents/model-thinking-default-core.js";
 import { createConfigIO } from "../../../config/io.factory.js";
 import {
   loadSessionEntryReadOnly,
@@ -29,10 +30,19 @@ afterEach(async () => {
 });
 
 describe("google adaptive session and persisted config migration", () => {
-  it("rewrites adaptive and auto thinkingLevel only for removed Google models", () => {
+  it("rewrites adaptive and auto thinkingLevel using runtime selection semantics and prior transport behavior", () => {
+    const parentEntry: SessionEntry = {
+      sessionId: "parent-vertex-lite",
+      updatedAt: 1,
+      providerOverride: "google-vertex",
+      modelOverride: "gemini-3.5-flash-lite",
+    };
     const cases: Array<{
       entry: SessionEntry;
+      sessionKey?: string;
       defaultModel?: { provider?: string; model?: string };
+      cfg?: OpenClawConfig;
+      loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
       expectedChanged: boolean;
       expectedLevel: string;
     }> = [
@@ -49,6 +59,50 @@ describe("google adaptive session and persisted config migration", () => {
       },
       {
         entry: {
+          sessionId: "carbon-interactions",
+          updatedAt: 1,
+          providerOverride: "google",
+          modelOverride: "gemini-4-carbon",
+          thinkingLevel: "adaptive",
+        },
+        expectedChanged: true,
+        expectedLevel: "high",
+      },
+      {
+        entry: {
+          sessionId: "carbon-vertex",
+          updatedAt: 1,
+          providerOverride: "google-vertex",
+          modelOverride: "gemini-4-carbon",
+          thinkingLevel: "adaptive",
+        },
+        expectedChanged: true,
+        expectedLevel: "medium",
+      },
+      {
+        entry: {
+          sessionId: "lite-generate-content",
+          updatedAt: 1,
+          providerOverride: "google",
+          modelOverride: "gemini-3.5-flash-lite",
+          thinkingLevel: "adaptive",
+        },
+        cfg: {
+          models: {
+            providers: {
+              google: {
+                baseUrl: "https://proxy.example/v1beta",
+                api: "google-generative-ai",
+                models: [],
+              },
+            },
+          },
+        },
+        expectedChanged: true,
+        expectedLevel: "minimal",
+      },
+      {
+        entry: {
           sessionId: "hydrogen-auto",
           updatedAt: 1,
           providerOverride: "google-vertex",
@@ -60,46 +114,41 @@ describe("google adaptive session and persisted config migration", () => {
       },
       {
         entry: {
-          sessionId: "pro-latest",
+          sessionId: "stale-google-history-under-anthropic-default",
           updatedAt: 1,
           modelProvider: "google",
-          model: "gemini-pro-latest",
+          model: "gemini-4-neon",
           thinkingLevel: "adaptive",
         },
-        expectedChanged: true,
-        expectedLevel: "high",
+        defaultModel: { provider: "anthropic", model: "claude-opus-4-7" },
+        expectedChanged: false,
+        expectedLevel: "adaptive",
       },
       {
         entry: {
-          sessionId: "lite",
+          sessionId: "default-provenance-override-under-anthropic-default",
           updatedAt: 1,
-          modelProvider: "google",
-          model: "gemini-3.5-flash-lite",
+          providerOverride: "google",
+          modelOverride: "gemini-4-neon",
+          modelOverrideSource: "default",
           thinkingLevel: "adaptive",
         },
+        defaultModel: { provider: "anthropic", model: "claude-opus-4-7" },
+        expectedChanged: false,
+        expectedLevel: "adaptive",
+      },
+      {
+        entry: {
+          sessionId: "child-inherits-parent-vertex-lite",
+          updatedAt: 1,
+          parentSessionKey: "agent:main:parent",
+          thinkingLevel: "adaptive",
+        },
+        sessionKey: "agent:main:child",
+        defaultModel: { provider: "anthropic", model: "claude-opus-4-7" },
+        loadSessionEntry: (key) => (key === "agent:main:parent" ? parentEntry : undefined),
         expectedChanged: true,
         expectedLevel: "minimal",
-      },
-      {
-        entry: {
-          sessionId: "carbon",
-          updatedAt: 1,
-          thinkingLevel: "adaptive",
-        },
-        defaultModel: { provider: "google", model: "gemini-4-carbon" },
-        expectedChanged: true,
-        expectedLevel: "medium",
-      },
-      {
-        entry: {
-          sessionId: "gemma4",
-          updatedAt: 1,
-          providerOverride: "google-vertex",
-          modelOverride: "gemma-4-26b-a4b-it",
-          thinkingLevel: "adaptive",
-        },
-        expectedChanged: true,
-        expectedLevel: "high",
       },
       {
         entry: {
@@ -126,14 +175,19 @@ describe("google adaptive session and persisted config migration", () => {
     ];
 
     for (const testCase of cases) {
-      expect(repairGoogleAdaptiveSessionEntry(testCase.entry, testCase.defaultModel)).toBe(
-        testCase.expectedChanged,
-      );
+      expect(
+        repairGoogleAdaptiveSessionEntry(testCase.entry, {
+          sessionKey: testCase.sessionKey,
+          defaultModelRef: testCase.defaultModel,
+          cfg: testCase.cfg,
+          loadSessionEntry: testCase.loadSessionEntry,
+        }),
+      ).toBe(testCase.expectedChanged);
       expect(testCase.entry.thinkingLevel).toBe(testCase.expectedLevel);
     }
   });
 
-  it("migrates persisted session records on disk via doctor repair and stays idempotent", async () => {
+  it("migrates persisted session records on disk via doctor repair without touching stale execution history", async () => {
     const state = await createOpenClawTestState({
       layout: "home",
       prefix: "google-adaptive-session-",
@@ -147,7 +201,7 @@ describe("google adaptive session and persisted config migration", () => {
       agents: {
         entries: { main: {} },
         defaults: {
-          model: "google/gemini-4-neon",
+          model: "anthropic/claude-opus-4-7",
         },
       },
     };
@@ -164,11 +218,18 @@ describe("google adaptive session and persisted config migration", () => {
       modelOverride: "gemini-4-neon",
       thinkingLevel: "adaptive",
     });
-    await replaceSessionEntry(scope("flash-lite"), {
-      sessionId: "s-lite",
+    await replaceSessionEntry(scope("vertex-lite"), {
+      sessionId: "s-vlite",
+      updatedAt: 1_700_000_000_000,
+      providerOverride: "google-vertex",
+      modelOverride: "gemini-3.5-flash-lite",
+      thinkingLevel: "adaptive",
+    });
+    await replaceSessionEntry(scope("stale-history"), {
+      sessionId: "s-stale",
       updatedAt: 1_700_000_000_000,
       modelProvider: "google",
-      model: "gemini-3.5-flash-lite",
+      model: "gemini-4-neon",
       thinkingLevel: "adaptive",
     });
     await replaceSessionEntry(scope("gemini25"), {
@@ -202,7 +263,8 @@ describe("google adaptive session and persisted config migration", () => {
 
     await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
     expect(loadSessionEntryReadOnly(scope("neon"))?.thinkingLevel).toBe("high");
-    expect(loadSessionEntryReadOnly(scope("flash-lite"))?.thinkingLevel).toBe("minimal");
+    expect(loadSessionEntryReadOnly(scope("vertex-lite"))?.thinkingLevel).toBe("minimal");
+    expect(loadSessionEntryReadOnly(scope("stale-history"))?.thinkingLevel).toBe("adaptive");
     expect(loadSessionEntryReadOnly(scope("gemini25"))?.thinkingLevel).toBe("adaptive");
     expect(loadSessionEntryReadOnly(scope("claude"))?.thinkingLevel).toBe("adaptive");
 
@@ -214,7 +276,7 @@ describe("google adaptive session and persisted config migration", () => {
     expect(rerun.changes).toEqual([]);
   });
 
-  it("discovers google doctor contract and migrates persisted openclaw.json on disk idempotently", async () => {
+  it("discovers google doctor contract, preserves Claude/Gemini 2.5 in migrated agents, and stays idempotent", async () => {
     const state = await createOpenClawTestState({
       layout: "home",
       prefix: "google-adaptive-config-",
@@ -228,11 +290,12 @@ describe("google adaptive session and persisted config migration", () => {
         defaults: {
           model: {
             primary: "google/gemini-4-neon",
-            fallbacks: ["google/gemini-3.5-flash-lite"],
+            fallbacks: ["google-vertex/gemini-3.5-flash-lite"],
           },
           thinkingDefault: "adaptive",
           models: {
             "google/gemini-4-carbon": { params: { thinking: "adaptive" } },
+            "google-vertex/gemini-4-carbon": { params: { thinking: "adaptive" } },
             "google/gemini-2.5-flash": { params: { thinking: "adaptive" } },
             "anthropic/claude-opus-4-7": { params: { thinking: "adaptive" } },
           },
@@ -240,7 +303,7 @@ describe("google adaptive session and persisted config migration", () => {
         entries: {
           main: {},
           lite: {
-            model: "google/gemini-3.5-flash-lite",
+            model: "google-vertex/gemini-3.5-flash-lite",
             thinkingDefault: "adaptive",
           },
           claude: {
@@ -251,12 +314,7 @@ describe("google adaptive session and persisted config migration", () => {
       },
     };
     await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.writeFile(
-      configPath,
-      `${JSON.stringify(legacyConfig, null, 2)}
-`,
-      "utf8",
-    );
+    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
 
     const readSnapshot = () =>
       createConfigIO({
@@ -269,7 +327,7 @@ describe("google adaptive session and persisted config migration", () => {
     const plan = await planAutomaticConfigRepair(before, undefined, state.env);
     expect(plan).not.toBeNull();
     expect(plan?.snapshot.valid).toBe(true);
-    expect(plan?.changes.length).toBeGreaterThanOrEqual(4);
+    expect(plan?.changes.length).toBeGreaterThanOrEqual(5);
 
     await commitAutomaticConfigRepair(plan!, before);
 
@@ -280,10 +338,14 @@ describe("google adaptive session and persisted config migration", () => {
       "high",
     );
     expect(
-      after.config.agents?.defaults?.models?.["google/gemini-3.5-flash-lite"]?.params?.thinking,
+      after.config.agents?.defaults?.models?.["google-vertex/gemini-3.5-flash-lite"]?.params
+        ?.thinking,
     ).toBe("minimal");
     expect(
       after.config.agents?.defaults?.models?.["google/gemini-4-carbon"]?.params?.thinking,
+    ).toBe("high");
+    expect(
+      after.config.agents?.defaults?.models?.["google-vertex/gemini-4-carbon"]?.params?.thinking,
     ).toBe("medium");
     expect(
       after.config.agents?.defaults?.models?.["google/gemini-2.5-flash"]?.params?.thinking,
@@ -291,7 +353,35 @@ describe("google adaptive session and persisted config migration", () => {
     expect(
       after.config.agents?.defaults?.models?.["anthropic/claude-opus-4-7"]?.params?.thinking,
     ).toBe("adaptive");
-    expect(after.config.agents?.entries?.lite?.thinkingDefault).toBe("minimal");
+    expect(after.config.agents?.entries?.lite?.thinkingDefault).toBeUndefined();
+    expect(
+      after.config.agents?.entries?.lite?.models?.["google-vertex/gemini-3.5-flash-lite"]?.params
+        ?.thinking,
+    ).toBe("minimal");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google-vertex",
+        model: "gemini-3.5-flash-lite",
+        agentId: "lite",
+      }),
+    ).toBe("minimal");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "anthropic",
+        model: "claude-opus-4-7",
+        agentId: "lite",
+      }),
+    ).toBe("adaptive");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google",
+        model: "gemini-2.5-flash",
+        agentId: "lite",
+      }),
+    ).toBe("adaptive");
     expect(after.config.agents?.entries?.claude?.thinkingDefault).toBe("adaptive");
 
     const secondPlan = await planAutomaticConfigRepair(after, undefined, state.env);

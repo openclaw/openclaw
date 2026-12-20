@@ -3,7 +3,10 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { parseModelRef } from "../../../agents/model-selection-normalize.js";
 import { normalizeThinkLevel } from "../../../auto-reply/thinking.shared.js";
+import { resolveSessionParentSessionKey } from "../../../channels/plugins/session-conversation.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolveDirectStoredModelOverride } from "../../../sessions/stored-model-overrides.js";
 
 export type GoogleAdaptiveSessionDefaultModel =
   | string
@@ -36,58 +39,100 @@ function normalizeDefaultModel(defaultModelRef?: GoogleAdaptiveSessionDefaultMod
   };
 }
 
-function resolveEffectiveSessionModel(
-  entry: SessionEntry,
-  defaultModelRef?: GoogleAdaptiveSessionDefaultModel,
-): { provider?: string; model?: string } {
-  const fallback = normalizeDefaultModel(defaultModelRef);
-  if (typeof entry.modelOverride === "string" && entry.modelOverride.trim()) {
-    const { model: stripped } = splitTrailingAuthProfile(entry.modelOverride.trim());
-    const parsed = parseModelRef(stripped, "");
-    if (parsed) {
-      return {
-        provider: normalizeProviderId(entry.providerOverride ?? parsed.provider),
-        model: parsed.model,
-      };
-    }
-    const provider = entry.providerOverride ?? fallback.provider;
+function resolveConfiguredProviderRoute(
+  cfg: OpenClawConfig | undefined,
+  provider: string,
+  modelId: string,
+): {
+  api?: string;
+  baseUrl?: string;
+  thinkingLevelMap?: Partial<Record<string, string | null>>;
+} {
+  const providerConfig = cfg?.models?.providers?.[provider];
+  const models = providerConfig?.models;
+  const lowerModel = modelId.toLowerCase();
+  const found = Array.isArray(models)
+    ? models.find((entry) => typeof entry?.id === "string" && entry.id.toLowerCase() === lowerModel)
+    : undefined;
+  return {
+    api: found?.api ?? providerConfig?.api,
+    baseUrl: found?.baseUrl ?? providerConfig?.baseUrl,
+    thinkingLevelMap: found?.thinkingLevelMap,
+  };
+}
+
+function resolveSelectedSessionModel(params: {
+  entry: SessionEntry;
+  sessionKey?: string;
+  defaultModelRef?: GoogleAdaptiveSessionDefaultModel;
+  loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
+}): { provider?: string; model?: string } {
+  const fallback = normalizeDefaultModel(params.defaultModelRef);
+  const direct = resolveDirectStoredModelOverride({
+    sessionEntry: params.entry,
+    defaultProvider: fallback.provider,
+  });
+  if (direct) {
+    const provider = direct.provider ?? fallback.provider;
     return {
       provider: provider ? normalizeProviderId(provider) : undefined,
-      model: stripped,
+      model: direct.model,
     };
   }
-  if (typeof entry.model === "string" && entry.model.trim()) {
-    const { model: stripped } = splitTrailingAuthProfile(entry.model.trim());
-    const parsed = parseModelRef(stripped, "");
-    if (parsed) {
+  const explicitParent =
+    typeof params.entry.parentSessionKey === "string" &&
+    params.entry.parentSessionKey.trim() &&
+    params.entry.parentSessionKey.trim() !== params.sessionKey
+      ? params.entry.parentSessionKey.trim()
+      : undefined;
+  const parentKey = explicitParent ?? resolveSessionParentSessionKey(params.sessionKey);
+  if (parentKey && params.loadSessionEntry) {
+    const parentEntry = params.loadSessionEntry(parentKey);
+    const inherited = parentEntry
+      ? resolveDirectStoredModelOverride({
+          sessionEntry: parentEntry,
+          defaultProvider: fallback.provider,
+        })
+      : null;
+    if (inherited) {
+      const provider = inherited.provider ?? fallback.provider;
       return {
-        provider: normalizeProviderId(entry.modelProvider ?? parsed.provider),
-        model: parsed.model,
+        provider: provider ? normalizeProviderId(provider) : undefined,
+        model: inherited.model,
       };
     }
-    const provider = entry.modelProvider ?? fallback.provider;
-    return {
-      provider: provider ? normalizeProviderId(provider) : undefined,
-      model: stripped,
-    };
   }
   return fallback;
 }
 
 export function repairGoogleAdaptiveSessionEntry(
   entry: SessionEntry,
-  defaultModelRef?: GoogleAdaptiveSessionDefaultModel,
+  options?: {
+    sessionKey?: string;
+    defaultModelRef?: GoogleAdaptiveSessionDefaultModel;
+    cfg?: OpenClawConfig;
+    loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
+  },
 ): boolean {
   if (normalizeThinkLevel(entry.thinkingLevel) !== "adaptive") {
     return false;
   }
-  const effective = resolveEffectiveSessionModel(entry, defaultModelRef);
-  if (!effective.provider || !effective.model) {
+  const selected = resolveSelectedSessionModel({
+    entry,
+    sessionKey: options?.sessionKey,
+    defaultModelRef: options?.defaultModelRef,
+    loadSessionEntry: options?.loadSessionEntry,
+  });
+  if (!selected.provider || !selected.model) {
     return false;
   }
+  const route = resolveConfiguredProviderRoute(options?.cfg, selected.provider, selected.model);
   const replacement = resolveRemovedGoogleAdaptiveThinkingLevel({
-    provider: effective.provider,
-    modelId: effective.model,
+    provider: selected.provider,
+    modelId: selected.model,
+    api: route.api,
+    baseUrl: route.baseUrl,
+    thinkingLevelMap: route.thinkingLevelMap,
   });
   if (!replacement) {
     return false;

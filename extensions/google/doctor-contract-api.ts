@@ -104,25 +104,33 @@ function parseGoogleModelRef(
   };
 }
 
-function findConfiguredThinkingLevelMap(
-  cfg: OpenClawConfig,
+function findConfiguredProviderRoute(
+  cfg: OpenClawConfig | undefined,
   provider: string,
   modelId: string,
-): Partial<Record<string, string | null>> | undefined {
-  const models = cfg.models?.providers?.[provider]?.models;
-  if (!Array.isArray(models)) {
-    return undefined;
-  }
-  const found = models.find(
-    (entry) =>
-      typeof entry?.id === "string" &&
-      normalizeGooglePreviewModelId(entry.id).toLowerCase() === modelId.toLowerCase(),
-  );
-  return found?.thinkingLevelMap;
+): {
+  api?: string;
+  baseUrl?: string;
+  thinkingLevelMap?: Partial<Record<string, string | null>>;
+} {
+  const providerConfig = cfg?.models?.providers?.[provider];
+  const models = providerConfig?.models;
+  const found = Array.isArray(models)
+    ? models.find(
+        (entry) =>
+          typeof entry?.id === "string" &&
+          normalizeGooglePreviewModelId(entry.id).toLowerCase() === modelId.toLowerCase(),
+      )
+    : undefined;
+  return {
+    api: found?.api ?? providerConfig?.api,
+    baseUrl: found?.baseUrl ?? providerConfig?.baseUrl,
+    thinkingLevelMap: found?.thinkingLevelMap,
+  };
 }
 
 function resolveReplacementForRef(
-  cfg: OpenClawConfig,
+  cfg: OpenClawConfig | undefined,
   rawRef: string,
   aliases?: ReadonlyMap<string, string>,
 ): { ref: GoogleModelRef; level: "minimal" | "medium" | "high" } | null {
@@ -130,12 +138,42 @@ function resolveReplacementForRef(
   if (!ref) {
     return null;
   }
+  const route = findConfiguredProviderRoute(cfg, ref.provider, ref.model);
   const level = resolveRemovedGoogleAdaptiveThinkingLevel({
     provider: ref.provider,
     modelId: ref.model,
-    thinkingLevelMap: findConfiguredThinkingLevelMap(cfg, ref.provider, ref.model),
+    api: route.api,
+    baseUrl: route.baseUrl,
+    thinkingLevelMap: route.thinkingLevelMap,
   });
   return level ? { ref, level } : null;
+}
+
+function resolveUniformAllowedGoogleLevel(params: {
+  cfg?: OpenClawConfig;
+  agent: Record<string, unknown>;
+  aliases: ReadonlyMap<string, string>;
+}): "minimal" | "medium" | "high" | null {
+  const allow = asObjectRecord(params.agent.modelPolicy)?.allow;
+  if (!Array.isArray(allow) || allow.length === 0) {
+    return null;
+  }
+  let sharedLevel: "minimal" | "medium" | "high" | null = null;
+  for (const item of allow) {
+    if (typeof item !== "string" || !item.trim()) {
+      return null;
+    }
+    const resolved = resolveReplacementForRef(params.cfg, item, params.aliases);
+    if (!resolved) {
+      return null;
+    }
+    if (sharedLevel === null) {
+      sharedLevel = resolved.level;
+    } else if (sharedLevel !== resolved.level) {
+      return null;
+    }
+  }
+  return sharedLevel;
 }
 
 function hasAdaptiveRemovedGoogleModelParams(modelsValue: unknown): boolean {
@@ -162,34 +200,66 @@ function hasAdaptiveRemovedGoogleModelParams(modelsValue: unknown): boolean {
   return false;
 }
 
-function hasAgentAdaptiveOnRemovedGoogle(
-  agentValue: unknown,
-  defaultModelRaw: string | undefined,
-  defaultModels: Record<string, unknown> | null | undefined,
+function hasConfiguredModelThinking(
+  modelsObj: Record<string, unknown> | null | undefined,
+  rawRef: string,
+  canonKey: string,
 ): boolean {
-  const agent = asObjectRecord(agentValue);
+  const stripped = splitTrailingAuthProfile(rawRef.trim()).model;
+  const existingRaw = asObjectRecord(asObjectRecord(modelsObj?.[stripped])?.params)?.thinking;
+  const existingCanon = asObjectRecord(asObjectRecord(modelsObj?.[canonKey])?.params)?.thinking;
+  return existingRaw !== undefined || existingCanon !== undefined;
+}
+
+function hasAgentAutoMigratableAdaptive(params: {
+  agentValue: unknown;
+  defaultModelRefs: readonly string[];
+  defaultsAdaptive: boolean;
+  defaultModels: Record<string, unknown> | null | undefined;
+}): boolean {
+  const agent = asObjectRecord(params.agentValue);
   if (!agent) {
     return false;
   }
-  if (hasAdaptiveRemovedGoogleModelParams(agent.models)) {
+  const agentModels = asObjectRecord(agent.models);
+  if (hasAdaptiveRemovedGoogleModelParams(agentModels)) {
     return true;
   }
-  if (!isAdaptiveValue(agent.thinkingDefault)) {
-    return false;
+  const aliases = buildAliasMap(params.defaultModels, agentModels);
+  const agentRefs = readModelRefs(agent.model);
+  const effectiveRefs = agentRefs.length > 0 ? agentRefs : params.defaultModelRefs;
+  if (isAdaptiveValue(agent.thinkingDefault)) {
+    if (params.defaultsAdaptive) {
+      return effectiveRefs.some((rawRef) => {
+        const ref = parseGoogleModelRef(rawRef, aliases);
+        return Boolean(
+          ref &&
+          resolveRemovedGoogleAdaptiveThinkingLevel({
+            provider: ref.provider,
+            modelId: ref.model,
+          }),
+        );
+      });
+    }
+    return resolveUniformAllowedGoogleLevel({ agent, aliases }) !== null;
   }
-  const primary = readModelPrimary(agent.model) ?? defaultModelRaw;
-  if (!primary) {
-    return false;
+  if (agent.thinkingDefault === undefined && params.defaultsAdaptive) {
+    for (const rawRef of agentRefs) {
+      const ref = parseGoogleModelRef(rawRef, aliases);
+      if (
+        ref &&
+        resolveRemovedGoogleAdaptiveThinkingLevel({
+          provider: ref.provider,
+          modelId: ref.model,
+        }) &&
+        !hasConfiguredModelThinking(params.defaultModels, rawRef, ref.key) &&
+        !hasConfiguredModelThinking(agentModels, rawRef, ref.key)
+      ) {
+        return true;
+      }
+    }
   }
-  const aliases = buildAliasMap(defaultModels, asObjectRecord(agent.models));
-  const ref = parseGoogleModelRef(primary, aliases);
-  return Boolean(
-    ref &&
-    resolveRemovedGoogleAdaptiveThinkingLevel({
-      provider: ref.provider,
-      modelId: ref.model,
-    }),
-  );
+  return false;
 }
 
 function hasLegacyGoogleAdaptiveConfig(agentsValue: unknown): boolean {
@@ -198,64 +268,38 @@ function hasLegacyGoogleAdaptiveConfig(agentsValue: unknown): boolean {
     return false;
   }
   const defaults = asObjectRecord(agents.defaults);
-  const defaultModelRaw = readModelPrimary(defaults?.model);
+  const defaultModelRefs = readModelRefs(defaults?.model);
   const defaultModels = asObjectRecord(defaults?.models);
   if (hasAdaptiveRemovedGoogleModelParams(defaultModels)) {
     return true;
   }
   const defaultsAdaptive = isAdaptiveValue(defaults?.thinkingDefault);
-  const hasConfiguredModelThinking = (
-    modelsObj: Record<string, unknown> | null | undefined,
-    rawRef: string,
-    canonKey: string,
-  ): boolean => {
-    const stripped = splitTrailingAuthProfile(rawRef.trim()).model;
-    const existingRaw = asObjectRecord(asObjectRecord(modelsObj?.[stripped])?.params)?.thinking;
-    const existingCanon = asObjectRecord(asObjectRecord(modelsObj?.[canonKey])?.params)?.thinking;
-    return existingRaw !== undefined || existingCanon !== undefined;
-  };
-  const needsGlobalMaterialization = (
-    rawRefs: readonly string[],
-    agentModelsObj?: Record<string, unknown> | null,
-  ): boolean => {
-    if (!defaultsAdaptive) {
-      return false;
-    }
-    const aliases = buildAliasMap(defaultModels, agentModelsObj);
-    for (const rawRef of rawRefs) {
+  if (defaultsAdaptive) {
+    const aliases = buildAliasMap(defaultModels);
+    for (const rawRef of defaultModelRefs) {
       const ref = parseGoogleModelRef(rawRef, aliases);
       if (
-        !ref ||
-        !resolveRemovedGoogleAdaptiveThinkingLevel({
+        ref &&
+        resolveRemovedGoogleAdaptiveThinkingLevel({
           provider: ref.provider,
           modelId: ref.model,
-        })
-      ) {
-        continue;
-      }
-      if (
-        !hasConfiguredModelThinking(defaultModels, rawRef, ref.key) &&
-        !hasConfiguredModelThinking(agentModelsObj, rawRef, ref.key)
+        }) &&
+        !hasConfiguredModelThinking(defaultModels, rawRef, ref.key)
       ) {
         return true;
       }
     }
-    return false;
-  };
-  if (needsGlobalMaterialization(readModelRefs(defaults?.model))) {
-    return true;
   }
   const entries = asObjectRecord(agents.entries);
   if (entries) {
     for (const entry of Object.values(entries)) {
-      if (hasAgentAdaptiveOnRemovedGoogle(entry, defaultModelRaw, defaultModels)) {
-        return true;
-      }
-      const record = asObjectRecord(entry);
       if (
-        record &&
-        record.thinkingDefault === undefined &&
-        needsGlobalMaterialization(readModelRefs(record.model), asObjectRecord(record.models))
+        hasAgentAutoMigratableAdaptive({
+          agentValue: entry,
+          defaultModelRefs,
+          defaultsAdaptive,
+          defaultModels,
+        })
       ) {
         return true;
       }
@@ -263,14 +307,13 @@ function hasLegacyGoogleAdaptiveConfig(agentsValue: unknown): boolean {
   }
   if (Array.isArray(agents.list)) {
     for (const entry of agents.list) {
-      if (hasAgentAdaptiveOnRemovedGoogle(entry, defaultModelRaw, defaultModels)) {
-        return true;
-      }
-      const record = asObjectRecord(entry);
       if (
-        record &&
-        record.thinkingDefault === undefined &&
-        needsGlobalMaterialization(readModelRefs(record.model), asObjectRecord(record.models))
+        hasAgentAutoMigratableAdaptive({
+          agentValue: entry,
+          defaultModelRefs,
+          defaultsAdaptive,
+          defaultModels,
+        })
       ) {
         return true;
       }
@@ -318,6 +361,54 @@ function migrateModelParamsMap(params: {
   return mutated ? nextModels : null;
 }
 
+function pinRemovedGoogleRefsInModelsMap(params: {
+  cfg: OpenClawConfig;
+  rawRefs: readonly string[];
+  targetModels: Record<string, unknown> | null | undefined;
+  skipModels?: Record<string, unknown> | null | undefined;
+  aliases: ReadonlyMap<string, string>;
+  scopeLabel: string;
+  reason: string;
+  changes: string[];
+}): Record<string, unknown> | null {
+  const existingModels = params.targetModels ?? {};
+  let nextModels: Record<string, unknown> | null = null;
+  for (const rawRef of params.rawRefs) {
+    const resolved = resolveReplacementForRef(params.cfg, rawRef, params.aliases);
+    if (!resolved) {
+      continue;
+    }
+    if (
+      params.skipModels &&
+      hasConfiguredModelThinking(params.skipModels, rawRef, resolved.ref.key)
+    ) {
+      continue;
+    }
+    const activeModels = nextModels ?? existingModels;
+    const stripped = splitTrailingAuthProfile(rawRef.trim()).model;
+    const targetKey = Object.hasOwn(activeModels, stripped) ? stripped : resolved.ref.key;
+    const existingEntry = asObjectRecord(activeModels[targetKey]);
+    const existingParams = asObjectRecord(existingEntry?.params);
+    if (existingParams?.thinking !== undefined) {
+      continue;
+    }
+    if (!nextModels) {
+      nextModels = { ...existingModels };
+    }
+    nextModels[targetKey] = {
+      ...existingEntry,
+      params: {
+        ...existingParams,
+        thinking: resolved.level,
+      },
+    };
+    params.changes.push(
+      `Pinned ${params.scopeLabel}.${targetKey}.params.thinking to "${resolved.level}" ${params.reason}.`,
+    );
+  }
+  return nextModels;
+}
+
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): {
   config: OpenClawConfig;
   changes: string[];
@@ -328,10 +419,9 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
   }
   const changes: string[] = [];
   const defaults = asObjectRecord(agents.defaults);
-  const defaultModelRaw = readModelPrimary(defaults?.model);
-  const nextDefaults: Record<string, unknown> | null | undefined = defaults
-    ? { ...defaults }
-    : undefined;
+  const defaultModelRefs = readModelRefs(defaults?.model);
+  const defaultsAdaptive = isAdaptiveValue(defaults?.thinkingDefault);
+  const nextDefaults: Record<string, unknown> | undefined = defaults ? { ...defaults } : undefined;
   let defaultsChanged = false;
 
   const defaultsModels = asObjectRecord(defaults?.models);
@@ -348,57 +438,33 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
     }
   }
 
-  const materializeDefaultModelThinking = (
+  const materializeInDefaults = (
     rawRefs: readonly string[],
     agentModelsObj?: Record<string, unknown> | null,
   ) => {
-    if (!isAdaptiveValue(defaults?.thinkingDefault) || !nextDefaults) {
+    if (!defaultsAdaptive || !nextDefaults) {
       return;
     }
-    const existingModels = asObjectRecord(nextDefaults.models) ?? {};
-    const aliases = buildAliasMap(existingModels, agentModelsObj);
-    let currentModels: Record<string, unknown> | null = null;
-    for (const rawRef of rawRefs) {
-      const resolved = resolveReplacementForRef(cfg, rawRef, aliases);
-      if (!resolved) {
-        continue;
-      }
-      const stripped = splitTrailingAuthProfile(rawRef.trim()).model;
-      const existingAgentRaw = asObjectRecord(
-        asObjectRecord(agentModelsObj?.[stripped])?.params,
-      )?.thinking;
-      const existingAgentCanon = asObjectRecord(
-        asObjectRecord(agentModelsObj?.[resolved.ref.key])?.params,
-      )?.thinking;
-      if (existingAgentRaw !== undefined || existingAgentCanon !== undefined) {
-        continue;
-      }
-      const activeModels = currentModels ?? existingModels;
-      const targetKey = Object.hasOwn(activeModels, stripped) ? stripped : resolved.ref.key;
-      const existingEntry = asObjectRecord(activeModels[targetKey]);
-      const existingParams = asObjectRecord(existingEntry?.params);
-      if (existingParams?.thinking !== undefined) {
-        continue;
-      }
-      if (!currentModels) {
-        currentModels = { ...existingModels };
-      }
-      currentModels[targetKey] = {
-        ...existingEntry,
-        params: {
-          ...existingParams,
-          thinking: resolved.level,
-        },
-      };
-      nextDefaults.models = currentModels;
-      changes.push(
-        `Pinned agents.defaults.models.${targetKey}.params.thinking to "${resolved.level}" to preserve prior "adaptive" behavior while keeping agents.defaults.thinkingDefault="adaptive" for other models.`,
-      );
+    const existingDefaultModels = asObjectRecord(nextDefaults.models);
+    const aliases = buildAliasMap(existingDefaultModels, agentModelsObj);
+    const pinned = pinRemovedGoogleRefsInModelsMap({
+      cfg,
+      rawRefs,
+      targetModels: existingDefaultModels,
+      skipModels: agentModelsObj,
+      aliases,
+      scopeLabel: "agents.defaults.models",
+      reason:
+        'to preserve prior "adaptive" behavior while keeping agents.defaults.thinkingDefault="adaptive" for other models',
+      changes,
+    });
+    if (pinned) {
+      nextDefaults.models = pinned;
       defaultsChanged = true;
     }
   };
 
-  materializeDefaultModelThinking(readModelRefs(defaults?.model));
+  materializeInDefaults(defaultModelRefs);
 
   const migrateAgentEntry = (
     entryValue: unknown,
@@ -424,24 +490,53 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
       }
     }
     const currentDefaultModels = asObjectRecord(nextDefaults?.models);
-    const aliases = buildAliasMap(currentDefaultModels, asObjectRecord(nextEntry.models));
-    const agentPrimary = readModelPrimary(entry.model) ?? defaultModelRaw;
-    if (isAdaptiveValue(entry.thinkingDefault) && agentPrimary) {
-      const resolved = resolveReplacementForRef(cfg, agentPrimary, aliases);
-      if (resolved) {
-        nextEntry.thinkingDefault = resolved.level;
-        changes.push(
-          `Migrated ${scopePrefix}.thinkingDefault from "adaptive" to "${resolved.level}" for ${resolved.ref.key}.`,
+    const currentEntryModels = asObjectRecord(nextEntry.models);
+    const aliases = buildAliasMap(currentDefaultModels, currentEntryModels);
+    const agentRefs = readModelRefs(entry.model);
+    const effectiveRefs = agentRefs.length > 0 ? agentRefs : defaultModelRefs;
+
+    if (isAdaptiveValue(entry.thinkingDefault)) {
+      if (defaultsAdaptive) {
+        const hasRemovedRef = effectiveRefs.some((rawRef) =>
+          Boolean(resolveReplacementForRef(cfg, rawRef, aliases)),
         );
-        changed = true;
+        if (hasRemovedRef) {
+          delete nextEntry.thinkingDefault;
+          changes.push(
+            `Removed redundant ${scopePrefix}.thinkingDefault="adaptive" so per-model pins apply while unaffected models continue inheriting agents.defaults.thinkingDefault="adaptive".`,
+          );
+          const pinned = pinRemovedGoogleRefsInModelsMap({
+            cfg,
+            rawRefs: effectiveRefs,
+            targetModels: currentEntryModels,
+            aliases,
+            scopeLabel: `${scopePrefix}.models`,
+            reason:
+              'to preserve prior "adaptive" behavior without affecting other models in this agent',
+            changes,
+          });
+          if (pinned) {
+            nextEntry.models = pinned;
+          }
+          changed = true;
+        }
+      } else {
+        const uniformLevel = resolveUniformAllowedGoogleLevel({ cfg, agent: entry, aliases });
+        if (uniformLevel) {
+          nextEntry.thinkingDefault = uniformLevel;
+          changes.push(
+            `Migrated ${scopePrefix}.thinkingDefault from "adaptive" to "${uniformLevel}" for allowlist-scoped Google models.`,
+          );
+          changed = true;
+        }
       }
     } else if (entry.thinkingDefault === undefined) {
-      materializeDefaultModelThinking(readModelRefs(entry.model), asObjectRecord(nextEntry.models));
+      materializeInDefaults(agentRefs, currentEntryModels);
     }
     return { nextEntry, changed };
   };
 
-  let nextEntries: Record<string, unknown> | null | undefined;
+  let nextEntries: Record<string, unknown> | undefined;
   let entriesChanged = false;
   const entriesRecord = asObjectRecord(agents.entries);
   if (entriesRecord) {

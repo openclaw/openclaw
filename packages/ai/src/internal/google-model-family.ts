@@ -56,9 +56,39 @@ function stripGoogleModelPrefixes(modelId: string): string {
     .replace(/^models\//u, "");
 }
 
+function isOfficialGoogleAiStudioBaseUrl(baseUrl?: string | null): boolean {
+  const trimmed = typeof baseUrl === "string" ? baseUrl.trim().replace(/\/+$/u, "") : "";
+  if (!trimmed) {
+    return true;
+  }
+  const normalized = trimmed.toLowerCase();
+  return (
+    normalized === "https://generativelanguage.googleapis.com" ||
+    normalized === "https://generativelanguage.googleapis.com/v1beta"
+  );
+}
+
+function usesPriorGoogleInteractionsRoute(params: {
+  provider: string;
+  isGemma4: boolean;
+  api?: string | null;
+  baseUrl?: string | null;
+}): boolean {
+  if (params.provider !== "google" || params.isGemma4) {
+    return false;
+  }
+  const explicitApi = normalizeLowercaseStringOrEmpty(params.api);
+  if (explicitApi) {
+    return explicitApi === "google-interactions";
+  }
+  return isOfficialGoogleAiStudioBaseUrl(params.baseUrl);
+}
+
 export function resolveRemovedGoogleAdaptiveThinkingLevel(params: {
   provider?: string | null;
   modelId?: string | null;
+  api?: string | null;
+  baseUrl?: string | null;
   thinkingLevelMap?: Partial<Record<string, string | null>> | null;
 }): "minimal" | "medium" | "high" | undefined {
   const provider = normalizeLowercaseStringOrEmpty(params.provider);
@@ -81,7 +111,16 @@ export function resolveRemovedGoogleAdaptiveThinkingLevel(params: {
     return undefined;
   }
   let target: "minimal" | "medium" | "high";
-  if (isGemma4) {
+  if (
+    usesPriorGoogleInteractionsRoute({
+      provider,
+      isGemma4,
+      api: params.api,
+      baseUrl: params.baseUrl,
+    })
+  ) {
+    target = "high";
+  } else if (isGemma4) {
     target = "high";
   } else if (
     isHelium ||

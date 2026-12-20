@@ -203,7 +203,9 @@ position on later requests.
   dynamic thinking budget). Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use
   discrete `thinkingLevel` values and do not offer `adaptive`; `openclaw doctor --fix`
   and upgrade/startup migrations rewrite saved `adaptive` settings for those
-  models to the fixed level they previously ran (`high` for Neon, Hydrogen,
+  models to the fixed level they previously ran (`high` on the official AI
+  Studio Interactions route, or Google's server default on Vertex, Gemini CLI,
+  and explicit `google-generative-ai` routes: `high` for Neon, Hydrogen,
   Helium, Gemini 3 Pro/Flash previews, `gemini-pro-latest`/`gemini-flash-latest`,
   and Gemma 4; `minimal` for Gemini 3.1/3.5 Flash-Lite and
   `gemini-flash-lite-latest`; `medium` for Carbon, Argon, and Gemini 3.5-3.8

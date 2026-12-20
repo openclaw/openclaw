@@ -15,6 +15,7 @@ import {
 import { isLegacyCodexProviderId } from "../../../config/legacy-codex-provider.js";
 import {
   applySessionEntryReplacements,
+  loadSessionEntryReadOnly,
   scanDoctorSessionEntriesStrict,
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
@@ -262,6 +263,8 @@ function repairCodexSessionStoreRoutes(params: {
   authProfileOnly?: boolean;
   providerRenameOnly?: boolean;
   retirement?: SessionModelRetirement;
+  cfg?: OpenClawConfig;
+  loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
   providerRenames?: readonly ProviderRename[];
   warnings?: string[];
   onConstrainedSelection?: () => void;
@@ -373,10 +376,12 @@ function repairCodexSessionStoreRoutes(params: {
           params.retirement.warnings,
         )
       : false;
-    const changedGoogleAdaptive = repairGoogleAdaptiveSessionEntry(
-      entry,
-      params.retirement?.defaultModelRef,
-    );
+    const changedGoogleAdaptive = repairGoogleAdaptiveSessionEntry(entry, {
+      sessionKey,
+      defaultModelRef: params.retirement?.defaultModelRef,
+      cfg: params.cfg,
+      loadSessionEntry: (key) => params.store[key] ?? params.loadSessionEntry?.(key),
+    });
     if (
       !changedProviderRoute &&
       !changedModelRoute &&
@@ -585,6 +590,8 @@ export async function maybeRepairCodexSessionRoutes(params: {
         authProfileOnly,
         providerRenameOnly: params.providerRenameOnly,
         retirement,
+        cfg: params.cfg,
+        loadSessionEntry: (key) => loadSessionEntryReadOnly({ ...sessionScope, sessionKey: key }),
         providerRenames,
         warnings,
         onConstrainedSelection: () => {
