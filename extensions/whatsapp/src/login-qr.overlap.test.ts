@@ -229,6 +229,7 @@ it("keeps a retry pending across QR reuse and confirms its scan for both waiters
   const closeRetry = queueSocket("retry");
   const first = startWebLoginWithQr({ accountId });
   await opening.entered;
+  const early = waitForWebLogin({ accountId });
   const beforeCredentialPersistence = checking.wait;
   const retry = startWebLoginWithQr({ accountId, force: true, beforeCredentialPersistence });
   await checking.entered;
@@ -240,8 +241,7 @@ it("keeps a retry pending across QR reuse and confirms its scan for both waiters
   expect((await retry).qrDataUrl).toBe("image:retry");
   expect(closeFirst).toHaveBeenCalledOnce();
   expect(closeRetry).not.toHaveBeenCalled();
-  const [otherWait] = await Promise.all([waitForWebLogin({ accountId }), connect()]);
-  expect(otherWait.connected).toBe(true);
+  await Promise.all([expect(early).resolves.toMatchObject({ connected: true }), connect()]);
   expect(closeRetry).toHaveBeenCalledOnce();
 });
 

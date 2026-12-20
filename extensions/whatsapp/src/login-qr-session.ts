@@ -44,6 +44,7 @@ export class LoginStart {
   private readonly starts: Set<LoginStart>;
   readonly isRetry: boolean;
   readonly finished = createDeferred<void>();
+  replacement?: LoginStart;
   session?: QrLogin;
   cancellation?: string;
 
@@ -64,20 +65,21 @@ export class LoginStart {
     }
   }
 
-  retireOthers(cause: "published" | "cleared") {
-    const active = getActiveLogin(this.accountId);
-    if (active?.start !== this) {
+  retireOthers(cause: "published" | "connected" | "cleared") {
+    const active = getActiveLogin(this.accountId)?.start;
+    if (active !== this) {
       this.assertPending();
-      closeLogin(active);
     }
-    for (const pending of startingLogins.get(this.accountId) ?? []) {
-      if (pending === this && cause === "published") {
+    const pending = startingLogins.get(this.accountId) ?? [];
+    for (const other of [active, ...pending]) {
+      if (other === this && cause === "published") {
         break;
       }
-      if (pending !== this && (pending.session || cause === "published")) {
-        pending.cancellation = cause === "cleared" ? LINK_CLEARED : undefined;
-        pending.finish();
-        closeLogin(pending.session);
+      if (other && other !== this && (other.session || cause !== "cleared")) {
+        other.replacement = cause === "cleared" ? undefined : this;
+        other.cancellation = cause === "cleared" ? LINK_CLEARED : undefined;
+        other.finish();
+        closeLogin(other.session);
       }
     }
   }
@@ -86,7 +88,7 @@ export class LoginStart {
     if (login.lifetime.signal.aborted || (this.isRetry && login.error !== undefined)) {
       return false;
     }
-    this.retireOthers("published");
+    this.retireOthers(login.qrDataUrl ? "published" : "connected");
     this.starts.delete(this);
     if (login.qrDataUrl) {
       activeLogins.set(this.accountId, login);
@@ -256,10 +258,8 @@ export async function openQrLogin(opts: {
     await opts.beforeBootstrapPersistence();
 
     while (true) {
-      const outcome = await Promise.race([
-        ready.promise,
-        login.qrDataUrl ? undefined : login.qrUpdate.promise,
-      ]);
+      const update = login.qrDataUrl ? undefined : login.qrUpdate.promise;
+      const outcome = await Promise.race([ready.promise, update]);
       if (login.lifetime.signal.aborted) {
         return { message: opts.start.cancellation ?? QR_UNAVAILABLE };
       }

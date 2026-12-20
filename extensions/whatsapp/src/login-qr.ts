@@ -174,31 +174,39 @@ export async function waitForWebLogin(
   const { runtime = defaultRuntime, currentQrDataUrl } = opts;
   const cfg = await captureRuntimeConfigAsyncReader()();
   const { accountId } = resolveWhatsAppAccount({ cfg, accountId: opts.accountId });
-  const start = getLoginStart(accountId);
-  const alreadyConnected = start?.session?.connected;
-  const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 120_000, 1000);
-  const deadline = performance.now() + timeoutMs;
-  if (start?.isPending()) {
-    const timedOut = await raceWithTimeout(start.finished.promise, timeoutMs, () => true);
-    if (timedOut) {
-      return waitTimeout();
-    }
-  }
-  const login = start?.session;
-  if (!login) {
-    return qrExpired("No active WhatsApp login in progress.");
-  }
-  if (!isLoginFresh(login)) {
-    closeLogin(login);
-    return qrExpired("The WhatsApp QR code expired. Start a new login to get another code.");
-  }
-  const { signal } = login.lifetime;
-  const onClose = { signal, onAbort: () => "closed" as const };
+  let start = getLoginStart(accountId);
+  const followReplacements = start?.isPending();
+  const connectedAtEntry = start?.session?.connected ? start.session : undefined;
+  const deadline = performance.now() + resolveTimerTimeoutMs(opts.timeoutMs, 120_000, 1000);
+  let login: QrLogin | undefined;
   while (true) {
     const remaining = deadline - performance.now();
     if (remaining <= 0) {
       break;
     }
+    if (followReplacements && start?.replacement) {
+      start = start.replacement;
+      continue;
+    }
+    if (start?.isPending()) {
+      if (await raceWithTimeout(start.finished.promise, remaining, () => true)) {
+        break;
+      }
+      if (!start.replacement && !start.cancellation && !start.session?.confirmation) {
+        start = getLoginStart(accountId) ?? start;
+      }
+      continue;
+    }
+    if (!start?.session) {
+      return qrExpired("No active WhatsApp login in progress.");
+    }
+    if (login !== start.session && !isLoginFresh(start.session)) {
+      closeLogin(start.session);
+      return qrExpired("The WhatsApp QR code expired. Start a new login to get another code.");
+    }
+    login = start.session;
+    const { signal } = login.lifetime;
+    const onClose = { signal, onAbort: () => "closed" as const };
     if (login.error) {
       const loggedOut = login.errorStatus === 401;
       const message = loggedOut
@@ -212,13 +220,9 @@ export async function waitForWebLogin(
         : { connected: false, message };
     }
 
-    if (login.connected && alreadyConnected && !signal.aborted) {
-      const state = await raceWithTimeout(
-        checkLinkedLogin(login),
-        remaining,
-        () => "unstable",
-        onClose,
-      );
+    if (login === connectedAtEntry && !signal.aborted) {
+      const check = checkLinkedLogin(login);
+      const state = await raceWithTimeout(check, remaining, () => "unstable", onClose);
       if (state === "unstable" && !signal.aborted) {
         break;
       }
@@ -228,6 +232,7 @@ export async function waitForWebLogin(
     }
     if (login.connected) {
       login.confirmation = { connected: true, message: "✅ Linked! WhatsApp is ready." };
+      login.start.retireOthers("connected");
       runtime.log(success(login.confirmation.message));
       closeLogin(login);
       qrLinkedAccounts.add(accountId);
@@ -243,15 +248,11 @@ export async function waitForWebLogin(
     }
 
     const result = await raceWithTimeout(
-      Promise.race([
-        login.waitPromise.then(() => "done" as const),
-        login.qrUpdate.promise.then(() => "qr-update" as const),
-      ]),
+      Promise.race([login.waitPromise.then(() => "done" as const), login.qrUpdate.promise]),
       remaining,
       () => "timeout" as const,
       onClose,
     );
-
     if (result === "timeout") {
       break;
     }
@@ -259,10 +260,6 @@ export async function waitForWebLogin(
       return qrExpired();
     }
   }
-  return waitTimeout();
-}
-
-function waitTimeout() {
   return {
     connected: false,
     code: "wait-timeout" as const,
