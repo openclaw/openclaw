@@ -101,6 +101,7 @@ is_probe() {
             --|--end-of-options)
               if [ "$command" = fetch ]; then fetch_separator=$((argument_count - $#)); fi
               continue ;;
+            --help|--help-all) [ "$command" != fetch ] || return 1 ;;
             --recurse-submodules) continue ;;
             --?*)
               name=\${arg%%=*}
@@ -127,7 +128,10 @@ is_probe() {
                 fetch) flags=\${arg%%[jo]*} ;;
                 pull) flags=\${arg%%[jorsSX]*} ;;
               esac
-              case $flags in *m*) multiple_fetch=1 ;; esac
+              case $command:$flags in
+                fetch:*h*) return 1 ;;
+                *:*m*) multiple_fetch=1 ;;
+              esac
               case $command:\${arg#"$flags"} in
                 fetch:[jo]|pull:[osX]) skip_value=1 ;;
               esac ;;
@@ -263,6 +267,7 @@ query_repository() {
   shift "$tail_count"
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
+    object_pack_directory) "$git" "$@" rev-parse --path-format=absolute --git-path objects/pack 2>/dev/null ;;
     pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
@@ -331,7 +336,7 @@ EOF
       fetch_cwd=
       bundle_remote=
       single_remote=
-      if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ] && [ -z "$fetch_remote" ] &&
+      if [ "$command" = fetch ] && [ -z "$fetch_remote" ] &&
           [ -z "$all_fetch" ] && [ "$("$git" "$@" config --bool --get fetch.all)" = true ]; then
         IFS=' .' read -r git_label version_label major minor release <<EOF
 $("$git" version)
@@ -1174,6 +1179,27 @@ check_shared_shallow() {
     return 1
   fi
 }
+fetch_may_walk_refs() {
+  if [ "$single_remote" = 1 ]; then
+    [ -n "$explicit_filter$fetch_history" ] && return 0
+  elif [ -n "$fetch_remote$multiple_fetch" ] || [ "$all_fetch" = 1 ]; then
+    return 1
+  fi
+  object_dir=$common/objects
+  if [ -n "\${GIT_OBJECT_DIRECTORY:-}" ]; then
+    # Keep a suffix so command substitution preserves trailing newlines in the directory.
+    object_dir=$(query_repository object_pack_directory "$@") || return 0
+    object_dir=\${object_dir%/pack}
+  fi
+  # A borrowed store can supply an ordinary pack. Don't follow alternate paths.
+  [ -s "$object_dir/info/alternates" ] && return 0
+  [ -n "\${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}" ] && return 0
+  for pack in "$object_dir"/pack/*.pack; do
+    [ -f "\${pack%.pack}.promisor" ] && continue
+    [ -f "$pack" ] && [ -f "\${pack%.pack}.idx" ] && return 0
+  done
+  return 1
+}
 fetch_defaults() {
   if query_repository blobless "$@" && query_repository shared "$@"; then
     if [ "$unfiltered_fetch" = 1 ]; then
@@ -1181,9 +1207,8 @@ fetch_defaults() {
       return 1
     fi
     query_repository register_remotes "$@" || return 1
-    # Git can walk all refs for an object ID or a ref update even with an inherited filter.
-    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -n "$explicit_filter$fetch_history" ] &&
-        [ -z "$fetch_stdin$ref_walk" ]; then
+    # Even a branch fetch can walk all refs when its tip is in a non-promisor pack.
+    if [ "$command" = fetch ] && [ -z "$fetch_stdin$ref_walk" ] && fetch_may_walk_refs "$@"; then
       ref_walk=1
     fi
   elif [ "$command" = pull ]; then
