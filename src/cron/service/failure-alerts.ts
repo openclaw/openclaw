@@ -338,42 +338,56 @@ export function resolveFailureAlert(
   };
 }
 
+function asAnnouncement(job: CronStoredJob): CronStoredJob {
+  return job.delivery?.mode === "none"
+    ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
+    : job;
+}
+
+function hasDirectAlertTopic(job: CronJob) {
+  const destination = job.delivery?.failureDestination;
+  return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
+}
+
 export function retargetFailureThread(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
   patch: CronJobPatch,
 ): CronJobPatch {
-  const { delivery } = patch;
+  const { delivery = {} } = patch;
   const destination = next.delivery?.failureDestination;
-  const nestedTopic = !destination?.to && destination?.threadId !== undefined;
+  const nestedTopic =
+    !destination?.to && (destination?.threadId !== undefined || hasDirectAlertTopic(next));
   if (
-    !delivery ||
+    previous.delivery?.mode === "webhook" ||
+    next.delivery?.mode === "webhook" ||
     next.failureAlert === false ||
     (next.failureAlert?.threadId === undefined && !nestedTopic) ||
     (patch.failureAlert && "threadId" in patch.failureAlert) ||
     (delivery.failureDestination && "threadId" in delivery.failureDestination) ||
-    (previous.delivery?.to === next.delivery?.to &&
-      previous.delivery?.channel === next.delivery?.channel &&
-      previous.delivery?.mode === next.delivery?.mode)
+    (!("to" in delivery || "channel" in delivery || "mode" in delivery || "target" in delivery) &&
+      !("agentId" in patch || "sessionKey" in patch || "sessionTarget" in patch))
   ) {
     return patch;
   }
-  const before = resolveFailureAlert(state, previous);
-  const after = resolveFailureAlert(state, next);
+  const announcement = asAnnouncement(next);
+  const before = resolveFailureAlert(state, asAnnouncement(previous));
+  const after = resolveFailureAlert(state, announcement);
   if (
     !after?.to ||
     after.mode !== "announce" ||
+    before?.mode === "webhook" ||
     (before && sameFailureAlertRecipient(before, after))
   ) {
     return patch;
   }
   const defaults = resolveCronDeliveryDefaultsScope(
     state.deps.cronConfig,
-    next,
+    announcement,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  const primary = resolveCronDeliveryPlan(next, defaults);
+  const primary = resolveCronDeliveryPlan(announcement, defaults);
   if (primary.mode !== "announce" || !sameFailureAlertRecipient(primary, after)) {
     return patch;
   }
@@ -738,9 +752,7 @@ function canRequestOwnerRepair(job: CronJob, alertConfig: ResolvedFailureAlert, 
       (route.channel !== undefined ||
         route.to !== undefined ||
         route.threadId !== undefined ||
-        (route === job.delivery?.failureDestination &&
-          route.mode === "announce" &&
-          Object.hasOwn(route, "threadId")) ||
+        (route === job.delivery?.failureDestination && hasDirectAlertTopic(job)) ||
         route.accountId !== undefined),
   );
   return (

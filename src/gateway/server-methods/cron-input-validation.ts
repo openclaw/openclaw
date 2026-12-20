@@ -191,9 +191,8 @@ export async function assertValidCronUpdatePatch(params: {
     ) {
       failureDestination.accountId = undefined;
     }
-    // The Gateway must authorize the same alert destination the store will persist.
-    retargetFailureThread(alertDeps, params.currentJob, nextJob, params.patch);
   }
+  retargetFailureThread(alertDeps, params.currentJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||

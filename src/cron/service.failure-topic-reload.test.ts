@@ -8,7 +8,7 @@ import { setupCronServiceSuite } from "./service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { loadCronStore } from "./store.js";
-import type { CronJobCreate, CronJobPatch } from "./types.js";
+import type { CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite();
 const a = "-1001111111111";
@@ -31,6 +31,7 @@ type TopicCase = {
   name: string;
   initial: Partial<CronJobCreate>;
   patch: CronJobPatch;
+  followUp?: { mode: "none" | "announce" | "webhook"; threadId?: number; patch: CronJobPatch };
   config?: CronConfig;
   expected: { to: string; threadId?: number } | "repair";
   marker?: boolean;
@@ -58,6 +59,13 @@ const cases: TopicCase[] = [
     patch: { agentId: "old", delivery: { ...primary, threadId: 77 } },
     config: scoped,
     expected: { to: a, threadId: 41 },
+  },
+  {
+    name: "agent alone selects a different default chat",
+    initial: { agentId: "next", delivery: { mode: "announce" }, failureAlert: topic },
+    patch: { agentId: "old" },
+    config: scoped,
+    expected: { to: b, threadId: 55 },
   },
   {
     name: "thread-only failure destination",
@@ -88,6 +96,55 @@ const cases: TopicCase[] = [
     initial: { delivery: { mode: "none" }, failureAlert: topic },
     patch: { delivery: { mode: "announce", ...move.delivery } },
     expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "enable announcements in the same chat",
+    initial: { delivery: { ...primary, mode: "none" }, failureAlert: topic },
+    patch: { delivery: { mode: "announce" } },
+    expected: { to: a, threadId: 41 },
+  },
+  {
+    name: "move while announcements are off, then enable them",
+    initial: { delivery: { ...primary, mode: "none" }, failureAlert: topic },
+    patch: move,
+    followUp: { mode: "none", threadId: 77, patch: { delivery: { mode: "announce" } } },
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "switch to a webhook and back without retargeting the failure topic",
+    initial: inherited,
+    patch: { delivery: { mode: "webhook", to: "https://example.invalid/notify" } },
+    followUp: {
+      mode: "webhook",
+      threadId: 41,
+      patch: { delivery: { mode: "announce", ...move.delivery } },
+    },
+    expected: { to: b, threadId: 41 },
+  },
+  {
+    name: "name a topicless chat for the first time",
+    initial: { delivery: { mode: "announce", channel: "last" }, failureAlert: topic },
+    patch: { delivery: { channel: "telegram", to: b } },
+    expected: { to: b },
+  },
+  {
+    name: "threshold only",
+    initial: { delivery: primary, failureAlert: { ...topic, after: 2 } },
+    patch: { failureAlert: { after: 1 } },
+    expected: { to: a, threadId: 41 },
+  },
+  {
+    name: "name only",
+    initial: inherited,
+    patch: { name: "renamed" },
+    expected: { to: a, threadId: 41 },
+  },
+  {
+    name: "move again after clearing the inherited topic",
+    initial: { ...owned, ...inherited },
+    patch: { delivery: { to: b } },
+    followUp: { mode: "announce", patch: { delivery: { to: c, threadId: 99 } } },
+    expected: { to: c, threadId: 99 },
   },
   {
     name: "independent failure recipient",
@@ -147,35 +204,48 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
       }),
     );
   const cron = service();
-  let updated: { id: string; revision: string };
-  try {
-    await cron.start();
-    const job = await cron.add(cronTestInput(structuredClone(scenario.initial)));
+  const update = async (currentJob: CronStoredJob, patch: CronJobPatch) => {
     const preview = await assertValidCronUpdatePatch({
       cfg: { cron: cronConfig },
       defaultAgentId: cron.getDefaultAgentId(),
-      currentJob: job,
-      patch: structuredClone(scenario.patch),
+      currentJob,
+      patch: structuredClone(patch),
     });
-    const saved = await cron.update(job.id, structuredClone(scenario.patch));
+    const saved = await cron.update(currentJob.id, structuredClone(patch));
+    const stored = expectDefined(
+      (await loadCronStore(storePath)).jobs.find((job) => job.id === currentJob.id),
+      "persisted job",
+    );
     const revision = resolveCronOperatorExecutionRevision(preview);
     expect.soft(resolveCronOperatorExecutionRevision(saved)).toBe(revision);
-    updated = { id: job.id, revision };
+    expect.soft(resolveCronOperatorExecutionRevision(stored)).toBe(revision);
+    return stored;
+  };
+  let stored: CronStoredJob;
+  try {
+    await cron.start();
+    const job = await cron.add(cronTestInput(structuredClone(scenario.initial)));
+    stored = await update(job, scenario.patch);
+    if (scenario.followUp) {
+      expect.soft(stored.delivery?.mode).toBe(scenario.followUp.mode);
+      expect
+        .soft(stored.failureAlert && stored.failureAlert.threadId)
+        .toBe(scenario.followUp.threadId);
+      stored = await update(stored, scenario.followUp.patch);
+    }
   } finally {
     cron.stop();
   }
 
-  const stored = expectDefined(
-    (await loadCronStore(storePath)).jobs.find((job) => job.id === updated.id),
-    "persisted job",
-  );
   const resumed = service();
   try {
     await resumed.start();
-    const job = expectDefined(await resumed.readJob(updated.id), "reloaded job");
-    for (const entry of [stored, job]) {
-      expect.soft(resolveCronOperatorExecutionRevision(entry)).toBe(updated.revision);
-      if (scenario.marker !== undefined) {
+    const job = expectDefined(await resumed.readJob(stored.id), "reloaded job");
+    expect
+      .soft(resolveCronOperatorExecutionRevision(job))
+      .toBe(resolveCronOperatorExecutionRevision(stored));
+    if (scenario.marker !== undefined) {
+      for (const entry of [stored, job]) {
         const destination = entry.delivery?.failureDestination;
         expect.soft(Object.hasOwn(destination ?? {}, "threadId")).toBe(scenario.marker);
         expect.soft(destination?.threadId).toBeUndefined();

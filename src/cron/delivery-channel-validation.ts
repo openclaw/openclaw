@@ -154,9 +154,9 @@ export async function assertValidCronAnnounceDelivery(params: {
       cfg: params.cfg,
       channel:
         resolveAnnounceValidationChannel(failureDestination) ??
-        (params.delivery?.mode === "announce" &&
+        (params.delivery &&
+        params.delivery.mode !== "webhook" &&
         !failureDestination.to &&
-        failureDestination.threadId === undefined &&
         Object.hasOwn(failureDestination, "threadId")
           ? resolveAnnounceValidationChannel(params.delivery)
           : undefined),
