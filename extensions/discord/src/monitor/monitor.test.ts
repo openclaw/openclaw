@@ -521,21 +521,19 @@ describe("discord component interactions", () => {
     await expectBlockedGuildButton({ guildId, interactionId, guildEntries });
   });
 
-  it.each(["stored", "already-terminal", "failed"] as const)(
+  it.each(["stored", "inactive", "saved-refresh-failed", "failed"] as const)(
     "keeps a %s credential modal submission out of agent dispatch",
     async (outcome) => {
-      const resolve = vi.spyOn(questionGatewayRuntime, "resolveSecret");
+      const resolve = vi.spyOn(questionGatewayRuntime, "submitDiscordCredentialForm");
       if (outcome === "failed") {
         resolve.mockRejectedValueOnce(new Error("synthetic store failure"));
-      } else if (outcome === "already-terminal") {
-        resolve.mockResolvedValueOnce({ status: "already-terminal", reason: "already-terminal" });
       } else {
-        resolve.mockResolvedValueOnce({ status: "stored", questionId: "ask_" + "a".repeat(32) });
+        resolve.mockResolvedValueOnce(outcome);
       }
       try {
         await registerEntries(
           [],
-          [createModalEntry({ callbackData: "ocq-secret:ask_" + "a".repeat(32), reusable: false })],
+          [createModalEntry({ credentialTicket: "synthetic-ticket", reusable: false })],
         );
         const modal = createDiscordComponentModal(createComponentContext());
         const { interaction, reply } = createModalInteraction({
@@ -546,16 +544,19 @@ describe("discord component interactions", () => {
         expect(resolve).toHaveBeenCalledWith(
           expect.objectContaining({
             value: "Casey",
-            caller: expect.objectContaining({ channelId: "discord", senderId: "123456789" }),
+            senderId: "123456789",
+            ticket: "synthetic-ticket",
           }),
         );
         expect(reply).toHaveBeenCalledWith({
           content:
             outcome === "stored"
               ? "Credential stored securely."
-              : outcome === "already-terminal"
-                ? "This credential request was already answered."
-                : "Could not store this credential. Request a new one and try again.",
+              : outcome === "inactive"
+                ? "This credential request is no longer active."
+                : outcome === "saved-refresh-failed"
+                  ? "Credential saved, but runtime refresh failed. Retry secrets.reload; do not resubmit."
+                  : "Storage outcome unconfirmed. Check the trusted client; do not resubmit.",
           ephemeral: true,
         });
         expect(dispatchReplyMock).not.toHaveBeenCalled();
@@ -568,7 +569,10 @@ describe("discord component interactions", () => {
   );
 
   async function runModalSubmission() {
-    await registerEntries([], [createModalEntry({ reusable: false })]);
+    await registerEntries(
+      [],
+      [createModalEntry({ callbackData: "ocq-secret:ordinary-plugin-form", reusable: false })],
+    );
 
     const modal = createDiscordComponentModal(
       createComponentContext({

@@ -2,6 +2,7 @@ import type { QuestionRequestQuestion } from "../../../packages/gateway-protocol
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { resolveControlUiSessionLinkBase } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readDiscordCredentialForm } from "../../infra/discord-credential-form.js";
 import { runWithQuestionChannelDeliveries } from "../../infra/question-channel-runtime.js";
 import { buildAgentHarnessQuestionPromptPayload } from "../harness/user-input-bridge.js";
 
@@ -39,9 +40,12 @@ export async function sendQuestionToolPrompt(params: {
       return;
     }
     const controlUiBase = resolveControlUiSessionLinkBase(params.config);
-    const discordNative = params.messageChannel?.toLowerCase() === "discord";
+    const discordNative =
+      params.messageChannel?.toLowerCase() === "discord"
+        ? readDiscordCredentialForm(questionId)
+        : undefined;
     const text = discordNative
-      ? `🔑 Agent requests credential ${binding.name} (${binding.kind}). Use the button to enter it privately; do not reply with the secret.`
+      ? `🔑 ${discordNative.description} Use a trusted OpenClaw client${controlUiBase ? ": " + controlUiBase + "/ask/" + encodeURIComponent(questionId) : ""}. Optional Discord form: Discord receives the unmasked credential. Never reply in chat with the secret.`
       : controlUiBase
         ? `🔑 Agent requests credential ${binding.name} (${binding.kind}). Reply is disabled for secrets — open to provide it: ${controlUiBase}/ask/${encodeURIComponent(questionId)}`
         : "Credential request unavailable here: no reachable Control UI link. Open a trusted Control UI or native app and retry, or ask the operator to enable Control UI and configure gateway.publicOrigin. Never send credentials in chat.";
@@ -53,14 +57,15 @@ export async function sendQuestionToolPrompt(params: {
         ...(discordNative
           ? {
               discord: {
+                credentialTicket: discordNative.ticket,
                 // Opening a modal is not a submission. Keep the trigger available if dismissed.
                 components: {
                   reusable: true,
                   // The adapter renders payload.text as fallback text; do not duplicate it in blocks.
                   modal: {
                     title: `Enter ${binding.name}`.slice(0, 45),
-                    callbackData: `ocq-secret:${questionId}`,
-                    triggerLabel: "Enter credential",
+                    allowedUsers: [discordNative.senderId],
+                    triggerLabel: "Use Discord (unmasked)",
                     triggerStyle: "primary",
                     fields: [{ type: "text", name: "secret", label: "Credential", required: true }],
                   },

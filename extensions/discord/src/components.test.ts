@@ -125,11 +125,12 @@ describe("discord components", () => {
         reusable: true,
         modal: {
           title: "Enter credential",
-          callbackData: "ocq-secret:pending",
+          credentialTicket: "synthetic-ticket",
           fields: [{ type: "text", name: "secret", label: "Credential", required: true }],
         },
       }),
     });
+    expect(result.modals[0]?.credentialTicket).toBeUndefined();
     expect(
       JSON.stringify(result.components.map((component) => component.serialize())).split(text),
     ).toHaveLength(2);
@@ -323,15 +324,16 @@ describe("discord component registry", () => {
 
   it("keeps reusable credential modal triggers available after opening without submitting", async () => {
     const result = buildDiscordComponentMessage({
-      spec: requireSpec({
+      spec: {
         reusable: true,
         modal: {
           title: "Enter credential",
-          callbackData: "ocq-secret:pending",
+          credentialTicket: "synthetic-ticket",
           fields: [{ type: "text", name: "secret", label: "Credential", required: true }],
         },
-      }),
+      },
     });
+    expect(result.modals[0]?.credentialTicket).toBe("synthetic-ticket");
     await registerDiscordComponentEntries({
       entries: result.entries,
       modals: result.modals,

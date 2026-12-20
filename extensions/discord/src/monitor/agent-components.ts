@@ -284,39 +284,29 @@ export function createDiscordComponentModal(ctx: AgentComponentContext): Modal {
       }
       const { consumed, ...authorized } = resolved;
 
-      if (consumed.callbackData?.startsWith("ocq-secret:")) {
-        const questionId = consumed.callbackData.slice("ocq-secret:".length);
+      if (consumed.credentialTicket) {
+        await interaction.defer({ ephemeral: true });
         const secretField = consumed.fields.find((field) => field.type === "text");
         const value = secretField
           ? resolveModalFieldValues(secretField, interaction)[0]
           : undefined;
-        if (!value) {
-          await interaction.reply({ content: "A credential is required.", ephemeral: true });
-          return;
-        }
-        await interaction.defer({ ephemeral: true });
-        let feedback = "Credential stored securely.";
-        try {
-          const result = await questionGatewayRuntime.resolveSecret({
-            cfg: ctx.cfg,
-            questionId,
-            value,
-            caller: {
-              channelId: "discord",
-              accountId: ctx.accountId,
-              senderId: interaction.userId,
-            },
-            clientDisplayName: `Discord credential modal (${ctx.accountId})`,
-          });
-          if (result.status === "denied") {
-            feedback = "Only the requester can submit this credential.";
-          } else if (result.status === "already-terminal") {
-            feedback = "This credential request was already answered.";
-          }
-        } catch {
-          feedback = "Could not store this credential. Request a new one and try again.";
-        }
-        await interaction.reply({ content: feedback, ephemeral: true });
+        const status = await questionGatewayRuntime
+          .submitDiscordCredentialForm({
+            ticket: consumed.credentialTicket,
+            accountId: ctx.accountId,
+            senderId: interaction.userId,
+            value: value ?? "",
+          })
+          .catch(() => "unknown" as const);
+        const feedback = {
+          stored: "Credential stored securely.",
+          "saved-refresh-failed":
+            "Credential saved, but runtime refresh failed. Retry secrets.reload; do not resubmit.",
+          inactive: "This credential request is no longer active.",
+          denied: "Only the requester can submit a nonempty credential.",
+          unknown: "Storage outcome unconfirmed. Check the trusted client; do not resubmit.",
+        };
+        await interaction.reply({ content: feedback[status], ephemeral: true });
         return;
       }
 

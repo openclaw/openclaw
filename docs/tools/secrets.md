@@ -116,18 +116,29 @@ iOS, macOS, and Android render the same card with a masked secret field.
 Control UI, TUI, and native app cards arrive through the existing Gateway connection
 and do not require `gateway.publicOrigin` or a public link.
 
-Discord requests offer an **Enter credential** button that opens a native modal.
-Submit the credential in that form, not as a message. The modal answer goes directly
-to the protected secret store; it is not dispatched as an agent message or returned
-to the model. Confirmation is ephemeral. Discord processes the form submission,
-and its text field is not a password-masked field. A public Control UI origin is
-not required for this native flow.
-
-Other chat channels deliver a link to the Control UI prompt. Plain-text chat
+By default, Discord and other chat channels deliver a link to the Control UI
+prompt. Plain-text chat
 replies are never captured as credential answers. Links require an enabled Control
 UI and a configured `gateway.publicOrigin`. Without a usable link, delivery
 reports a visible blocker and cancels the pending request. Open a trusted Control
 UI or native app and retry, or ask the operator to configure the public origin.
+
+### Optional Discord entry
+
+Only if you trust Discord to process credentials, set
+`OPENCLAW_DISCORD_CREDENTIAL_FORMS=1` on the hosted Gateway.
+**Discord receives the raw value, and the field is not masked.** Only the
+confirmation is ephemeral. Prefer a trusted OpenClaw client when possible.
+
+For requests with a verified Discord sender and account, the optional form
+shows whether it creates or replaces a shared secret and lists its allowed
+hosts in the channel before entry. Configured Control UI links remain available.
+If the host list cannot be displayed safely, use a trusted client instead.
+Only the original requester can submit through the same Discord account.
+Dismiss and reopen the form as needed before submitting. Submission is
+single-use and expires with the pending request. If runtime refresh fails
+after a save, retry `secrets.reload`, not the submission. For an unknown
+outcome, check the store in a trusted client first.
 
 Creating a credential request requires `operator.admin` plus the agent's trusted,
 live runtime authority. A run ID or an administrator connection alone is not

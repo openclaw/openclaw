@@ -116,6 +116,7 @@ export type DiscordModalFieldSpec = {
 };
 
 export type DiscordModalSpec = {
+  credentialTicket?: string;
   title: string;
   callbackData?: string;
   triggerLabel?: string;
@@ -165,6 +166,7 @@ export type DiscordModalFieldDefinition = Omit<DiscordModalFieldSpec, "name"> & 
 };
 
 export type DiscordModalEntry = DiscordInteractionEntry & {
+  credentialTicket?: string;
   title: string;
   fields: DiscordModalFieldDefinition[];
 };
