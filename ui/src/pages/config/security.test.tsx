@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
+import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -10,8 +11,8 @@ import {
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
-import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { completeConfigContext } from "./config-page.test-support.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { completeConfigContext, createConfigRouteContext } from "./config-page.test-support.ts";
 import { extractQuickSettingsSecurity } from "./security-model.ts";
 import { Security, SecurityPage } from "./security.tsx";
 
@@ -466,6 +467,31 @@ describe("extractQuickSettingsSecurity", () => {
     expect(security.networkAccess).toEqual({ kind: "unknown" });
     expect(security.execPolicy).toBe("unknown");
   });
+});
+
+it("shows unknown tool settings until the first config read succeeds", () => {
+  const context = createConfigRouteContext();
+  const [loaded, setLoaded] = createSignal(false);
+  const { container } = mountSolid(() => (
+    <SecurityPage
+      context={context}
+      configBusy={false}
+      configLoaded={loaded()}
+      configObject={
+        loaded() ? { tools: { profile: "messaging" }, browser: { enabled: false } } : {}
+      }
+      buildEditor={() => undefined}
+    />
+  ));
+  const tools = () => expectRowByTitle(container, "Available tools");
+  const browser = () => expectRowByTitle(container, "Browser tools");
+  expect(tools().querySelector(".settings-row__control")?.textContent).toBe("Unknown");
+  expect(browser().querySelector(".settings-row__control")?.textContent).toBe("Unknown");
+
+  setLoaded(true);
+  flush();
+  expect(tools().querySelector("select")?.value).toBe("messaging");
+  expect(browser().querySelector("input")?.checked).toBe(false);
 });
 
 it.each([["operator.admin"], ["operator.read"]])(

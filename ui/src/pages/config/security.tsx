@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ConfigFormProps } from "../../components/config-form.shared.ts";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -31,6 +31,7 @@ registerEnglishCatalog(registerPreferencesEnglish);
 export type SecurityViewProps = {
   security: ReturnType<typeof extractQuickSettingsSecurity>;
   configBusy: boolean;
+  configLoaded?: boolean;
   onOpenGatewaySettings?: () => void;
   onOpenDevices?: () => void;
   onBrowserEnabledToggle?: (enabled: boolean) => void;
@@ -152,28 +153,46 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
         control={<SettingsValue value={defaults().value} />}
         onClick={() => props.onOpenDevices?.()}
       />
-      <SettingsRow
-        setting="tools.profile"
-        title={t("quickSettings.security.toolProfile")}
-        description={profileDescription()}
-        stackedOnNarrow
-        control={
-          <SettingsSelect
-            aria-label={t("quickSettings.security.toolProfile")}
-            value={profile()}
-            options={profileOptions()}
-            disabled={props.configBusy}
-            onChange={(event) => props.onToolProfileChange?.(event.currentTarget.value)}
-          />
+      <Show
+        when={props.configLoaded !== false}
+        fallback={
+          <>
+            <SettingsRow
+              setting="tools.profile"
+              title={t("quickSettings.security.toolProfile")}
+              control={<SettingsValue value={t("common.unknown")} />}
+            />
+            <SettingsRow
+              setting="browser.enabled"
+              title={t("quickSettings.security.browserEnabled")}
+              control={<SettingsValue value={t("common.unknown")} />}
+            />
+          </>
         }
-      />
-      <SettingsToggleRow
-        setting="browser.enabled"
-        title={t("quickSettings.security.browserEnabled")}
-        checked={props.security.browserEnabled}
-        disabled={props.configBusy}
-        onChange={(enabled) => props.onBrowserEnabledToggle?.(enabled)}
-      />
+      >
+        <SettingsRow
+          setting="tools.profile"
+          title={t("quickSettings.security.toolProfile")}
+          description={profileDescription()}
+          stackedOnNarrow
+          control={
+            <SettingsSelect
+              aria-label={t("quickSettings.security.toolProfile")}
+              value={profile()}
+              options={profileOptions()}
+              disabled={props.configBusy}
+              onChange={(event) => props.onToolProfileChange?.(event.currentTarget.value)}
+            />
+          }
+        />
+        <SettingsToggleRow
+          setting="browser.enabled"
+          title={t("quickSettings.security.browserEnabled")}
+          checked={props.security.browserEnabled}
+          disabled={props.configBusy}
+          onChange={(enabled) => props.onBrowserEnabledToggle?.(enabled)}
+        />
+      </Show>
       <SettingsNavRow
         setting="securityPage.approvals"
         title={t("tabs.approvals")}
@@ -283,6 +302,7 @@ export function SecurityPage(props: {
         execApprovalDefaults: execApprovalDefaults(),
       })}
       configBusy={props.configBusy}
+      configLoaded={props.configLoaded}
       onOpenGatewaySettings={() => props.context.navigate("infrastructure")}
       onOpenDevices={() => props.context.navigate("devices")}
       onOpenApprovals={() => props.context.navigate("approvals")}
