@@ -20,18 +20,25 @@ it("uses current search settings for each delegated Claude search", async ({ onT
       authProfileOverrideSource: "user" as const,
     };
     const cfg: OpenClawConfig = {
-      agents: { defaults: { workspace: state.workspaceDir, model: "anthropic/claude-sonnet-4-6" } },
-      tools: { profile: "full" },
+      agents: {
+        defaults: {
+          workspace: state.workspaceDir,
+          model: "anthropic/claude-sonnet-4-6",
+          sandbox: { mode: "all" },
+        },
+      },
+      tools: { profile: "full", sandbox: { tools: { allow: ["web_search"] } } },
     };
     const search = async (
       settings: { enabled?: boolean; provider?: string } = {},
       filters: Record<string, string> = {},
+      session = target,
     ) => {
       const config = { ...cfg, tools: { ...cfg.tools, web: { search: settings } } };
       setRuntimeConfigSnapshot(config);
       return invokeGatewayTool({
         cfg: config,
-        input: { ...target, name: "web_search", args: { query: "river survey", ...filters } },
+        input: { ...session, name: "web_search", args: { query: "river survey", ...filters } },
         senderIsOwner: true,
         operatorScopes: ["operator.admin"],
         toolCallIdPrefix: "rpc",
@@ -96,6 +103,15 @@ it("uses current search settings for each delegated Claude search", async ({ onT
     await expect(search()).resolves.toMatchObject({ ok: false });
     await replaceSessionEntry(target, { ...entry, sandbox: "required" });
     await expect(search()).resolves.toMatchObject({ ok: false });
+    const child = { agentId: "main", sessionKey: "agent:main:dashboard:child" };
+    await replaceSessionEntry(child, {
+      ...entry,
+      sessionId: "child",
+      createdVia: "spawn",
+      spawnedBy: target.sessionKey,
+      spawnDepth: 1,
+    });
+    await expect(search({}, {}, child)).resolves.toMatchObject({ ok: false });
     expect(native).toHaveBeenCalledTimes(1);
     expect(managed).toHaveBeenCalledTimes(1);
   });
