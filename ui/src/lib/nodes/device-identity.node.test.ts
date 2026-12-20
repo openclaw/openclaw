@@ -8,11 +8,7 @@ beforeEach(() => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("navigator", {
     locks: {
-      request: (
-        _name: string,
-        _options: { signal?: AbortSignal },
-        run: () => Promise<unknown>,
-      ) => {
+      request: (_name: string, _options: { signal?: AbortSignal }, run: () => Promise<unknown>) => {
         const next = pending.then(run);
         pending = next.then(
           () => undefined,
