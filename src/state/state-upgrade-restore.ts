@@ -13,7 +13,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import {
   discardPreparedPostgresRecovery,
-  PreparedPostgresRecoveryUnavailableError,
+  PreparedPostgresRecoveryRetainedError,
   retainPreparedPostgresRecoveryImage,
   recordPreparedPostgresRecoveryPublication,
   reusePreparedPostgresRecovery,
@@ -221,7 +221,7 @@ export async function publishStateUpgradeRestore(
       });
     } catch (error) {
       assertCurrent();
-      if (error instanceof PreparedPostgresRecoveryUnavailableError) {
+      if (!(error instanceof PreparedPostgresRecoveryRetainedError)) {
         throw error;
       }
       log.warn("Unused prepared PostgreSQL recovery images were retained for inspection.");
@@ -364,7 +364,7 @@ export async function publishStateUpgradeRestore(
         fs.rmSync(temporary, { force: true });
         fsyncPath(path.dirname(preimage), true);
         if (target.engine === "postgres") {
-          recordPreparedPostgresRecoveryPublication({
+          await recordPreparedPostgresRecoveryPublication({
             releaseRoot,
             runId: restore.runId,
             sourcePath: live,
@@ -372,6 +372,7 @@ export async function publishStateUpgradeRestore(
             reused,
             databaseIdentity,
           });
+          assertCurrent(live);
         }
       } catch (error) {
         const incomplete = publishedAnchor ? preimage : temporary;

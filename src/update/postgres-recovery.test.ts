@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as cryptoDigest from "../infra/crypto-digest.js";
 import * as imageInspection from "../infra/database-engine/physical-store-inspection.js";
@@ -15,8 +16,10 @@ import * as backup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
+import { openCloneReceipt, receiptFile } from "./postgres-clone-receipt.js";
 import {
   discardPreparedPostgresRecovery,
+  ensurePreparedPostgresRecoveryReceipt,
   PreparedPostgresRecoveryRetainedError,
   discardUpdatePostgresRecovery,
   preparePostgresRecovery,
@@ -1176,12 +1179,17 @@ it.each(["absent", "unreadable"] as const)(
   "review-10 preserves an unknown old preimage when recovery accounting is %s",
   async (receipt) => {
     const f = fixture();
-    const receiptFile = path.join(f.root, "release", ".postgres-recovery", "receipts.sqlite");
+    const privateReceiptFile = path.join(
+      f.root,
+      "release",
+      ".postgres-recovery",
+      "receipts.sqlite",
+    );
     let originalReceipt: Buffer | undefined;
     if (receipt === "unreadable") {
       await f.prepare();
-      originalReceipt = fs.readFileSync(receiptFile);
-      fs.writeFileSync(receiptFile, "not sqlite");
+      originalReceipt = fs.readFileSync(privateReceiptFile);
+      fs.writeFileSync(privateReceiptFile, "not sqlite");
     }
     fs.writeFileSync(f.targetPath, "unknown previous anchor");
     const old = fs.readFileSync(f.targetPath);
@@ -1193,12 +1201,12 @@ it.each(["absent", "unreadable"] as const)(
       await expect(f.publish(false)).rejects.toThrow("file is not a database");
       expect(fs.readFileSync(f.targetPath)).toEqual(old);
       expect(fingerprint(f.sourcePath)).toBe(sourceBefore);
-      expect(fs.readFileSync(receiptFile, "utf8")).toBe("not sqlite");
+      expect(fs.readFileSync(privateReceiptFile, "utf8")).toBe("not sqlite");
       expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
       expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(1);
       expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
       expect(inspect).not.toHaveBeenCalled();
-      fs.writeFileSync(receiptFile, originalReceipt);
+      fs.writeFileSync(privateReceiptFile, originalReceipt);
     }
     await expect(f.publish(false)).resolves.toBeUndefined();
     expect(inspect).not.toHaveBeenCalled();
@@ -1500,7 +1508,7 @@ it.each(["missing", "changed", "unrecorded"] as const)(
     });
     fs.copyFileSync(f.sourcePath, f.targetPath);
     if (disposition !== "unrecorded") {
-      recordPreparedPostgresRecoveryPublication({
+      await recordPreparedPostgresRecoveryPublication({
         ...f,
         preimage: f.targetPath,
         reused: false,
@@ -1543,19 +1551,20 @@ it("indexes surviving anchor digests once for a recaptured store inventory", asy
     writeValue(source, "before");
   }
   await preparePostgresRecovery({ ...f, sourcePaths: sources });
-  const files = sources.map((source) => {
+  const files = [];
+  for (const source of sources) {
     writeValue(source, "after");
     const preimage = `${source}.pre-candidate`;
     fs.copyFileSync(source, preimage);
-    recordPreparedPostgresRecoveryPublication({
+    await recordPreparedPostgresRecoveryPublication({
       ...f,
       sourcePath: source,
       preimage,
       reused: false,
       databaseIdentity: "a".repeat(64),
     });
-    return { live: source, preimage };
-  });
+    files.push({ live: source, preimage });
+  }
   fs.writeFileSync(
     path.join(f.root, "release", ".restore"),
     JSON.stringify({ v: 1, runId: f.runId, files }),
@@ -1660,7 +1669,11 @@ it.each([false, true])(
     await f.prepare();
     if (published) {
       await f.scope.run(f.reuse);
-      recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+      await recordPreparedPostgresRecoveryPublication({
+        ...f,
+        preimage: f.targetPath,
+        reused: true,
+      });
     }
     const old = path.join(f.root, "unidentified.sqlite");
     fs.copyFileSync(f.sourcePath, old);
@@ -1700,7 +1713,7 @@ it("review-12 verifies a matching survivor on the capture's creating database", 
   const f = fixture();
   await f.prepare();
   await f.scope.run(f.reuse);
-  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
   fs.writeFileSync(
     path.join(f.root, "release", ".restore"),
     JSON.stringify({
@@ -1828,7 +1841,7 @@ it.each([false, true])(
     const f = fixture();
     await f.prepare();
     await f.scope.run(f.reuse);
-    recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+    await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
     const file = path.join(f.root, "release", ".restore");
     const existing = {
       v: 1 as const,
@@ -1990,7 +2003,11 @@ it.each(["capture", "replacement"] as const)(
     let name: string;
     if (kind === "replacement") {
       await f.scope.run(f.reuse);
-      recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+      await recordPreparedPostgresRecoveryPublication({
+        ...f,
+        preimage: f.targetPath,
+        reused: true,
+      });
       fs.writeFileSync(
         path.join(f.root, "release", ".restore"),
         JSON.stringify({
@@ -2211,7 +2228,7 @@ it("review-15 propagates storage failure while inspecting the surviving preimage
   const f = fixture();
   await f.prepare();
   await f.scope.run(f.reuse);
-  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
   fs.writeFileSync(
     path.join(f.root, "release", ".restore"),
     JSON.stringify({
@@ -2238,7 +2255,7 @@ it("review-15 cancels replaced-image lookup instead of claiming unknown provenan
   const f = fixture();
   await f.prepare();
   await f.scope.run(f.reuse);
-  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
   const controller = new AbortController();
   const cancelled = new Error("replacement lookup custody cancelled");
   vi.mocked(backup.readPostgresBackupFamily).mockImplementationOnce(async () => {
@@ -2294,7 +2311,7 @@ it.each(["receipt I/O", "database lookup"] as const)(
     const f = fixture();
     await f.prepare();
     await f.scope.run(f.reuse);
-    recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+    await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
     const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
     const receipt = path.join(root, "receipts.sqlite");
     const original = fingerprint(receipt);
@@ -2303,7 +2320,7 @@ it.each(["receipt I/O", "database lookup"] as const)(
     if (failure === "receipt I/O") {
       const open = nodeSqlite.openNodeSqliteDatabase;
       vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((file, options) => {
-        if (file === receipt && options?.readOnly) {
+        if (file === receipt) {
           throw error;
         }
         return open(file, options);
@@ -2355,7 +2372,7 @@ it("review-17 preserves a known publication when receipt lookup reports an I/O e
   const f = fixture();
   await f.prepare();
   await f.scope.run(f.reuse);
-  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
   const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
   const receipt = path.join(root, "receipts.sqlite");
   const before = fingerprint(receipt);
@@ -2429,7 +2446,7 @@ it("review-17 does not create a second retirement row after capture inspection f
   const f = fixture();
   await f.prepare();
   await f.scope.run(f.reuse);
-  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
   const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
   const receipt = path.join(root, "receipts.sqlite");
   const capturePath = path.join(
@@ -2492,7 +2509,7 @@ it("review-18 keeps verified manifest preimages in the retirement protection set
   const f = fixture();
   await f.prepare();
   await f.scope.run(f.reuse);
-  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  await recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
   fs.writeFileSync(
     path.join(path.dirname(f.releaseRoot), ".restore"),
     JSON.stringify({
@@ -2618,3 +2635,155 @@ it.each([false, true])(
     }
   },
 );
+
+it("review-19 retries receipt initialization after the run binding cannot be written", async () => {
+  const f = fixture();
+  const open = nodeSqlite.openNodeSqliteDatabase;
+  const error = Object.assign(new Error("receipt volume full"), { code: "ENOSPC" });
+  const opening = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
+    const db = open(...args);
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, "prepare").mockImplementation((sql) => {
+      if (sql.startsWith("INSERT INTO recovery_run")) {
+        throw error;
+      }
+      return prepare(sql);
+    });
+    return db;
+  });
+  await expect(openCloneReceipt({ ...f, kind: "startup" })).rejects.toThrow(error);
+  opening.mockRestore();
+  expect(
+    fs
+      .readdirSync(path.dirname(f.releaseRoot))
+      .filter((name) => name.startsWith(".postgres-receipt-")),
+  ).toEqual([]);
+  expect(fs.existsSync(receiptFile(f.releaseRoot))).toBe(false);
+  using db = await openCloneReceipt({ ...f, kind: "startup" });
+  expect(db.prepare("SELECT run_id FROM recovery_run").all()).toEqual([{ run_id: f.runId }]);
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+});
+
+it("review-19 makes clone-intent commits durable through rollback-journal removal", async () => {
+  const f = fixture();
+  using db = await openCloneReceipt({ ...f, kind: "prepared" });
+  expect(db.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+  expect(db.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 3 });
+});
+
+it.skipIf(process.platform === "win32")(
+  "review-19 recovers a hot receipt journal before retiring only committed captures",
+  async () => {
+    const f = fixture();
+    await f.prepare();
+    const file = receiptFile(f.releaseRoot);
+    createHotSqliteRollbackJournal({
+      path: file,
+      mutationSql: "UPDATE prepared_postgres_recovery SET retired = 1",
+    });
+    expect(fs.existsSync(`${file}-journal`)).toBe(true);
+    await discardPreparedPostgresRecovery({ ...f, preserveReceipt: true });
+    expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(1);
+    using db = new DatabaseSync(file, { readOnly: true });
+    expect(db.prepare("SELECT retired FROM prepared_postgres_recovery").all()).toEqual([
+      { retired: 1 },
+    ]);
+    expect(
+      db
+        .prepare("SELECT name FROM sqlite_schema WHERE name = 'openclaw_hot_journal_pressure'")
+        .all(),
+    ).toEqual([]);
+    expect(fs.existsSync(`${file}-journal`)).toBe(false);
+  },
+);
+
+it.each(["receipt I/O", "uncertain DROP acknowledgment"])(
+  "review-19 propagates unexpected startup cleanup failure: %s",
+  async (failure) => {
+    const f = fixture();
+    await f.prepare();
+    writeValue(f.sourcePath, "acknowledged-after-capture");
+    const error = new Error(failure);
+    vi.mocked(backup.retirePostgresUpgrade).mockRejectedValueOnce(error);
+    await expect(f.publish()).rejects.toThrow(error);
+    expect(fs.existsSync(receiptFile(f.releaseRoot))).toBe(true);
+    using db = new DatabaseSync(receiptFile(f.releaseRoot), { readOnly: true });
+    expect(db.prepare("SELECT retired FROM prepared_postgres_recovery").all()).toEqual([
+      { retired: 0 },
+    ]);
+    expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  },
+);
+
+it("review-19 retains a verified mismatch during startup without swallowing other errors", async () => {
+  const f = fixture();
+  await f.prepare();
+  writeValue(f.sourcePath, "acknowledged-after-capture");
+  vi.mocked(backup.retirePostgresUpgrade).mockRejectedValueOnce(
+    new PostgresRecoveryDatabaseMismatchError(),
+  );
+  await expect(f.publish()).resolves.toBeUndefined();
+  expect(fs.existsSync(receiptFile(f.releaseRoot))).toBe(true);
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+});
+
+it("review-19 declines online capture for successfully inspected physical SQLite", async () => {
+  const f = fixture();
+  vi.mocked(physical.readBackupEngine).mockReturnValueOnce({ engine: "sqlite" });
+  await expect(f.prepare()).resolves.toEqual({ prepared: 0, changed: 0 });
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  using db = new DatabaseSync(receiptFile(f.releaseRoot), { readOnly: true });
+  expect(db.prepare("SELECT run_id FROM recovery_run").all()).toEqual([{ run_id: f.runId }]);
+  expect(db.prepare("SELECT * FROM prepared_postgres_recovery").all()).toEqual([]);
+});
+
+it("review-19 accepts preinitialized empty receipts only for their creating run", async () => {
+  const f = fixture();
+  await ensurePreparedPostgresRecoveryReceipt(f);
+  const original = fingerprint(receiptFile(f.releaseRoot));
+  await expect(
+    ensurePreparedPostgresRecoveryReceipt({ ...f, runId: "another-run" }),
+  ).rejects.toThrow("does not match");
+  expect(fingerprint(receiptFile(f.releaseRoot))).toBe(original);
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  await expect(f.prepare()).resolves.toEqual({ prepared: 1, changed: 0 });
+  await expect(f.prepare()).rejects.toThrow("already exists");
+  expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(1);
+});
+
+it("review-19 does not replace a receipt that appears during private initialization", async () => {
+  const f = fixture();
+  let competingDigest: string | undefined;
+  vi.spyOn(durability, "publishFileExclusive").mockImplementation(async (params) => {
+    expect(fs.existsSync(params.targetPath)).toBe(false);
+    fs.copyFileSync(params.sourcePath, params.targetPath);
+    {
+      using competing = new DatabaseSync(params.targetPath);
+      competing.prepare("UPDATE recovery_run SET run_id = ?").run("competing-run");
+    }
+    competingDigest = fingerprint(params.targetPath);
+    throw Object.assign(new Error("destination exists"), { code: "EEXIST" });
+  });
+  await expect(openCloneReceipt({ ...f, kind: "startup" })).rejects.toThrow("destination exists");
+  expect(competingDigest).toBeDefined();
+  expect(fingerprint(receiptFile(f.releaseRoot))).toBe(competingDigest);
+  expect(
+    fs
+      .readdirSync(path.dirname(f.releaseRoot))
+      .filter((name) => name.startsWith(".postgres-receipt-")),
+  ).toEqual([]);
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+});
+
+it("review-19 propagates physical inspection failure without cloning", async () => {
+  const f = fixture();
+  const error = new Error("source inspection I/O failure");
+  vi.mocked(physical.readBackupEngine).mockImplementationOnce(() => {
+    throw error;
+  });
+  await expect(f.prepare()).rejects.toThrow(error);
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  using db = new DatabaseSync(receiptFile(f.releaseRoot), { readOnly: true });
+  expect(db.prepare("SELECT run_id FROM recovery_run").all()).toEqual([{ run_id: f.runId }]);
+  expect(db.prepare("SELECT * FROM prepared_postgres_recovery").all()).toEqual([]);
+});

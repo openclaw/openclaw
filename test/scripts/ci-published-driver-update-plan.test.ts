@@ -130,7 +130,7 @@ it.each(["during", "after capture", "different run", "wrong seed"] as const)(
             }
             return {triggers:[state.seed]};
           },
-          writeJson:(name,data)=>{if(name==="during-capture-rpc" && data.runId==="capture-a" && data.method==="voicewake.get") throw new Error("verified RPC witness");}
+          writeJson:(name,data)=>{if(name==="during-capture-rpc" && data.runId==="capture-a" && data.method==="voicewake.get" && data.seed===state.seed) throw new Error("verified RPC witness");}
         });
       } catch(e) { console.log(JSON.stringify({read:state.read, result:e.message})); }
     `,
@@ -1041,8 +1041,8 @@ it.each([
       name,
       status: "completed",
       conclusion: variant === "failed-seal" && name !== stepName ? "failure" : "success",
-      started_at: "2026-12-17T18:59:59Z",
-      completed_at: "2026-12-17T19:00:01Z",
+      started_at: name === stepName ? "2026-12-17T18:59:59Z" : "2026-12-17T18:58:00Z",
+      completed_at: name === stepName ? "2026-12-17T19:00:01Z" : "2026-12-17T18:58:30Z",
     })),
   };
   f.file("artifact.json", JSON.stringify(artifact));
@@ -1053,7 +1053,7 @@ it.each([
   );
   f.file(
     "upload.log",
-    `${variant === "other-step" ? "2026-12-17T17:00:00Z" : "2026-12-17T19:00:00.1234567Z"} Artifact ${artifactName} has been successfully uploaded! Final size is 1000 bytes. Artifact ID is ${variant === "wrong-upload" ? 999 : 45}\n`,
+    `${variant === "other-step" ? "2026-12-17T18:58:15Z" : "2026-12-17T19:00:00.1234567Z"} Artifact ${artifactName} has been successfully uploaded! Final size is 1000 bytes. Artifact ID is ${variant === "wrong-upload" ? 999 : 45}\n`,
   );
   if (variant === "duplicate-upload") {
     const line = f.read("upload.log");
@@ -1509,6 +1509,12 @@ function cutoverDriverReceipts(mode: "reuse" | "recapture", hasLogicalMinReader 
     },
   };
   return {
+    "during-capture-rpc": {
+      method: "voicewake.get",
+      runId,
+      seed: preparedMarker,
+      private: receiptCanary,
+    },
     "state-before": image(source, 42, preparedMarker, false),
     "state-restored": {
       ...image(restoredAnchor, 42, postRestoreMarker, true),
@@ -1597,6 +1603,11 @@ it.each([true, false])(
       ]);
       const product = JSON.parse(f.read(dir + "product.json"));
       expect(product.runId).toBe(sample.captured.runId);
+      expect(product.duringCaptureRpc).toEqual({
+        method: "voicewake.get",
+        runId: sample.captured.runId,
+        seed: sample["product-evidence"].preparedMarker,
+      });
       expect(product.postCaptureAck.method).toBe(sample["product-evidence"].postCaptureAck.method);
       expect(JSON.parse(f.read(dir + "captured.json"))).toMatchObject({
         runId: product.runId,
@@ -1624,6 +1635,10 @@ it.each([true, false])(
 );
 
 it.each([
+  ["during-capture-rpc", '.method = "voicewake.set"'],
+  ["during-capture-rpc", '.runId = "12345678-1234-4234-8234-123456789abc"'],
+  ["during-capture-rpc", '.seed = "cutover-seed-12345678-1234-4234-8234-123456789abc"'],
+  ["during-capture-rpc", ".private = ($canary * 8192)"],
   ["product-evidence", ".source.engine = $canary"],
   ["product-evidence", ".postCaptureAck.value = $canary"],
   [
@@ -1665,6 +1680,14 @@ it.each([
   expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
   expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
   expect(JSON.parse(f.read("proof/public/cleanup.json")).resourcesAbsent).toBe(true);
+});
+
+it("withholds public evidence when the during-capture RPC witness is missing", () => {
+  const { f, run } = nestedReceiptFixture();
+  expect(f.run("rm reuse/during-capture-rpc.json", {}).status).toBe(0);
+  expect(run().status).not.toBe(0);
+  expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
+  expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
 });
 
 it.each(["reuse", "recapture"] as const)("rejects an extra recovery namespace after %s", (mode) => {

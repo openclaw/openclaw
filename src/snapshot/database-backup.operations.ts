@@ -585,7 +585,7 @@ export async function clonePostgresUpgradeInWorker(params: {
     let privateDigest: string | undefined;
     if (receipt) {
       await lockCloneWriter(client, namespace);
-      using db = openCloneReceipt(receipt);
+      using db = await openCloneReceipt(receipt);
       const root = recoveryDirectory(receipt.releaseRoot);
       const publishIntent = async (stagedPath: string) => {
         const image = await snapshot(stagedPath);
@@ -754,6 +754,7 @@ export async function retirePostgresUpgradeInWorker(params: {
       await client.query("SET LOCAL synchronous_commit = on");
       params.assertCurrent();
       await client.query(`DROP SCHEMA ${quote(anchor.namespace)} CASCADE`);
+      params.assertCurrent();
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");

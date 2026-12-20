@@ -495,7 +495,7 @@ it.each([
     const publication = { sourcePath: f.file, databaseIdentity };
     if (branch === "retry") {
       await publishStateUpgradeRestore(restore, f.capture);
-      recovery.recordPreparedPostgresRecoveryPublication({
+      await recovery.recordPreparedPostgresRecoveryPublication({
         ...receipt,
         ...publication,
         preimage: f.image,

@@ -457,6 +457,48 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
   }, 90_000);
 
+  it("review-19 rolls back retirement when custody is lost while DROP completes", async () => {
+    const f = await fixture();
+    const anchor = path.join(f.root, "lost-custody-retirement.sqlite");
+    const copied = await backup.clonePostgresUpgrade(f.sourcePath, anchor, f.config);
+    const descriptor = Object.getOwnPropertyDescriptor(Client.prototype, "query");
+    if (typeof descriptor?.value !== "function") {
+      throw new Error("PostgreSQL client query implementation is unavailable");
+    }
+    const original = descriptor.value;
+    let dropped = false;
+    const error = new Error("owner lost while DROP waited");
+    vi.spyOn(Client.prototype, "query").mockImplementation(function (
+      this: Client,
+      ...args: unknown[]
+    ): unknown {
+      const result = Reflect.apply(original, this, args);
+      if (args[0] === `DROP SCHEMA ${quote(copied.namespace)} CASCADE`) {
+        return Promise.resolve(result).then((value) => {
+          dropped = true;
+          return value;
+        });
+      }
+      return result;
+    });
+    await expect(
+      retirePostgresUpgradeInWorker({
+        anchorPath: anchor,
+        config: f.config,
+        activeAnchors: [f.sourcePath],
+        databaseIdentity: copied.databaseIdentity,
+        assertCurrent() {
+          if (dropped) {
+            throw error;
+          }
+        },
+      }),
+    ).rejects.toThrow(error);
+    expect(dropped).toBe(true);
+    expect(await f.value(anchor)).toBe('"before-capture"');
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
   it("review-18 makes PostgreSQL retirement durable before acknowledging it", async () => {
     const f = await fixture();
     const anchor = path.join(f.root, "durable-retirement.sqlite");
@@ -839,7 +881,11 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       }
       return rename(from, to);
     });
-    await f.publish();
+    await expect(f.publish()).rejects.toThrow("receipt unavailable");
+    expect(readStateUpgradeRestoreManifest(manifest)?.files).toContainEqual({
+      live: f.sourcePath,
+      preimage: f.preimage,
+    });
     expect(copying).toHaveBeenCalledTimes(2);
     const fresh = await copying.mock.results[1]!.value;
     expect(fresh.databaseIdentity).toMatch(/^[a-f0-9]{64}$/u);
@@ -1011,7 +1057,22 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         retirement.mockRejectedValueOnce(new Error("retirement temporarily unavailable"));
       }
       await f.write("acknowledged-before-success");
-      await f.publish([{ path: second, engine: "postgres" }]);
+      const publishing = f.publish([{ path: second, engine: "postgres" }]);
+      if (interruptRetirement) {
+        await expect(publishing).rejects.toThrow("retirement temporarily unavailable");
+        expect(
+          readStateUpgradeRestoreManifest(path.join(path.dirname(f.releaseRoot), ".restore"))
+            ?.files,
+        ).toContainEqual({ live: f.sourcePath, preimage: f.preimage });
+        for (const namespace of obsolete) {
+          expect(
+            (await f.client.query("SELECT to_regnamespace($1) AS value", [namespace])).rows[0]
+              ?.value,
+          ).not.toBeNull();
+        }
+      } else {
+        await publishing;
+      }
       expect(copying).toHaveBeenCalledTimes(6);
       if (interruptRetirement) {
         expect(fs.existsSync(privateRoot)).toBe(true);
@@ -1312,11 +1373,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         return remove(file, options);
       });
       try {
-        await f.publish();
+        await expect(f.publish()).rejects.toThrow("private cleanup interrupted");
       } finally {
         failingRemove.mockRestore();
       }
       expect(interrupted).toHaveBeenCalledOnce();
+      expect(
+        readStateUpgradeRestoreManifest(path.join(path.dirname(f.releaseRoot), ".restore"))?.files,
+      ).toContainEqual({ live: f.sourcePath, preimage: f.preimage });
       const anchor = path.join(
         privateRoot,
         fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
@@ -1506,13 +1570,20 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         return remove(file, options);
       });
       try {
-        await f.publish();
+        await expect(f.publish()).rejects.toThrow("private cleanup interrupted");
       } finally {
         failingRemove.mockRestore();
       }
       expect(interrupted).toHaveBeenCalledOnce();
       expect(fs.existsSync(privateRoot)).toBe(true);
+      expect(
+        readStateUpgradeRestoreManifest(path.join(path.dirname(f.releaseRoot), ".restore")),
+      ).toMatchObject({
+        runId: f.runId,
+        files: expect.arrayContaining([{ live: f.sourcePath, preimage: f.preimage }]),
+      });
       const expected = await f.value(f.preimage);
+      expect(expected).toBe('"before-capture"');
       if (phase === "rolled-back") {
         await f.write("failed-trial-write");
         retireSqliteDatabaseAdmissionForPath(f.sourcePath);
@@ -1558,13 +1629,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       return remove(file, options);
     });
     try {
-      await f.publish();
+      await expect(f.publish()).rejects.toThrow("private cleanup interrupted");
     } finally {
       failingRemove.mockRestore();
     }
     expect(interrupted).toHaveBeenCalledOnce();
     expect(fs.existsSync(privateRoot)).toBe(true);
     const expected = await f.value(f.preimage);
+    expect(expected).toBe('"before-capture"');
     await f.write("migrated-trial-write");
     const file = path.join(path.dirname(f.releaseRoot), ".restore");
     const existing = readStateUpgradeRestoreManifest(file);
@@ -1756,8 +1828,11 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     const retire = vi
       .spyOn(backup, "retirePostgresUpgrade")
       .mockRejectedValueOnce(new Error("retain for retry"));
-    await f.publish();
+    await expect(f.publish()).rejects.toThrow("retain for retry");
     retire.mockRestore();
+    expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(true);
+    expect(await f.value(f.preimage)).toBe('"after-capture"');
+    expect(await f.value(f.sourcePath)).toBe('"after-capture"');
     expect(await f.value(privateAnchor)).toBe('"before-capture"');
     const published = readBackupEngine(f.preimage);
     expect(published.engine).toBe("postgres");

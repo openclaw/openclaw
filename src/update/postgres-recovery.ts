@@ -19,7 +19,7 @@ import {
   syncDirectorySync,
 } from "../infra/directory-durability.js";
 import { isMissingPathError } from "../infra/errno.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import type { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPathStrictlyInside } from "../infra/path-guards.js";
 import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import {
@@ -36,9 +36,9 @@ import { isUpgradeRestorePath } from "../state/state-upgrade-databases.js";
 import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import {
   anchorName,
-  assertReceiptRun,
   directory,
-  initializeReceipt,
+  openCloneReceipt,
+  openExistingCloneReceipt,
   readCreatingClones,
   receiptFile,
 } from "./postgres-clone-receipt.js";
@@ -102,8 +102,7 @@ function readPublications(releaseRoot: string, runId: string): Publication[] {
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
     return [];
   }
-  using db = openNodeSqliteDatabase(file, { readOnly: true });
-  assertReceiptRun(db, runId);
+  using db = openExistingCloneReceipt({ releaseRoot, runId });
   return db
     .prepare("SELECT * FROM published_postgres_recovery")
     .all()
@@ -127,8 +126,7 @@ function readCaptures(releaseRoot: string, runId: string, sourcePath?: string): 
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
     return [];
   }
-  using db = openNodeSqliteDatabase(file, { readOnly: true });
-  assertReceiptRun(db, runId);
+  using db = openExistingCloneReceipt({ releaseRoot, runId });
   const rows =
     sourcePath === undefined
       ? db.prepare("SELECT * FROM prepared_postgres_recovery").all()
@@ -153,8 +151,7 @@ function readReplacements(releaseRoot: string, runId: string): Replacement[] {
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
     return [];
   }
-  using db = openNodeSqliteDatabase(file, { readOnly: true });
-  assertReceiptRun(db, runId);
+  using db = openExistingCloneReceipt({ releaseRoot, runId });
   const rows = db.prepare("SELECT * FROM replaced_postgres_recovery").all();
   return rows.map((row) => {
     const replacement = replacementSchema.parse(row);
@@ -182,6 +179,25 @@ async function readOptionalFingerprint<T>(
   }
 }
 
+export async function ensurePreparedPostgresRecoveryReceipt(params: {
+  releaseRoot: string;
+  runId: string;
+}): Promise<void> {
+  using db = await openCloneReceipt({ ...params, kind: "prepared" });
+  const entries = fs.readdirSync(directory(params.releaseRoot));
+  if (
+    entries.some((name) => name !== "receipts.sqlite") ||
+    [
+      "creating_postgres_recovery",
+      "prepared_postgres_recovery",
+      "published_postgres_recovery",
+      "replaced_postgres_recovery",
+    ].some((table) => db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() !== undefined)
+  ) {
+    throw new Error("Prepared PostgreSQL recovery directory already exists");
+  }
+}
+
 export async function preparePostgresRecovery(params: {
   releaseRoot: string;
   runId: string;
@@ -197,21 +213,15 @@ export async function preparePostgresRecovery(params: {
   assertCurrent();
   const sourcePaths = [...new Set(params.sourcePaths.map((source) => path.resolve(source)))];
   const root = directory(params.releaseRoot);
-  if (fs.lstatSync(root, { throwIfNoEntry: false })) {
-    throw new Error("Prepared PostgreSQL recovery directory already exists");
-  }
-  const directoryReceipt = await ensureDurableDirectory({ directoryPath: root, mode: 0o700 });
-  requireDirectorySync(directoryReceipt.parentSync, "PostgreSQL recovery parent");
-  using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-  initializeReceipt(db, params.runId);
-  requireDirectorySync(syncDirectorySync(root), "PostgreSQL recovery receipt directory");
+  await ensurePreparedPostgresRecoveryReceipt(params);
+  using db = openExistingCloneReceipt(params);
   assertCurrent();
   if (!allPostgres(params.config) || sourcePaths.length === 0) {
     return { prepared: 0, changed: 0 };
   }
   for (const sourcePath of sourcePaths) {
     if (readBackupEngine(sourcePath).engine !== "postgres") {
-      throw new Error("Online update recovery requires PostgreSQL sources");
+      return { prepared: 0, changed: 0 };
     }
   }
   const saveClone = db.prepare(`INSERT INTO prepared_postgres_recovery
@@ -460,8 +470,7 @@ export async function reusePreparedPostgresRecovery(params: {
         if (image !== refreshedImage) {
           return false;
         }
-        using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-        db.exec("PRAGMA synchronous = FULL");
+        using db = openExistingCloneReceipt(params);
         const updated = db
           .prepare(
             `UPDATE prepared_postgres_recovery SET image_generation = ?
@@ -580,14 +589,7 @@ export async function retainPreparedPostgresRecoveryImage(params: {
     throw new Error("Retained PostgreSQL recovery anchor changed; preserve it for inspection");
   }
   if (published) {
-    const file = receiptFile(params.releaseRoot);
-    const exists = fs.lstatSync(file, { throwIfNoEntry: false });
-    using db = openNodeSqliteDatabase(file);
-    if (!exists) {
-      initializeReceipt(db, params.runId);
-    }
-    assertReceiptRun(db, params.runId);
-    db.exec("PRAGMA synchronous = FULL");
+    using db = await openCloneReceipt({ ...params, kind: "startup" });
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare(`INSERT INTO replaced_postgres_recovery
@@ -665,14 +667,14 @@ function independentAnchorMatches(root: string, file: string, expected: string):
   return independentAnchorDigest(root, file) === expected;
 }
 
-export function recordPreparedPostgresRecoveryPublication(params: {
+export async function recordPreparedPostgresRecoveryPublication(params: {
   releaseRoot: string;
   runId: string;
   sourcePath: string;
   preimage: string;
   reused: boolean;
   databaseIdentity?: string;
-}): void {
+}): Promise<void> {
   const candidate = readCaptures(params.releaseRoot, params.runId, params.sourcePath)[0];
   const capture =
     candidate?.retired === 0 &&
@@ -704,15 +706,8 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   const databaseIdentity = digest.parse(
     params.reused ? capture?.database_identity : params.databaseIdentity,
   );
-  const file = receiptFile(params.releaseRoot);
-  const exists = fs.lstatSync(file, { throwIfNoEntry: false });
-  using db = openNodeSqliteDatabase(file);
-  if (!exists) {
-    initializeReceipt(db, params.runId);
-    requireDirectorySync(syncDirectorySync(root), "PostgreSQL recovery receipt directory");
-  }
-  assertReceiptRun(db, params.runId);
-  db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
+  using db = await openCloneReceipt({ ...params, kind: "startup" });
+  db.exec("BEGIN IMMEDIATE");
   try {
     if (params.reused && capture) {
       const updated = db
@@ -950,8 +945,7 @@ export async function discardPreparedPostgresRecovery(params: {
     if (!preserved && capture.retired === 0) {
       assertCurrent();
       await retire(anchor, params.config, active, capture.database_identity, params.signal);
-      using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-      db.exec("PRAGMA synchronous = FULL");
+      using db = openExistingCloneReceipt(params);
       const updated = db
         .prepare(`UPDATE prepared_postgres_recovery SET retired = 1
         WHERE run_id = ? AND source_path = ? AND retired = 0`)
@@ -979,8 +973,7 @@ export async function discardPreparedPostgresRecovery(params: {
     if (!preserved && replacement.retired === 0) {
       assertCurrent();
       await retire(anchor, params.config, active, replacement.database_identity, params.signal);
-      using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-      db.exec("PRAGMA synchronous = FULL");
+      using db = openExistingCloneReceipt(params);
       const updated = db
         .prepare(`UPDATE replaced_postgres_recovery SET retired = 1
         WHERE run_id = ? AND anchor_name = ? AND anchor_sha256 = ? AND retired = 0`)
@@ -1003,8 +996,7 @@ export async function discardPreparedPostgresRecovery(params: {
     assertCurrent();
     const anchor = path.join(root, intent.anchor_name);
     await retire(anchor, params.config, active, intent.database_identity, params.signal, intent);
-    using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-    db.exec("PRAGMA synchronous = FULL");
+    using db = openExistingCloneReceipt(params);
     const updated = db
       .prepare(`UPDATE creating_postgres_recovery SET retired = 1
       WHERE run_id = ? AND namespace = ? AND store_id = ? AND database_identity = ? AND anchor_sha256 = ? AND retired = 0`)

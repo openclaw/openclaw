@@ -22,6 +22,7 @@ import {
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
+import { reconcileAbandonedUpdateRunsAsync } from "../infra/update-run-reconciliation.js";
 import * as updateRunWrites from "../infra/update-run-write.async.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
@@ -90,7 +91,11 @@ async function recoveryBinding(target: string) {
       return `${stat.dev}:${stat.ino}:${birth}`;
     }),
   );
-  return [path.basename(container), ...versions].join(":");
+  const git = await fs.lstat(path.join(target, ".git")).then(
+    () => true,
+    () => false,
+  );
+  return [path.basename(container), ...versions, ...(git ? ["git"] : [])].join(":");
 }
 
 async function cleanupDetail(runId: string) {
@@ -1051,6 +1056,7 @@ describe("package release conversion", () => {
     "missing driver",
     "live parent dead helper driver",
     "unknown parent dead helper driver",
+    "reconciled live parent dead helper driver",
   ] as const)(
     "keeps superseded recovery discoverable across replacement: %s",
     async (mode) => {
@@ -1069,7 +1075,9 @@ describe("package release conversion", () => {
       try {
         openOpenClawStateDatabase({ env: process.env });
         const unsettled = mode.endsWith(" driver");
-        let driver: ReturnType<typeof deadDriverFixture>["driver"] | undefined;
+        let driver: ReturnType<typeof deadDriverFixture>["driver"] | undefined = unsettled
+          ? undefined
+          : deadDriverFixture().dead;
         if (mode === "dead driver") {
           driver = deadDriverFixture().dead;
         } else if (mode === "live driver" || mode === "unknown driver") {
@@ -1201,7 +1209,14 @@ describe("package release conversion", () => {
           });
           expect(discard).not.toHaveBeenCalled();
         } else if (unsettled) {
-          await expect(prepare(next.runId)).rejects.toThrow("Previous run settlement interrupted");
+          if (mode === "dead driver") {
+            await expect(prepare(next.runId)).rejects.toThrow(
+              "Previous run settlement interrupted",
+            );
+          } else {
+            expect(await prepare(next.runId)).toMatchObject({ status: "pending" });
+            expect(interrupted.mock.calls.some(([id]) => id === old.runId)).toBe(false);
+          }
           expect(discard).not.toHaveBeenCalled();
         } else if (retiredWrite) {
           await expect(prepare(next.runId)).rejects.toThrow("Could not record unpublished");
@@ -1228,6 +1243,10 @@ describe("package release conversion", () => {
           await fs.rename(path.join(moved, "openclaw"), oldRoot);
           await fs.rename(path.join(moved, ".postgres-recovery"), recovery);
         }
+        if (mode === "reconciled live parent dead helper driver") {
+          const [reconciled] = await reconcileAbandonedUpdateRunsAsync({ runIds: [old.runId] });
+          expect(reconciled).toMatchObject({ status: "failed", reason: "handoff-terminated" });
+        }
         discard.mockClear().mockImplementation(async (request) => {
           expect(request.runId).toBe(old.runId);
           expect(request.releaseRoot).toBe(oldRoot);
@@ -1244,7 +1263,9 @@ describe("package release conversion", () => {
           expect((await fs.stat(oldRoot)).isDirectory()).toBe(true);
           expect(await cleanupDetail(old.runId)).toBe(`${binding}:pending`);
           expect((await getUpdateRunAsync(old.runId))?.status).toBe(
-            unsettled ? "running" : "failed",
+            unsettled && mode !== "reconciled live parent dead helper driver"
+              ? "running"
+              : "failed",
           );
         } else {
           await expect(fs.lstat(release)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1917,6 +1938,12 @@ it.each([
     cleanupFails: false,
     priorStatus: null,
   },
+  {
+    name: "receipt initialization refused",
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: null,
+  },
   { name: "capture failure", captureFails: true, cleanupFails: false, priorStatus: null },
   ...(["expired", "in-flight"] as const).map((failedDeadline) => ({
     name: "failed capture deadline: " + failedDeadline,
@@ -1933,6 +1960,9 @@ it.each([
         : []),
       "locked worktree",
       "dirty worktree",
+      "untracked hidden by config",
+      "missing git pointer",
+      "unrecorded release sibling",
       "verified endpoint mismatch",
       "racing worktree lock",
       "unlocked removal failure",
@@ -1979,6 +2009,7 @@ it.each([
       "already cancelled",
       "owner lost on return",
       "cancelled on retention",
+      "selected terminal retry",
     ] as const
   ).map((priorCleanup) => ({
     name: "completed-trial cleanup authority: " + priorCleanup,
@@ -2062,6 +2093,16 @@ it.each([
     const originalEntry = await fs.readFile(path.join(target.checkout, "openclaw.mjs"));
     const priorRunId = "e9b6a6d4-9d65-4a07-93f2-338726ce9c31";
     let preparedRoot: string | undefined;
+    let initialized = false;
+    const initialize = vi
+      .spyOn(postgresRecovery, "ensurePreparedPostgresRecoveryReceipt")
+      .mockImplementation((params) => {
+        if (scenario.name === "receipt initialization refused") {
+          preparedRoot = params.releaseRoot;
+          throw new Error("Could not initialize fixture receipt");
+        }
+        initialized = true;
+      });
     const capture = vi
       .spyOn(postgresRecovery, "prepareUpdatePostgresRecovery")
       .mockImplementation(async (params) => {
@@ -2086,6 +2127,11 @@ it.each([
         expect(params.signal.aborted).toBe(false);
         preparedRoot = params.releaseRoot;
         if (scenario.name === "durable locator before capture") {
+          expect(initialized).toBe(true);
+          expect(initialize).toHaveBeenCalledWith({
+            runId: params.runId,
+            releaseRoot: params.releaseRoot,
+          });
           expect(await cleanupDetail(params.runId)).toBe(
             `${await recoveryBinding(params.releaseRoot)}:pending`,
           );
@@ -2168,6 +2214,7 @@ it.each([
             case "cancelled on retention":
               cancelled.abort(lost);
               break;
+            case "selected terminal retry":
             case "retained":
               break;
           }
@@ -2281,6 +2328,11 @@ it.each([
           now = cleanupDeadline === "expired" ? deadline : deadline - 1;
         });
       }
+      if (priorCleanup === "selected terminal retry") {
+        vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(
+          new Error("Stop before trial replacement"),
+        );
+      }
       const outcome = await prepareUpdate({
         runId: run.runId,
         runningRoot,
@@ -2294,6 +2346,75 @@ it.each([
         },
         node,
       });
+      if (priorCleanup === "selected terminal retry") {
+        expect(outcome).toMatchObject({ reason: "no-target" });
+        const binding = await recoveryBinding(priorRelease);
+        expect(await cleanupDetail(priorRunId)).toBe(binding + ":terminal");
+        expect((await readTrial())?.runId).toBe(priorRunId);
+        const proof = path.join(
+          path.dirname(priorRelease),
+          ".postgres-recovery",
+          "receipts.sqlite",
+        );
+        await fs.writeFile(proof, priorRunId);
+        discard.mockClear().mockImplementation(async (request) => {
+          expect(request).toMatchObject({
+            releaseRoot: priorRelease,
+            runId: priorRunId,
+            requireRestoreManifest: true,
+          });
+          if (!request.preserveReceipt) {
+            expect(await cleanupDetail(priorRunId)).toBe(binding + ":terminal-retired");
+            await fs.unlink(proof);
+          }
+        });
+        const attempt = async () => {
+          const retry = await createUpdateRunAsync({ trigger: "cli" });
+          return prepareUpdate({
+            runId: retry.runId,
+            runningRoot,
+            runningVersion: "2026.11.6",
+            channel: "dev",
+            node,
+          });
+        };
+        const write = updateRunWrites.recordUpdateRunStepAsync;
+        const refuse = vi
+          .spyOn(updateRunWrites, "recordUpdateRunStepAsync")
+          .mockImplementation((id, row, opts) =>
+            id === priorRunId && row.detail === binding + ":terminal-retired"
+              ? Promise.resolve(undefined)
+              : write(id, row, opts),
+          );
+        expect(await attempt()).toMatchObject({ reason: "update-failed" });
+        expect(discard.mock.calls.map(([q]) => q.preserveReceipt)).toEqual([true]);
+        expect(await fs.readFile(proof, "utf8")).toBe(priorRunId);
+        expect(await cleanupDetail(priorRunId)).toBe(binding + ":terminal");
+        refuse.mockRestore();
+        vi.mocked(targets.resolveTarget).mockRejectedValueOnce(
+          new Error("Stop after selected cleanup"),
+        );
+        expect(await attempt()).toMatchObject({ reason: "no-target" });
+        expect(discard.mock.calls.map(([q]) => Boolean(q.preserveReceipt))).toEqual([
+          true,
+          true,
+          false,
+        ]);
+        expect(await cleanupDetail(priorRunId)).toBe("terminal-cleaned");
+        expect((await readTrial())?.runId).toBe(priorRunId);
+        return;
+      }
+      if (scenario.name === "receipt initialization refused") {
+        expect(initialize).toHaveBeenCalledOnce();
+        expect(capture).not.toHaveBeenCalled();
+        expect(await cleanupDetail(run.runId)).toBeUndefined();
+        expect(outcome).toMatchObject({ status: "failed" });
+        expect(await readTrial()).toBeNull();
+        await expect(fs.lstat(path.dirname(preparedRoot!))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        return;
+      }
       if (captureLoss) {
         expect(capture).toHaveBeenCalledOnce();
         if (captureLoss === "cancelled in flight") {
@@ -2387,11 +2508,26 @@ it.each([
           const racingLock = retryCapture === "racing worktree lock";
           const locked = retryCapture === "locked worktree" || racingLock;
           const removalFails = retryCapture === "unlocked removal failure";
-          const dirty = retryCapture === "dirty worktree";
+          const untracked = retryCapture === "untracked hidden by config";
+          const missingGit = retryCapture === "missing git pointer";
+          const sibling = retryCapture === "unrecorded release sibling";
+          const dirty = retryCapture === "dirty worktree" || untracked;
+          const unknown = path.join(oldRoot, "operator-notes.txt");
+          const extra = path.join(container, "keep-for-inspection.txt");
+          if (untracked) {
+            await exec("git", ["-C", oldRoot, "config", "status.showUntrackedFiles", "no"]);
+            await fs.writeFile(unknown, "untracked operator work");
+          }
+          if (missingGit) {
+            await exec("git", ["-C", target.checkout, "worktree", "lock", oldRoot]);
+            await fs.rename(path.join(oldRoot, ".git"), path.join(root, "retained-git-pointer"));
+            await fs.writeFile(unknown, "locked operator work");
+          }
+          if (sibling) await fs.writeFile(extra, "inspection evidence");
           const endpointChanged = retryCapture === "verified endpoint mismatch";
           const edited = path.join(oldRoot, "package.json");
           const cleanBytes = await fs.readFile(edited);
-          if (dirty) {
+          if (dirty && !untracked) {
             await fs.appendFile(edited, "\n ");
           }
 
@@ -2459,6 +2595,7 @@ it.each([
               retryCapture === "no birth time" ||
               locked ||
               removalFails ||
+              sibling ||
               dirty,
           );
           expect(refusedIdentity).toBe(retryCapture === "different run");
@@ -2467,6 +2604,7 @@ it.each([
               retryCapture === "no birth time" ||
               locked ||
               removalFails ||
+              sibling ||
               dirty
               ? 2
               : retryCapture === "different run" || endpointChanged
@@ -2490,9 +2628,14 @@ it.each([
             expect((await git("list", "--porcelain")).stdout).toContain(oldRoot);
           }
           if (dirty) {
-            expect(await fs.readFile(edited)).toEqual(
-              Buffer.concat([cleanBytes, Buffer.from("\n ")]),
-            );
+            if (untracked) {
+              expect(await fs.readFile(unknown, "utf8")).toBe("untracked operator work");
+              await fs.unlink(unknown);
+            } else {
+              expect(await fs.readFile(edited)).toEqual(
+                Buffer.concat([cleanBytes, Buffer.from("\n ")]),
+              );
+            }
             expect((await git("list", "--porcelain")).stdout).toContain(oldRoot);
             await fs.writeFile(edited, cleanBytes);
             vi.mocked(targets.resolveTarget).mockRejectedValueOnce(new Error("Stop after restore"));
@@ -2528,7 +2671,15 @@ it.each([
             ).toMatchObject({ status: "failed", reason: "no-target" });
             expect(discard.mock.calls.filter(([p]) => p.releaseRoot === oldRoot)).toHaveLength(2);
           }
-          if (retired && !removalFails) {
+          if (missingGit) {
+            expect(await fs.readFile(unknown, "utf8")).toBe("locked operator work");
+            expect((await git("list", "--porcelain")).stdout).toContain(oldRoot);
+          }
+          if (sibling) {
+            expect(await fs.readFile(extra, "utf8")).toBe("inspection evidence");
+            await expect(fs.lstat(oldRoot)).rejects.toMatchObject({ code: "ENOENT" });
+            expect((await git("list", "--porcelain")).stdout).not.toContain(oldRoot);
+          } else if (retired && !removalFails) {
             await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
             expect((await git("list", "--porcelain")).stdout).not.toContain(oldRoot);
           } else {

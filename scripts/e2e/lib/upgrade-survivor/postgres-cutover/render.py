@@ -273,6 +273,9 @@ def public_receipts(raw, mode, builds):
     same(final["vals"]["voicewake.triggers"], [post])
     seed = matching(activation["preparedMarker"], "cutover-seed-" + UUID)
     same(product["preparedMarker"], seed)
+    witness = read_receipt(raw / "during-capture-rpc.json")
+    public_read = {"method": same(witness["method"], "voicewake.get"), "runId": same(witness["runId"], run_id),
+                   "seed": same(witness["seed"], seed)}
     for image in (before, snapshot):
         same(image["vals"]["voicewake.triggers"], [seed])
     method = "agents.files.set" if reuse else "voicewake.set"
@@ -367,7 +370,8 @@ def public_receipts(raw, mode, builds):
                          "image": {"anchor": prepared, "version": old, "minReader": prior_floors[0],
                                    "logicalMinReader": prior_floors[1], "hasLogicalMinReader": present}},
             "product": {"mode": mode, "runId": run_id, "decision": decision, "source": source, "prepared": prepared,
-                        "restoredAnchor": restored, "postCaptureAck": public_ack, "restoredPid": restored_pid,
+                        "restoredAnchor": restored, "duringCaptureRpc": public_read,
+                        "postCaptureAck": public_ack, "restoredPid": restored_pid,
                         "preparedMarker": seed, "originalMarker": marker,
                         "postRestoreMarker": post,
                         "ownedNamespaces": names, "ledger": public_ledger},

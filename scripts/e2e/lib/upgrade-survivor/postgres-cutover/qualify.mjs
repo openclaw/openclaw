@@ -238,7 +238,7 @@ export async function qualify({
   assert.equal(trial.attempts, 0);
   assert.equal(runId, rec.runId);
   assert.equal(captureReadRunId, runId);
-  writeJson("during-capture-rpc", { method: "voicewake.get", runId });
+  writeJson("during-capture-rpc", { method: "voicewake.get", runId, seed });
   assert.equal(trial.version, next.version);
   assert.equal(trial.buildId, next.buildId);
   assert(rec.steps.some((s) => s.step === "recovery:prepare" && s.status === "completed"));

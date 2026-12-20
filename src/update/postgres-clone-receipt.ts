@@ -4,8 +4,13 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { sha256FileSync } from "../infra/crypto-digest.js";
-import { requireDirectorySync, syncDirectorySync } from "../infra/directory-durability.js";
+import {
+  ensureDurableDirectory,
+  publishFileExclusive,
+  requireDirectorySync,
+} from "../infra/directory-durability.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { createPrivateSqliteTempDirectorySync } from "../infra/sqlite-private-directory.js";
 
 export type RecoveryReceipt = { releaseRoot: string; runId: string; kind: "prepared" | "startup" };
 
@@ -67,7 +72,8 @@ export function initializeReceipt(
   runId: string,
 ): void {
   db.exec(`PRAGMA journal_mode = DELETE;
-    PRAGMA synchronous = FULL;
+    PRAGMA synchronous = EXTRA;
+    BEGIN IMMEDIATE;
     PRAGMA user_version = 1;
     CREATE TABLE recovery_run (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -109,6 +115,7 @@ export function initializeReceipt(
       retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1))
     ) STRICT;`);
   db.prepare("INSERT INTO recovery_run (id, run_id) VALUES (1, ?)").run(runId);
+  db.exec("COMMIT");
 }
 
 export function creatingAnchorName(
@@ -134,41 +141,71 @@ export function readCreatingClones(releaseRoot: string, runId: string): Creating
   if (!fs.lstatSync(receiptFile(releaseRoot), { throwIfNoEntry: false })) {
     return [];
   }
-  using db = openNodeSqliteDatabase(receiptFile(releaseRoot), { readOnly: true });
-  assertReceiptRun(db, runId);
+  using db = openExistingCloneReceipt({ releaseRoot, runId });
   return db
     .prepare("SELECT * FROM creating_postgres_recovery")
     .all()
     .map((row) => parseCreating(row, runId));
 }
 
-export function openCloneReceipt({ releaseRoot, runId }: RecoveryReceipt) {
-  const root = directory(releaseRoot);
-  const entry = fs.lstatSync(root, { throwIfNoEntry: false });
-  if (!entry) {
-    fs.mkdirSync(root, { mode: 0o700 });
-    requireDirectorySync(syncDirectorySync(path.dirname(root)), "PostgreSQL recovery parent");
-  } else if (!entry.isDirectory()) {
+export function openExistingCloneReceipt({
+  releaseRoot,
+  runId,
+}: {
+  releaseRoot: string;
+  runId: string;
+}) {
+  if (!fs.lstatSync(directory(releaseRoot)).isDirectory()) {
     throw new Error("Invalid PostgreSQL recovery directory");
   }
   const file = receiptFile(releaseRoot);
-  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (existing && (!existing.isFile() || existing.nlink !== 1)) {
+  const entry = fs.lstatSync(file);
+  if (!entry.isFile() || entry.nlink !== 1) {
     throw new Error("Invalid PostgreSQL recovery receipt");
   }
   const db = openNodeSqliteDatabase(file);
   try {
-    if (!existing) {
-      initializeReceipt(db, runId);
-      requireDirectorySync(syncDirectorySync(root), "PostgreSQL recovery receipt directory");
-    }
     assertReceiptRun(db, runId);
-    db.exec("PRAGMA synchronous = FULL");
+    db.exec("PRAGMA synchronous = EXTRA");
     return db;
   } catch (error) {
     db.close();
     throw error;
   }
+}
+
+export async function openCloneReceipt({ releaseRoot, runId }: RecoveryReceipt) {
+  const root = directory(releaseRoot);
+  const directoryReceipt = await ensureDurableDirectory({ directoryPath: root, mode: 0o700 });
+  requireDirectorySync(directoryReceipt.parentSync, "PostgreSQL recovery parent");
+  if (!fs.lstatSync(root).isDirectory()) {
+    throw new Error("Invalid PostgreSQL recovery directory");
+  }
+  const file = receiptFile(releaseRoot);
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
+    const temporary = createPrivateSqliteTempDirectorySync(
+      path.dirname(root),
+      ".postgres-receipt-",
+    );
+    try {
+      const source = path.join(temporary, "receipts.sqlite");
+      {
+        using initialized = openNodeSqliteDatabase(source);
+        initializeReceipt(initialized, runId);
+        assertReceiptRun(initialized, runId);
+      }
+      const published = await publishFileExclusive({
+        sourcePath: source,
+        targetPath: file,
+        expectedSourceIdentity: fs.lstatSync(source, { bigint: true }),
+        strategy: "rename-noreplace",
+      });
+      requireDirectorySync(published.directorySync, "PostgreSQL recovery receipt directory");
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  }
+  return openExistingCloneReceipt({ releaseRoot, runId });
 }
 
 export function recordCreatingClone(
@@ -216,9 +253,7 @@ export function recordStartupCloneCompleted(
   if (!fs.lstatSync(file).isFile()) {
     throw new Error("Startup PostgreSQL clone receipt is missing or changed");
   }
-  using db = openNodeSqliteDatabase(file);
-  assertReceiptRun(db, receipt.runId);
-  db.exec("PRAGMA synchronous = FULL");
+  using db = openExistingCloneReceipt(receipt);
   const ready = db
     .prepare(`UPDATE creating_postgres_recovery SET stage = 'ready'
     WHERE kind = 'startup' AND run_id = ? AND source_path = ? AND database_identity = ?
