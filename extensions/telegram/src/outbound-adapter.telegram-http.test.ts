@@ -943,11 +943,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
             const selected = parse({ to: "-100123", [key]: id });
             expect(typeof selected === "function" ? selected("-100123") : selected).toBe(77);
           }
-          if (method === "thread-close") {
-            for (const id of ["77.0", "7.7e1"]) {
-              expect(() => parse({ to: "-100123", [key]: id })).toThrow(/positive integer/);
-            }
-          }
         }
         expectMethods();
       },
@@ -971,6 +966,49 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         expectMethods();
       },
     );
+    it.each([
+      "thread-close",
+      "thread-reopen",
+      "thread-hide",
+      "thread-unhide",
+      "thread-delete",
+    ] as const)("selects an exact numeric root for native Telegram %s", (method) => {
+      const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
+      const general = method === "thread-hide" || method === "thread-unhide";
+      const topic = general ? 1 : 77;
+      const target = { to: "-100123:topic:" + topic };
+      for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
+        for (const id of general ? ["1.0", "10e-1"] : ["77.0", "7.7e1"]) {
+          expect(parse({ ...target, [key]: id })).toBe(topic);
+        }
+        expect(() => parse({ ...target, [key]: "88.0" })).toThrow(
+          "Select one Telegram forum topic",
+        );
+        expect(() => parse({ ...target, [key]: topic + ".00000000000000001" })).toThrow(
+          /positive integer/,
+        );
+      }
+      expectMethods();
+    });
+
+    it("keeps the canonical deletion confirmation for an exact numeric root", async () => {
+      const account = actionCfg.channels!.telegram!;
+      account.actions = { deleteForumTopic: true };
+      const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
+      const endpoint = createHash("sha256").update(prefix).digest("hex").slice(0, 32);
+      await expect(
+        action(
+          "thread-delete",
+          {
+            to: "-100123",
+            threadId: "7.7e1",
+            confirmDelete: `default:-100123:topic:7.7e1:api:${endpoint}`,
+          },
+          { accountId: "default", gatewayClientScopes: ["operator.admin"] },
+        ),
+      ).rejects.toThrow(`--confirm-delete default:-100123:topic:77:api:${endpoint}`);
+      expectMethods();
+    });
 
     it.each(["send", "poll"] as const)(
       "resolves scalar and native %s hints against the recipient",

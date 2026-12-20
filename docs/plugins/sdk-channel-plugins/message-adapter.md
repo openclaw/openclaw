@@ -163,12 +163,12 @@ control IDs. A parser's second argument identifies a native action
 (`"action"`, the default) or a standalone send or poll (`"transport"`).
 Return a canonical ID that the transport accepts.
 
-Telegram requires positive safe integers. Standalone sends, polls and thread
-controls accept digits with an optional leading plus. Chat-qualified topic
-IDs require digits. Native send, poll, sticker and topic edit actions also
-accept exact integers written as decimals or in scientific notation, such
-as `77.0` and `7.7e1`. Fractional values fail even if rounding would hide
-the fraction.
+Telegram requires positive safe integers. Standalone sends and polls accept
+digits with an optional leading plus. Chat-qualified topic IDs require digits.
+Native action fields also accept exact integers written as decimals or in
+scientific notation, such as `77.0` and `7.7e1`. Fractional values fail even
+if rounding would hide the fraction. Deletion always requires the exact
+confirmation shown by the Gateway.
 
 With `threading.resolveCurrentChannelId` and one `to` target, return a
 callback to validate the resolved recipient. Return a nonempty string

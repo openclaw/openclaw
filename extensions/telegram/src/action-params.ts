@@ -158,7 +158,7 @@ export function readTelegramThreadControlTarget(
   const ids = [
     ...targets.map((target) => target.messageThreadId),
     ...["threadId", "thread_id", "messageThreadId", "message_thread_id"].map((key) =>
-      readTelegramThreadNumber(params, key),
+      readTelegramNativeThreadId(params, key),
     ),
   ].filter((id): id is number => id !== undefined);
   const threadId = ids[0];

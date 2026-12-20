@@ -511,6 +511,13 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
       expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
       expect(await select("thread-close", "-1001", 88)).toBe("releases");
+      expect(await select("thread-close", "-1001", { threadId: "7.7e1" })).toBe("builds");
+      expect(await select("thread-reopen", "-1001:topic:88", { message_thread_id: "88.0" })).toBe(
+        "releases",
+      );
+      await expect(select("thread-close", "-1001:topic:88", { threadId: "7.7e1" })).rejects.toThrow(
+        "Select one Telegram forum topic",
+      );
       // An absent canonical target lets the native field supply the destination.
       // A second, explicitly blank target is an inconsistent control request.
       await expect(select("thread-close", "", { to: -1001, threadId: 88 })).rejects.toThrow(
