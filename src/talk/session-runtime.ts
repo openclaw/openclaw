@@ -33,7 +33,7 @@ export type RealtimeVoiceBridgeSession = Pick<
   readonly capabilities?: InternalRealtimeVoiceProviderCapabilities;
   sendUserMessage(text: string): void;
   handleBargeIn(options?: RealtimeVoiceBargeInOptions): void;
-  triggerGreeting(instructions?: string): void;
+  triggerGreeting: NonNullable<RealtimeVoiceBridge["triggerGreeting"]>;
 };
 
 export type RealtimeVoiceBridgeSessionParams = Omit<
@@ -171,9 +171,9 @@ export function createRealtimeVoiceBridgeSession(
       }
       return bridge.submitToolResult(callId, result, options);
     },
-    triggerGreeting: (instructions) => {
+    triggerGreeting: (...args) => {
       const bridge = requireBridge();
-      requestResponse(bridge.triggerGreeting?.bind(bridge, instructions));
+      requestResponse(bridge.triggerGreeting?.bind(bridge, ...args));
     },
   };
   const canSendAudio = () => isAdmitting() && (params.audioSink.isOpen?.() ?? true);

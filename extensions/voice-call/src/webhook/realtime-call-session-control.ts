@@ -392,7 +392,7 @@ export function createRealtimeCallAudioController(params: {
   isOpen: () => boolean;
   isBlocked?: () => boolean;
   isOpening?: () => boolean;
-  reading?: Pick<RealtimeReading, "isGreetingPlaying" | "noteAudio">;
+  reading?: Pick<RealtimeReading, "isGreetingPlaying" | "isOpening" | "noteAudio">;
   pendingMarkAcks: Map<string, () => void>;
   providerCallId: string;
 }) {
@@ -415,6 +415,9 @@ export function createRealtimeCallAudioController(params: {
     interruptProvider?: (audioPlaybackActive: boolean) => void,
     clearedAudioBytes = 0,
   ): void => {
+    if (source === "local" && params.reading?.isOpening()) {
+      return;
+    }
     if (source === "host") {
       callerSpeechDetected = false;
       if (params.isOpening?.()) {

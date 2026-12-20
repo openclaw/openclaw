@@ -834,6 +834,7 @@ export class RealtimeCallHandler {
       initialGreetingInstructions,
       initialGreeting,
       paceStatements: realtimeProvider.id === "openai" && !handlesAgentConsult,
+      canInterrupt: () => bargeIn,
       hostOwnsOpening,
       holdOpeningMaxMs: this.holdOpeningMaxMs,
       idleHangupMs: this.config.idleHangupMs,
@@ -1209,9 +1210,6 @@ export class RealtimeCallHandler {
         }
       },
       onEvent: (event) => {
-        if (event.direction === "client" && event.type === "response.create") {
-          reading?.responseRequested();
-        }
         if (event.direction === "server" && event.type === "response.created") {
           reading?.responseStarted(event.responseId);
         }

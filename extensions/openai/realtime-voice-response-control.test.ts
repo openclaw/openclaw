@@ -238,6 +238,86 @@ describe("OpenAI realtime voice response control", () => {
     expectTurnDetection(socket);
   });
 
+  it("holds automatic replies and delayed barge-in through the final playback acknowledgment", async () => {
+    const onAudio = vi.fn();
+    const onClearAudio = vi.fn();
+    const { bridge, socket } = await ready({
+      onAudio,
+      onClearAudio,
+      providerConfig: { apiKey: "test-api-key-test", minBargeInAudioEndMs: 0 },
+    });
+    const playback = new AbortController();
+    const onDispatch = vi.fn();
+    for (const message of ["First passage", "Last passage"]) {
+      bridge.triggerGreeting?.(message, {
+        signal: playback.signal,
+        interruptible: false,
+        onDispatch,
+      });
+      emitAssistantPlayback(socket, { responseId: message });
+      emitServerEvent(socket, { type: "input_audio_buffer.speech_started" });
+      emitServerEvent(socket, {
+        type: "response.output_audio.delta",
+        delta: Buffer.alloc(160).toString("base64"),
+      });
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: message, status: "completed" },
+      });
+      expect(onClearAudio).not.toHaveBeenCalled();
+      const updates = sentOfType(socket, "session.update");
+      expect(
+        requireNestedRecord(updates.at(-1)?.session, ["audio", "input", "turn_detection"]),
+      ).toMatchObject({
+        create_response: false,
+        interrupt_response: false,
+      });
+    }
+    expect(sentOfType(socket, "conversation.item.truncate")).toHaveLength(0);
+    expect(onAudio).toHaveBeenCalledTimes(4);
+    expect(onDispatch).toHaveBeenCalledTimes(2);
+    playback.abort();
+    expectTurnDetection(socket);
+    emitServerEvent(socket, { type: "input_audio_buffer.speech_started" });
+    expect(onClearAudio).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { cancelled: true, toolPending: true },
+    { cancelled: false, toolPending: true },
+    { cancelled: false, toolPending: false },
+  ])(
+    "associates a prepared passage with its own queued response (cancelled=$cancelled, toolPending=$toolPending)",
+    async ({ cancelled, toolPending }) => {
+      const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+      if (toolPending) {
+        emitCompletedToolCalls(socket);
+      }
+      bridge.triggerGreeting?.("status");
+      bridge.triggerGreeting?.("steer");
+      const playback = new AbortController();
+      const onDispatch = vi.fn();
+      bridge.triggerGreeting?.("passage", {
+        signal: playback.signal,
+        interruptible: true,
+        onDispatch,
+      });
+      if (cancelled) {
+        playback.abort();
+      }
+      for (const id of ["status", "steer"]) {
+        expect(onDispatch).not.toHaveBeenCalled();
+        emitServerEvent(socket, { type: "response.created", response: { id } });
+        emitServerEvent(socket, {
+          type: "response.done",
+          response: { id, status: "completed", output: [] },
+        });
+      }
+      expect(sentOfType(socket, "response.create")).toHaveLength(cancelled ? 2 : 3);
+      expect(onDispatch).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+    },
+  );
+
   it("serializes standalone control speech while an agent tool call is pending", async () => {
     const { bridge, socket } = await ready({ onToolCall: vi.fn() });
     emitCompletedToolCalls(socket);

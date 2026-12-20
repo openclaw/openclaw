@@ -70,6 +70,10 @@ export abstract class OpenAIRealtimeProtocol {
 
   protected completedToolCallIds = new Set<string>();
 
+  protected pendingPassage?: { signal: AbortSignal; send: () => void };
+
+  protected playbackGuard?: AbortSignal;
+
   protected standaloneSpeechQueue: string[] = [];
 
   protected standaloneSpeechEventId: string | null = null;
@@ -180,6 +184,9 @@ export abstract class OpenAIRealtimeProtocol {
     const turnDetection = buildOpenAIRealtimeTurnDetectionConfig({
       ...this.config,
       createResponse,
+      interruptResponseOnInputAudio: this.playbackGuard
+        ? false
+        : this.config.interruptResponseOnInputAudio,
       includeInterruptResponse: !this.azureRealtimeApi,
     });
     this.sendEvent({
@@ -212,15 +219,23 @@ export abstract class OpenAIRealtimeProtocol {
     );
   }
 
-  private drainResponseQueue(): void {
+  protected drainResponseQueue(): void {
     if (this.responseBusy) {
       return;
     }
     if (this.standaloneSpeechQueue.length > 0) {
       this.flushStandaloneSpeech();
-    } else if (this.responseCreatePending) {
+      return;
+    }
+    if (this.responseCreatePending && this.pendingToolCallIds.size === 0) {
       this.flushPendingResponseCreate();
-    } else {
+      return;
+    }
+    const passage = this.pendingPassage;
+    this.pendingPassage = undefined;
+    if (passage && !passage.signal.aborted) {
+      passage.send();
+    } else if (!this.responseCreatePending) {
       this.restoreAutoRespondAfterManualResponse();
     }
   }
@@ -360,11 +375,39 @@ export abstract class OpenAIRealtimeProtocol {
     });
   }
 
-  protected suppressAutoRespondForManualResponse(): void {
-    const autoRespond =
+  protected protectPlayback(signal: AbortSignal): void {
+    if (this.playbackGuard === signal) {
+      return;
+    }
+    this.playbackGuard = signal;
+    this.autoRespondSuppressedForManualResponse = true;
+    this.sendAutoResponseSessionUpdate(false);
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (this.playbackGuard !== signal) {
+          return;
+        }
+        this.playbackGuard = undefined;
+        if (this.responseBusy) {
+          this.sendAutoResponseSessionUpdate(false);
+        } else {
+          this.restoreAutoRespondAfterManualResponse();
+        }
+      },
+      { once: true },
+    );
+  }
+
+  private get autoRespond(): boolean {
+    return (
       this.config.gaSessionPolicy?.audio.input.turn_detection.create_response ??
-      resolveOpenAIRealtimeAutoResponse(this.config.autoRespondToAudio);
-    if (!autoRespond || this.autoRespondSuppressedForManualResponse) {
+      resolveOpenAIRealtimeAutoResponse(this.config.autoRespondToAudio)
+    );
+  }
+
+  protected suppressAutoRespondForManualResponse(): void {
+    if (!this.autoRespond || this.autoRespondSuppressedForManualResponse) {
       return;
     }
     this.autoRespondSuppressedForManualResponse = true;
@@ -372,11 +415,11 @@ export abstract class OpenAIRealtimeProtocol {
   }
 
   protected restoreAutoRespondAfterManualResponse(): void {
-    if (!this.autoRespondSuppressedForManualResponse) {
+    if (!this.autoRespondSuppressedForManualResponse || this.playbackGuard) {
       return;
     }
     this.autoRespondSuppressedForManualResponse = false;
-    this.sendAutoResponseSessionUpdate(true);
+    this.sendAutoResponseSessionUpdate(this.autoRespond);
   }
 
   protected flushPendingResponseCreate(): void {
@@ -398,6 +441,8 @@ export abstract class OpenAIRealtimeProtocol {
     this.pendingToolCallIds.clear();
     this.completedToolCallIds.clear();
     this.standaloneSpeechQueue = [];
+    this.pendingPassage = undefined;
+    this.playbackGuard = undefined;
   }
 
   protected createPlaybackMark(): string {

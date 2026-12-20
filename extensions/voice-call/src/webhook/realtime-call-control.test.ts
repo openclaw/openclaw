@@ -76,9 +76,10 @@ async function connectCall(
 ) {
   const call = options.call ?? makeCall(providerCallId);
   let created = createDeferred<BridgeRequest>();
-  const triggerGreeting = vi.fn<(instructions?: string) => void>();
+  const triggerGreeting = vi.fn<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>();
   const createBridge = (request: BridgeRequest) => {
-    triggerGreeting.mockImplementation(() => {
+    triggerGreeting.mockImplementation((_instructions, playback) => {
+      playback?.onDispatch();
       if (
         options.bridge?.announcesResponseStart !== false &&
         options.bridge?.outputAudioMode !== "continuous"
@@ -177,8 +178,8 @@ it("protects an opening from its first audio through the final carrier mark", as
     idleHangupMs: 1_000,
   });
   request.onReady?.();
-  await sendFrames(ws, 1);
-  expect(sendAudio).toHaveBeenCalledOnce();
+  await sendFrames(ws, 4);
+  expect(sendAudio).toHaveBeenCalledTimes(4);
   completePassage(request, "first");
   await vi.advanceTimersByTimeAsync(1_500);
   request.onClearAudio("barge-in");
@@ -189,10 +190,10 @@ it("protects an opening from its first audio through the final carrier mark", as
   await sendFrames(ws, 4);
   completePassage(request, "last");
   await sendFrames(ws, 4);
-  expect(sendAudio).toHaveBeenCalledOnce();
+  expect(sendAudio).toHaveBeenCalledTimes(4);
   await acknowledgePlayback();
   await sendFrames(ws, 1);
-  expect(sendAudio).toHaveBeenCalledTimes(2);
+  expect(sendAudio).toHaveBeenCalledTimes(5);
   expect(triggerGreeting).toHaveBeenCalledTimes(2);
 });
 
@@ -327,6 +328,7 @@ it.each(["prompt", "statement"] as const)("finishes the opening before a new %s"
   request.onReady?.();
   completePassage(request, "first");
   expect(handler.speak(call.callId, "New instructions.", kind)).toEqual({ success: true });
+  expect(handler.speak(call.callId, "Next request.", "statement")).toEqual({ success: true });
   await sendFrames(ws, 4);
   expect(sendAudio).not.toHaveBeenCalled();
   await acknowledgePlayback();
@@ -334,6 +336,7 @@ it.each(["prompt", "statement"] as const)("finishes the opening before a new %s"
   completePassage(request, "last");
   await acknowledgePlayback();
   expect(triggerGreeting.mock.calls[2]).toEqual(["New instructions."]);
+  expect(triggerGreeting.mock.calls[3]).toEqual(["Next request."]);
 });
 
 it("waits for the deferred response.create when an earlier prompt is still in flight", async () => {
@@ -344,6 +347,7 @@ it("waits for the deferred response.create when an earlier prompt is still in fl
   triggerGreeting.mockImplementationOnce(() => {});
   handler.speak(call.callId, twoPassages, "statement");
   completePassage(request, "earlier");
+  triggerGreeting.mock.calls[1]?.[1]?.onDispatch();
   request.onEvent?.({ direction: "client", type: "response.create" });
   await acknowledgePlayback();
   expect(triggerGreeting).toHaveBeenCalledTimes(2);

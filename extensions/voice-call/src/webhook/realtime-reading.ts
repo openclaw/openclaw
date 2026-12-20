@@ -31,6 +31,7 @@ function takePassage(text: string) {
 export function createRealtimeReading(params: {
   getSession: () => RealtimeVoiceBridgeSession | undefined;
   audioPacer: RealtimeAudioPacer;
+  canInterrupt: () => boolean;
   pendingMarkAcks: Map<string, () => void>;
   onActivityChange: () => void;
 }) {
@@ -44,7 +45,8 @@ export function createRealtimeReading(params: {
         hasAudio: boolean;
       }
     | undefined;
-  let afterOpening: { text: string; kind: "prompt" | "statement" } | undefined;
+  let afterOpening: { text: string; kind: "prompt" | "statement" }[] = [];
+  let playback: AbortController;
   let completion: ReturnType<typeof createDeferred<void>> | undefined;
   let protectingOpening: boolean | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -61,7 +63,8 @@ export function createRealtimeReading(params: {
       protectingOpening = false;
     }
     active = undefined;
-    afterOpening = undefined;
+    afterOpening = [];
+    playback.abort();
     completion?.resolve();
     completion = undefined;
     params.onActivityChange();
@@ -78,6 +81,7 @@ export function createRealtimeReading(params: {
       phase: "queued",
       hasAudio: false,
     };
+    const current = active;
     armDeadline();
     try {
       session.triggerGreeting(
@@ -85,6 +89,16 @@ export function createRealtimeReading(params: {
           "Read only this passage verbatim in its original language. Do not add an introduction or closing. Stop after this passage. The host will supply the next one after playback.",
           buildRealtimeVoiceSpeakExactMessage({ text: passage, surfaceLabel: "the callee" }),
         ].join("\n\n"),
+        {
+          signal: playback.signal,
+          interruptible: !opening && params.canInterrupt(),
+          onDispatch: () => {
+            if (active === current) {
+              current.phase = "requested";
+              deadline?.refresh();
+            }
+          },
+        },
       );
     } catch (error) {
       cancel();
@@ -94,7 +108,7 @@ export function createRealtimeReading(params: {
 
   const start = (text: string, kind: "opening" | "prompt" | "statement") => {
     if (active?.opening && kind !== "opening") {
-      afterOpening = { text, kind };
+      afterOpening.push({ text, kind });
       return true;
     }
     cancel();
@@ -111,6 +125,7 @@ export function createRealtimeReading(params: {
     if (opening) {
       protectingOpening = false;
     }
+    playback = new AbortController();
     completion = createDeferred();
     speak(session, text, opening);
     params.onActivityChange();
@@ -123,11 +138,7 @@ export function createRealtimeReading(params: {
     isActive: () => Boolean(active),
     completion: () => completion?.promise,
     isGreetingPlaying: () => protectingOpening,
-    responseRequested() {
-      if (active?.phase === "queued") {
-        active.phase = "requested";
-      }
-    },
+    isOpening: () => active?.opening === true,
     responseStarted(id?: string) {
       if (active?.phase === "requested") {
         active.phase = "generating";
@@ -181,10 +192,16 @@ export function createRealtimeReading(params: {
             speak(session, current.remaining, current.opening);
             return;
           }
-          const next = afterOpening;
+          const queued = afterOpening;
           cancel();
-          if (next && session && !start(next.text, next.kind)) {
-            session.triggerGreeting(next.text);
+          if (session) {
+            for (const [index, next] of queued.entries()) {
+              if (start(next.text, next.kind)) {
+                afterOpening = queued.slice(index + 1);
+                break;
+              }
+              session.triggerGreeting(next.text);
+            }
           }
         });
         return mark;

@@ -165,9 +165,25 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     this.requestResponseCreate(options);
   }
 
-  triggerGreeting(instructions?: string): void {
-    if (!this.isConnected() || !this.transport.socket) {
+  triggerGreeting(
+    instructions?: string,
+    playback?: Parameters<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>[1],
+  ): void {
+    if (!this.isConnected() || !this.transport.socket || playback?.signal.aborted) {
       return;
+    }
+    if (playback) {
+      if (this.responseBusy) {
+        this.pendingPassage = {
+          signal: playback.signal,
+          send: () => this.triggerGreeting(instructions, playback),
+        };
+        return;
+      }
+      if (!playback.interruptible) {
+        this.protectPlayback(playback.signal);
+      }
+      playback.onDispatch();
     }
     this.sendUserMessage(instructions ?? this.config.instructions ?? "Greet the meeting.");
   }
@@ -463,7 +479,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       }
 
       case "input_audio_buffer.speech_started":
-        if (resolveOpenAIRealtimeInputInterruption(this.config)) {
+        if (!this.playbackGuard && resolveOpenAIRealtimeInputInterruption(this.config)) {
           this.handleBargeIn();
         }
         return;
@@ -551,11 +567,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
           this.responseActive = false;
           this.responseCancelInFlight = false;
           this.manualResponseCancelEventId = null;
-          if (this.responseCreatePending) {
-            this.flushPendingResponseCreate();
-          } else {
-            this.restoreAutoRespondAfterManualResponse();
-          }
+          this.drainResponseQueue();
           return;
         }
         if (rejectsManualResponseCreate || rejectsStandaloneSpeech) {
