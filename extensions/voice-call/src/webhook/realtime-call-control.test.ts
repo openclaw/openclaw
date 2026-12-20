@@ -281,6 +281,119 @@ it.each(["provider", "local"])(
   },
 );
 
+it("releases a protected opening when the next create is rejected before response.created", async () => {
+  const sendAudio = vi.fn();
+  const { request, ws, triggerGreeting, acknowledgePlayback } = await connectCall("CA-rejected", {
+    call: makeCall("CA-rejected", { metadata: { initialMessage: twoPassages } }),
+    bridge: { sendAudio },
+  });
+  request.onReady?.();
+  completePassage(request, "first");
+  await acknowledgePlayback();
+  expect(triggerGreeting).toHaveBeenCalledTimes(2);
+  request.onResponseDone?.({ status: "failed", message: "create rejected" });
+  await sendFrames(ws, 1);
+  expect(sendAudio).toHaveBeenCalledOnce();
+});
+
+it("keeps the partial opening protected until playback drains without requesting more", async () => {
+  const sendAudio = vi.fn();
+  const { request, ws, triggerGreeting, acknowledgePlayback } = await connectCall("CA-partial", {
+    call: makeCall("CA-partial", { metadata: { initialMessage: twoPassages } }),
+    bridge: { sendAudio },
+  });
+  request.onReady?.();
+  request.onEvent?.({ direction: "server", type: "response.created", responseId: "partial" });
+  request.onAudio(Buffer.alloc(8000, 0x80));
+  request.onResponseDone?.({ status: "incomplete", responseId: "partial", message: "limit" });
+  await sendFrames(ws, 4);
+  expect(sendAudio).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1500);
+  await acknowledgePlayback();
+  await sendFrames(ws, 1);
+  expect(sendAudio).toHaveBeenCalledOnce();
+  expect(triggerGreeting).toHaveBeenCalledOnce();
+});
+
+it.each(["prompt", "statement"] as const)("finishes the opening before a new %s", async (kind) => {
+  const sendAudio = vi.fn();
+  const { call, handler, request, ws, triggerGreeting, acknowledgePlayback } = await connectCall(
+    "CA-command",
+    {
+      call: makeCall("CA-command", { metadata: { initialMessage: twoPassages } }),
+      bridge: { sendAudio },
+    },
+  );
+  request.onReady?.();
+  completePassage(request, "first");
+  expect(handler.speak(call.callId, "New instructions.", kind)).toEqual({ success: true });
+  await sendFrames(ws, 4);
+  expect(sendAudio).not.toHaveBeenCalled();
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
+  completePassage(request, "last");
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[2]).toEqual(["New instructions."]);
+});
+
+it("waits for the deferred response.create when an earlier prompt is still in flight", async () => {
+  const { call, handler, request, triggerGreeting, acknowledgePlayback } =
+    await connectCall("CA-deferred");
+  request.onReady?.();
+  handler.speak(call.callId, "Earlier prompt");
+  triggerGreeting.mockImplementationOnce(() => {});
+  handler.speak(call.callId, twoPassages, "statement");
+  completePassage(request, "earlier");
+  request.onEvent?.({ direction: "client", type: "response.create" });
+  await acknowledgePlayback();
+  expect(triggerGreeting).toHaveBeenCalledTimes(2);
+  completePassage(request, "first");
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[2]?.[0]).toContain("One last sentence.");
+});
+
+it("keeps reading when the provider rejects early speech as echo", async () => {
+  const { call, handler, request, triggerGreeting, acknowledgePlayback } = await connectCall(
+    "CA-echo",
+    {
+      bridge: { handlesInputAudioBargeIn: true },
+    },
+  );
+  request.onReady?.();
+  handler.speak(call.callId, twoPassages, "statement");
+  completePassage(request, "first");
+  request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+  request.onEvent?.({ direction: "client", type: "conversation.item.truncate.skipped" });
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
+});
+
+it("delays fallback speech for a final caller question until non-interruptible playback ends", async () => {
+  const sendUserMessage = vi.fn();
+  const { call, handler, request, ws, triggerGreeting, acknowledgePlayback } = await connectCall(
+    "CA-question",
+    {
+      bridge: { sendUserMessage, handlesInputAudioBargeIn: true },
+      interruptResponseOnInputAudio: false,
+      consultPolicy: "always",
+    },
+  );
+  handler.registerToolHandler("openclaw_agent_consult", async () => ({ text: "The answer." }));
+  request.onReady?.();
+  handler.speak(call.callId, twoPassages, "statement");
+  completePassage(request, "first");
+  await sendFrames(ws, 4);
+  request.onTranscript?.("user", "What time is it?", true);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sendUserMessage).not.toHaveBeenCalled();
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
+  completePassage(request, "last");
+  await acknowledgePlayback();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
+});
+
 it("abandons a pending realtime admission when carrier voicemail takes ownership", async () => {
   const call = makeCall("CA-pending-playback");
   const entered = createDeferred<void>();

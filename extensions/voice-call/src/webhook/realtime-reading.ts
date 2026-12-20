@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   buildRealtimeVoiceSpeakExactMessage,
   type RealtimeVoiceBridgeSession,
@@ -37,12 +38,14 @@ export function createRealtimeReading(params: {
     | {
         remaining: string;
         opening: boolean;
-        phase: "requested" | "generating" | "playing";
+        phase: "queued" | "requested" | "generating" | "playing";
         responseId?: string;
         mark?: string;
         hasAudio: boolean;
       }
     | undefined;
+  let afterOpening: { text: string; kind: "prompt" | "statement" } | undefined;
+  let completion: ReturnType<typeof createDeferred<void>> | undefined;
   let protectingOpening: boolean | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
 
@@ -58,6 +61,9 @@ export function createRealtimeReading(params: {
       protectingOpening = false;
     }
     active = undefined;
+    afterOpening = undefined;
+    completion?.resolve();
+    completion = undefined;
     params.onActivityChange();
   };
   const armDeadline = () => {
@@ -69,7 +75,7 @@ export function createRealtimeReading(params: {
     active = {
       remaining: text.slice(passage.length),
       opening,
-      phase: "requested",
+      phase: "queued",
       hasAudio: false,
     };
     armDeadline();
@@ -86,26 +92,41 @@ export function createRealtimeReading(params: {
     }
   };
 
+  const start = (text: string, kind: "opening" | "prompt" | "statement") => {
+    if (active?.opening && kind !== "opening") {
+      afterOpening = { text, kind };
+      return true;
+    }
+    cancel();
+    const session = params.getSession();
+    if (
+      kind === "prompt" ||
+      text.length <= PASSAGE_CHARACTERS ||
+      !session ||
+      session.bridge.outputAudioMode === "continuous"
+    ) {
+      return false;
+    }
+    const opening = kind === "opening";
+    if (opening) {
+      protectingOpening = false;
+    }
+    completion = createDeferred();
+    speak(session, text, opening);
+    params.onActivityChange();
+    return true;
+  };
+
   return {
+    start,
     cancel,
     isActive: () => Boolean(active),
+    completion: () => completion?.promise,
     isGreetingPlaying: () => protectingOpening,
-    start(text: string, opening = false) {
-      cancel();
-      const session = params.getSession();
-      if (
-        text.length <= PASSAGE_CHARACTERS ||
-        !session ||
-        session.bridge.outputAudioMode === "continuous"
-      ) {
-        return false;
+    responseRequested() {
+      if (active?.phase === "queued") {
+        active.phase = "requested";
       }
-      if (opening) {
-        protectingOpening = false;
-      }
-      speak(session, text, opening);
-      params.onActivityChange();
-      return true;
     },
     responseStarted(id?: string) {
       if (active?.phase === "requested") {
@@ -124,15 +145,22 @@ export function createRealtimeReading(params: {
     },
     responseDone(outcome: RealtimeVoiceResponseOutcome) {
       const current = active;
+      if (current?.phase === "requested" && !outcome.responseId && outcome.status !== "completed") {
+        cancel();
+        return;
+      }
       if (
         current?.phase !== "generating" ||
         (current.responseId && current.responseId !== outcome.responseId)
       ) {
         return;
       }
-      if (outcome.status !== "completed" || !current.hasAudio) {
+      if (!current.hasAudio || (!current.opening && outcome.status !== "completed")) {
         cancel();
         return;
+      }
+      if (outcome.status !== "completed") {
+        current.remaining = "";
       }
       clearTimeout(deadline);
       current.phase = "playing";
@@ -149,11 +177,15 @@ export function createRealtimeReading(params: {
           }
           clearTimeout(deadline);
           const session = params.getSession();
-          if (!current.remaining.trim() || !session) {
-            cancel();
+          if (session && current.remaining.trim()) {
+            speak(session, current.remaining, current.opening);
             return;
           }
-          speak(session, current.remaining, current.opening);
+          const next = afterOpening;
+          cancel();
+          if (next && session && !start(next.text, next.kind)) {
+            session.triggerGreeting(next.text);
+          }
         });
         return mark;
       });

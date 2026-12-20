@@ -537,14 +537,11 @@ export class RealtimeCallHandler {
       return { success: false, error: "This realtime provider cannot speak a mid-call prompt." };
     }
     const reading = this.activeTelephonyBindingsByCallId.get(callId)?.reading;
-    if (kind === "prompt") {
-      reading?.cancel();
-    }
     return speakOnRealtimeBridge(
       this.activeBridgesByCallId,
       callId,
       instructions,
-      kind === "statement" && reading ? () => reading.start(instructions) : undefined,
+      reading ? () => reading.start(instructions, kind) : undefined,
     );
   }
 
@@ -911,7 +908,11 @@ export class RealtimeCallHandler {
         handle: RealtimeVoiceForcedConsultHandle,
       ): Promise<void> => {
         coordinator.markStarted(handle);
-        audioPacer.clearAudio();
+        const protectedSpeech = () =>
+          reading?.isActive() && (!bargeIn || reading.isGreetingPlaying());
+        if (!protectedSpeech()) {
+          audioPacer.clearAudio();
+        }
         activity.beginConsult();
         const abortController = new AbortController();
         const state: ForcedConsultState = {
@@ -937,6 +938,9 @@ export class RealtimeCallHandler {
         this.forcedConsultsByCallId.set(callId, state);
         try {
           const result = await state.promise;
+          while (!state.cancelled && state.sendSpeechPrompt && protectedSpeech()) {
+            await reading?.completion();
+          }
           if (state.cancelled || this.forcedConsultsByCallId.get(callId) !== state) {
             return;
           }
@@ -1205,6 +1209,9 @@ export class RealtimeCallHandler {
         }
       },
       onEvent: (event) => {
+        if (event.direction === "client" && event.type === "response.create") {
+          reading?.responseRequested();
+        }
         if (event.direction === "server" && event.type === "response.created") {
           reading?.responseStarted(event.responseId);
         }
@@ -1236,9 +1243,6 @@ export class RealtimeCallHandler {
           return;
         }
         if (event.type === "input_audio_buffer.speech_started" && !outboundGreeting.isBlocked()) {
-          if (providerBargeIn && !audioController.isGreetingPlaying()) {
-            reading?.cancel();
-          }
           transcriptStartedAt.user = Date.now();
           outboundGreeting.claim();
           activity.noteSpeech();
@@ -1353,9 +1357,8 @@ export class RealtimeCallHandler {
       capabilities,
       outputAudioMode: session.bridge.outputAudioMode,
     });
-    const providerBargeIn =
-      bargeIn && (session.bridge.handlesInputAudioBargeIn ?? providerHandlesInputAudioBargeIn);
-    const localBargeIn = bargeIn && !providerBargeIn;
+    const localBargeIn =
+      bargeIn && !(session.bridge.handlesInputAudioBargeIn ?? providerHandlesInputAudioBargeIn);
     const sendAudioToSession = session.sendAudio.bind(session);
     session.sendAudio = (audio) => {
       if (sessionClosed) {

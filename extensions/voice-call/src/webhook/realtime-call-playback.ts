@@ -99,7 +99,7 @@ export function createRealtimeCallPlayback(params: {
     : undefined;
   const outboundGreeting = createOutboundGreetingController({
     startReading: () =>
-      Boolean(params.initialGreeting && reading?.start(params.initialGreeting, true)),
+      Boolean(params.initialGreeting && reading?.start(params.initialGreeting, "opening")),
     deferOpening: params.hostOwnsOpening,
     instructions: initialGreetingInstructions,
     call: callRecord,

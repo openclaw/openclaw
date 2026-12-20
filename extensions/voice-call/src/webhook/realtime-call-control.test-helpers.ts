@@ -81,10 +81,12 @@ export function makeHandler(params: {
   idleHangupMs?: number;
   interruptResponseOnInputAudio?: boolean;
   nativeConsult?: boolean;
+  consultPolicy?: "always";
   capabilities?: Partial<InternalRealtimeVoiceProviderCapabilities>;
 }) {
   const config = {
     ...createRealtimeConfig(),
+    ...(params.consultPolicy ? { consultPolicy: params.consultPolicy } : {}),
     ...(params.idleHangupMs ? { idleHangupMs: params.idleHangupMs } : {}),
   };
   const capabilities: InternalRealtimeVoiceProviderCapabilities = {
