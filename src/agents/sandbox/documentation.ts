@@ -155,6 +155,7 @@ async function reconcileDocumentation(
 }
 
 export async function declareSandboxDocumentation(params: {
+  workspaceDir: string;
   skillsWorkspaceDir: string;
   workdir: string;
   assertCurrent?: () => void;
@@ -188,6 +189,10 @@ export async function declareSandboxDocumentation(params: {
   };
   const workspace = await root(params.skillsWorkspaceDir, defaults);
   await workspace.mkdir(path.posix.join(MATERIALIZED_SANDBOX_DOCS, generation));
+  if (params.workspaceDir !== params.skillsWorkspaceDir) {
+    const mountWorkspace = await root(params.workspaceDir, defaults);
+    await mountWorkspace.mkdir(MATERIALIZED_SANDBOX_DOCS);
+  }
   params.assertCurrent?.();
   return {
     mount: { hostPath, containerPath: path.posix.join(params.workdir, MATERIALIZED_SANDBOX_DOCS) },

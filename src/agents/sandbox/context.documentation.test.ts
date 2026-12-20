@@ -30,9 +30,13 @@ vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
 const roots = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.clearAllMocks());
 
-it.each(["docker", "podman"] as const)(
-  "%s creation makes public docs readable offline and only recreation refreshes the resource",
-  async (backend) => {
+it.each([
+  ["docker", false],
+  ["podman", false],
+  ["docker", true],
+] as const)(
+  "%s creation makes public docs readable offline and only recreation refreshes the resource (managed read-only: %s)",
+  async (backend, managedReadOnly) => {
     const root = roots.make("sandbox-public-docs-");
     const packageRoot = path.join(root, "installed");
     const writePackageFile = async (name: string, content: string) => {
@@ -85,9 +89,13 @@ it.each(["docker", "podman"] as const)(
       .mockReturnValue("fixture-build-a");
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
       using stateOwner = new DisposableStack();
-      stateOwner.use(custody.acquireOwner(root));
+      const owner = stateOwner.use(custody.acquireOwner(root));
       const config = custody.createConfig(
-        { backend, workspaceAccess: "none", workspaceRoot: path.join(root, "sandboxes") },
+        {
+          backend,
+          workspaceAccess: managedReadOnly ? "ro" : "none",
+          workspaceRoot: path.join(root, "sandboxes"),
+        },
         {
           agents: { defaults: { skipBootstrap: true } },
           tools: { allow: ["read"] },
@@ -96,13 +104,50 @@ it.each(["docker", "podman"] as const)(
       );
       const workspaceDir = path.join(root, "workspace");
       await fsp.mkdir(workspaceDir);
+      if (managedReadOnly) {
+        const localWorkspace = await import("./local-workspace.js");
+        fixtureResources.use(
+          vi.spyOn(localWorkspace, "prepareLocalSandboxWorkspace").mockResolvedValue({
+            workspaceDir,
+            workspaceCwd: workspaceDir,
+            assertCurrent: owner.assertCurrent,
+            protectRuntimeScope: async () => {},
+            retain: () => {
+              throw new Error("Unexpected workspace retain");
+            },
+            provision: async (callback) => callback(),
+            checkpoint: async () => {},
+            terminate: async () => {},
+            [Symbol.dispose]: () => {},
+          }),
+        );
+        fixtureResources.use(
+          vi.spyOn(localWorkspace, "bindLocalSandboxWorkspace").mockImplementation(() => {}),
+        );
+      }
       let containerExists = false;
       const prepareResources = vi.fn(async (params: CreateSandboxBackendParams) => {
         await params.beforeCreate?.();
       });
       builtinFactory.mockImplementation(async (params: CreateSandboxBackendParams) => {
+        if (managedReadOnly) {
+          expect(params.workspaceSource).toBe("managed-worktree");
+          expect(params.cfg.workspaceAccess).toBe("ro");
+          expect(params.skillsWorkspaceDir).not.toBe(params.workspaceDir);
+        }
         for (const mount of params.readOnlyResourceMounts ?? []) {
           await fsp.access(mount.hostPath);
+          if (
+            params.cfg.workspaceAccess === "ro" &&
+            mount.containerPath.startsWith(`${params.cfg.docker.workdir}/`)
+          ) {
+            await fsp.access(
+              path.join(
+                params.workspaceDir,
+                path.posix.relative(params.cfg.docker.workdir, mount.containerPath),
+              ),
+            );
+          }
         }
         if (!containerExists) {
           await prepareResources(params);

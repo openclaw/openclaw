@@ -320,18 +320,6 @@ async function resolveSandboxContextWithAuthority(
             localWorkspace?.assertCurrent();
           };
           const backendFactory = getSandboxBackendFactory(cfg.backend);
-          const documentation =
-            backendFactory === createDockerSandboxBackend ||
-            backendFactory === createPodmanSandboxBackend
-              ? await declareSandboxDocumentation({
-                  skillsWorkspaceDir,
-                  workdir: cfg.docker.workdir,
-                  assertCurrent: assertRuntimeCurrent,
-                })
-              : undefined;
-          if (documentation) {
-            (readOnlyResourceMounts ??= []).push(documentation.mount);
-          }
           const gitBinDir = getGatewayAgentGitBinDir();
           if (gitBinDir && (cfg.backend === "docker" || cfg.backend === "podman")) {
             (readOnlyResourceMounts ??= []).push({
@@ -340,8 +328,22 @@ async function resolveSandboxContextWithAuthority(
             });
           }
 
-          const provisionBackend = () => {
+          const initialReadOnlyResourceMounts = readOnlyResourceMounts;
+          const provisionBackend = async () => {
             ownedParams.assertCurrent?.();
+            const documentation =
+              backendFactory === createDockerSandboxBackend ||
+              backendFactory === createPodmanSandboxBackend
+                ? await declareSandboxDocumentation({
+                    workspaceDir,
+                    skillsWorkspaceDir,
+                    workdir: cfg.docker.workdir,
+                    assertCurrent: assertRuntimeCurrent,
+                  })
+                : undefined;
+            readOnlyResourceMounts = documentation
+              ? [...(initialReadOnlyResourceMounts ?? []), documentation.mount]
+              : initialReadOnlyResourceMounts;
             if (documentation && getSandboxBackendFactory(cfg.backend) !== backendFactory) {
               throw new Error(
                 "Sandbox backend changed during documentation preparation; retry setup.",
