@@ -285,6 +285,7 @@ it("uses late publisher enrichment after package 404 without retrying the packag
     throw new Error(`Unexpected method: ${method}`);
   });
   const { page } = await mountIcons(gateway, result, "/settings/plugins/workboard");
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(fetchMock).toHaveBeenCalledOnce());
   await waitForSolid(() =>
     expect(
@@ -460,6 +461,7 @@ it("keeps a pending detail icon on its skeleton until the image loads", async ()
       createPluginsRouteLocation("/settings/plugins/workboard"),
     ),
   );
+  await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(0);
   const icon = () => page.querySelector(".plugin-catalog-detail__hero .plugins-tile");
   expect(fetchMock).toHaveBeenCalledOnce();
@@ -511,6 +513,7 @@ it("reuses installed artwork across navigation and retires it on a new plugin ge
   expect(page.querySelector("img.plugins-icon")?.getAttribute("src")).toBe("blob:icon-1");
   const detailRoute = createPluginsRouteLocation("/settings/plugins/workboard");
   page.routeData = createPluginsRouteData(harness.gateway, result, detailRoute);
+  await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(0);
   expect(revokeObjectURL).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledOnce();
