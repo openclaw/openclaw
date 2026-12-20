@@ -41,6 +41,7 @@ export function createSubagentPersistenceRuntime(
         timeoutMs: options?.timeoutMs,
         signal: options?.signal,
         assertDispatchCurrent: options?.assertCurrent,
+        onDispatch: options?.onDispatch,
         ...(options?.expectedSessionMutationTarget
           ? { expectedSessionMutationTarget: options.expectedSessionMutationTarget }
           : {}),

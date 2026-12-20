@@ -115,7 +115,8 @@ it.each(["current", "refused", "after dispatch", "aborted"] as const)(
       sendNotice: vi.fn(),
     };
     const dispatch = vi.mocked(runtime.dispatchSessionMethod);
-    dispatch.mockImplementation(async () => {
+    dispatch.mockImplementation(async (_method, _params, options) => {
+      options?.onDispatch?.();
       if (phase === "after dispatch") {
         current = false;
       }

@@ -178,6 +178,7 @@ it.each(["announce receipt delete", "announce receipt keep"] as const)(
       }
       deleteDispatchedAt = storedAnnouncement(runId)?.deleteCleanupDispatchedAt;
       request.assertDispatchCurrent?.();
+      request.onDispatch?.();
       deleted = true;
       return {};
     });
@@ -508,6 +509,7 @@ it.each([
         }
         deleteDispatchedAt = storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt;
         request.assertDispatchCurrent?.();
+        request.onDispatch?.();
         deletions.push(request);
         return {};
       }
@@ -693,6 +695,7 @@ it.each(exhaustedCleanupModes)(
       }
       await request.prepareDispatchCurrent?.();
       request.assertDispatchCurrent?.();
+      request.onDispatch?.();
       if (asOptionalRecord(request.params)?.key === run.childSessionKey) {
         if (failing) {
           failures += 1;
@@ -867,12 +870,7 @@ it.each(["missing idle", "missing busy", "valid late child"] as const)(
       if (activeChild) {
         expect(deletions).toHaveLength(0);
         expect(currentRun(run.runId)).toBeDefined();
-        if (validRequester) {
-          // The hosted facade admitted dispatch before this late child appeared.
-          expect(currentRun(run.runId)?.deleteCleanupDispatchedAt).toBeTypeOf("number");
-        } else {
-          expect(currentRun(run.runId)?.deleteCleanupDispatchedAt).toBeUndefined();
-        }
+        expect(currentRun(run.runId)?.deleteCleanupDispatchedAt).toBeUndefined();
         await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
         activeChild = undefined;
       }
@@ -938,6 +936,7 @@ it.each([
       }
       await request.prepareDispatchCurrent?.();
       request.assertDispatchCurrent?.();
+      request.onDispatch?.();
       deletions += 1;
       if (incognito) {
         const result = await sessionAccessor.deleteSessionEntryLifecycle({
@@ -1003,6 +1002,7 @@ it("retries native announcement cleanup after hosted deletion preparation times 
     }
     await request.prepareDispatchCurrent?.();
     request.assertDispatchCurrent?.();
+    request.onDispatch?.();
     await removeSubagentSessionEntry({
       stateDir: fixture.stateDir,
       sessionKey: run.childSessionKey,
@@ -1105,6 +1105,7 @@ it("does not reacquire a replaced child database during cleanup retry", async ()
     }
     await request.prepareDispatchCurrent?.();
     request.assertDispatchCurrent?.();
+    request.onDispatch?.();
     deletions += 1;
     await removeSubagentSessionEntry({
       stateDir: fixture.stateDir,
@@ -1329,6 +1330,7 @@ it("resumes child deletion after its dispatch guard encounters pending registry 
     }
     await request.prepareDispatchCurrent?.();
     request.assertDispatchCurrent?.();
+    request.onDispatch?.();
     deletions += 1;
     return {};
   });
@@ -1405,6 +1407,7 @@ it("keeps retired history cleanup scheduled while its deletion marker awaits rea
     }
     await request.prepareDispatchCurrent?.();
     request.assertDispatchCurrent?.();
+    request.onDispatch?.();
     deletions += 1;
     return {};
   });
@@ -1481,6 +1484,7 @@ it.each(["known", "lost"] as const)(
     fixture.gateway.mockImplementation(async (request) => {
       if (request.method === "sessions.delete") {
         request.assertDispatchCurrent?.();
+        request.onDispatch?.();
         return {};
       }
       return gateway(request);
@@ -1793,6 +1797,7 @@ it.each([
       if (request.method === "sessions.delete") {
         await request.prepareDispatchCurrent?.();
         request.assertDispatchCurrent?.();
+        request.onDispatch?.();
         return {};
       }
       return gateway(request);

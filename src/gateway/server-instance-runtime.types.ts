@@ -73,6 +73,7 @@ export type GatewayLifecycleRuntime = {
       timeoutMs?: number;
       signal?: AbortSignal;
       assertCurrent?: () => void;
+      onDispatch?: () => void;
       expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
     },
   ) => Promise<T>;

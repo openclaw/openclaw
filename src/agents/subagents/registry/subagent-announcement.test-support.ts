@@ -123,6 +123,7 @@ export function announcementFixture(
             params,
             timeoutMs: opts?.timeoutMs,
             assertDispatchCurrent: opts?.assertCurrent,
+            onDispatch: opts?.onDispatch,
             ...(opts?.expectedSessionMutationTarget
               ? { expectedSessionMutationTarget: opts.expectedSessionMutationTarget }
               : {}),

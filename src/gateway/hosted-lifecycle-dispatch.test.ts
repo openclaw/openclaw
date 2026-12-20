@@ -62,7 +62,7 @@ afterEach(() => {
   }
 });
 
-function createGateway(handlers: GatewayRequestHandlers) {
+function createGateway(handlers: GatewayRequestHandlers, isDispatchAvailable = () => true) {
   const registry = createGatewayMethodRegistry(
     Object.entries(handlers).map(([name, handler]) => {
       const scope = resolveLeastPrivilegeOperatorScopesForMethod(name)[0];
@@ -80,7 +80,7 @@ function createGateway(handlers: GatewayRequestHandlers) {
   const runtime = createGatewayInstanceRuntime({
     getContext: () => context,
     getMethodRegistry: () => registry,
-    isDispatchAvailable: () => true,
+    isDispatchAvailable,
   });
   context.lifecycleRuntime = runtime.lifecycle;
   runtimes.push(runtime);
@@ -105,6 +105,44 @@ describe("hosted lifecycle Gateway dispatch", () => {
     deleteGatewaySession.mockReset().mockRejectedValue(new Error("unexpected session deletion"));
   });
   afterEach(() => expect(socketCall.mock.calls.filter(([request]) => !request.url)).toEqual([]));
+
+  it.each([true, false])(
+    "records child deletion only after hosted admission (%s)",
+    async (admitted) => {
+      let available = true;
+      const events: string[] = [];
+      const deleted = vi.fn(() => events.push("delete"));
+      const onDispatch = vi.fn(() => events.push("dispatch"));
+      const onError = vi.fn();
+      const resolveContext = createGateway(
+        {
+          "sessions.delete": ({ respond }) => {
+            deleted();
+            respond(true, { key: childSession.childSessionKey, deleted: true });
+          },
+        },
+        () => available,
+      );
+      const result = await deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(resolveContext)(request),
+        ...childSession,
+        isCurrent: () => true,
+        prepareCurrent: async () => {
+          available = admitted;
+          return true;
+        },
+        onDispatch,
+        onError,
+      });
+      expect(result).toBe(admitted ? "deleted" : "failed");
+      expect(deleted).toHaveBeenCalledTimes(admitted ? 1 : 0);
+      expect(onDispatch).toHaveBeenCalledTimes(admitted ? 1 : 0);
+      expect(events).toEqual(admitted ? ["dispatch", "delete"] : []);
+      if (!admitted) {
+        expect(onError).toHaveBeenCalledWith(expect.any(Error), false);
+      }
+    },
+  );
 
   it.each(["timeout", "retirement"] as const)(
     "ends native child-deletion preparation on Gateway %s without a late deletion",

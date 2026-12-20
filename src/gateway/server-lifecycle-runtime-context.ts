@@ -121,11 +121,11 @@ export function bindGatewayLifecycleRequest(
       request.method === "chat.abort" ||
       request.method === "sessions.delete"
     ) {
-      request.onDispatch?.();
       result = await runtime.dispatchSessionMethod<T>(request.method, request.params, {
         timeoutMs,
         signal: request.signal,
         assertCurrent,
+        onDispatch: request.onDispatch,
         ...(request.expectedSessionMutationTarget
           ? { expectedSessionMutationTarget: request.expectedSessionMutationTarget }
           : {}),
