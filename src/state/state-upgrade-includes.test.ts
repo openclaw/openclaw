@@ -25,7 +25,9 @@ it("repairs an included legacy config without flattening and restores both autho
       import { acquireGatewayLock } from ${moduleUrl("../../infra/gateway-lock.js")};
       import { checkRelease } from ${moduleUrl("../../update/check-release.js")};
       import { createTrialPending, resolvePrefix, writeTrial } from ${moduleUrl("../../update/store.js")};
-      import { createUpdateRunAsync, getUpdateRunAsync } from ${moduleUrl("../../infra/update-run-write.async.js")};
+      import { createUpdateRunAsync } from ${moduleUrl("../../infra/update-run-write.async.js")};
+      import { getUpdateRunAsync } from ${moduleUrl("../../infra/update-run-reader.js")};
+      import { toPublicUpdateRun } from ${moduleUrl("../../infra/update-run-record.js")};
       import { runWithUpdateDoctorConfigCapture } from ${moduleUrl("../../infra/update-doctor-config-capture.js")};
       import { LEGACY_ROLLBACK_SOURCE } from ${moduleUrl("../../update/legacy-rollback-source.js")};
       import { resolveRuntimeServiceBuildId, VERSION } from ${moduleUrl("../../version.js")};
@@ -36,8 +38,8 @@ it("repairs an included legacy config without flattening and restores both autho
       const env = process.env;
       const stateDir = env.OPENCLAW_STATE_DIR;
       const configPath = env.OPENCLAW_CONFIG_PATH;
-      const includePath = path.join(stateDir, "diagnostics.json");
-      const rootBytes = '{\n  "diagnostics": { "$include": "diagnostics.json" }\n}\n';
+      const includePath = path.join(stateDir, "sk-abcdefgh1234.json");
+      const rootBytes = '{\n  "diagnostics": { "$include": "sk-abcdefgh1234.json" }\n}\n';
       const includeBytes = '{\n  "otel": { "protocol": "grpc" }\n}\n';
       fs.writeFileSync(configPath, rootBytes);
       fs.writeFileSync(includePath, includeBytes);
@@ -72,8 +74,18 @@ it("repairs an included legacy config without flattening and restores both autho
         assert.ok(receipts.some(step =>
           step.status === "in_progress" &&
           step.configChange?.kind === "key" &&
-          step.configChange.key === "diagnostics.json:otel",
+          step.configChange.key.endsWith(":otel") &&
+          !step.configChange.key.includes("sk-abcdefgh1234") &&
+          step.configValuePath === "sk-abcdefgh1234.json" &&
+          step.configValueKey === "otel",
         ), JSON.stringify(receipts));
+        const publicReceipt = toPublicUpdateRun(history).steps.find(step =>
+          step.step.startsWith("doctor-config:gateway-startup:"),
+        );
+        assert.ok(publicReceipt);
+        assert.equal(Object.prototype.hasOwnProperty.call(publicReceipt, "configValueHash"), false);
+        assert.equal(Object.prototype.hasOwnProperty.call(publicReceipt, "configValuePath"), false);
+        assert.equal(Object.prototype.hasOwnProperty.call(publicReceipt, "configValueKey"), false);
       } finally {
         await lock?.release();
       }

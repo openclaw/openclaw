@@ -109,21 +109,24 @@ it("records committed startup config repairs in the originating update run", asy
       prefix,
     );
     await writeTrial({ ...pending, phase: "trial" }, prefix);
-    const preWriteReceipt = vi.fn();
+    const writeIntentReceipt = vi.fn();
     const recordStep = updateRunWrites.recordUpdateRunStepAsync;
     vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync").mockImplementation(
       async (runId, step, writeOptions) => {
-        if (step.step.startsWith("doctor-config:gateway-startup:") && step.status === "pending") {
-          preWriteReceipt(step);
+        if (
+          step.step.startsWith("doctor-config:gateway-startup:") &&
+          step.status === "skipped"
+        ) {
+          writeIntentReceipt(step);
         }
         return recordStep(runId, step, writeOptions);
       },
     );
 
     await withLiveStateReads(() => upgradeStateOnGatewayStart(env, () => true));
-    expect(preWriteReceipt).toHaveBeenCalledWith(
+    expect(writeIntentReceipt).toHaveBeenCalledWith(
       expect.objectContaining({
-        status: "pending",
+        status: "skipped",
         configChange: { kind: "key", key: "session" },
         configValueHash: expect.stringMatching(/^[0-9a-f]{64}$/u),
       }),
@@ -300,51 +303,57 @@ it("keeps startup config repairs available when update history cannot be read", 
   );
 });
 
-it("settles an interrupted startup receipt from the committed config value", async () => {
-  await withOpenClawTestState(
-    { label: "startup-update-config-receipt-recovery" },
-    async (state) => {
-      const env = { ...state.env, OPENCLAW_LAUNCHER_IPC: "1" };
-      const repairedConfig = {
-        ...startupPrimaryConfig,
-        session: { reset: { idleMinutes: 45 } },
-      };
-      await state.writeConfig(repairedConfig);
-      const options = { env };
-      const run = await updateRunWrites.createUpdateRunAsync({ trigger: "cli" }, options);
-      const prefix = resolvePrefix(env);
-      const target = path.join(prefix, "releases", "startup-config-receipt-recovery", "openclaw");
-      fs.mkdirSync(target, { recursive: true });
-      const trial = await createTrialPending(
-        { runId: run.runId, target, previous: state.stateDir, version: VERSION },
-        prefix,
-      );
-      await writeTrial({ ...trial, phase: "trial" }, prefix);
-      const change = { kind: "key" as const, key: "session" };
-      await updateRunWrites.recordUpdateRunStepAsync(
-        run.runId,
-        {
-          step:
-            "doctor-config:gateway-startup:" + hashConfigRaw(JSON.stringify(change)).slice(0, 16),
-          status: "pending",
-          detail: "Doctor changed config key: session.",
-          configChange: change,
-          configValueHash: hashConfigRaw(run.runId + ":" + JSON.stringify(repairedConfig.session)),
-        },
-        options,
-      );
+it.each(["pending", "skipped"] as const)(
+  "settles an interrupted %s startup receipt from the committed config value",
+  async (status) => {
+    await withOpenClawTestState(
+      { label: "startup-update-config-receipt-recovery" },
+      async (state) => {
+        const env = { ...state.env, OPENCLAW_LAUNCHER_IPC: "1" };
+        const repairedConfig = {
+          ...startupPrimaryConfig,
+          session: { reset: { idleMinutes: 45 } },
+        };
+        await state.writeConfig(repairedConfig);
+        const options = { env };
+        const run = await updateRunWrites.createUpdateRunAsync({ trigger: "cli" }, options);
+        const prefix = resolvePrefix(env);
+        const target = path.join(prefix, "releases", "startup-config-receipt-recovery", "openclaw");
+        fs.mkdirSync(target, { recursive: true });
+        const trial = await createTrialPending(
+          { runId: run.runId, target, previous: state.stateDir, version: VERSION },
+          prefix,
+        );
+        await writeTrial({ ...trial, phase: "trial" }, prefix);
+        const change = { kind: "key" as const, key: "session" };
+        await updateRunWrites.recordUpdateRunStepAsync(
+          run.runId,
+          {
+            step:
+              "doctor-config:gateway-startup:" + hashConfigRaw(JSON.stringify(change)).slice(0, 16),
+            status,
+            detail: "Doctor changed config key: session.",
+            configChange: change,
+            configValueHash: hashConfigRaw(run.runId + ":" + JSON.stringify(repairedConfig.session)),
+          },
+          options,
+        );
 
-      await withLiveStateReads(() => upgradeStateOnGatewayStart(env, () => true));
+        await withLiveStateReads(() => upgradeStateOnGatewayStart(env, () => true));
 
-      const recovered = (await getUpdateRunAsync(run.runId, options))?.steps.find((step) =>
-        step.step.startsWith("doctor-config:gateway-startup:"),
-      );
-      expect(recovered).toMatchObject({ status: "in_progress", configChange: change });
-    },
-  );
-});
+        const recovered = (await getUpdateRunAsync(run.runId, options))?.steps.find((step) =>
+          step.step.startsWith("doctor-config:gateway-startup:"),
+        );
+        expect(recovered).toMatchObject({ status: "in_progress", configChange: change });
+      },
+    );
+  },
+);
 
-it("does not report startup config receipts from a rolled-back update", async () => {
+it.each([
+  { status: "skipped", expected: "skipped" },
+  { status: "in_progress", expected: "failed" },
+] as const)("settles a $status startup config receipt after rollback", async ({ status, expected }) => {
   await withOpenClawTestState(
     { label: "startup-update-config-rollback-history" },
     async (state) => {
@@ -355,7 +364,7 @@ it("does not report startup config receipts from a rolled-back update", async ()
         step:
           "doctor-config:gateway-startup:" +
           hashConfigRaw(JSON.stringify(configChange)).slice(0, 16),
-        status: "pending" as const,
+        status,
         detail: "Doctor changed config key: session.",
         configChange,
         configValueHash: hashConfigRaw(
@@ -383,7 +392,7 @@ it("does not report startup config receipts from a rolled-back update", async ()
       const rolledBack = await getUpdateRunAsync(run.runId, { env });
       const receipt = rolledBack?.steps.find((candidate) => candidate.step === step.step);
       expect(rolledBack?.status).toBe("failed");
-      expect(receipt?.status).toBe("failed");
+      expect(receipt?.status).toBe(expected);
       expect(renderUpdateRunSummary(rolledBack!)).not.toContain("Settings changed:");
     },
   );

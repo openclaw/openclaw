@@ -85,6 +85,7 @@ async function persistStartupConfigChangeSteps(params: {
   env: NodeJS.ProcessEnv;
   inputConfig: unknown;
   outputJson: string;
+  configPath: string;
   valuePath?: string;
   log: { warn: (message: string) => void };
 }): Promise<void> {
@@ -106,8 +107,11 @@ async function persistStartupConfigChangeSteps(params: {
   const keys = [...new Set([...Object.keys(inputConfig), ...Object.keys(outputConfig)])]
     .filter((key) => !isDeepStrictEqual(inputConfig[key], outputConfig[key]))
     .toSorted();
+  const valuePath = params.valuePath
+    ? path.relative(path.dirname(params.configPath), path.resolve(params.valuePath))
+    : undefined;
   for (const key of keys) {
-    const displayKey = params.valuePath ? params.valuePath + ":" + key : key;
+    const displayKey = valuePath ? valuePath + ":" + key : key;
     const configChange: UpdateDoctorConfigChange = { kind: "key", key: displayKey };
     const row = updateRunStepsFromResultStep({
       name: "gateway startup doctor",
@@ -119,10 +123,16 @@ async function persistStartupConfigChangeSteps(params: {
     }
     const step = {
       ...row,
-      step: resolveStartupConfigChangeStepName(key),
-      status: "pending" as const,
+      step: resolveStartupConfigChangeStepName(displayKey),
+      status: "skipped" as const,
+      endedAtMs: Date.now(),
       configValueHash: resolveStartupConfigValueHash(params.runId, outputConfig[key]),
-      ...(params.valuePath ? { configValuePath: params.valuePath, configValueKey: key } : {}),
+      ...(valuePath
+        ? {
+            configValuePath: valuePath,
+            configValueKey: key,
+          }
+        : {}),
     };
     try {
       const recorded = await recordUpdateRunStepAsync(params.runId, step, { env: params.env });
@@ -130,7 +140,7 @@ async function persistStartupConfigChangeSteps(params: {
         !recorded?.steps.some(
           (candidate) =>
             candidate.step === step.step &&
-            candidate.status === "pending" &&
+            candidate.status === "skipped" &&
             candidate.configValueHash === step.configValueHash,
         )
       ) {
@@ -145,7 +155,7 @@ async function persistStartupConfigChangeSteps(params: {
 function pendingStartupConfigChangeIsCommitted(
   step: Pick<
     import("../infra/update-run-record.js").UpdateRunStep,
-    "configChange" | "configValueHash"
+    "configChange" | "configValueHash" | "configValuePath" | "configValueKey"
   >,
   currentConfig: unknown,
   runId: string,
@@ -172,7 +182,7 @@ function pendingStartupConfigChangeIsCommitted(
   return step.configValueHash === resolveStartupConfigValueHash(runId, currentValue);
 }
 
-async function settlePendingStartupConfigChangeSteps(params: {
+async function reconcileStartupConfigChangeSteps(params: {
   runId: string;
   env: NodeJS.ProcessEnv;
   configIO: Awaited<ReturnType<typeof createConfigIO>>;
@@ -187,11 +197,14 @@ async function settlePendingStartupConfigChangeSteps(params: {
       params.configIO.readConfigFileSnapshotForWrite().then(({ snapshot }) => snapshot.parsed),
     ]);
   } catch {
-    params.log.warn("Pending startup config receipts could not be checked against the update run.");
+    params.log.warn("Startup config receipts could not be checked against the update run.");
     return;
   }
   for (const step of update?.steps ?? []) {
-    if (!step.step.startsWith("doctor-config:gateway-startup:") || step.status !== "pending") {
+    if (
+      !step.step.startsWith("doctor-config:gateway-startup:") ||
+      (step.status !== "pending" && step.status !== "skipped" && step.status !== "in_progress")
+    ) {
       continue;
     }
     const committed = pendingStartupConfigChangeIsCommitted(
@@ -202,18 +215,23 @@ async function settlePendingStartupConfigChangeSteps(params: {
     );
     if (committed === undefined) {
       params.log.warn(
-        "A previous startup config receipt remains pending because its committed value could not be verified.",
+        "A startup config receipt could not be verified against its committed value.",
       );
       continue;
     }
     const status = committed ? "in_progress" : "skipped";
+    if (status === step.status) {
+      continue;
+    }
     try {
       const recorded = await recordUpdateRunStepAsync(
         params.runId,
         {
           ...step,
           status,
-          ...(committed ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
+          ...(committed
+            ? { startedAtMs: Date.now(), endedAtMs: undefined }
+            : { endedAtMs: Date.now() }),
         },
         { env: params.env },
       );
@@ -223,12 +241,12 @@ async function settlePendingStartupConfigChangeSteps(params: {
         )
       ) {
         params.log.warn(
-          "A previous startup config receipt could not be recovered in its update run.",
+          "A startup config receipt could not be reconciled in its update run.",
         );
       }
     } catch {
       params.log.warn(
-        "A previous startup config receipt could not be recovered in its update run.",
+        "A startup config receipt could not be reconciled in its update run.",
       );
     }
   }
@@ -301,18 +319,6 @@ export async function upgradeStateDirectory(params: {
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const updateRunId = params.updateRunId;
-  if (updateRunId) {
-    setUpdateDoctorConfigWriteIntentHandler((inputConfig, outputJson, valuePath) =>
-      persistStartupConfigChangeSteps({
-        runId: updateRunId,
-        env,
-        inputConfig,
-        outputJson,
-        valuePath,
-        log,
-      }),
-    );
-  }
   const stateDir = path.resolve(resolveStateDir(env));
   if (!fs.existsSync(stateDir)) {
     return { status: "current" };
@@ -330,6 +336,19 @@ export async function upgradeStateDirectory(params: {
       return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
     },
   );
+  if (updateRunId) {
+    setUpdateDoctorConfigWriteIntentHandler((inputConfig, outputJson, valuePath) =>
+      persistStartupConfigChangeSteps({
+        runId: updateRunId,
+        env,
+        inputConfig,
+        outputJson,
+        configPath: snapshot.path,
+        valuePath,
+        log,
+      }),
+    );
+  }
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
@@ -1035,7 +1054,7 @@ export async function upgradeStateDirectory(params: {
     },
   );
   if (updateRunId) {
-    await settlePendingStartupConfigChangeSteps({
+    await reconcileStartupConfigChangeSteps({
       runId: updateRunId,
       env,
       configIO,
