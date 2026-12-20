@@ -919,6 +919,64 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
+  it.each(["first read succeeds", "first read fails"] as const)(
+    "recovers a nonresident registration when its %s",
+    async (readback) => {
+      const endedAt = Date.now() - 1_000;
+      const run = runFixture("nonresident-readback", {
+        ...adminOwner,
+        endedAt,
+        outcome: { status: "ok" },
+        cleanupHandled: true,
+        cleanupCompletedAt: endedAt,
+        expectsCompletionMessage: false,
+        delivery: { status: "not_required" },
+      });
+      expect(subagentRuns.size).toBe(0);
+      let refused = false;
+      const set = subagentRuns.set.bind(subagentRuns);
+      using publication = vi.spyOn(subagentRuns, "set");
+      publication.mockImplementation((id, row) => {
+        if (!refused && id === run.runId) {
+          refused = true;
+          throw new Error("registration publication failed");
+        }
+        return set(id, row);
+      });
+      const restore = registryPersistence.restoreUncertainSubagentWrites;
+      using recovery = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
+      recovery.mockImplementation((...args) => {
+        if (readback === "first read fails" && recovery.mock.calls.length === 1) {
+          throw new Error("temporary first-registration read failure");
+        }
+        return restore(...args);
+      });
+      try {
+        await expect(
+          mutateSubagentRuns([run.runId], () => ({
+            value: undefined,
+            postimages: new Map([[run.runId, run]]),
+          })),
+        ).rejects.toMatchObject({ outcome: "committed", publication: "superseded" });
+        expect(refused).toBe(true);
+        await vi.waitFor(() => expect(subagentRuns.get(run.runId)).toBeDefined(), {
+          timeout: 10_000,
+        });
+        const recovered = subagentRuns.get(run.runId)!;
+        expect(subagentRuns.isCompletionAuthorityRetired(recovered)).toBe(true);
+        if (readback === "first read fails") {
+          expect(recovery.mock.calls.length).toBeGreaterThanOrEqual(2);
+        }
+        await mutateSubagentRuns([run.runId], (rows) => ({
+          value: undefined,
+          postimages: new Map([[run.runId, { ...rows.get(run.runId)!, label: "recovered" }]]),
+        }));
+      } finally {
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+    },
+  );
+
   it.each(["unknown", "unpublished"] as const)(
     "automatically reconciles a generic %s registry write",
     async (fault) => {
@@ -1005,9 +1063,19 @@ describe("killSubagentRunAdmin", () => {
     "full restore",
     "committed: attempt exits first",
     "committed: readback finishes first",
-  ] as const)("settles interrupted reply cleanup after retirement (%s)", async (order) => {
+    "generic metadata",
+    "delivered metadata",
+    "unpublished: attempt exits first",
+    "unpublished: readback finishes first",
+    "unpublished: retry before readback",
+  ] as const)("settles interrupted reply cleanup after readback (%s)", async (order) => {
+    const genericMetadata = order.endsWith("metadata");
+    const deliveredMetadata = order === "delivered metadata";
     const lostReceipt = order.startsWith("committed:");
-    const attemptExitsFirst = order.endsWith("attempt exits first");
+    const publicationRefused = order.startsWith("unpublished:");
+    const cancelled = lostReceipt || publicationRefused;
+    const attemptExitsFirst =
+      order.endsWith("attempt exits first") || order === "unpublished: retry before readback";
     const requesterSessionKey = "agent:main:recovery-requester";
     replaceSessionEntrySync(
       { agentId: "main", sessionKey: requesterSessionKey },
@@ -1034,6 +1102,8 @@ describe("killSubagentRunAdmin", () => {
     if (gateway) {
       bindGatewayContextResolver(subagentRuns.get(run.runId)!, () => gateway);
     }
+    const deliveryCommitted = createDeferred();
+    const releaseDelivered = createDeferred();
     const lookupEntered = createDeferred();
     const releaseLookup = createDeferred();
     const readbackEntered = createDeferred();
@@ -1041,6 +1111,8 @@ describe("killSubagentRunAdmin", () => {
     const cleanupStartEntered = createDeferred();
     const releaseCleanupStart = createDeferred();
     const retirementEntered = createDeferred();
+    const retryChecked = createDeferred();
+    let watchRetry = false;
     const inputs: NonNullable<
       Awaited<ReturnType<typeof reserveSubagentCompletionControllerSource>>
     >[] = [];
@@ -1050,13 +1122,26 @@ describe("killSubagentRunAdmin", () => {
     let firstReadback = true;
     let follower: Promise<unknown> | undefined;
     using observers = new DisposableStack();
+    const assertKnown = registryPersistence.assertSubagentRegistryWriteOutcomeKnown;
+    observers.use(
+      vi
+        .spyOn(registryPersistence, "assertSubagentRegistryWriteOutcomeKnown")
+        .mockImplementation((...args) => {
+          if (watchRetry && args[0]?.includes(run.runId)) {
+            retryChecked.resolve();
+          }
+          return assertKnown(...args);
+        }),
+    );
     observers.use(
       vi
         .spyOn(announceDelivery, "loadRequesterSessionEntry")
         .mockImplementationOnce(async (...args) => {
           const requester = await lookup(...args);
           lookupEntered.resolve();
-          await releaseLookup.promise;
+          if (!deliveredMetadata) {
+            await releaseLookup.promise;
+          }
           return requester;
         }),
     );
@@ -1095,7 +1180,22 @@ describe("killSubagentRunAdmin", () => {
     const actual = await vi.importActual<typeof import("../announce/subagent-announce.js")>(
       "../announce/subagent-announce.js",
     );
-    fixture.announce.mockImplementation(actual.runSubagentAnnounceFlow);
+    fixture.announce.mockImplementation((params) =>
+      actual.runSubagentAnnounceFlow(
+        deliveredMetadata
+          ? {
+              ...params,
+              onDeliveryResult: async (delivery) => {
+                await params.onDeliveryResult?.(delivery);
+                if (delivery.delivered) {
+                  deliveryCommitted.resolve();
+                  await releaseDelivered.promise;
+                }
+              },
+            }
+          : params,
+      ),
+    );
     fixture.gateway.mockResolvedValue({
       status: "ok",
       inputProcessingCompleted: true,
@@ -1104,6 +1204,21 @@ describe("killSubagentRunAdmin", () => {
     setSubagentAnnounceDeliveryDepsForTest({ callGateway: fixture.gateway });
     let faulted = false;
     let cleanupStartHeld = false;
+    const set = subagentRuns.set.bind(subagentRuns);
+    observers.use(
+      vi.spyOn(subagentRuns, "set").mockImplementation((id, row) => {
+        if (
+          publicationRefused &&
+          !faulted &&
+          id === run.runId &&
+          row.delivery?.status === "not_required"
+        ) {
+          faulted = true;
+          throw new Error("retirement publication failed");
+        }
+        return set(id, row);
+      }),
+    );
     fixture.worker.mockImplementation((context, operation, options) => {
       let admission: SqliteWorkerOperationAdmission | undefined;
       const createAdmission = options?.createAdmission;
@@ -1126,11 +1241,17 @@ describe("killSubagentRunAdmin", () => {
                 await releaseCleanupStart.promise;
               }
               const selected =
+                !publicationRefused &&
                 !faulted &&
                 isSubagentRegistryWriteCommand(command) &&
                 command.input.values.some((value) => {
                   const row = rowToSubagentRunRecord(value);
-                  return row?.runId === run.runId && row.delivery?.status === "not_required";
+                  return (
+                    row?.runId === run.runId &&
+                    (genericMetadata
+                      ? row.label === "readback metadata"
+                      : row.delivery?.status === "not_required")
+                  );
                 });
               if (selected) {
                 faulted = true;
@@ -1177,10 +1298,30 @@ describe("killSubagentRunAdmin", () => {
         releaseCleanupStart.resolve();
         await withTestTimeout(lookupEntered.promise, 30_000, "requester lookup was not reached");
       } else {
-        await withTestTimeout(lookupEntered.promise, 30_000, "requester lookup was not reached");
-        stopped = expect(
-          adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
-        ).rejects.toMatchObject({ outcome: "unknown" });
+        await withTestTimeout(
+          deliveredMetadata ? deliveryCommitted.promise : lookupEntered.promise,
+          30_000,
+          "announcement phase was not reached",
+        );
+        if (deliveredMetadata) {
+          expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("delivered");
+          expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeUndefined();
+        }
+        const write = genericMetadata
+          ? mutateSubagentRuns([run.runId], (rows) => ({
+              value: undefined,
+              postimages: new Map([
+                [run.runId, { ...rows.get(run.runId)!, label: "readback metadata" }],
+              ]),
+            }))
+          : adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+        stopped = publicationRefused
+          ? expect(write).resolves.toMatchObject({
+              found: true,
+              killed: false,
+              error: expect.stringContaining("retirement publication failed"),
+            })
+          : expect(write).rejects.toMatchObject({ outcome: "unknown" });
       }
       await stopped;
       if (gateway) {
@@ -1195,6 +1336,17 @@ describe("killSubagentRunAdmin", () => {
         await vi.waitFor(() => expect(inputs).toHaveLength(1));
         await Promise.allSettled([inputs[0]!.settlement.promise]);
         expect(fixture.gateway).not.toHaveBeenCalled();
+        if (order === "unpublished: retry before readback") {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+          watchRetry = true;
+          await withTestTimeout(
+            retryChecked.promise,
+            30_000,
+            "cleanup retry did not inspect its pending write",
+          );
+        }
         releaseReadback.resolve();
       } else {
         releaseReadback.resolve();
@@ -1207,6 +1359,7 @@ describe("killSubagentRunAdmin", () => {
           ).not.toThrow(),
         );
         releaseLookup.resolve();
+        releaseDelivered.resolve();
       }
       await vi.waitFor(
         () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
@@ -1214,11 +1367,11 @@ describe("killSubagentRunAdmin", () => {
           timeout: 30_000,
         },
       );
-      expect(fixture.gateway).toHaveBeenCalledTimes(lostReceipt ? 0 : 1);
-      if (lostReceipt) {
+      expect(fixture.gateway).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+      if (cancelled) {
         expect(fixture.wake).not.toHaveBeenCalled();
       }
-      expect(inputs).toHaveLength(attemptExitsFirst && !lostReceipt ? 2 : 1);
+      expect(inputs).toHaveLength(attemptExitsFirst && !cancelled ? 2 : 1);
       await Promise.allSettled(inputs.map((input) => input.settlement.promise));
       const stored = await readFullSubagentRuns(
         captureOpenClawStateWorkerContext(),
@@ -1228,10 +1381,11 @@ describe("killSubagentRunAdmin", () => {
       expect(stored.get(run.runId)?.completion?.resultText).toBe("completed");
       expect(stored.get(run.runId)?.cleanupCompletedAt).toBeDefined();
       expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
-        lostReceipt ? "not_required" : "delivered",
+        cancelled ? "not_required" : "delivered",
       );
     } finally {
       releaseCleanupStart.resolve();
+      releaseDelivered.resolve();
       releaseLookup.resolve();
       releaseReadback.resolve();
       setSubagentAnnounceDeliveryDepsForTest();

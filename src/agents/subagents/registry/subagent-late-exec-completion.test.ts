@@ -584,6 +584,7 @@ describe("late command completion", () => {
       };
       const persistence = await import("./subagent-registry-persistence.js");
       const restore = persistence.restoreSubagentRunsFromDisk;
+      const restoreUncertain = persistence.restoreUncertainSubagentWrites;
       if (unknown) {
         loseReceipt(
           (command) => {
@@ -595,13 +596,22 @@ describe("late command completion", () => {
           },
           () => reached.resolve(),
         );
-        vi.spyOn(persistence, "restoreSubagentRunsFromDisk").mockImplementation(async (params) => {
+        const waitForReadback = async () => {
           await retryingGate.hold();
           if (readbackUnavailable) {
             throw new Error("Registry readback unavailable across the correction deadline");
           }
+        };
+        vi.spyOn(persistence, "restoreSubagentRunsFromDisk").mockImplementation(async (params) => {
+          await waitForReadback();
           return restore(params);
         });
+        vi.spyOn(persistence, "restoreUncertainSubagentWrites").mockImplementation(
+          async (...args) => {
+            await waitForReadback();
+            return restoreUncertain(...args) ?? 0;
+          },
+        );
       } else {
         sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
           if (select(command)) {

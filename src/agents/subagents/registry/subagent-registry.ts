@@ -40,6 +40,7 @@ import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { createSubagentRegistryPublicApi } from "./subagent-registry-public-api.js";
 import {
   subscribeSubagentRegistryReadbackNeeded,
+  subscribeSubagentRegistryReadbackPreparation,
   subscribeSubagentRunChanges,
 } from "./subagent-registry-publication.js";
 import {
@@ -692,3 +693,9 @@ import "./subagent-registry-maintenance.js";
 
 subscribeSubagentRunChanges("persistence", stopEndedSubagentProcesses);
 subscribeSubagentRegistryReadbackNeeded(() => scheduleSubagentRegistrySweep({ delayMs: 0 }));
+subscribeSubagentRegistryReadbackPreparation((runIds) =>
+  runIds.flatMap((runId) => {
+    const entry = subagentRuns.get(runId);
+    return entry ? [subagentLifecycleController.captureActiveCleanupForReadback(entry)] : [];
+  }),
+);

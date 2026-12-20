@@ -162,6 +162,7 @@ export function createSubagentRegistrySweeper(params: {
         if (!drainSignal.aborted) {
           schedule();
         }
+        return;
       }
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);

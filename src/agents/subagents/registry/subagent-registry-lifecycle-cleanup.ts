@@ -1,5 +1,4 @@
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
   runWithGatewayDetachedWorkAdmission,
   runWithGatewayDetachedWorkContinuation,
@@ -8,7 +7,7 @@ import { defaultRuntime } from "../../../runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import { hasPendingRequesterDelivery, isDeliverySuspended } from "./subagent-delivery-state.js";
+import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import type {
@@ -20,6 +19,7 @@ import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-me
 import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
+  isSubagentRegistryReadbackPending,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -86,14 +86,7 @@ export function scheduleResumeSubagentRun(
     const current = getCurrentSubagentRunOwner(params.runs, entry);
     if (
       options.waitForRegistryOutcome &&
-      (!current ||
-        current.cleanupCompletedAt ||
-        !(
-          hasPendingRequesterDelivery(current) ||
-          (current.suppressCompletionDelivery === true &&
-            current.delivery?.status === "not_required")
-        ) ||
-        isDeliverySuspended(current))
+      (!current || current.cleanupCompletedAt || isDeliverySuspended(current))
     ) {
       return undefined;
     }
@@ -114,39 +107,39 @@ export function scheduleResumeSubagentRun(
         ? runWithGatewayDetachedWorkAdmission
         : runWithSubagentCleanupWorkAdmission;
     void run(async () => {
-      const current = currentRun();
-      if (!current) {
-        return;
-      }
-      if (options.waitForRegistryOutcome) {
-        assertSubagentRegistryWriteOutcomeKnown([current.runId], stateContext.admission);
-      }
-      if (current.cleanupHandled) {
-        await commitSubagentLifecycleMutation(context, {
-          entry,
-          stateContext,
-          assertCurrent() {
-            if (!currentRun()) {
-              throw new Error("Subagent cleanup resume owner changed.");
-            }
-          },
-          mutate: (draft) => {
-            draft.cleanupHandled = false;
-          },
-        });
-      }
-      if (context.scheduledResumeTimers.get(runtimeKey) !== timer || !currentRun()) {
-        return;
-      }
-      context.scheduledResumeTimers.delete(runtimeKey);
-      if (options.waitForRegistryOutcome) {
-        assertSubagentRegistryWriteOutcomeKnown([current.runId], stateContext.admission);
-      }
-      params.resumedRuns.delete(runtimeKey);
-      params.resumeSubagentRun(current.runId);
-    })
-      .catch((err: unknown) => {
-        if (options.waitForRegistryOutcome && hasSqliteWorkerOutcomeUnknown(err)) {
+      try {
+        const current = currentRun();
+        if (!current) {
+          return;
+        }
+        if (options.waitForRegistryOutcome) {
+          assertSubagentRegistryWriteOutcomeKnown([current.runId], stateContext.admission);
+        }
+        if (current.cleanupHandled) {
+          await commitSubagentLifecycleMutation(context, {
+            entry,
+            stateContext,
+            assertCurrent() {
+              if (!currentRun()) {
+                throw new Error("Subagent cleanup resume owner changed.");
+              }
+            },
+            mutate: (draft) => {
+              draft.cleanupHandled = false;
+            },
+          });
+        }
+        if (context.scheduledResumeTimers.get(runtimeKey) !== timer || !currentRun()) {
+          return;
+        }
+        context.scheduledResumeTimers.delete(runtimeKey);
+        if (options.waitForRegistryOutcome) {
+          assertSubagentRegistryWriteOutcomeKnown([current.runId], stateContext.admission);
+        }
+        params.resumedRuns.delete(runtimeKey);
+        params.resumeSubagentRun(current.runId);
+      } catch (err) {
+        if (options.waitForRegistryOutcome && isSubagentRegistryReadbackPending(err)) {
           scheduleResumeSubagentRun(
             context,
             entry,
@@ -157,6 +150,10 @@ export function scheduleResumeSubagentRun(
           );
           return;
         }
+        throw err;
+      }
+    })
+      .catch((err: unknown) => {
         params.warn("subagent delivery resume failed", { runId: entry.runId, error: err });
       })
       .finally(() => {
@@ -218,7 +215,7 @@ export function runDetachedCleanupAttempt(
         context.cleanupFailureCounts.delete(identity);
       } catch (err) {
         defaultRuntime.log(`[warn] subagent cleanup finalize failed (${runId}): ${String(err)}`);
-        if (hasSqliteWorkerOutcomeUnknown(err)) {
+        if (isSubagentRegistryReadbackPending(err)) {
           scheduleResumeSubagentRun(
             context,
             entry,

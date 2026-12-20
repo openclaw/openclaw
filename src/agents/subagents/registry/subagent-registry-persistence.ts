@@ -40,7 +40,10 @@ import type {
   SubagentRegistryWorkerWrite,
   SubagentRunMutationOptions,
 } from "./subagent-registry-persistence.types.js";
-import { requestSubagentRegistryReadback } from "./subagent-registry-publication.js";
+import {
+  prepareSubagentRegistryReadback,
+  requestSubagentRegistryReadback,
+} from "./subagent-registry-publication.js";
 import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
 import {
   consumeFreshSubagentRegistryRows,
@@ -168,6 +171,17 @@ export class SubagentRegistryCommitReceiptError extends SubagentRegistryWriteErr
     super("committed", unreadable);
     this.name = "SubagentRegistryCommitReceiptError";
   }
+}
+
+export function isSubagentRegistryReadbackPending(error: unknown): boolean {
+  return (
+    error instanceof SubagentRegistryCommitReceiptError ||
+    (error instanceof SubagentRegistryWriteError &&
+      error.outcome === "committed" &&
+      error.publication === "superseded") ||
+    (hasSqliteWorkerOutcomeUnknown(error) &&
+      !(error instanceof SubagentRegistryWriteError && error.outcome === "committed"))
+  );
 }
 
 function publishRows(
@@ -559,14 +573,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
       );
     }
   } catch (error) {
-    if (
-      error instanceof SubagentRegistryCommitReceiptError ||
-      (error instanceof SubagentRegistryWriteError &&
-        error.outcome === "committed" &&
-        error.publication === "superseded") ||
-      (hasSqliteWorkerOutcomeUnknown(error) &&
-        !(error instanceof SubagentRegistryWriteError && error.outcome === "committed"))
-    ) {
+    if (isSubagentRegistryReadbackPending(error)) {
       pending.uncertain =
         error instanceof SubagentRegistryWriteError
           ? error
@@ -611,7 +618,12 @@ export function restoreUncertainSubagentWrites(runs: Map<string, SubagentRunReco
             { current: true },
           );
           assertSubagentRegistryWriteSourceCurrent(context);
-          const reconciled = reconcileRetiredSubagentRegistryWrites(runs, restored, selected);
+          const { settle: reconciled } = installRestoredSubagentRegistryRows(
+            runs,
+            restored,
+            context,
+            { runIds, pending: selected },
+          );
           const failures: unknown[] = [];
           notifyListeners(
             [
@@ -642,29 +654,12 @@ export async function restoreSubagentRunsFromDisk(params: {
   return withSubagentRegistryRestore(context, () =>
     consumeFreshSubagentRegistryRows(context, mode, (restored) => {
       params.assertCurrent?.();
-      let reconciled = () => {};
-      if (!params.mergeOnly) {
-        reconciled = reconcileRetiredSubagentRegistryWrites(params.runs, restored);
-        for (const runId of params.runs.keys()) {
-          if (!restored.has(runId)) {
-            params.runs.delete(runId);
-          }
-        }
-      }
-      let added = 0;
-      for (const [runId, entry] of restored) {
-        if (params.mergeOnly && params.runs.has(runId)) {
-          continue;
-        }
-        retainSubagentRunRuntimeOwner(params.runs.get(runId), entry);
-        const retained = compactSubagentRunForMemory(entry);
-        params.runs.set(runId, retained);
-        if (params.runs === subagentRuns && !getGatewayContextResolver(retained)?.()) {
-          subagentRuns.retireCompletionAuthority(retained);
-        }
-        rememberRestoredSubagentRunNotification(entry);
-        added += 1;
-      }
+      const { added, settle: reconciled } = installRestoredSubagentRegistryRows(
+        params.runs,
+        restored,
+        context,
+        { mergeOnly: params.mergeOnly },
+      );
       const failures: unknown[] = [];
       notifyListeners(
         [
@@ -706,60 +701,104 @@ async function withSubagentRegistryRestore<T>(
   }
 }
 
-function reconcileRetiredSubagentRegistryWrites(
+function installRestoredSubagentRegistryRows(
   runs: Map<string, SubagentRunRecord>,
   restored: ReadonlyMap<string, SubagentRunRecord>,
-  selected: Iterable<PendingRegistryWrite> = pendingWrites,
-): () => void {
-  const { admission } = captureOpenClawStateWorkerContext();
-  const pending = [...selected].filter(
-    (write) => write.uncertain && matchesSource(write, admission),
+  context: OpenClawStateWorkerContext,
+  options: {
+    runIds?: readonly string[];
+    mergeOnly?: boolean;
+    pending?: Iterable<PendingRegistryWrite>;
+  } = {},
+): { added: number; settle: () => void } {
+  const full = options.runIds === undefined;
+  const runIds = [...new Set(options.runIds ?? [...runs.keys(), ...restored.keys()])].filter(
+    (runId) => !options.mergeOnly || !runs.has(runId),
+  );
+  const selectedIds = new Set(runIds);
+  const pending = options.mergeOnly
+    ? []
+    : [...(options.pending ?? pendingWrites)].filter(
+        (write) =>
+          write.uncertain &&
+          matchesSource(write, context.admission) &&
+          (full || [...write.runIds].some((id) => selectedIds.has(id))),
+      );
+  const previous = new Map(
+    runIds.flatMap((id) => {
+      const entry = runs.get(id);
+      return entry ? [[id, entry] as const] : [];
+    }),
   );
   const rekeys = pending.flatMap((write) =>
     (write.rekeys ?? []).flatMap((attempted) => {
-      const previous = runs.get(attempted.from);
+      const source = previous.get(attempted.from);
       const accepted = restored.get(attempted.to);
       if (
-        !previous ||
+        !source ||
         !accepted ||
         restored.has(attempted.from) ||
-        getSubagentRunRuntimeKey(previous) !== attempted.owner ||
-        getSubagentRunIdentity(previous) !== attempted.sourceIdentity ||
+        getSubagentRunRuntimeKey(source) !== attempted.owner ||
+        getSubagentRunIdentity(source) !== attempted.sourceIdentity ||
         getSubagentRunIdentity(accepted) !== attempted.destinationIdentity ||
-        !isQueuedSubagentRunRekey(previous, accepted)
+        !isQueuedSubagentRunRekey(source, accepted)
       ) {
         return [];
       }
       bindSubagentRunRuntimeKey(accepted, attempted.owner);
-      return [{ previous, accepted }];
+      return [{ previous: source, accepted }];
     }),
   );
-  for (const id of new Set(pending.flatMap((write) => [...write.runIds]))) {
+  const repairs = runs === subagentRuns ? prepareSubagentRegistryReadback(runIds) : [];
+  let added = 0;
+  for (const id of runIds) {
     const row = restored.get(id);
     if (row) {
-      retainSubagentRunRuntimeOwner(runs.get(id), row);
+      retainSubagentRunRuntimeOwner(previous.get(id), row);
       runs.set(id, compactSubagentRunForMemory(row));
+      added += 1;
     } else {
       runs.delete(id);
     }
   }
-  // Startup restore also installs rows; defer live-owner repair until those writes finish.
-  return () => {
-    const callbacks = rekeys.map(
-      ({ previous, accepted }) =>
-        () =>
-          subagentRuns.publishQueuedSubagentRunRekey(previous, accepted),
-    );
-    for (const write of pending) {
-      pendingWrites.delete(write);
-      const onReconciled = write.onReconciled;
-      write.onReconciled = undefined;
-      if (onReconciled) {
-        callbacks.push(() => onReconciled(restored));
-      }
+  // Transfer a verified execution before applying cold recovery to the installed rows.
+  for (const { previous: source, accepted } of rekeys) {
+    subagentRuns.publishQueuedSubagentRunRekey(source, accepted);
+  }
+  for (const id of runIds) {
+    const entry = runs.get(id);
+    if (!entry) {
+      continue;
     }
-    const failures: unknown[] = [];
-    notifyListeners(callbacks, undefined, (error) => failures.push(error));
-    throwCollectedErrors(failures, "Subagent registry readback settlement failed");
+    const retainedOwner =
+      isSameSubagentRunOwner(previous.get(id), entry) ||
+      rekeys.some(({ accepted }) => isSameSubagentRunOwner(accepted, entry));
+    if (
+      runs === subagentRuns &&
+      (full || !retainedOwner) &&
+      !getGatewayContextResolver(entry)?.()
+    ) {
+      subagentRuns.retireCompletionAuthority(entry);
+    }
+    if (full) {
+      rememberRestoredSubagentRunNotification(entry);
+    }
+  }
+  return {
+    added,
+    settle: () => {
+      const callbacks = [...repairs];
+      for (const write of pending) {
+        pendingWrites.delete(write);
+        const onReconciled = write.onReconciled;
+        write.onReconciled = undefined;
+        if (onReconciled) {
+          callbacks.push(() => onReconciled(restored));
+        }
+      }
+      const failures: unknown[] = [];
+      notifyListeners(callbacks, undefined, (error) => failures.push(error));
+      throwCollectedErrors(failures, "Subagent registry readback settlement failed");
+    },
   };
 }

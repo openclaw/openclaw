@@ -3,6 +3,7 @@ import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { withTestTimeout } from "../../../../test/helpers/promise.js";
 import {
   appendTranscriptMessage,
   readLatestSessionTranscriptReport,
@@ -31,6 +32,7 @@ import {
 } from "./subagent-announcement.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
+import * as registryPersistence from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import * as registryReads from "./subagent-registry-read-cache.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -434,11 +436,24 @@ it.each([
   },
 );
 
-it("keeps a delivered announcement fenced when its committed native receipt is unreadable", async () => {
+it("recovers a delivered announcement after its committed native receipt is unreadable", async () => {
   const run = await registerCompletion("uncertain-announcement-receipt", {
     cleanup: "delete",
   });
   const completed = createDeferred<unknown>();
+  const readbackEntered = createDeferred();
+  const releaseReadback = createDeferred();
+  const restore = registryPersistence.restoreUncertainSubagentWrites;
+  let heldReadback = false;
+  using readback = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
+  readback.mockImplementation((...args) => {
+    if (heldReadback) {
+      return restore(...args);
+    }
+    heldReadback = true;
+    readbackEntered.resolve();
+    return releaseReadback.promise.then(() => restore(...args) ?? 0);
+  });
   let deliveryAllowed: (() => boolean) | undefined;
   fixture.announce.mockImplementation(async (params) => {
     deliveryAllowed = params.isCompletionDeliveryAllowed;
@@ -463,11 +478,14 @@ it("keeps a delivered announcement fenced when its committed native receipt is u
         (command) =>
           !lost &&
           isSubagentRegistryWriteCommand(command) &&
-          command.input.values.some(
-            (row) =>
+          command.input.values.some((row) => {
+            const entry = rowToSubagentRunRecord(row);
+            return (
               row.run_id === run.runId &&
-              rowToSubagentRunRecord(row)?.delivery?.status === "delivered",
-          ),
+              entry?.delivery?.status === "delivered" &&
+              entry.cleanupCompletedAt === undefined
+            );
+          }),
         () => {
           lost = true;
         },
@@ -478,26 +496,32 @@ it("keeps a delivered announcement fenced when its committed native receipt is u
     const error = await completed.promise;
     assert(error instanceof Error, "Expected the retained registry write failure");
     expect(error).toMatchObject({ outcome: "committed" });
-    await expect(fixture.settle()).rejects.toMatchObject({
-      name: "AggregateError",
-      message: "Failed to settle subagent cleanup roots",
-      errors: [error],
-    });
+    await withTestTimeout(readbackEntered.promise, 30_000, "delivery readback was not reached");
     expect(lost).toBe(true);
     expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("delivered");
     expect(currentRun(run.runId)?.delivery?.status).toBe("pending");
     expect(currentRun(run.runId)?.cleanupHandled).toBe(true);
     expect(deliveryAllowed).toBeTypeOf("function");
     expect(() => deliveryAllowed?.()).toThrow(error);
-    resumeSubagentRun(run.runId);
-    await fixture.settle();
     expect(turns.start).toHaveBeenCalledOnce();
     expect(fixture.announce).toHaveBeenCalledOnce();
     expect(fixture.wake).not.toHaveBeenCalled();
     expect(
       fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
     ).toBe(false);
+    releaseReadback.resolve();
+    await vi.waitFor(() => expect(currentRun(run.runId)?.delivery?.status).toBe("delivered"), {
+      timeout: 10_000,
+    });
+    await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), {
+      timeout: 30_000,
+    });
+    await fixture.settle();
+    expect(storedAnnouncement(run.runId)).toBeUndefined();
+    expect(turns.start).toHaveBeenCalledOnce();
+    expect(fixture.announce).toHaveBeenCalledOnce();
   } finally {
+    releaseReadback.resolve();
     worker.mockRestore();
     await fixture.settle();
     await closeOpenClawStateDatabaseAsync();

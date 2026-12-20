@@ -115,7 +115,6 @@ export type RequesterSettleWakeWait = {
 };
 
 export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonContext {
-  captureActiveCleanupForReadback(entry: SubagentRunRecord): () => void;
   readonly activeRequesterSettleWakes: Map<string, RequesterSettleWakeEvaluation>;
   readonly waitingRequesterSettleWakes: Map<string, RequesterSettleWakeWait>;
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;

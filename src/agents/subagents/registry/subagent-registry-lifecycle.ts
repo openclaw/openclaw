@@ -17,7 +17,7 @@ import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
 } from "../requester-cron-authority.js";
-import { hasPendingRequesterDelivery, isDeliverySuspended } from "./subagent-delivery-state.js";
+import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import {
   resumeAncestorCleanup,
   startSubagentAnnounceCleanupFlow,
@@ -365,11 +365,6 @@ export class SubagentLifecycleController {
         !this.isCleanupGenerationCurrent(entry, generation) ||
         current.cleanupHandled ||
         current.cleanupCompletedAt ||
-        !(
-          hasPendingRequesterDelivery(current) ||
-          (current.suppressCompletionDelivery === true &&
-            current.delivery?.status === "not_required")
-        ) ||
         isDeliverySuspended(current)
       ) {
         return;

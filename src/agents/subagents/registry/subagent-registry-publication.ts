@@ -11,6 +11,16 @@ const listeners = {
   persistence: new Set<(event: Publication) => void>(),
 };
 const readbackListeners = new Set<() => void>();
+type ReadbackPreparation = (runIds: readonly string[]) => Array<() => void>;
+const readbackPreparations = new Set<ReadbackPreparation>();
+
+export function subscribeSubagentRegistryReadbackPreparation(listener: ReadbackPreparation) {
+  return registerListener(readbackPreparations, listener);
+}
+
+export function prepareSubagentRegistryReadback(runIds: readonly string[]): Array<() => void> {
+  return [...readbackPreparations].flatMap((prepare) => prepare(runIds));
+}
 
 export function subscribeSubagentRegistryReadbackNeeded(listener: () => void) {
   return registerListener(readbackListeners, listener);
