@@ -243,6 +243,40 @@ it.each(["account-a", "account-b"])(
   },
 );
 
+it("offers the page from the surviving startup catalog when recovery resolves late", async () => {
+  const client = {
+    ...clientFor(async () => catalog([pluginDescriptor()])),
+    recoveryScopeReady: false,
+    recoveryScope: "account-a",
+  };
+  const context = connectedContext(client);
+  Object.assign(context, { basePath: "" });
+  let sync = () => {};
+  context.gateway.subscribe = (listener) => {
+    sync = () => listener(context.gateway.snapshot);
+    return () => {};
+  };
+  const offer = vi.fn(async () => {});
+  const runtime = new ControlUiPluginRuntime(() => context, offer);
+  runtimes.push(runtime);
+  initializeWith((host) => {
+    host.ui.registerPage(view("page"));
+    host.navigation.openPage({ id: "page" }, { replace: true });
+  });
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("pages")).toHaveLength(1));
+  expect(offer).not.toHaveBeenCalled();
+  client.recoveryScopeReady = true;
+  sync();
+  await vi.waitFor(() => expect(offer).toHaveBeenCalledOnce());
+  expect(offer).toHaveBeenCalledWith(
+    expect.objectContaining({
+      pathname: "/plugin",
+      signal: expect.objectContaining({ aborted: false }),
+    }),
+  );
+});
+
 it.each(["missing", "failed", "disposed", "saved", "native"])(
   "offers only a live initial plugin landing (%s)",
   async (mode) => {
@@ -257,6 +291,7 @@ it.each(["missing", "failed", "disposed", "saved", "native"])(
       }),
     );
     Object.assign(context, { basePath: "", replace: vi.fn() });
+    Object.assign(context.gateway.snapshot.client!, { recoveryScopeReady: true });
     if (mode === "native") {
       Object.assign(context.gateway.snapshot.hello!, {
         controlUiTabs: [{ pluginId: "review", id: "page", placement: "route:workboard" }],

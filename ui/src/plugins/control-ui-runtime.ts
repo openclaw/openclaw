@@ -109,6 +109,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private grantTimer: ReturnType<typeof setInterval> | null = null;
   private ungranted: PluginControlUiModule[] = [];
 
+  private pendingLanding?: PluginLanding;
   private landing?: { page: AbortSignal; failure: AbortController };
   private pendingBuiltIn?: { account: string; surfaces: ControlUiSurface[] };
 
@@ -264,6 +265,10 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
     const retire = !sameConnection || (previousScope !== recoveryScope && !firstScopeDuringLoad);
     if (retire) {
+      this.pendingLanding = undefined;
+      if (this.client && (!sameConnection || previousScope)) {
+        this.offerLanding = undefined;
+      }
       if (this.client && previousScope) {
         this.pendingBuiltIn = {
           account: pluginRecoveryAccountPrefix(this.client.gatewayUrl, previousScope),
@@ -289,6 +294,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.pendingBuiltIn = undefined;
     }
     if (!retire) {
+      if (this.pendingLanding && client?.recoveryScopeReady) {
+        this.publishLanding(this.pendingLanding);
+      }
       return;
     }
     this.inlineLabels.clear();
@@ -320,8 +328,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       return;
     }
     const context = this.getContext();
-    const offerLanding = this.offerLanding;
-    this.offerLanding = undefined;
     const generation = ++this.refreshGeneration;
     for (const owner of this.loadingOwners) {
       this.disposeOwner(owner);
@@ -416,7 +422,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
                 revision: descriptor.revision,
                 status: "activated" as const,
               })
-            : this.activate(descriptor, client, current, offerLanding),
+            : this.activate(descriptor, client, current),
         );
       this.loadingCatalog = null;
       this.releaseUnavailableChoices();
@@ -427,6 +433,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         }
       }
       if (current()) {
+        if (client.recoveryScopeReady) {
+          this.offerLanding = undefined;
+        }
         this.releaseUnavailableChoices();
       }
       this.publish();
@@ -476,7 +485,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     descriptor: PluginControlUiModule,
     client: GatewayBrowserClient,
     current: () => boolean,
-    offerLanding?: (page: PluginLanding) => Promise<void>,
   ): Promise<PluginControlUiActivation | undefined> {
     const abort = new AbortController();
     const owner: Omit<ControlUiPluginOwner, "host"> = {
@@ -594,13 +602,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         this.disposeOwner(previous);
       }
       this.publish();
-      if (offerLanding && landing && !landing.signal.aborted && !this.landing) {
-        const failure = new AbortController();
-        this.landing = { page: landing.signal, failure };
-        void offerLanding({
-          ...landing,
-          signal: AbortSignal.any([landing.signal, failure.signal]),
-        }).catch((error: unknown) => this.reportError("host", error));
+      if (landing && current() && this.offerLanding && !landing.signal.aborted) {
+        if (client.recoveryScopeReady) {
+          this.publishLanding(landing);
+        } else {
+          this.pendingLanding ??= landing;
+        }
       }
       return { pluginId: descriptor.pluginId, revision: descriptor.revision, status: "activated" };
     } catch (error) {
@@ -737,6 +744,20 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       target.set(surface, { key, signal: replacement.signal });
     }
     this.publish();
+  }
+
+  private publishLanding(landing: PluginLanding): void {
+    this.pendingLanding = undefined;
+    const offer = this.offerLanding;
+    this.offerLanding = undefined;
+    if (offer && !landing.signal.aborted) {
+      const failure = new AbortController();
+      this.landing = { page: landing.signal, failure };
+      void offer({
+        ...landing,
+        signal: AbortSignal.any([landing.signal, failure.signal]),
+      }).catch((error: unknown) => this.reportError("host", error));
+    }
   }
 
   reportError(pluginId: string, error: unknown, page?: AbortSignal): void {
