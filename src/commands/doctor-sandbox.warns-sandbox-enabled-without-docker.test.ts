@@ -6,6 +6,7 @@ import { DEFAULT_SANDBOX_IMAGE } from "../agents/sandbox/constants.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { withMockedPlatform as onPlatform } from "../test-utils/vitest-spies.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
@@ -78,8 +79,7 @@ describe("sandbox health", () => {
   const probeOnLinux = (cfg = createSandboxConfig("all")) =>
     onPlatform("linux", () => noteCodexBwrapNamespaceWarnings(cfg));
   const expectNoCodexProbe = () => {
-    expect(resolveCodexHealthApi).not.toHaveBeenCalled();
-    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
+    expectNoCalls(resolveCodexHealthApi, probeCodexWorkspaceWriteSandbox);
   };
   const expectNote = (message: string) =>
     expect(note).toHaveBeenCalledWith(expect.stringContaining(message), "Sandbox");
@@ -221,8 +221,7 @@ describe("sandbox health", () => {
     runExec.mockRejectedValue(new Error("Docker not installed"));
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
     await expect(checkSandboxImageRepairPending(createSandboxConfig("off"))).resolves.toBe("none");
-    expect(runCommandWithTimeout).not.toHaveBeenCalled();
-    expect(note).not.toHaveBeenCalled();
+    expectNoCalls(runCommandWithTimeout, note);
   });
 
   it("validates the explicit Podman target before checking images", async () => {
@@ -294,8 +293,7 @@ describe("sandbox health", () => {
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await onPlatform(platform, () => noteCodexBwrapNamespaceWarnings(cfg));
     expect(runExec.mock.calls.some(([command]) => command === "unshare")).toBe(false);
-    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
-    expect(note).not.toHaveBeenCalled();
+    expectNoCalls(probeCodexWorkspaceWriteSandbox, note);
   });
 
   it.each([
@@ -335,8 +333,7 @@ describe("sandbox health", () => {
         expect(probeLocalCodexWorkspaceWriteSandbox).toHaveBeenCalledOnce();
         expectNote(denial);
         expect(noteCommandBlock).toHaveBeenCalledTimes(showRepair ? 1 : 0);
-        expect(runExec).not.toHaveBeenCalled();
-        expect(runCommandWithTimeout).not.toHaveBeenCalled();
+        expectNoCalls(runExec, runCommandWithTimeout);
       } finally {
         hostRead.mockRestore();
       }
