@@ -436,7 +436,18 @@ it("guards Ollama serialization through its registered wrapped owner before loca
     });
   }, async (baseUrl) => {
     const model = makeProviderModelFixture({ provider: "ollama", api: "ollama", id: "deepseek-r1:8b", reasoning: true, thinkingLevelMap: { off: "true" }, baseUrl });
-    const registration = { provider: model.provider, modelId: model.id, model, config: { models: { providers: { ollama: { api: "ollama" as const, baseUrl, models: [model] } } } };
+    const registration = {
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      config: {
+        models: {
+          providers: {
+            ollama: { api: "ollama" as const, baseUrl, models: [model] },
+          },
+        },
+      },
+    };
     const native = provider.createStreamFn?.(registration);
     assert(native);
     const selected = provider.wrapStreamFn?.({ ...registration, streamFn: native, thinkingLevel: "high" }) ?? native;
