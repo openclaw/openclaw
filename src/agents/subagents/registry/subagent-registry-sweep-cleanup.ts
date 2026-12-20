@@ -135,12 +135,7 @@ export function createSubagentSweepContext(
       readScope.assertRunCurrent(entry);
       selected.assertSourceCurrent();
       return (
-        isCleanupCurrent(runs.get(entry.runId), entry) &&
-        isSubagentSessionIdleForCleanup({
-          sessionId: identity.sessionId,
-          childSessionKey: selected.childSessionKey,
-          childAgentId: selected.childAgentId,
-        })
+        isCleanupCurrent(runs.get(entry.runId), entry) && isSubagentSessionIdleForCleanup(selected)
       );
     };
     const prepareDeletion = async () => {

@@ -190,6 +190,45 @@ describe("hosted lifecycle Gateway dispatch", () => {
     },
   );
 
+  it("ends hosted child-deletion preparation when its Gateway retires", async () => {
+    const deleted = vi.fn();
+    const resolveContext = createGateway({
+      "sessions.delete": ({ respond }) => {
+        deleted();
+        respond(true, { deleted: true });
+      },
+    });
+    const preparation = createEnteredGate();
+    const onDispatch = vi.fn();
+    const onError = vi.fn();
+    const retired = new Error("Gateway retired during hosted preparation");
+    const running = deleteSubagentSessionForCleanup({
+      callGateway: (request) => bindGatewayLifecycleRequest(resolveContext)(request),
+      ...childSession,
+      isCurrent: () => true,
+      prepareCurrent: async () => {
+        await preparation.hold();
+        return true;
+      },
+      onDispatch,
+      onError,
+    });
+    try {
+      await preparation.waitForEntry(running, "hosted preparation did not start");
+      getGatewayContextLifetime(resolveContext).abort(retired);
+      await expect(
+        withTestTimeout(running, 1_000, "hosted preparation ignored Gateway retirement"),
+      ).resolves.toBe("failed");
+      expect(onError).toHaveBeenCalledWith(retired, false);
+      expect(onDispatch).not.toHaveBeenCalled();
+      expect(deleted).not.toHaveBeenCalled();
+    } finally {
+      preparation.release();
+      await running;
+    }
+    expect(deleted).not.toHaveBeenCalled();
+  });
+
   it("reads cron/subagent history and session ownership without a transport", async () => {
     const resolveContext = createGateway({
       "chat.history": ({ respond }) =>

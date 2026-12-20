@@ -1,8 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
-import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
+import { createSubagentReadRequesterResolver } from "./subagent-child-owner-match.js";
 import { immutableSubagentRunSessionList, subagentRuns } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import {
@@ -27,23 +26,6 @@ function captureRuntimeOwner(entry: SubagentRunRecord): SubagentRunReadRecord {
   );
 }
 
-export function createSubagentReadRequesterResolver(cfg: OpenClawConfig) {
-  return (entry: Pick<SubagentRunReadRecord, "requesterSessionKey" | "requesterAgentId">) => {
-    const owner = resolveRecordedRequester(entry);
-    const key = entry.requesterSessionKey.trim();
-    // Only legacy bare keys may use configuration; invalid recorded ownership stays unresolved.
-    if (
-      owner !== undefined ||
-      entry.requesterAgentId !== undefined ||
-      !key ||
-      /^agent:/i.test(key)
-    ) {
-      return owner;
-    }
-    return resolveSubagentRequesterAgentId(cfg, entry);
-  };
-}
-
 export function captureSubagentSessionListReadIndex(
   runs: Map<string, SubagentRunReadRecord>,
   now = Date.now(),
@@ -51,8 +33,8 @@ export function captureSubagentSessionListReadIndex(
     const entry = subagentRuns.get(id);
     return entry ? [entry] : [];
   }),
+  cfg: OpenClawConfig | null = getRuntimeConfigSnapshot({ capture: true }),
 ): SubagentRunReadIndex<SubagentRunReadRecord> {
-  const cfg = getRuntimeConfigSnapshot();
   return buildSubagentRunReadIndexFromRuns({
     runs,
     inMemoryRuns: Array.from(residentRuns, captureRuntimeOwner),

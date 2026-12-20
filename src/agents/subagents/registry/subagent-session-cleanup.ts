@@ -5,6 +5,7 @@ import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/dr
 import { isSessionLifecycleChangedGatewayError } from "../../../config/sessions/lifecycle.js";
 import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import type { ExpectedSessionMutationTarget } from "../../../gateway/session-sharing-authorization.js";
@@ -15,7 +16,11 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
-import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import { resolveActiveSessionRunId } from "../../../sessions/session-controller.queries.js";
+import {
+  captureSessionTarget,
+  type SessionTarget,
+} from "../../../sessions/session-controller.target.js";
 import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
 import type { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
@@ -31,6 +36,7 @@ export type SubagentChildSessionCleanupSource = {
   source?: CapturedSessionEntryReadSource;
   agentId: string;
   sessionKey: string;
+  sessionTarget: SessionTarget;
   sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
   deleted?: true;
   undispatchedMarker?: number;
@@ -43,6 +49,7 @@ type ChildCleanupSelection =
       status: "ready";
       childAgentId: string;
       childSessionKey: string;
+      sessionTarget: SessionTarget;
       sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
       expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
       assertSourceCurrent(): void;
@@ -67,6 +74,10 @@ export function captureSubagentChildCleanupSource(
     sessionKey: entry.childSessionKey,
     storeAgentId: childAgentId,
   });
+  const storeScope = currentSession.source?.path ?? currentSession.storePath;
+  if (!storeScope) {
+    return { status: "changed" };
+  }
   const key = getSubagentRunRuntimeKey(entry);
   let captured = sources.get(key);
   if (captured) {
@@ -111,6 +122,16 @@ export function captureSubagentChildCleanupSource(
       source: currentSession.source,
       agentId: authority.childAgentId,
       sessionKey: canonicalKey,
+      sessionTarget: captureSessionTarget({
+        storeScope,
+        physicalPaths: (storePath, agentId) => [
+          resolvePhysicalSessionStorePath({ storePath, agentId }, currentSession.cfg),
+        ],
+        sessionKey: canonicalKey,
+        aliases: [entry.childSessionKey],
+        agentId: authority.childAgentId,
+        incarnation: authority.sessionIdentity.sessionId,
+      }),
       sessionIdentity: authority.sessionIdentity,
     };
     sources.set(key, captured);
@@ -120,6 +141,7 @@ export function captureSubagentChildCleanupSource(
     status: "ready",
     childAgentId: authority.childAgentId,
     childSessionKey: selected.sessionKey,
+    sessionTarget: selected.sessionTarget,
     sessionIdentity: authority.sessionIdentity,
     ...(selected.source
       ? {
@@ -161,15 +183,18 @@ export function captureSubagentChildCleanupSource(
 }
 
 export function isSubagentSessionIdleForCleanup(params: {
-  sessionId: string;
+  sessionTarget: SessionTarget;
   childSessionKey: string;
   childAgentId: string;
 }): boolean {
   return (
-    !isSessionRunActive(params.sessionId) &&
-    buildSubagentSessionListReadIndex(Date.now(), [
-      params.childSessionKey,
-    ]).countPendingDescendantRuns(params.childSessionKey, {
+    !resolveActiveSessionRunId(params.childSessionKey, params.sessionTarget) &&
+    buildSubagentSessionListReadIndex(
+      Date.now(),
+      [params.childSessionKey],
+      undefined,
+      params.childAgentId,
+    ).countPendingDescendantRuns(params.childSessionKey, {
       requesterAgentId: params.childAgentId,
     }) === 0
   );

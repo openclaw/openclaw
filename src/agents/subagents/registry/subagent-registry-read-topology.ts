@@ -1,6 +1,6 @@
-import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
 import {
   resolveRecordedRequester,
+  resolveSubagentSessionAddress,
   resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
@@ -53,16 +53,12 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
   const ownedDescendants = new Map<string, readonly T[]>();
   let ownedChildren: Map<string, T[]> | undefined;
   const ownerKey = (sessionKey: string, agentId: string | undefined) =>
-    JSON.stringify([agentId ?? null, normalizeSessionKeyPreservingOpaquePeerIds(sessionKey)]);
+    JSON.stringify([agentId ?? null, resolveSubagentSessionAddress(sessionKey, agentId)]);
   const childKey = (entry: T) => {
     const agentId = resolveSubagentChildAgentId(entry);
     return agentId
       ? ownerKey(entry.childSessionKey, agentId)
-      : JSON.stringify([
-          null,
-          normalizeSessionKeyPreservingOpaquePeerIds(entry.childSessionKey),
-          entry.runId,
-        ]);
+      : JSON.stringify([null, resolveSubagentSessionAddress(entry.childSessionKey), entry.runId]);
   };
   let revision = {};
   const snapshotRunsByChildSessionKey = new Map<string, T[]>();

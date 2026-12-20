@@ -3,13 +3,13 @@ import { getRuntimeConfig } from "../../../config/config.js";
 import { callGateway } from "../../../gateway/call.js";
 import { WRITE_SCOPE } from "../../../gateway/method-scopes.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { canonicalizeSessionKeyForAgent } from "../../../gateway/session-store-key.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as hookRuntime from "../../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
-import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import type { runOpenClawStateWorkerOperation as runWorker } from "../../../state/openclaw-state-worker-store.js";
@@ -111,7 +111,7 @@ export function announcementFixture(
       lifecycleRevision: delivery ? "original-child" : "ordinary-child-revision",
     };
     await write(
-      normalizeSessionKeyPreservingOpaquePeerIds(childSessionKey),
+      canonicalizeSessionKeyForAgent("main", childSessionKey),
       sessionEntry.sessionId,
       sessionEntry.lifecycleRevision,
     );

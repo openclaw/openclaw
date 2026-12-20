@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markAcpTurnActive } from "../../../acp/control-plane/active-turns.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { countUntrackedActiveAcpRunsForOwner } from "../spawn/acp-spawn-admission.js";
 import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
@@ -120,25 +121,30 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
   expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["second-cache-key"]);
 });
 
-it.each(["canonical", "retained"] as const)(
+it.each(["canonical", "retained", "bare"] as const)(
   "selects casing variants through descendant reads (%s)",
   (spelling) => {
     const root = "agent:main:subagent:case-root";
     const childKey = "agent:main:subagent:case-child";
     const parent = createRun("case-parent", {
-      childSessionKey: root.toUpperCase(),
+      childSessionKey: spelling === "bare" ? "subagent:case-root" : root.toUpperCase(),
       childAgentId: "main",
       execution: { status: "terminal", endedAt: 1 },
       cleanupCompletedAt: 2,
     });
     const child = createRun("case-child", {
-      requesterSessionKey: spelling === "canonical" ? root : root.toUpperCase(),
+      requesterSessionKey:
+        spelling === "bare"
+          ? "subagent:case-root"
+          : spelling === "canonical"
+            ? root
+            : root.toUpperCase(),
       requesterAgentId: "main",
-      childSessionKey: childKey.toUpperCase(),
+      childSessionKey: spelling === "bare" ? "subagent:case-child" : childKey.toUpperCase(),
       childAgentId: "main",
     });
     const leaf = createRun("case-leaf", {
-      requesterSessionKey: childKey,
+      requesterSessionKey: spelling === "bare" ? "subagent:case-child" : childKey,
       requesterAgentId: "main",
       childAgentId: "main",
     });
@@ -148,6 +154,7 @@ it.each(["canonical", "retained"] as const)(
     expect.soft(selected).toEqual([parent.runId, child.runId, leaf.runId]);
     const index = buildScopedSubagentRunReadIndexFromRuns(rows, root.toUpperCase(), "main");
     expect(index.countPendingDescendantRuns(root)).toBe(2);
+    expect(index.countPendingDescendantRuns(root, { childSessionKeys: [childKey] })).toBe(2);
     expect(index.listDescendantRunsForRequester(root).map((entry) => entry.runId)).toEqual([
       child.runId,
       leaf.runId,
@@ -161,6 +168,50 @@ it.each(["canonical", "retained"] as const)(
     expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId]);
   },
 );
+
+it("refreshes configured alias ownership without rescanning unchanged rows after a patch", () => {
+  const config = (agentId: string): OpenClawConfig => ({
+    agents: {
+      ownership: "explicit",
+      defaults: { sessionStore: { agentId } },
+      entries: { ops: {}, research: {} },
+    },
+    session: { store: "/stores/shared.sqlite" },
+  });
+  const ops = config("ops");
+  const research = config("research");
+  const child = createRun("alias-child", {
+    requesterSessionKey: "shared",
+    childAgentId: "main",
+  });
+  let unrelatedReads = 0;
+  const unrelated = new Proxy(createRun("unrelated"), {
+    get(target, key, receiver) {
+      if (key === "requesterSessionKey") {
+        unrelatedReads++;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const lookup = new SubagentSessionReadLookup(runMap(child, unrelated));
+  const select = (owner: string, cfg: OpenClawConfig) =>
+    lookup.selectSessions([`agent:${owner}:shared`], lookup, { cfg }).cacheKeys;
+  expect(select("ops", ops)).toEqual([child.runId]);
+  unrelatedReads = 0;
+  expect(select("ops", ops)).toEqual([child.runId]);
+  expect(unrelatedReads).toBe(0);
+  expect(select("ops", research)).toEqual([]);
+  expect(select("research", research)).toEqual([child.runId]);
+  expect(unrelatedReads).toBeGreaterThan(0);
+  unrelatedReads = 0;
+  lookup.set(child.runId, { ...child, requesterAgentId: "ops" });
+  expect(select("ops", research)).toEqual([child.runId]);
+  expect(select("research", research)).toEqual([]);
+  expect(unrelatedReads).toBe(0);
+  lookup.set(child.runId, { ...child, requesterAgentId: "bad/owner" });
+  expect(select("ops", research)).toEqual([]);
+  expect(select("research", research)).toEqual([]);
+});
 
 it.each([
   [

@@ -1,8 +1,10 @@
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
-import { resolveRecordedRequester } from "../registry/subagent-child-owner-match.js";
+import {
+  createSubagentReadRequesterResolver,
+  resolveRecordedRequester,
+} from "../registry/subagent-child-owner-match.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "../registry/subagent-registry-memory.js";
 import { buildScopedSubagentRunReadIndexFromRuns } from "../registry/subagent-registry-queries.js";
-import { createSubagentReadRequesterResolver } from "../registry/subagent-registry-read-index.js";
 import {
   getSubagentSessionListRunsSnapshotForSessions,
   prepareSubagentSessionListReadCache,
@@ -41,16 +43,18 @@ export function createRequesterDescendantReader(params: {
     if (!isCurrent()) {
       return undefined;
     }
-    const runs = getSubagentSessionListRunsSnapshotForSessions(subagentRuns, [
-      params.requesterSessionKey,
-    ]);
+    const cfg = getRuntimeConfigSnapshot({ capture: true });
+    const runs = getSubagentSessionListRunsSnapshotForSessions(
+      subagentRuns,
+      [params.requesterSessionKey],
+      { cfg, requesterAgentId: params.requesterAgentId },
+    );
     for (const runId of runs.keys()) {
       const live = subagentRuns.get(runId);
       if (live) {
         runs.set(runId, live);
       }
     }
-    const cfg = getRuntimeConfigSnapshot();
     const index = buildScopedSubagentRunReadIndexFromRuns(
       runs,
       params.requesterSessionKey,

@@ -26,6 +26,7 @@ const withSweeperState = (run: () => Promise<void>) =>
         cfg: getRuntimeConfig(),
         agentId: agentId ?? "main",
         canonicalKey: sessionKey,
+        storePath: `/synthetic/sessions/${agentId ?? "main"}.sqlite`,
         entry: { ...createSubagentSweeperRun().childSessionIdentity!, updatedAt: Date.now() },
       }));
     try {

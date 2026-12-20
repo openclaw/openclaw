@@ -1,5 +1,4 @@
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
-import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
@@ -110,7 +109,6 @@ export function createSubagentChildSessionCleanup(
         if (selected.status === "changed") {
           await suppressChildSessionEffects();
         } else {
-          const sessionId = selected.sessionIdentity.sessionId;
           let insertedMarker: number | undefined;
           const deferChildDeletion = async () => {
             const marker = selected.undispatchedMarker ?? insertedMarker;
@@ -140,14 +138,10 @@ export function createSubagentChildSessionCleanup(
               return false;
             }
             selected.assertSourceCurrent();
-            return isSubagentSessionIdleForCleanup({
-              sessionId,
-              childSessionKey: selected.childSessionKey,
-              childAgentId: selected.childAgentId,
-            });
+            return isSubagentSessionIdleForCleanup(selected);
           };
           const prepareDeletion = async () => {
-            if (!(await prepareChildSessionEffects()) || isSessionRunActive(sessionId)) {
+            if (!(await prepareChildSessionEffects())) {
               return false;
             }
             const pending = await params.countPendingDescendantRuns(

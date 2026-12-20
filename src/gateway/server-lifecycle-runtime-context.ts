@@ -3,7 +3,11 @@ import {
   GatewayClientRequestTimeoutError,
 } from "../../packages/gateway-client/src/request-error.js";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../packages/retry/src/index.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getCanonicalGatewayContextResolver,
+  getGatewayContextLifetime,
+  getPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import type { callGateway } from "./call.js";
 import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
@@ -98,10 +102,16 @@ export function bindGatewayLifecycleRequest(
     }
     let timeoutMs = request.timeoutMs === null ? undefined : (request.timeoutMs ?? 10_000);
     if (request.prepareDispatchCurrent) {
+      const owner = resolver && getCanonicalGatewayContextResolver(resolver);
+      const lifetime = owner ? getGatewayContextLifetime(owner).signal : undefined;
+      const signal =
+        lifetime && request.signal
+          ? AbortSignal.any([lifetime, request.signal])
+          : (lifetime ?? request.signal);
       ({ timeoutMs } = await prepareGatewayLifecycleDispatch({
         method: request.method,
         timeoutMs,
-        signal: request.signal,
+        signal,
         prepare: request.prepareDispatchCurrent,
       }));
       assertCurrent();
