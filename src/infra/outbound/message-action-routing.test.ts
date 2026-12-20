@@ -1162,7 +1162,7 @@ describe("runMessageAction plugin dispatch", () => {
               resolveCurrentChannelId: project,
               resolveAutoThreadId: inherit,
             },
-          },
+          } satisfies ChannelPlugin,
           "accountchat",
         );
         for (const dryRun of [true, false]) {

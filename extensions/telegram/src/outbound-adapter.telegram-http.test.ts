@@ -588,6 +588,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       assert(typeof scoped === "function");
       expect(() => scoped("-100456")).toThrow(/scoped to the selected chat/);
       const threadId = scoped(to);
+      assert(typeof threadId === "string");
       expect(threadId).toBe("-100123:topic:77");
       expectMethods();
       let chatId = -100456;
