@@ -37,7 +37,10 @@ type CronDeliveryRouteFields = Partial<
 >;
 
 export function cronDeliveryUsesDefaultDestination(
-  job: { delivery?: CronDeliveryRouteFields; sourceConversation?: CronStoredJob["sourceConversation"] },
+  job: {
+    delivery?: CronDeliveryRouteFields;
+    sourceConversation?: CronStoredJob["sourceConversation"];
+  },
   mode: CronDelivery["mode"],
 ): boolean {
   if (mode !== "announce" || job.sourceConversation?.watchSchedulerId) {

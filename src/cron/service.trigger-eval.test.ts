@@ -351,12 +351,21 @@ describe("cron trigger evaluation", () => {
       .mockResolvedValueOnce(evaluated(false))
       .mockResolvedValueOnce(evaluated(true));
     const h = await createHarness({ evaluateCronTrigger });
-    const job = await h.cron.add(watcher({ deleteAfterRun: true, delivery: {mode: "announce", channel: "matrix", to: "room"} }), {
-      sourceConversation: { sessionKey: "agent:main:build", sessionId: "build" },
-    });
+    const job = await h.cron.add(
+      watcher({
+        deleteAfterRun: true,
+        delivery: { mode: "announce", channel: "matrix", to: "room" },
+      }),
+      {
+        sourceConversation: { sessionKey: "agent:main:build", sessionId: "build" },
+      },
+    );
     expect(job.state.triggerState).toBe("previous");
     await runWhenDue(h.cron, job.id);
-    expect(h.cron.getJob(job.id)?.state).toMatchObject({lastRunStatus: "error", lastDeliveryStatus: "not-requested"});
+    expect(h.cron.getJob(job.id)?.state).toMatchObject({
+      lastRunStatus: "error",
+      lastDeliveryStatus: "not-requested",
+    });
     await runWhenDue(h.cron, job.id);
     expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
     await runWhenDue(h.cron, job.id);

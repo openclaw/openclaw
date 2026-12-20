@@ -69,7 +69,9 @@ export async function resolveCronStoredDeliveryContext(params: {
 export async function resolveCronCreationDelivery(params: {
   cfg: OpenClawConfig;
   agentId?: string;
-  job?: { agentId?: unknown; delivery?: Record<string, unknown> } & Parameters<typeof isTemporaryWatch>[0];
+  job?: { agentId?: unknown; delivery?: Record<string, unknown> } & Parameters<
+    typeof isTemporaryWatch
+  >[0];
   requesterOrigin?: RequesterOrigin;
   currentDeliveryContext?: DeliveryContext;
   agentSessionKey?: string;
