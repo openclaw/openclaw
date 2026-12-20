@@ -103,9 +103,14 @@ class WearRealtimeTranscriptTest {
       controller.turnEvent("audioDone", "turn.ended", "b")
       controller.transcript("user", " after", turnId = "c")
       assertEquals("Before after", snapshot().conversation.last().text)
+      controller.turnEvent("audioDone", "turn.ended", "c")
       controller.handleGatewayEvent(
         "talk.event",
-        """{"relaySessionId":"relay-1","type":"clear","talkEvent":{"type":"turn.cancelled","turnId":"c","payload":{"reason":"session.continuity.reset"}}}""",
+        """{"relaySessionId":"relay-1","type":"inputAudio","talkEvent":{"type":"input.audio.delta","turnId":"next"}}""",
+      )
+      controller.handleGatewayEvent(
+        "talk.event",
+        """{"relaySessionId":"relay-1","type":"clear","talkEvent":{"type":"turn.cancelled","turnId":"next","payload":{"reason":"session.continuity.reset"}}}""",
       )
       controller.transcript("user", "Fresh", turnId = "d")
       assertEquals(listOf("New question?", "Before after", "Fresh"), snapshot().conversation.map { it.text })
