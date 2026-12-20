@@ -863,6 +863,15 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://vision.example",
     },
     {
+      name: "image defaults for MiniMax China despite global MiniMax settings",
+      provider: "minimax",
+      primary: "minimax-cn/MiniMax-VL-01",
+      models: [{ ...providerEntry, provider: "minimax" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 180_000,
+      baseUrl: "https://vision.example",
+    },
+    {
       name: "model bearer at the inherited image URL",
       models: [
         {
@@ -906,17 +915,19 @@ describe("image tool implicit imageModel config", () => {
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
     },
-  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl, headers }) => {
+  ])("uses $name for provider calls", async (scenario) => {
+    const { models, imageUrl, timeoutMs, baseUrl, headers } = scenario;
+    const primary = scenario.primary ?? `ollama/${visionModel}`;
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
         installFastLocalImageProviderStubs({
-          id: "ollama",
+          id: scenario.provider ?? "ollama",
           capabilities: ["image"],
           describeImage,
         });
         const cfg: OpenClawConfig = {
-          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
+          agents: { defaults: { imageModel: { primary } } },
           tools: {
             media: {
               image: { baseUrl: imageUrl, timeoutSeconds: 180 },
