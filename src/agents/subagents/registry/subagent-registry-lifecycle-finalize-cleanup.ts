@@ -414,6 +414,7 @@ export const finalizeResumedAnnounceGiveUp = async (
     stateContext,
     isCurrent,
     completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
+    skipRequesterSettleWake: true,
   });
 };
 

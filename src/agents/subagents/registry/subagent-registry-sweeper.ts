@@ -1,5 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { callGateway } from "../../../gateway/call.js";
+import { isStateDatabaseAdmissionClosedError } from "../../../infra/sqlite-error-diagnostics.js";
 import {
   getGatewayRestartDrainSignal,
   isGatewayRestartDrainError,
@@ -343,6 +344,11 @@ export function createSubagentRegistrySweeper(params: {
       params.sweepPendingLifecycle(now);
 
       stopIfIdle();
+    } catch (error) {
+      if (!isStateDatabaseAdmissionClosedError(error)) {
+        throw error;
+      }
+      params.warn("subagent sweep deferred while the state database retires", { error });
     } finally {
       sweepInProgress = false;
     }
