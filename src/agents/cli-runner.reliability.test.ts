@@ -1521,6 +1521,7 @@ describe("runCliAgent reliability", () => {
       const steered = recorder("input admitted during execution");
       const context = withParams(buildPreparedContext(), {
         ...sessionParams(sessionTarget, dir),
+        sessionKey: sessionTarget.sessionKey,
         userTurnTranscriptRecorder: original,
         abortSignal: controller.signal,
         persistAssistantTranscript: true,
