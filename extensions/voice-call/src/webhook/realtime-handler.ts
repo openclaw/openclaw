@@ -1134,6 +1134,9 @@ export class RealtimeCallHandler {
                   rawPartial: state.partial?.raw,
                   final: text,
                 });
+          if (transcript.trim() && this.config.consultPolicy !== "always") {
+            reading?.noteCallerTurn(true);
+          }
           const buffer = state.partial ?? { text: transcript };
           buffer.text = transcript;
           state.partial = undefined;
@@ -1176,6 +1179,7 @@ export class RealtimeCallHandler {
           ? captureNativeConsultTranscript(userTranscriptOwner)
           : undefined;
         if (isConsult) {
+          reading?.noteCallerTurn(false);
           activity.beginConsult();
         }
         try {

@@ -49,6 +49,7 @@ export function createRealtimeReading(params: {
   let playback: AbortController;
   let completion: ReturnType<typeof createDeferred<void>> | undefined;
   let protectingOpening: boolean | undefined;
+  let pendingReply = false;
   let deadline: ReturnType<typeof setTimeout> | undefined;
 
   const cancel = (discardQueued = false) => {
@@ -65,7 +66,11 @@ export function createRealtimeReading(params: {
     active = undefined;
     const queued = afterOpening;
     afterOpening = [];
+    if (discardQueued) {
+      pendingReply = false;
+    }
     playback.abort();
+    pendingReply = false;
     completion?.resolve();
     completion = undefined;
     params.onActivityChange();
@@ -122,6 +127,7 @@ export function createRealtimeReading(params: {
         {
           signal: playback.signal,
           interruptible: !opening && params.canInterrupt(),
+          shouldReplyAfterPlayback: () => pendingReply,
           onDispatch: (phase) => {
             if (active === current) {
               current.phase = phase;
@@ -172,6 +178,11 @@ export function createRealtimeReading(params: {
     completion: () => completion?.promise,
     isGreetingPlaying: () => protectingOpening,
     isOpening: () => active?.opening === true,
+    noteCallerTurn(needsReply: boolean) {
+      if (active && !active.opening && !params.canInterrupt()) {
+        pendingReply = needsReply;
+      }
+    },
     responseStarted(id?: string) {
       if (active?.phase === "requested") {
         active.phase = "generating";

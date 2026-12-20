@@ -266,6 +266,7 @@ export type RealtimeVoiceBridge = {
     playback?: {
       signal: AbortSignal;
       interruptible: boolean;
+      shouldReplyAfterPlayback?: () => boolean;
       onDispatch: (phase: "queued" | "requested") => void;
     },
   ): void;

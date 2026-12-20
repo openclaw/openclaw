@@ -386,7 +386,7 @@ export abstract class OpenAIRealtimeProtocol {
     });
   }
 
-  protected protectPlayback(signal: AbortSignal): void {
+  protected protectPlayback(signal: AbortSignal, shouldReply?: () => boolean): void {
     if (this.playbackGuard === signal) {
       return;
     }
@@ -400,6 +400,9 @@ export abstract class OpenAIRealtimeProtocol {
           return;
         }
         this.playbackGuard = undefined;
+        if (this.autoRespond && shouldReply?.()) {
+          this.responseCreatePending = true;
+        }
         if (this.responseBusy || this.responseCreatePending) {
           this.sendAutoResponseSessionUpdate(false);
         }

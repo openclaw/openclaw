@@ -181,7 +181,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         return;
       }
       if (!playback.interruptible) {
-        this.protectPlayback(playback.signal);
+        this.protectPlayback(playback.signal, playback.shouldReplyAfterPlayback);
       }
       this.currentPassage = playback;
       playback.onDispatch("requested");
@@ -426,16 +426,20 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     }
     if (event.type === "response.created") {
       this.outputAudioGeneration += 1;
-      this.responseActive = true;
+      const waiting = this.responseCreateState === "in-flight" ? this.currentPassage : undefined;
       if (
-        this.currentPassage &&
+        waiting &&
         event.response?.metadata?.openclaw_passage !==
           (this.manualResponseCreateEventId ?? this.standaloneSpeechEventId)
       ) {
-        this.currentPassage.onDispatch("queued");
+        waiting.onDispatch("queued");
       } else {
+        if (this.responseActive) {
+          waiting?.onDispatch("requested");
+        }
         this.responseCreateState = "idle";
       }
+      this.responseActive = true;
     }
     const audioGeneration = this.outputAudioGeneration;
     emitServerEvent();

@@ -406,6 +406,34 @@ it("delays fallback speech for a final caller question until non-interruptible p
   expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
 });
 
+it.each(["auto", "always"])(
+  "keeps a confirmed question for the %s reply path after playback",
+  async (policy) => {
+    const { handler, call, request, ws, triggerGreeting, acknowledgePlayback } = await connectCall(
+      "CA-after",
+      {
+        ...(policy === "always" ? { consultPolicy: "always" as const } : {}),
+        interruptResponseOnInputAudio: false,
+      },
+    );
+    request.onReady?.();
+    handler.speak(call.callId, twoPassages, "statement");
+    completePassage(request, "first");
+    await acknowledgePlayback();
+    completePassage(request, "last");
+    const playback = expectDefined(triggerGreeting.mock.calls[1]?.[1], "pending playback");
+    let requested: boolean | undefined;
+    playback.signal.addEventListener("abort", () => {
+      requested = playback.shouldReplyAfterPlayback?.();
+    });
+    await sendFrames(ws, 4);
+    request.onTranscript?.("user", "What time is it?", true);
+    expect(requested).toBeUndefined();
+    await acknowledgePlayback();
+    expect(requested).toBe(policy === "auto");
+  },
+);
+
 it("keeps a pending opening when a caller question triggers an early consult", async () => {
   const sendUserMessage = vi.fn();
   const { handler, request, triggerGreeting, acknowledgePlayback } = await connectCall(

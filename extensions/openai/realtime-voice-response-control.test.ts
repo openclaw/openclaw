@@ -269,6 +269,52 @@ describe("OpenAI realtime voice response control", () => {
     expect(sentOfType(socket, "response.create")).toHaveLength(1);
   });
 
+  it("recognizes a tagged standalone passage while the automatic response is still in flight", async () => {
+    const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+    emitCompletedToolCalls(socket);
+    const onDispatch = vi.fn();
+    bridge.triggerGreeting?.("passage", {
+      signal: new AbortController().signal,
+      interruptible: true,
+      onDispatch,
+    });
+    emitServerEvent(socket, { type: "response.created", response: { id: "automatic" } });
+    expect(onDispatch).toHaveBeenLastCalledWith("queued");
+    emitPassageAudio(socket, "standalone");
+    expect(onDispatch).toHaveBeenLastCalledWith("requested");
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "standalone", status: "completed" },
+    });
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "automatic", status: "completed" },
+    });
+  });
+
+  it.each([true, false])(
+    "restores a pending reply after protected speech (unhandled=%s)",
+    async (unhandled) => {
+      const { bridge, socket } = await ready({ interruptResponseOnInputAudio: false });
+      const playback = new AbortController();
+      const options = {
+        signal: playback.signal,
+        interruptible: false,
+        onDispatch: vi.fn(),
+        shouldReplyAfterPlayback: () => unhandled,
+      };
+      bridge.triggerGreeting?.("passage", options);
+      emitPassageAudio(socket, "passage");
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "passage", status: "completed" },
+      });
+      expect(sentOfType(socket, "response.create")).toHaveLength(1);
+      playback.abort();
+      expect(sentOfType(socket, "response.create")).toHaveLength(unhandled ? 2 : 1);
+    },
+  );
+
   it("retries a protected passage after a competing response calls a tool", async () => {
     const { bridge, socket } = await ready({ onToolCall: vi.fn() });
     const playback = new AbortController();
