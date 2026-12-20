@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -14,8 +15,9 @@ const { values } = parseArgs({
   options: {
     action: { type: "string", default: "storage" },
     "state-dir": { type: "string" },
-    sessions: { type: "string", default: "2048" },
-    events: { type: "string", default: "1024" },
+    sessions: { type: "string" },
+    events: { type: "string" },
+    keys: { type: "string", default: "1" },
     iterations: { type: "string", default: "2000" },
     allocation: { type: "boolean" },
   },
@@ -46,18 +48,14 @@ const numberOption = (raw: string, label: string) =>
   parseStrictIntegerOption({ raw, label, fallback: 1, min: 1 });
 const sessionId = (index: number) => `cold-navigation-${String(index).padStart(5, "0")}`;
 type Fixture = {
-  format: "synthetic-cold-navigation-v1";
+  format: "synthetic-cold-navigation-v1" | "synthetic-transcript-search-v1";
   sessions: number;
   events: number;
   payloadBytesPerSession: number;
 };
-function readFixture(): Fixture {
+function readFixture(format: Fixture["format"] = "synthetic-cold-navigation-v1"): Fixture {
   const fixture: Fixture = JSON.parse(readFileSync(manifestPath, "utf8"));
-  assert.equal(
-    fixture.format,
-    "synthetic-cold-navigation-v1",
-    "Refusing state not created by this script",
-  );
+  assert.equal(fixture.format, format, "Refusing state not created by this script");
   return fixture;
 }
 const rollback = new Error("synthetic measurement rollback");
@@ -77,13 +75,14 @@ async function prepare() {
       },
     }),
   );
-  const sessions = numberOption(values.sessions, "sessions");
-  const count = numberOption(values.events, "events");
+  const search = values.action === "prepare-search";
+  const sessions = numberOption(values.sessions ?? (search ? "25" : "2048"), "sessions");
+  const count = numberOption(values.events ?? (search ? "800" : "1024"), "events");
   const database = agent.openOpenClawAgentDatabase(options);
   const rows = Array.from({ length: count }, (_, seq) => {
     const text = `Synthetic result ${seq}. ${"Read file line: café 雪 🦞. ".repeat(seq % 4 === 2 ? 128 : 32)}`;
     const message =
-      seq % 4 === 1
+      !search && seq % 4 === 1
         ? {
             role: "assistant",
             content: [
@@ -95,7 +94,7 @@ async function prepare() {
               },
             ],
           }
-        : seq % 4 === 2
+        : !search && seq % 4 === 2
           ? {
               role: "toolResult",
               toolCallId: `call-${seq - 1}`,
@@ -116,14 +115,14 @@ async function prepare() {
       preparedPayload: prepareTranscriptPayloadForReuse(database.db, eventJson),
       search: {
         messageId: `event-${seq}`,
-        text: seq % 4 === 1 ? `Read synthetic-${seq}.txt` : text,
+        text: !search && seq % 4 === 1 ? `Read synthetic-${seq}.txt` : text,
         role: message.role,
         timestamp: 1,
       },
     };
   });
   const fixture: Fixture = {
-    format: "synthetic-cold-navigation-v1",
+    format: search ? "synthetic-transcript-search-v1" : "synthetic-cold-navigation-v1",
     sessions,
     events: count,
     payloadBytesPerSession: rows.reduce((sum, row) => sum + Buffer.byteLength(row.eventJson), 0),
@@ -203,6 +202,9 @@ async function prepare() {
         }),
       );
     }, options);
+    if (search) {
+      continue;
+    }
     const prepared = await prepareSessionColdBatchInWorker({
       databaseOptions: options,
       admissionIdentities: [],
@@ -347,7 +349,6 @@ function storage() {
 async function measure() {
   assert(globalThis.gc, "Run with --expose-gc");
   const fixture = readFixture();
-  const iterations = numberOption(values.iterations, "iterations");
   const database = agent.openOpenClawAgentDatabase(options);
   const { backfillSessionColdNavigationInTransaction } =
     await import("../../src/config/sessions/session-cold-storage-navigation.js");
@@ -412,6 +413,68 @@ async function measure() {
   assert.partialDeepStrictEqual(expected.events.at(-1)?.event, {
     id: `event-${fixture.events - 1}`,
   });
+  return measureReads(fixture, run, expected, (result) => assert.equal(result.events.length, 40));
+}
+
+async function measureSearch() {
+  const fixture = readFixture("synthetic-transcript-search-v1");
+  const keys = numberOption(values.keys, "keys");
+  assert(keys <= fixture.sessions);
+  const sessionKeys = Array.from({ length: keys }, (_, i) => `agent:synthetic:${sessionId(i)}`);
+  const { searchSessionTranscriptsReadOnlySync } =
+    await import("../../src/config/sessions/session-transcript-search.worker.js");
+  const run = () =>
+    searchSessionTranscriptsReadOnlySync(
+      {
+        agentId: options.agentId,
+        sessionKeys,
+        query: "synthetic",
+        limit: 25,
+        includeMatchLines: true,
+      },
+      options,
+    );
+  const started = performance.now();
+  const expected = run();
+  const firstReadMs = performance.now() - started;
+  const hits = Math.min(25, keys * fixture.events);
+  assert.equal(expected.hits.length, hits);
+  assert(expected.hits.every((hit) => sessionKeys.includes(hit.sessionKey)));
+  const { startSqliteStatementTiming } =
+    await import("../../src/infra/database-engine/observation.js");
+  const events = channel("openclaw.database.statement");
+  let statements = 0;
+  const count = () => {
+    statements++;
+  };
+  const stop = startSqliteStatementTiming();
+  events.subscribe(count);
+  try {
+    assert.deepEqual(run(), expected);
+  } finally {
+    events.unsubscribe(count);
+    stop();
+  }
+  assert(statements > 0);
+  const metrics = await measureReads(
+    fixture,
+    run,
+    expected,
+    (result) => assert.equal(result.hits.length, hits),
+    keys,
+  );
+  return { ...metrics, firstReadMs, statements };
+}
+
+async function measureReads<T>(
+  fixture: Fixture,
+  run: (index: number) => T,
+  expected: T,
+  check: (result: T) => void,
+  keys?: number,
+) {
+  assert(globalThis.gc, "Run with --expose-gc");
+  const iterations = numberOption(values.iterations, "iterations");
   const digest = createHash("sha256").update(JSON.stringify(expected)).digest("hex");
   for (let index = 0; index < 5; index++) {
     run(index);
@@ -432,7 +495,7 @@ async function measure() {
     const begin = performance.now();
     const result = run(index);
     latency.push(performance.now() - begin);
-    assert.equal(result.events.length, 40);
+    check(result);
   }
   const elapsedMs = performance.now() - started;
   const cpuUsed = process.threadCpuUsage(cpu);
@@ -448,8 +511,11 @@ async function measure() {
   }
   const sorted = latency.toSorted((a, b) => a - b);
   return {
-    scope: "retained cold page owner; excludes transport",
-    arm: "retained",
+    scope: keys
+      ? "scoped transcript search; excludes transport"
+      : "retained cold page owner; excludes transport",
+    arm: keys ? "search" : "retained",
+    keys,
     allocationPass: Boolean(values.allocation),
     fixture,
     iterations,
@@ -460,6 +526,7 @@ async function measure() {
     allocationSamples,
     latencyMs: {
       p50: sorted[Math.ceil(iterations * 0.5) - 1],
+      p95: sorted[Math.ceil(iterations * 0.95) - 1],
       p99: sorted[Math.ceil(iterations * 0.99) - 1],
       samples: iterations,
     },
@@ -483,13 +550,15 @@ async function measure() {
 
 try {
   const result =
-    values.action === "prepare"
+    values.action === "prepare" || values.action === "prepare-search"
       ? await prepare()
       : values.action === "storage"
         ? storage()
         : values.action === "measure"
           ? await measure()
-          : assert.fail("Unknown --action");
+          : values.action === "search"
+            ? await measureSearch()
+            : assert.fail("Unknown --action");
   console.log(JSON.stringify(result));
 } finally {
   await agent.closeOpenClawAgentDatabasesAsync();

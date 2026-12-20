@@ -272,6 +272,10 @@ function* readSessionTranscriptSearch(
     const order = recent
       ? sql`${orderedTimestamp} desc, fts_rowid desc`
       : sql`rank ${/* kysely-allow-raw: Capability order is the closed asc/desc union. */ sql.raw(ranking.order)}, ${orderedTimestamp} desc, session_transcript_fts.message_id asc`;
+    const eligibilitySessionId =
+      useFts && !postgres && params.sessionKeys?.length && params.sessionId === undefined
+        ? "window.session_id"
+        : "mapped.session_id";
     const candidates = (
       useFts
         ? db
@@ -291,7 +295,7 @@ function* readSessionTranscriptSearch(
             eb
               .selectFrom("session_transcript_cold_archives as cold")
               .select("cold.session_id")
-              .whereRef("cold.session_id", "=", "mapped.session_id"),
+              .whereRef("cold.session_id", "=", eligibilitySessionId),
           ),
         ),
       )
@@ -314,7 +318,7 @@ function* readSessionTranscriptSearch(
             eb
               .selectFrom("session_transcript_index_state")
               .select("session_id")
-              .whereRef("session_id", "=", "mapped.session_id")
+              .whereRef("session_id", "=", eligibilitySessionId)
               .where("needs_rebuild", "!=", 0),
           ),
         ),
