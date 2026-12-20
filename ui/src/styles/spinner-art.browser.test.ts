@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import "../test-helpers/load-styles.ts";
 import "./approval.css";
-import "./custodian.css";
 import "./device-pair-setup.css";
 import "./panel-loading-skeleton.css";
 import "./sidebar-agent-roster.css";
@@ -35,7 +34,6 @@ const fixture = `
     <span id="worker-stop" data-art="--spinner-mask" class="btn__spinner"></span>
   </span>
   <div id="approval" data-art="--spinner-mask-large" class="approval-page__spinner"></div>
-  <span id="custodian" data-art="--spinner-mask" class="custodian__history-spinner"></span>
   <div class="device-pair-setup__loading"><span id="device-pair" data-art="--spinner-mask" class="device-pair-setup__spinner"></span></div>
   <openclaw-panel-loading-skeleton>
     <div class="desktop-loading"><span id="panel" data-art="--spinner-mask-large" class="desktop-spinner"></span></div>
@@ -67,7 +65,7 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
   it("rotates unmasked hosts around their static masked art", () => {
     document.body.innerHTML = fixture;
     const spinners = [...document.querySelectorAll<HTMLElement>("[data-art]")];
-    expect(spinners).toHaveLength(17);
+    expect(spinners).toHaveLength(16);
     for (const spinner of spinners) {
       const { id, dataset } = spinner;
       const { animationName, color, width, height } = getComputedStyle(spinner);

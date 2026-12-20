@@ -637,14 +637,12 @@ describe("renderModelSetup", () => {
       const onWizardCancel = vi.fn();
       const onClose = vi.fn();
       const onOpenChat = vi.fn();
-      const onOpenSetupAssistant = vi.fn();
       const container = mount(
         props({
           embedded: true,
           onClose,
           onWizardCancel,
           onOpenChat,
-          onOpenSetupAssistant,
           ...(mode === "wizard"
             ? {
                 wizard: {
@@ -681,8 +679,7 @@ describe("renderModelSetup", () => {
           expect(text(success)).not.toContain("Active model");
           expect(text(success)).not.toContain("Back to Models");
           done.click();
-          expect(onOpenSetupAssistant).toHaveBeenCalledOnce();
-          expect(onOpenChat).not.toHaveBeenCalled();
+          expect(onOpenChat).toHaveBeenCalledOnce();
         } else {
           expect(done.textContent).toContain("Back to Models");
           done.click();

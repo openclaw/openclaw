@@ -40,11 +40,13 @@ async function mount(initialInventory = inventory(7)) {
       ? initialInventory
       : method === "backup.status"
         ? { targets: [], schedules: [], locations: [] }
-        : {
-            ...configSnapshot(config, "raw-one"),
-            configRevisionHash: "revision-one",
-            appliedConfigHash: "revision-one",
-          };
+        : method === "openclaw.changes.list"
+          ? { entries: [] }
+          : {
+              ...configSnapshot(config, "raw-one"),
+              configRevisionHash: "revision-one",
+              appliedConfigHash: "revision-one",
+            };
   const request = vi.fn(respond);
   const reply =
     (method: string, read: () => Promise<unknown>) =>

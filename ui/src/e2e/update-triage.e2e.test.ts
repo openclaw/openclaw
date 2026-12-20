@@ -100,7 +100,7 @@ suite.define(() => {
           const config = { update: { channel: "stable", auto: { enabled: true } } };
           const gateway = await installMockGateway(page, {
             deferredMethods: ["update.run"],
-            featureMethods: defaultControlUiFeatureMethods,
+            featureMethods: [...defaultControlUiFeatureMethods],
             updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },
             methodResponses: {
               "config.get": {
@@ -295,7 +295,7 @@ suite.define(() => {
             }
           }, storageFailure);
           const gateway = await installMockGateway(page, {
-            featureMethods: defaultControlUiFeatureMethods,
+            featureMethods: [...defaultControlUiFeatureMethods],
             methodResponses: {
               "update.status": { sentinel: FAILURE, schedule: SCHEDULE },
             },

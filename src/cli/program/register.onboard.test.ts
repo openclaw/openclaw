@@ -184,17 +184,12 @@ it.each([
   ],
   [
     "--modern --workspace /tmp/work --accept-risk",
-    { json: false, interactive: true, setupWorkspace: "/tmp/work" },
+    { json: false, interactive: true },
     { workspace: "/tmp/work", acceptRisk: true },
   ],
 ] as const)("routes inference-gated onboarding for %s", async (args, options, fallback) => {
   await runCli(args);
-  expectCall(
-    systemAgent,
-    { yes: false, welcomeVariant: "onboarding", ...options },
-    runtime,
-    fallback,
-  );
+  expectCall(systemAgent, { ...options, onboarding: "start" }, runtime, fallback);
   expect(wizard).not.toHaveBeenCalled();
 });
 
@@ -383,10 +378,7 @@ describe("setup routing", () => {
     registerCoreCliCommands(program, createProgramContext(), ["node", "openclaw", "--help"]);
     expect(program.helpInformation()).not.toContain("crestodian");
     await program.parseAsync(["crestodian", "--message", "status"], { from: "user" });
-    expect(systemAgent).toHaveBeenCalledWith(
-      { message: "status", json: false },
-      runtime,
-    );
+    expect(systemAgent).toHaveBeenCalledWith({ message: "status", json: false }, runtime);
   });
 
   it.each([

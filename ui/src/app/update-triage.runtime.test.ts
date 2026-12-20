@@ -15,7 +15,9 @@ import { projectUpdateRunFailure } from "./update-overlay-helpers.ts";
 import type { UpdateFailureTriage } from "./update-overlay-helpers.ts";
 import { presentUpdateFailureTriage } from "./update-triage.runtime.ts";
 
-const askOpenClaw = vi.hoisted(() => vi.fn(async () => {}));
+const askOpenClaw = vi.hoisted(() =>
+  vi.fn(async (_context: unknown, _question: string, _isCurrent?: () => boolean) => {}),
+);
 // mock-isolation: askOpenClaw owns session creation; triage only phrases the question.
 vi.mock("./ask-openclaw.ts", () => ({ askOpenClaw }));
 
@@ -79,7 +81,12 @@ describe("update triage presentation", () => {
     const admission = { isCurrent: () => true, admit: vi.fn(() => true) };
     presentUpdateFailureTriage(context, FAILURE, admission);
     const [, question, isCurrent] = askOpenClaw.mock.calls[0]!;
-    for (const text of ["Disk is full", "1".repeat(40), "2".repeat(40), "Do not retry the update"]) {
+    for (const text of [
+      "Disk is full",
+      "1".repeat(40),
+      "2".repeat(40),
+      "Do not retry the update",
+    ]) {
       expect(question).toContain(text);
     }
     expect(isCurrent).toBe(admission.isCurrent);
@@ -179,7 +186,13 @@ describe("update triage presentation", () => {
     }
     presentUpdateFailureTriage(context, failure, { isCurrent: () => true, admit: () => true });
     const question = askOpenClaw.mock.calls[0]![1] as string;
-    for (const text of [run.runId, "2026.9.1", "2026.9.2", "Build failed", "2023-11-14T22:13:20.000Z"]) {
+    for (const text of [
+      run.runId,
+      "2026.9.1",
+      "2026.9.2",
+      "Build failed",
+      "2023-11-14T22:13:20.000Z",
+    ]) {
       expect(question).toContain(text);
     }
     expect(question).not.toContain("synthetic-secret");

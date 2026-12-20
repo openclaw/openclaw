@@ -181,30 +181,6 @@ describe("settings sidebar search", () => {
     expect(active?.textContent?.trim()).toBe("Models");
   });
 
-  it.each(["OpenClaw", "Moonbase"])(
-    "links Ask %s and follows branding publications",
-    (brandName) => {
-      const original = currentThemeBranding();
-      const onNavigate = vi.fn();
-      render({ onNavigate });
-      try {
-        if (brandName === "Moonbase") {
-          setCurrentThemeBranding({ ...original, brandName });
-          flush();
-        }
-        const link = container.querySelector<HTMLAnchorElement>(
-          '.settings-sidebar__item[href="/custodian"]',
-        );
-        expect(link?.textContent?.trim()).toBe(`Ask ${brandName}`);
-        link?.click();
-        expect(onNavigate).toHaveBeenCalledWith("custodian");
-      } finally {
-        setCurrentThemeBranding(original);
-        flush();
-      }
-    },
-  );
-
   it("does not match the middle of a word for a short query", () => {
     render({
       searchQuery: "cp",

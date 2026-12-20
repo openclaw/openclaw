@@ -10,7 +10,9 @@ import { createPluginHelp } from "./plugin-help.ts";
 import { createDiscoveryDetail, createPlugin, createResult } from "./plugins-page.test-support.ts";
 import type { PluginSettingsField } from "./settings-editor.tsx";
 
-const askOpenClaw = vi.hoisted(() => vi.fn(async () => {}));
+const askOpenClaw = vi.hoisted(() =>
+  vi.fn(async (_context: unknown, _question: string, _isCurrent?: () => boolean) => {}),
+);
 // mock-isolation: askOpenClaw owns session creation; plugin help only phrases the question.
 vi.mock("../../app/ask-openclaw.ts", () => ({ askOpenClaw }));
 

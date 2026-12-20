@@ -18,7 +18,7 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.admin", "operator.read", "operator.write"],
-          featureMethods: defaultControlUiFeatureMethods,
+          featureMethods: [...defaultControlUiFeatureMethods],
           methodResponses: {
             "system.info": { ...systemInfo, runtime: "node", nodeVersion: "v26.15.0" },
           },

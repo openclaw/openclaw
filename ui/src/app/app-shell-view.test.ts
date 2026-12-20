@@ -933,7 +933,6 @@ it("restores the delegated shell after a pending update and can select another w
   for (const [routeId, search] of [
     ["model-providers", "?firstRun=1"],
     ["model-providers", "?firstRun=explicit"],
-    ["custodian", "?onboarding=true"],
   ] as const) {
     owner.routeState = {
       routeId,

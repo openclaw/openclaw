@@ -531,7 +531,6 @@ const utility = {
 const { kind: candidateKind, modelRef, modelTarget } = utility;
 const activatedUtility = activated(modelRef, { modelTarget });
 const utilitySelection = { kind: candidateKind, modelRef, modelTarget };
-const onboarding = { search: "?onboarding=1" };
 const primaryModel = { configuredModel: "cloud/primary", setupComplete: true };
 const configuredUtility = { candidates: [utility], utilityModel: modelRef };
 const utilityAuth = { ...authOption("utility-login", "Login"), modelTarget };
@@ -540,7 +539,7 @@ const utilityKey = { id: "manual-utility", label: "API key", modelTarget };
 const expectRequest = (request: Fixture["request"], method: string, params: object) =>
   expect(request).toHaveBeenCalledWith(method, expect.objectContaining(params), expect.anything());
 const expectAssistant = (context: Fixture["context"]) =>
-  waitForFast(() => expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding));
+  waitForFast(() => expect(context.navigate).toHaveBeenCalledWith("chat", undefined));
 
 function createUtilityContext() {
   const fixture = createFirstRunContext();
@@ -590,7 +589,7 @@ describe("ModelSetupPage utility roles", () => {
       );
       const buttons = [...page.querySelectorAll<HTMLButtonElement>(".model-setup__utility button")];
       buttons.find((button) => button.textContent?.includes("Open setup agent"))!.click();
-      expect(context.navigate).toHaveBeenCalledWith("custodian", primary ? {} : onboarding);
+      expect(context.navigate).toHaveBeenCalledWith("chat", undefined);
       expect(request).not.toHaveBeenCalled();
       buttons.find((button) => button.textContent?.includes("Recheck & repair"))!.click();
       await waitForFast(() =>
@@ -698,7 +697,7 @@ describe("ModelSetupPage utility roles", () => {
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
       if (replyTarget) {
-        expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding);
+        expect(context.navigate).toHaveBeenCalledWith("chat", undefined);
       } else {
         expect(context.navigate).not.toHaveBeenCalled();
       }
