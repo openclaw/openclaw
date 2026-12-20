@@ -88,7 +88,7 @@ it("reports the producer verification stage without exposing command diagnostics
   expect(existsSync(f.file("output"))).toBe(false);
 });
 
-it.each(["during", "after capture", "different run", "wrong seed"] as const)(
+it.each(["during", "fresh ledger", "after capture", "different run", "wrong seed"] as const)(
   "qualifies a completed read-only Gateway RPC only during the same capture: %s",
   (timing) => {
     const f = fixture("during-capture");
@@ -100,6 +100,8 @@ it.each(["during", "after capture", "different run", "wrong seed"] as const)(
       exports.Client = class {
         async connect() {} async end() {}
         async query(sql) {
+          if (sql.startsWith("SELECT to_regclass")) return {rows:[{ledger:globalThis.window.ledger ? "fixture_state.update_runs" : null}]};
+          if (!globalThis.window.ledger) throw Object.assign(new Error("relation update_runs does not exist"), {code:"42P01"});
           if (!sql.startsWith("SELECT run_id") || !sql.includes("recovery:prepare") ||
               !sql.includes("in_progress")) throw new Error("expected read-only capture observation");
           const run_id = globalThis.window.run;
@@ -130,13 +132,13 @@ it.each(["during", "after capture", "different run", "wrong seed"] as const)(
         return next(name,ctx);
       }});
       const {qualify}= await import(impl);
-      const state = globalThis.window = { read:false };
+      const state = globalThis.window = { read:false, ledger:timing!=="fresh ledger" };
       const rec = {trigger:"cli",phase:"activating",status:"running",before:{version:"old"},after:{version:"next",buildId:"b"},runId:"capture-a",steps:[{step:"recovery:prepare",status:"completed"}]};
       try {
         await qualify({
           packageRoot:process.cwd(), env:{CELL_DEADLINE_EPOCH_SECONDS:String(Date.now()/1000+100)}, bound:{previous:{schema:1,version:"old",buildId:"a"},next:{version:"next",buildId:"b"}},
           probe:async()=>({server:{buildId:"a"}}), output:()=>rec,
-          updateTo:async()=>{state.run="capture-a"; await new Promise(resolve=>{state.finish=resolve;setTimeout(resolve,800);}); return {exitCode:0};},
+          updateTo:async()=>{state.ledger=true;state.run="capture-a"; await new Promise(resolve=>{state.finish=resolve;setTimeout(resolve,800);}); return {exitCode:0};},
           gateway:async(name,method,params)=>{
             if(method==="voicewake.set"){state.seed=params.triggers[0];return params;}
             if(method!=="voicewake.get") throw new Error("unexpected RPC");
@@ -161,7 +163,7 @@ it.each(["during", "after capture", "different run", "wrong seed"] as const)(
     expect(result.status).toBe(0);
     const observed = JSON.parse(result.stdout);
     expect(observed.read).toBe(true);
-    if (timing === "during") {
+    if (timing === "during" || timing === "fresh ledger") {
       expect(observed.result).toBe("verified RPC witness");
     } else if (timing === "wrong seed") {
       expect(observed.result).toContain("deep-equal");
@@ -859,6 +861,7 @@ it.each([
 
 it.each([
   ["prepare\n", "prepare"],
+  ["assertions\n", "assertions"],
   ["app-entry\n", "app-entry"],
   ["driver-inputs\n", "driver-inputs"],
   ["installed-identity\n", "installed-identity"],

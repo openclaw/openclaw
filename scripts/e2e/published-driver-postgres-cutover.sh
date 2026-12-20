@@ -127,7 +127,7 @@ driver_phase() {
     (( bytes > 0 && bytes <= 64 )) && IFS= read -r -n 64 name <"$file"; then
     case "$name" in
       app-entry|driver-inputs|install-driver|installed-identity|postgres-fresh|fixture|seed-state|install-service|before-ready|gateway-before|before-build|seed-ack|seed-read|prepare-target|prepare|during-capture-read|after-capture-build|after-capture-pid|after-capture-read|after-capture-ack|after-capture-reread|ack-pid|activate|rollback-ready|rollback-build|rollback-pid|rollback-read|rollback-workspace-read|ledger|recorded-run|restored-write|restored-reread|stop-service|assertions)
-        if cmp -s -- "$file" <(printf '%s\n' "$name"); then printf '%s' "$name"; return; fi ;;
+        if cmp -s -- "$file" <(printf '%s\n' "$name"); then printf '%s' "$name"; return 0; fi ;;
     esac
   fi
   printf 'unknown'

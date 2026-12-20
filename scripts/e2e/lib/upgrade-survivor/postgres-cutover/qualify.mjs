@@ -203,8 +203,12 @@ export async function qualify({
   const { update, captureReadRunId } = await (async () => {
     try {
       const activeCapture = async () => {
-        const { rows } =
-          await observer.query(`SELECT run_id FROM ${pg.escapeIdentifier(before.anchor.schema)}.update_runs
+        const ledger = `${pg.escapeIdentifier(before.anchor.schema)}.update_runs`;
+        const presence = await observer.query("SELECT to_regclass($1) AS ledger", [ledger]);
+        if (presence.rows[0].ledger === null) {
+          return undefined;
+        }
+        const { rows } = await observer.query(`SELECT run_id FROM ${ledger}
           WHERE status = 'running' AND EXISTS (SELECT 1 FROM jsonb_array_elements(steps_json::jsonb) step
             WHERE step->>'step' = 'recovery:prepare' AND step->>'status' = 'in_progress') LIMIT 2`);
         assert(rows.length <= 1, "Ambiguous active online capture");
