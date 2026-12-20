@@ -324,7 +324,7 @@ function queuedSendFixture() {
   };
 }
 
-it.each(["publication", "event", "late update", "segmented update"] as const)(
+it.each(["publication", "event", "late update", "segmented update", "withdrawal"] as const)(
   "recovers the saved first reply after a terminal row %s",
   async (delivery) => {
     const runId = "run-missed-terminal";
@@ -387,8 +387,20 @@ it.each(["publication", "event", "late update", "segmented update"] as const)(
       ...(segmented ? [{ role: "assistant", text: "Hello" }] : []),
       { role: "assistant", text: segmented ? text.slice("Hello ".length) : text },
     ];
-    if (delivery === "late update" || segmented) {
-      expect(renderedTranscript(pane.state)).toEqual(visibleReply(partial));
+    if (delivery === "withdrawal") {
+      emitGatewayEvent(pane.state, "chat", {
+        runId,
+        sessionKey: active.key,
+        state: "delta",
+        replace: true,
+        message: { role: "assistant", content: "" },
+      });
+      expect(renderedTranscript(pane.state)).toEqual([{ role: "user", text: "Say hello" }]);
+    }
+    if (delivery === "late update" || segmented || delivery === "withdrawal") {
+      if (delivery !== "withdrawal") {
+        expect(renderedTranscript(pane.state)).toEqual(visibleReply(partial));
+      }
       emitGatewayEvent(pane.state, "chat", {
         runId,
         sessionKey: active.key,
@@ -397,6 +409,7 @@ it.each(["publication", "event", "late update", "segmented update"] as const)(
       });
     }
     if (delivery !== "event") {
+      expect(host.chatRunId).toBeNull();
       expect(renderedTranscript(pane.state)).toEqual(visibleReply(complete));
     }
     expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);

@@ -371,36 +371,57 @@ export function handleChatGatewayEvent(
     payload.state === "delta" &&
     !state.chatRunId &&
     payload.runId &&
-    state.lastLocalTerminalReconcile?.runId === payload.runId
+    state.lastLocalTerminalReconcile?.phase === "done" &&
+    state.lastLocalTerminalReconcile.runId === payload.runId
   ) {
     const index = state.chatMessages.findLastIndex((message) => {
       const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
       return fallback?.source === "current" && fallback.runId === payload.runId;
     });
-    if (index >= 0) {
-      const current = asRecord(state.chatMessages[index]);
-      const fallback = asRecord(current?.openclawStreamFallback);
-      const previous = fallback?.replacementText;
-      const tail = extractText(current);
-      const prefix =
-        typeof previous === "string" && tail && previous.endsWith(tail)
-          ? previous.slice(0, -tail.length).trimEnd()
-          : null;
-      const replacementText = extractText(payload.message) ?? "";
-      const text = trimAccumulatedStreamPrefix(replacementText, prefix);
-      const visible = text.trim() && !isHiddenAssistantStreamText(text);
-      if (visible || payload.replace) {
-        const messages = visible
-          ? state.chatMessages.with(index, {
-              ...current,
-              content: [{ type: "text", text }],
-              openclawStreamFallback: { ...fallback, replacementText },
-            })
-          : state.chatMessages.toSpliced(index, 1);
-        publishChatSessionProjectionMessages(state, messages, { scope });
+    const current = asRecord(state.chatMessages[index]);
+    const fallback = asRecord(current?.openclawStreamFallback);
+    const previous = fallback?.replacementText;
+    const tail = extractText(current);
+    const prefix =
+      typeof previous === "string" && tail && previous.endsWith(tail)
+        ? previous.slice(0, -tail.length).trimEnd()
+        : null;
+    const replacementText = extractText(payload.message) ?? "";
+    const text = trimAccumulatedStreamPrefix(replacementText, prefix);
+    if (text.trim() && !isHiddenAssistantStreamText(text)) {
+      if (
+        index < 0 &&
+        state.chatMessages.some((message) => {
+          const identity = readSessionMessageIdentity(message);
+          return (
+            identity?.role === "assistant" &&
+            identity.runId === payload.runId &&
+            (identity.id || identity.sequence !== null)
+          );
+        })
+      ) {
+        return null;
       }
-      return "delta";
+      const updated = {
+        ...current,
+        role: "assistant",
+        content: [{ type: "text", text }],
+        openclawStreamFallback: {
+          ...fallback,
+          source: "current",
+          runId: payload.runId,
+          replacementText,
+        },
+      };
+      const messages =
+        index < 0 ? [...state.chatMessages, updated] : state.chatMessages.with(index, updated);
+      publishChatSessionProjectionMessages(state, messages, { scope });
+    } else if (payload.replace && index >= 0) {
+      publishChatSessionProjectionMessages(state, state.chatMessages.toSpliced(index, 1), {
+        scope,
+      });
     }
+    return "delta";
   }
   if (
     !state.chatRunId &&
