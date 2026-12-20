@@ -1,9 +1,13 @@
+import { retryAsync } from "@openclaw/retry";
 import { takeBootDraftRead } from "../../app/boot-composer.ts";
 import {
+  ignoreOptionalImportFailure,
+  isStaleChunkImportError,
+} from "../../app/stale-chunk-reload.ts";
+import {
   DRAFT_EXPIRY_MS,
-  isActiveDraft,
   parseStoredDraft,
-  restoreStoredDraft,
+  storedDraftResult,
 } from "./composer-draft-store-codec.ts";
 import {
   draftRecordKey,
@@ -16,26 +20,44 @@ let store: Promise<DraftStore> | undefined;
 let checking: Promise<boolean> | undefined;
 
 export function loadDurableComposerStore() {
-  return (store ??= import("./composer-draft-store.runtime.ts").catch((error: unknown) => {
+  return (store ??= retryAsync(() => import("./composer-draft-store.runtime.ts"), {
+    shouldRetry: isStaleChunkImportError,
+    onRetry: ({ err }) => ignoreOptionalImportFailure(err),
+  }).catch((error: unknown) => {
     store = undefined;
+    ignoreOptionalImportFailure(error);
     throw error;
   }));
 }
 
 export async function loadExistingComposerStore() {
-  if (store) {
-    return store;
+  if (!store) {
+    checking ??= hasStoredComposerDrafts().finally(() => {
+      checking = undefined;
+    });
+    if (!(await checking)) {
+      return undefined;
+    }
   }
-  checking ??= hasStoredComposerDrafts().finally(() => {
-    checking = undefined;
+  return loadDurableComposerStore().catch((error: unknown) => {
+    if (isStaleChunkImportError(error)) {
+      return null;
+    }
+    throw error;
   });
-  return (await checking) ? loadDurableComposerStore() : undefined;
 }
+
+export const retireDurableComposerDraft: DraftStore["retireDurableComposerDraft"] = async (
+  ...args
+) => {
+  const runtime = await loadDurableComposerStore().catch(() => undefined);
+  return runtime?.retireDurableComposerDraft(...args) ?? { status: "storage-failed" };
+};
 
 export const readDurableComposerDraft: DraftStore["readDurableComposerDraft"] = async (scope) => {
   const runtime = await loadExistingComposerStore().catch(() => null);
   if (runtime === null) {
-    return { status: "storage-failed" };
+    return (await readInitialChatDraft(draftRecordKey(scope))) ?? { status: "not-found" };
   }
   return runtime?.readDurableComposerDraft(scope) ?? { status: "not-found" };
 };
@@ -55,11 +77,10 @@ export async function readInitialChatDraft(key: string) {
     );
     if (
       record &&
-      isActiveDraft(record) &&
       draftRecordKey(record) === key &&
       record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
     ) {
-      return restoreStoredDraft(record);
+      return storedDraftResult(record);
     }
   } catch {}
   return undefined;

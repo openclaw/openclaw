@@ -21,6 +21,7 @@ import {
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 import { cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
+import { waitForCommittedNewSessionDraft } from "./new-session-page.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 import { captureSidebarUiProof } from "./sidebar-customization.test-support.ts";
 
@@ -262,6 +263,20 @@ suite.define(() => {
     });
   });
 
+  it("retries a failed store download and saves the text without another edit or warning", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "new");
+      await page.route(draftStore, (route) => route.abort("failed"), { times: 1 });
+      const composer = page.locator(".new-session-page__message");
+      const draft = "Check the route after lunch.";
+      await composer.fill(draft);
+      await waitForCommittedNewSessionDraft(page, draft, 0);
+      expect(await composer.inputValue()).toBe(draft);
+      expect(await page.getByText(/Couldn’t save the previous draft/).count()).toBe(0);
+    });
+  });
+
   it("keeps the text and warns when the first New Session draft cannot load storage", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       await installMockGateway(page);
@@ -303,7 +318,13 @@ suite.define(() => {
       await composer.press("Enter");
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/weather" });
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
-      expect(await page.getByText(/Failed to fetch dynamically imported module/).count()).toBe(0);
+      expect(
+        await page
+          .getByText(
+            /Failed to fetch dynamically imported module|Couldn’t access your saved messages/,
+          )
+          .count(),
+      ).toBe(0);
     });
   });
 

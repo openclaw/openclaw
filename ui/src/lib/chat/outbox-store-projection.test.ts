@@ -516,10 +516,13 @@ describe("durable draft records", () => {
       for (const { name, ...draft } of draftInputs) {
         await writeDraft(name, draft);
         const initial = await draftReads.readInitialChatDraft(draftRecordKey(scope(name)));
-        expect(initial).toMatchObject(draft);
+        expect(initial).toMatchObject({ status: "found", draft });
       }
       const retired = await drafts.retireDurableComposerDraft(scope("retired"), 10);
       assert(retired.status === "persisted", "Draft retirement failed");
+      expect(await draftReads.readInitialChatDraft(draftRecordKey(scope("retired")))).toEqual(
+        await drafts.readDurableComposerDraft(scope("retired")),
+      );
       await seedRecords(
         storedRecord(scope("other-owner").scopeKey, {
           ownerKey: JSON.stringify([owner.gatewayOwner, "principal-b"]),

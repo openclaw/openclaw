@@ -11,6 +11,7 @@ import {
   loadDurableComposerStore,
   loadExistingComposerStore,
   readInitialChatDraft,
+  retireDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.ts";
 import { draftRecordKey as durableComposerScopeIdentity } from "../../lib/chat/control-ui-database.runtime.ts";
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
@@ -177,7 +178,6 @@ export class DurableChatComposerPersistence {
 
   async retire(scope: DurableComposerDraftScope, minimumRevision: number) {
     this.resetRestoreScope();
-    const { retireDurableComposerDraft } = await loadDurableComposerStore();
     const result = await retireDurableComposerDraft(scope, minimumRevision);
     if (result.status === "storage-failed") {
       this.reportSaveError(scope);
@@ -218,7 +218,7 @@ export class DurableChatComposerPersistence {
     const recover = async () => {
       const store = await loadExistingComposerStore().catch(() => null);
       if (store === null) {
-        return { status: "storage-failed" as const };
+        return undefined;
       }
       if (!store) {
         return { status: "not-found" as const, revision: undefined, writeId: undefined };
@@ -233,7 +233,7 @@ export class DurableChatComposerPersistence {
     };
     const restoring = (async () => {
       const saved = initial && (await initial);
-      const result = saved ? { status: "found" as const, draft: saved } : await recover();
+      const result = saved ?? (await recover());
       if (!result) {
         return;
       }

@@ -12,7 +12,7 @@ import {
   DRAFT_EXPIRY_MS,
   isActiveDraft,
   parseStoredDraft,
-  restoreStoredDraft,
+  storedDraftResult,
   type StoredDurableComposerDraft,
 } from "./composer-draft-store-codec.ts";
 import {
@@ -492,22 +492,7 @@ export async function readDurableComposerDraft(
     if (expired !== undefined) {
       notifyDurableComposerDraftChanges();
     }
-    if (!current || !isActiveDraft(current)) {
-      return {
-        status: "not-found",
-        ...(current ? { revision: current.revision, writeId: current.writeId } : {}),
-        ...(current?.pendingDictationIds?.length
-          ? { pendingDictationIds: current.pendingDictationIds }
-          : {}),
-      };
-    }
-    return {
-      status: "found",
-      ...(current.pendingDictationIds?.length
-        ? { pendingDictationIds: current.pendingDictationIds }
-        : {}),
-      draft: restoreStoredDraft(current),
-    };
+    return storedDraftResult(current);
   });
 }
 

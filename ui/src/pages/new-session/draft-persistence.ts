@@ -5,8 +5,8 @@ import type {
   DurableDraftModelSelection,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
-  loadDurableComposerStore,
   readDurableComposerDraft,
+  retireDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
@@ -285,7 +285,6 @@ export class NewSessionDraftPersistence {
     const lineage = this.lineage(scope);
     lineage.localWriteIds.clear();
     lineage.retirement = (async () => {
-      const { retireDurableComposerDraft } = await loadDurableComposerStore();
       const minimumRevision = Math.max(requestedRevision, lineage.revision);
       const result = await retireDurableComposerDraft(scope, minimumRevision);
       if (result.status === "storage-failed") {
@@ -447,7 +446,9 @@ export class NewSessionDraftPersistence {
           return;
         }
         if (result.status === "storage-failed") {
-          reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+          if (!snapshot.mutation.retired && snapshot.mutation === this.mutation) {
+            reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+          }
           return;
         }
         if (

@@ -157,7 +157,7 @@ export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
   );
 }
 
-export function restoreStoredDraft(
+function restoreStoredDraft(
   current: StoredDurableComposerDraft,
 ): DurableComposerDraft & { writeId: string } {
   return {
@@ -180,5 +180,24 @@ export function restoreStoredDraft(
     ...(current.selectionAnnotations?.length
       ? { selectionAnnotations: current.selectionAnnotations }
       : {}),
+  };
+}
+
+export function storedDraftResult(current: StoredDurableComposerDraft | null) {
+  if (!current || !isActiveDraft(current)) {
+    return {
+      status: "not-found" as const,
+      ...(current ? { revision: current.revision, writeId: current.writeId } : {}),
+      ...(current?.pendingDictationIds?.length
+        ? { pendingDictationIds: current.pendingDictationIds }
+        : {}),
+    };
+  }
+  return {
+    status: "found" as const,
+    ...(current.pendingDictationIds?.length
+      ? { pendingDictationIds: current.pendingDictationIds }
+      : {}),
+    draft: restoreStoredDraft(current),
   };
 }
