@@ -4,6 +4,7 @@ import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sd
 import { expect, it } from "vitest";
 import { CodexAppServerRpcError } from "./client.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
+import { turnCompleted } from "./protocol.test-helpers.js";
 import {
   createCodexRuntimePlanFixture,
   createTestParams,
@@ -20,10 +21,15 @@ import { createCodexTestOAuthProfile } from "./test-support.js";
 
 setupRunAttemptTestHooks();
 
-it.each(["prepared", "user", "deferred"] as const)(
-  "submits retained voice only on the admitted %s subscription turn",
+it.each([
+  { source: "prepared", quota: false },
+  { source: "user", quota: false },
+  { source: "deferred", quota: false },
+  { source: "prepared", quota: true },
+])(
+  "submits retained voice only on the admitted $source subscription turn (async quota: $quota)",
   { timeout: 120000 },
-  async (source) => {
+  async ({ source, quota }) => {
     const bytes = Buffer.from(
       "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
       "hex",
@@ -64,11 +70,13 @@ it.each(["prepared", "user", "deferred"] as const)(
     p.model = { ...p.model, id: model, provider: p.provider, api };
     p.authProfileStore.profiles = {};
     if (source === "prepared") {
-      p.authProfileStore.profiles["openai:fixture"] = {
-        type: "token",
-        provider: "openai",
-        token: createCodexTestOAuthProfile("fixture-account").access,
-      };
+      for (const id of quota ? ["fixture", "backup"] : ["fixture"]) {
+        p.authProfileStore.profiles["openai:" + id] = {
+          type: "token",
+          provider: "openai",
+          token: createCodexTestOAuthProfile(id + "-account").access,
+        };
+      }
     }
     p.runtimePlan = createCodexRuntimePlanFixture();
     p.runtimePlan.auth = {
@@ -84,7 +92,8 @@ it.each(["prepared", "user", "deferred"] as const)(
         requestTransportOverrides: "none",
       },
     };
-    for (const step of ["voice", "text", "reject", "reject-overload"]) {
+    const steps = quota ? ["voice", "text"] : ["voice", "text", "reject", "reject-overload"];
+    for (const step of steps) {
       const first = step === "voice";
       p.runId = "run-" + step;
       p.prompt = step === "text" ? "Continue" : "Listen";
@@ -151,8 +160,25 @@ it.each(["prepared", "user", "deferred"] as const)(
         continue;
       }
       await run.waitForTurnAccepted();
-      await h.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      expect((await run).terminal).toEqual({ kind: "ok" });
+      if (quota) {
+        await h.notify(
+          turnCompleted({
+            id: "turn-1",
+            status: "failed",
+            error: { message: "Usage limit reached.", codexErrorInfo: "usageLimitExceeded" },
+          }),
+        );
+        const result = await run;
+        expect(result.terminal).toMatchObject({
+          kind: "failed",
+          source: "prompt",
+          error: { status: 429 },
+        });
+        expect(result.replayMetadata.replaySafe).toBe(step === "text");
+      } else {
+        await h.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        expect((await run).terminal).toEqual({ kind: "ok" });
+      }
       expect(h.requests.map((r) => r.method)).toContain(first ? "thread/start" : "thread/resume");
       const binding = await readCodexAppServerBinding(p.sessionFile);
       expect(binding?.threadId).toBe("thread-1");
