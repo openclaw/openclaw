@@ -54,43 +54,18 @@ function projectReplacementRuntime(row: ModelChoice, runtime: string): ModelChoi
   if (row.agentRuntime?.id === runtime) {
     return row;
   }
-  const selected = row.runtimeChoices?.find((choice) => choice.agentRuntime.id === runtime);
-  if (!selected) {
+  const choices = row.runtimeChoices;
+  const index = choices?.findIndex((choice) => choice.agentRuntime.id === runtime) ?? -1;
+  const selected = choices?.[index];
+  if (!choices || !selected) {
     return { ...row, available: false, unavailableReason: "unsupported-runtime" };
   }
-  const {
-    id,
-    name,
-    provider,
-    providerName,
-    providerIcon,
-    alias,
-    family,
-    tags,
-    apiKeySupported,
-    recommended,
-    defaultModelRuntimes,
-    runtimeChoices,
-    ...base
-  } = row;
-  const previous = {
-    ...base,
-    agentRuntime: base.agentRuntime ?? { id: "openclaw", source: "implicit" as const },
-  };
   return {
-    id,
-    name,
-    provider,
-    providerName,
-    providerIcon,
-    alias,
-    family,
-    tags,
-    apiKeySupported,
-    recommended,
-    defaultModelRuntimes,
-    ...selected,
-    runtimeChoices: runtimeChoices?.map((choice) => (choice === selected ? previous : choice)),
+    ...row,
+    runtimeChoices: choices.with(index, {
+      ...selected,
+      agentRuntime: { ...selected.agentRuntime, source: "session" },
+    }),
   };
 }
 

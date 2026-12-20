@@ -164,10 +164,13 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       },
       selectCatalog(),
     );
+    const currentRow = catalog.entry(rawCurrentOverride);
+    const agentDenied =
+      currentRow?.manualSelectionAllowed === false &&
+      !modelSelectionLocked &&
+      modelOverrideSource !== "auto";
     const currentOverride =
-      !catalogOwnsChoices || (!retired && catalog.entry(rawCurrentOverride))
-        ? rawCurrentOverride
-        : "";
+      !agentDenied && (!catalogOwnsChoices || (!retired && currentRow)) ? rawCurrentOverride : "";
     const runtimeSelectionLocked = sessionRuntimeLocked === true;
     const currentProviderHint = sessionProvider ?? "";
     const defaultProviderHint = defaultsProvider ?? "";
@@ -316,7 +319,9 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
     }
     const selectedAgentRuntime =
       policy?.restricted && !currentOverride
-        ? selectedEntry?.agentRuntime?.id
+        ? (selectedEntry?.runtimeChoices?.find((choice) =>
+            isSessionRuntimePinned(choice.agentRuntime),
+          )?.agentRuntime.id ?? selectedEntry?.agentRuntime?.id)
         : (selectedRuntimeOverride ?? sessionRuntimeId ?? selectedEntry?.agentRuntime?.id);
     const defaultRuntime = defaultCatalogEntry?.agentRuntime?.id ?? defaultsRuntimeId;
     const pickerValue =

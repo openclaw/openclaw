@@ -437,6 +437,37 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );
+  it.each(["voice", "plain"])(
+    "uses the agent primary instead of a retained denied %s pin",
+    (saved) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const allowed = saved === "voice" ? "plain" : "voice";
+        const models = recordingScenario.models.map((model) => ({
+          ...model,
+          manualSelectionAllowed: model.id === allowed,
+        }));
+        await openDictation(page, {
+          ...recordingScenario,
+          agentModel: `demo/${allowed}`,
+          models,
+          sessions: [
+            {
+              key: "agent:main:main",
+              sessionId: "fixture",
+              model: saved,
+              modelProvider: "demo",
+              modelOverrideSource: "user",
+            },
+          ],
+        });
+        await expect
+          .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+          .toContain(allowed === "voice" ? "Voice" : "Text only");
+        await expect
+          .poll(() => page.locator(".chat-send-btn--voice").getAttribute("aria-label"))
+          .toBe(allowed === "voice" ? "Record audio" : "Dictation");
+      }),
+  );
   it("keeps the displayed replacement when clearing a hidden model's runtime pin", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway } = await openDictation(page, {
@@ -466,18 +497,65 @@ suite.define(() => {
       });
     }));
   it.each(["openclaw", "codex"])(
+    "commits the replacement's %s runtime without swapping its configured default",
+    (runtime) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const row = runtimeModel("allowed", "openai", "Allowed", [], {
+          agentRuntime: { id: "codex", source: "model" },
+          input: ["text"],
+          runtimeChoices: [
+            {
+              agentRuntime: { id: "openclaw", source: "session" },
+              available: true,
+              input: ["text", "audio"],
+            },
+          ],
+        });
+        const { gateway } = await openDictation(page, {
+          ...recordingScenario,
+          agentModel: "openai/allowed",
+          models: [row],
+          historyMessages: [],
+          sessions: [
+            {
+              key: "agent:main:main",
+              sessionId: "restricted",
+              agentRuntime: { id: "openclaw", source: "session" },
+            },
+          ],
+          methodResponses: {
+            "models.list": {
+              models: [row],
+              modelSelectionPolicy: { restricted: true, defaultModel: "openai/allowed" },
+            },
+          },
+        });
+        const picker = page.locator('[data-chat-model-select="true"]');
+        await expect.poll(() => picker.textContent()).toContain("Allowed");
+        await picker.click();
+        const target = page.locator(
+          `.chat-controls__runtime-option[data-chat-model-runtime="${runtime}"]`,
+        );
+        await target.click({ timeout: 5000 });
+        expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+          model: "openai/allowed",
+          agentRuntime: runtime === "openclaw" ? runtime : null,
+        });
+      }),
+  );
+  it.each(["openclaw", "codex"])(
     "follows the permitted replacement's %s runtime for a hidden model",
     (runtime) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
         const accepts = runtime === "openclaw";
         const voice = runtimeModel("allowed", "openai", "Allowed", [], {
-          agentRuntime: { id: runtime, source: "model" },
-          input: accepts ? ["text", "audio"] : ["text"],
+          agentRuntime: { id: accepts ? "codex" : "openclaw", source: "model" },
+          input: accepts ? ["text"] : ["text", "audio"],
           runtimeChoices: [
             {
-              agentRuntime: { id: accepts ? "codex" : "openclaw", source: "model" },
+              agentRuntime: { id: runtime, source: "session" },
               available: true,
-              input: accepts ? ["text"] : ["text", "audio"],
+              input: accepts ? ["text", "audio"] : ["text"],
             },
           ],
         });

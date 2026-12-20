@@ -651,6 +651,76 @@ it.each([
   },
 );
 
+it.each([
+  { saved: "voice", allowed: "plain", withRole: false },
+  { saved: "plain", allowed: "voice", withRole: false },
+  { saved: "voice", allowed: "plain", withRole: true },
+  { saved: "plain", allowed: "voice", withRole: true },
+])(
+  "resets an agent-denied recording model $saved to $allowed (permissive operator: $withRole)",
+  async ({ saved, allowed, withRole }) => {
+    await withOpenClawTestState({ label: "agent-only-recording" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: `fixture/${allowed}`,
+          modelPolicy: { allow: [`fixture/${allowed}`] },
+        },
+      };
+      const operatorAuthority = withRole
+        ? createTestOperatorAuthority({
+            profileId: "operator",
+            scopes: ["operator.write"],
+            modelPolicy: prepareOperatorModelPolicy({
+              cfg,
+              policy: { allow: ["fixture/voice", "fixture/plain"] },
+            }),
+          })
+        : undefined;
+      const entry = {
+        providerOverride: "fixture",
+        modelOverride: saved,
+        modelOverrideSource: "user" as const,
+      };
+      const params = attachmentParams("agent-denied", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: { provider: "fixture", model: saved } },
+        admission: { operatorAuthority },
+        abortCleanup: () => {},
+        context: {
+          getRuntimeConfig: () => cfg,
+          logGateway: createSubsystemLogger("test/native-audio"),
+          readPreparedModelsList: async () => ({
+            models: [
+              {
+                id: "voice",
+                provider: "fixture",
+                name: "Voice",
+                manualSelectionAllowed: allowed === "voice",
+                input: ["text", "audio"],
+              },
+              {
+                id: "plain",
+                provider: "fixture",
+                name: "Plain",
+                manualSelectionAllowed: allowed === "plain",
+                input: ["text"],
+              },
+            ],
+          }),
+        },
+      });
+      expect(result.ok).toBe(allowed === "voice");
+      expect(entry.modelOverride).toBe(saved);
+    });
+  },
+);
+
 it.each(["openclaw", "codex"])(
   "keeps the compatible %s choice on a permitted replacement in both picker and Send",
   async (runtime) => {
@@ -714,9 +784,12 @@ it.each(["openclaw", "codex"])(
         assertCurrent: () => {},
       });
       const replacement = read(cfg).catalog.models[0];
-      expect(replacement?.agentRuntime?.id).toBe(runtime);
-      expect(replacement?.input?.includes("audio") ?? false).toBe(runtime === "openclaw");
-      expect(replacement?.runtimeChoices?.[0]?.agentRuntime.id).toBe(parent);
+      expect(replacement?.agentRuntime?.id).toBe(parent);
+      const active = replacement?.runtimeChoices?.find(
+        (candidate) => candidate.agentRuntime.id === runtime,
+      );
+      expect(active?.agentRuntime).toMatchObject({ id: runtime, source: "session" });
+      expect(active?.input?.includes("audio") ?? false).toBe(runtime === "openclaw");
       expect(row.agentRuntime.id).toBe(parent);
       const { result } = await prepareAttachmentFixture({
         params,

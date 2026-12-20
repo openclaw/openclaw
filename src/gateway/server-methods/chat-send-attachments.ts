@@ -126,10 +126,9 @@ export async function prepareChatSendAttachments(params: {
         catalog: { models },
         resolveAllowedModel,
       } = readModels(cfg);
-      const selection =
-        !sessionEntry?.modelSelectionLocked && resolveAllowedModel
-          ? resolveAllowedModel(resolvedSessionModel)
-          : resolvedSessionModel;
+      const selection = !sessionEntry?.modelSelectionLocked
+        ? resolveAllowedModel(resolvedSessionModel)
+        : resolvedSessionModel;
       if (!selection) {
         throw new Error(unsupported);
       }

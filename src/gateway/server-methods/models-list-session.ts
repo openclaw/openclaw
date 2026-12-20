@@ -1,6 +1,11 @@
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
+import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
+import {
+  allowsStoredModelOverride,
+  createModelVisibilityPolicy,
+} from "../../agents/model-visibility-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
@@ -84,10 +89,29 @@ export async function prepareSessionModelsList({
           client,
         });
     const policy = presentation?.forAgent(agentId, projected.models, scope);
+    const resolveAllowedModel =
+      policy?.resolveAllowedModel ??
+      ((model: NonNullable<ChatMetadataReadParams["turnModel"]>) => {
+        const normalization = {
+          cfg: currentConfig,
+          agentId,
+          manifestPlugins: getGatewayPluginMetadataSnapshot() ?? [],
+          allowPluginNormalization: false,
+          allowManifestNormalization: true,
+        };
+        const primary = resolveDefaultModelForAgent(normalization);
+        const visibility = createModelVisibilityPolicy({
+          ...normalization,
+          catalog: projected.models,
+          defaultProvider: primary?.provider ?? model.provider,
+          defaultModel: primary,
+        });
+        return allowsStoredModelOverride(visibility, model, scope?.sessionEntry) ? model : primary;
+      });
     return {
       catalog: policy ? policy.catalog(projected) : projected,
       restricted: Boolean(policy),
-      resolveAllowedModel: policy?.resolveAllowedModel,
+      resolveAllowedModel,
     };
   };
 }
