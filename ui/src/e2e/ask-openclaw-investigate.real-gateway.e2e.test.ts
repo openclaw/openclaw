@@ -176,14 +176,16 @@ suite.define(() => {
               .waitFor({ timeout: 120_000 });
             const [turn] = turns;
             expect(turn?.body).toContain("v24.22.1");
-            // Every MCP server loaded, but its tools are deferred behind tool search.
-            for (const name of Object.keys(MCP_SERVERS)) {
-              expect(turn?.body).toContain(`mcp:${name}:`);
-            }
-            const tools = (JSON.parse(turn!.body) as { tools?: Array<{ name?: string }> }).tools;
-            expect(tools?.some((tool) => tool.name?.includes("_action_"))).toBe(false);
+            // The MCP servers loaded, but their tools sit behind tool search instead of
+            // shipping 263 full schemas with every request.
+            expect(turn?.body).toContain("Deferred MCP tools");
+            expect(turn?.body).toContain("mcp:composio-direct:");
+            const tools =
+              (JSON.parse(turn!.body) as { tools?: Array<{ name?: string }> }).tools ?? [];
+            expect(tools.map((tool) => tool.name)).toContain("tool_search");
+            expect(tools.some((tool) => tool.name?.includes("_action_"))).toBe(false);
             console.log(`ask-openclaw investigate providerPayloadBytes=${turn!.bytes}`);
-            expect(turn!.bytes).toBeLessThan(200_000);
+            expect(turn!.bytes).toBeLessThan(100_000);
           }),
       }),
     240_000,
