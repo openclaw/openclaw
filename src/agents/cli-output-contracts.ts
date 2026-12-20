@@ -57,7 +57,6 @@ export type CliOutput = {
   rawFinalText?: string;
   sessionId?: string;
   resumeCheckpointId?: string | null;
-  resumeCheckpointMessageId?: string;
   usage?: CliUsage;
   diagnosticUsage?: NormalizedUsage;
   childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };

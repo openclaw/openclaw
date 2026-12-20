@@ -83,7 +83,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let previousMessageHadToolUse = false;
   let sessionId: string | undefined;
   let resumeCheckpointId: string | undefined;
-  let resumeCheckpointMessageId: string | undefined;
   let usage: CliUsage | undefined;
   const usageObserver = createCliUsageObserver(params);
   let output: CliOutput | null = null;
@@ -376,10 +375,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         currentClaudeMessageId ??= messageId;
       }
       nativeId = pickCliResumeCheckpointId({ backend, providerId, parsed });
-      if (nativeId) {
-        resumeCheckpointId = nativeId;
-        resumeCheckpointMessageId = typeof assistant.id === "string" ? assistant.id : undefined;
-      }
+      resumeCheckpointId = nativeId ?? resumeCheckpointId;
       nativeSource = nativeReplies.record(
         parsed,
         sessionId,
@@ -426,7 +422,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preToolText = retained?.length ? retained : undefined;
       params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
       resumeCheckpointId = undefined;
-      resumeCheckpointMessageId = undefined;
       pendingNativeText = "";
     }
     if (stopHook) {
@@ -492,7 +487,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...result,
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
-        ...(resumeCheckpointMessageId ? { resumeCheckpointMessageId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       if (!stoppedTurn || nextText) {

@@ -408,7 +408,7 @@ it.each(["one", "two"])(
         ...(twoBlock
           ? [snapshot("answer-2", "response-final", [{ type: "text", text: "Beta." }])]
           : []),
-        { type: "result", subtype: "success", result: twoBlock ? "Alpha.\n\nBeta." : "Alpha." },
+        { type: "result", subtype: "success", result: twoBlock ? "Beta." : "Alpha." },
       ),
     );
     parser.finish();
@@ -430,10 +430,12 @@ it.each(["one", "two"])(
       projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
         (message) => extractAssistantTranscriptSourceText(message),
       );
-    const answer = [twoBlock ? "Alpha.\n\nBeta." : "Alpha."];
+    const answer = twoBlock ? ["Alpha.", "Beta."] : ["Alpha."];
     expect(texts({})).toEqual(answer);
     expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", ...answer]);
-    expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(2);
+    expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(
+      answer.length + 1,
+    );
   },
 );
 

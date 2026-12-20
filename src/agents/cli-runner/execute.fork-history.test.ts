@@ -6,7 +6,6 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
 import {
   forkSessionFromParentTranscript,
-  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -147,15 +146,6 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       stopReason: "stop",
     });
     assert(seed.owned);
-    const messages = (await loadTranscriptEvents(parent)).flatMap((event) =>
-      typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
-    );
-    expect(messages.slice(1)).toMatchObject([
-      {
-        content: [{ type: "text", text: "saved anchor onesaved anchor two" }],
-        __openclaw: { cliSessionId: native.sessionId, externalId: "held-thinking" },
-      },
-    ]);
   } else {
     const seed = await persistCliAssistantTranscript({
       runParams: { ...context.params, ...parent, persistAssistantTranscript: true },

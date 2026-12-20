@@ -103,10 +103,10 @@ export function createClaudeNativeReplies(
         externalId,
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
         ...(toolUse && { phase: "commentary" as const }),
-        ...(typeof id === "string" && { messageId: id }),
         ...(line !== undefined && {
           line,
           sourceText: text + raw.slice(raw.trimEnd().length),
+          ...(typeof id === "string" && { messageId: id }),
         }),
       });
       if (!toolUse) {
