@@ -146,9 +146,14 @@ it("reuses the fresh post-compaction measurement without forgetting missing cach
   }
 });
 
-it.each([true, false])(
-  "prices a pinned next turn using only measurements after compaction (fresh=%s)",
-  async (fresh) => {
+it.each([
+  { cold: false, fresh: true },
+  { cold: false, fresh: false },
+  { cold: true, fresh: false },
+  { cold: true, fresh: true },
+])(
+  "prices a pinned next turn using only measurements after compaction (cold=$cold, fresh=$fresh)",
+  async ({ cold, fresh }) => {
     const { attempt, streamGuards, input, controller } = await createFixture(() => {
       const stream = createAssistantMessageEventStream();
       stream.end(createAssistant(testModel, "measured"));
@@ -159,8 +164,10 @@ it.each([true, false])(
     const messages = [{ ...user, content: "summary" }, retained, user];
     clearPromptCacheObservations(attempt.sessionId);
     try {
-      await streamGuards.onModelRequest(testModel, { messages: [user] });
-      declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+      if (!cold) {
+        await streamGuards.onModelRequest(testModel, { messages: [user] });
+        declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+      }
       await streamGuards.onModelRequest(testModel, { messages });
       const stream = await input.prepared.sessionRuntime.agentSession.activeSession.agent.streamFn(
         testModel,

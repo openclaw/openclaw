@@ -372,8 +372,7 @@ export function beginPromptCacheObservation(
     !previous.declaredRewrites?.has("compaction");
   const tracker: PromptCacheTracker = {
     sessionId: params.sessionId,
-    minimumAnchorIndex:
-      previous && !prefixUnchanged ? history.length : (previous?.minimumAnchorIndex ?? 0),
+    minimumAnchorIndex: prefixUnchanged ? previous.minimumAnchorIndex : history.length,
     sessionKey: params.sessionKey?.trim(),
     history,
     historyBytes,
