@@ -4,7 +4,7 @@ import {
   type HelloOk,
 } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import { resolveGatewaySubsystems } from "../infra/gateway-subsystems.js";
+import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { HostStatsHistory } from "./host-stats-history.js";
 import {
   connectOk,
@@ -30,9 +30,30 @@ afterEach(async () => {
 test.each([true, false])("Gateway startup with portals=%s", (portals) =>
   fixture.run(async () => {
     vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "1");
-    const startup = resolveGatewaySubsystems(portals ? {} : { OPENCLAW_DISABLE_PORTALS: "1" });
-    expect(Object.isFrozen(startup)).toBe(true);
-    Object.assign(switches, startup);
+    const snapshot = await runNodeScript(
+      [
+        "--import",
+        new URL("../../scripts/tsx.mjs", import.meta.url).href,
+        "--input-type=module",
+        "--eval",
+        `import assert from "node:assert/strict";
+import { gatewaySubsystems } from ${JSON.stringify(new URL("../infra/gateway-subsystems.ts", import.meta.url).href)};
+process.env.OPENCLAW_DISABLE_PORTALS = process.env.OPENCLAW_DISABLE_PORTALS === "1" ? "0" : "1";
+assert(Object.isFrozen(gatewaySubsystems));
+process.stdout.write(JSON.stringify(gatewaySubsystems));`,
+      ],
+      {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        TSX_DISABLE_CACHE: "1",
+        OPENCLAW_DISABLE_PORTALS: portals ? undefined : "1",
+      },
+      5_000,
+    );
+    expect(snapshot.error, snapshot.stderr).toBeUndefined();
+    expect(snapshot.status, snapshot.stderr).toBe(0);
+    expect(snapshot.stdout).toBe(JSON.stringify({ portals }));
+    switches.portals = portals;
     const sampling = vi.spyOn(HostStatsHistory.prototype, "startGatewaySampling");
     const gateway = await createGatewaySuiteHarness();
     try {

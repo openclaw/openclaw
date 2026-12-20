@@ -131,7 +131,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   abstract shouldPublishSessionData(): boolean;
 
   private admittedRoster:
-    | { context: ApplicationContext; collapsedAgentIds: ReadonlySet<string> }
+    | {
+        context: ApplicationContext;
+        visibleIds: readonly string[];
+        collapsedAgentIds: ReadonlySet<string>;
+      }
     | undefined;
   private readonly rosterSourceMemo = new SidebarProjectionMemo<
     NonNullable<SidebarProjectionHost["rosterSessionSource"]>
@@ -149,10 +153,22 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       this.admittedRoster = undefined;
     }
     if (this.navigationVisible && this.navigationView === "sessions" && !this.contextualSidebar) {
-      const visibleIds = this.sidebarSnapshot?.cards.map((card) => card.id) ?? agentIds;
-      const previous = this.admittedRoster?.collapsedAgentIds;
-      if (previous?.size !== visibleIds.length || visibleIds.some((id) => !previous.has(id))) {
-        this.admittedRoster = { context, collapsedAgentIds: new Set(visibleIds) };
+      // Live IDs are stable across activity updates. Restored cards can change independently.
+      const lastIds = this.admittedRoster?.visibleIds;
+      const cards = this.sidebarSnapshot?.cards;
+      const changed = cards
+        ? lastIds?.length !== cards.length || cards.some((card, i) => card.id !== lastIds[i])
+        : lastIds !== agentIds;
+      if (changed) {
+        const visibleIds = cards?.map((card) => card.id) ?? agentIds;
+        const next = new Set(visibleIds);
+        const previous = this.admittedRoster?.collapsedAgentIds;
+        // Reorders preserve membership. Count distinct IDs so duplicates cannot hide a removal.
+        const collapsedAgentIds =
+          previous?.size === next.size && visibleIds.every((id) => previous.has(id))
+            ? previous
+            : next;
+        this.admittedRoster = { context, visibleIds, collapsedAgentIds };
       }
     }
     const collapsedAgentIds = this.admittedRoster?.collapsedAgentIds;
