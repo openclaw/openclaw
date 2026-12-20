@@ -24,9 +24,11 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { listSessionEntriesCore } from "./session-accessor.entry.js";
 import { maintenanceFixture } from "./session-accessor.sqlite-maintenance.test-support.js";
 import * as reclamationRun from "./session-accessor.sqlite-reclamation-run.js";
 import { createSessionMaintenanceFinalizationOperation } from "./session-accessor.sqlite-reclamation.js";
+import type { SessionEntry } from "./types.js";
 
 type MaintenanceFixture = ReturnType<typeof maintenanceFixture>;
 
@@ -47,12 +49,38 @@ describe("real worker transport keeps nonempty archives intact across a retry", 
       const sibling = seed("agent:main:subagent:223360-transport-sibling", siblingSessionId, 1);
 
       const database = openOpenClawAgentDatabase(databaseOptions);
+      // 2026-12-20 (clawsweeper P2: "Build valid plans for the real worker
+      // retry regression - Both seeded rows exist, but their expectedEntry
+      // values are undefined"): `expectedEntry` ist der Stand, gegen den die
+      // Loeschung geprueft wird. Mit `undefined` faellt diese Pruefung weg —
+      // der Test belegte dann nicht, dass ein gueltiger Plan durchlaeuft.
+      // Der Entry wird ueber den KANONISCHEN Lesepfad geholt
+      // (listSessionEntriesCore), nicht per Roh-SQL: nur so ist es derselbe
+      // Stand, den der Produktionspfad sieht.
+      const readEntry = (sessionKey: string): SessionEntry | undefined => {
+        const rows = listSessionEntriesCore({
+          agentId: "main",
+          storePath: fixture.storePath,
+        });
+        return rows.find((row) => row.sessionKey === sessionKey) as SessionEntry | undefined;
+      };
+      const busyEntry = readEntry(busy.sessionKey);
+      const siblingEntry = readEntry(sibling.sessionKey);
+      expect(
+        busyEntry,
+        "Der gesetzte Busy-Eintrag muss ueber den kanonischen Lesepfad lesbar sein",
+      ).toBeDefined();
+      expect(
+        siblingEntry,
+        "Der gesetzte Geschwister-Eintrag muss ueber den kanonischen Lesepfad lesbar sein",
+      ).toBeDefined();
+
       const plan = createSessionMaintenanceFinalizationOperation({
         agentId: "main",
         databaseOptions,
         entries: [
-          { sessionKey: busy.sessionKey, expectedEntry: undefined },
-          { sessionKey: sibling.sessionKey, expectedEntry: undefined },
+          { sessionKey: busy.sessionKey, expectedEntry: busyEntry as never },
+          { sessionKey: sibling.sessionKey, expectedEntry: siblingEntry as never },
         ],
         // NICHTLEERE Archives: genau die Bytes, die `postMessage` detacht.
         materializedPlans: [

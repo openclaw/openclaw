@@ -441,6 +441,8 @@ describe("production-flow proof: automatic session maintenance", () => {
     // --- STUFE 1: ein gewöhnlicher Session-Write (ohne Modell) ---------
     // Der Opfer-Turn blockiert noch im Provider und haelt den Effekt.
     // Der Write soll die automatische Maintenance ausloesen.
+    let staged: string[] = [];
+    let stagedIdle: string[] = [];
     for (let attempt = 0; attempt < 12; attempt += 1) {
       try {
         const patched = (await connected.request("sessions.patch", {
@@ -454,8 +456,8 @@ describe("production-flow proof: automatic session maintenance", () => {
       await new Promise((resolve) => {
         setTimeout(resolve, 2_000);
       });
-      const staged = readEntryKeys(databasePath);
-      const stagedIdle = staged.filter((key) => key.startsWith("agent:main:subagent:223360-idle-"));
+      staged = readEntryKeys(databasePath);
+      stagedIdle = staged.filter((key) => key.startsWith("agent:main:subagent:223360-idle-"));
       proof.push(
         `[proof] Stufe 1 nach Patch #${attempt}: entries=${staged.length} opfer=${
           staged.includes(VICTIM_KEY) ? "da" : "weg"
@@ -464,16 +466,27 @@ describe("production-flow proof: automatic session maintenance", () => {
       // Der busy Opfer-Eintrag ueberlebt die erste Welle, die Geschwister
       // werden aber entfernt.
       if (stagedIdle.length === 0) {
-        expect(staged).toContain(VICTIM_KEY);
-        expect(stagedIdle).toHaveLength(0);
-        // Gegenprobe: die Geschwister MUSSEN vorher existiert haben,
-        // sonst waere "0 ueberlebt" ein Vakuum-Ergebnis.
-        expect(idleBefore, "Die Geschwister muessen vor der Welle existiert haben").toBe(
-          IDLE_KEYS.length,
-        );
         break;
       }
     }
+
+    // 2026-12-20 (clawsweeper P2: "Assert the busy-wave outcome when the
+    // retry loop is exhausted"): die Opfer- und Geschwister-Assertions
+    // lagen ausschliesslich im if-Zweig. Endete die Schleife, ohne dass die
+    // Geschwister geräumt waren — die Retry-Schleife ist dann erschoepft —
+    // blieben beide Pruefungen ungeprueft und der Test waere trotzdem gruen.
+    // Genau das ist ein Vakuum-Pass. Die Assertions stehen jetzt NACH der
+    // Schleife und gelten unabhaengig von ihrem Ausgang.
+    expect(
+      stagedIdle.length,
+      "Die inaktiven Geschwister muessen nach der Welle geraeumt sein (Retry-Schleife erschoepft?)",
+    ).toBe(0);
+    expect(staged, "Das busy Opfer muss die Welle ueberleben").toContain(VICTIM_KEY);
+    // Gegenprobe: die Geschwister MUSSEN vorher existiert haben,
+    // sonst waere "0 ueberlebt" ein Vakuum-Ergebnis.
+    expect(idleBefore, "Die Geschwister muessen vor der Welle existiert haben").toBe(
+      IDLE_KEYS.length,
+    );
 
     // --- STUFE 2: Kontrolle (manueller Cleanup) ------------------------
     try {
