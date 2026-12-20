@@ -292,7 +292,8 @@ it("removes only verified worker updates and backs up the original history once"
     expect(inspectionsBeforeRepair).toBe(1);
     expect(repaired.at(-1).data).toEqual({ ...checkpoint, restart: false });
     expect(readTranscriptEventRows(database, other.sessionId)).toEqual(unchanged);
-    expect((await plan()).some((migration) => migration.pending === "work")).toBe(false);
+    const next = (await plan()).find((owner) => owner.id === "session-legacy-worker-prompts");
+    expect(next?.pending).toBe("none");
     const directory = path.dirname(database.path);
     const backups = fs
       .readdirSync(directory)

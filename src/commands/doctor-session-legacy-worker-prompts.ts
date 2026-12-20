@@ -156,7 +156,7 @@ export async function planLegacyWorkerPrompts(params: {
   }
   return {
     id: "session-legacy-worker-prompts",
-    pending: count ? "work" : warnings.length ? "undecidable" : "none",
+    pending: count ? "work" : "none",
     databasePaths: repairs.map(({ target }) => target.sqlitePath),
     notices,
     warnings,
