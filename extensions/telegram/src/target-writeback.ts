@@ -1,4 +1,3 @@
-import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   readConfigFileSnapshotForWrite,
@@ -6,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/config-mutation";
 import {
   loadCronStore,
+  prepareCronDeliveryTargetGuard,
   resolveCronStorePathAsync,
   saveCronStore,
 } from "openclaw/plugin-sdk/cron-store-runtime";
@@ -141,22 +141,13 @@ export async function maybePersistResolvedTelegramTarget(
     if (!accounts) {
       return;
     }
+    const canReplace = await prepareCronDeliveryTargetGuard(snapshot.runtimeConfig, accounts);
     let cronChanged = false;
-    for (const { delivery, failureAlert } of matching) {
-      if (!delivery) {
-        continue;
+    for (const job of matching) {
+      if (job.delivery && canReplace(job, resolvedTarget)) {
+        job.delivery.to = resolvedTarget;
+        cronChanged = true;
       }
-      const routes = [
-        delivery.accountId,
-        delivery.failureDestination?.accountId,
-        failureAlert ? failureAlert.accountId : undefined,
-        snapshot.runtimeConfig.cron?.failureAlert?.accountId,
-      ];
-      if (routes.some((id) => id && !accounts.includes(normalizeAccountId(id)))) {
-        continue;
-      }
-      delivery.to = resolvedTarget;
-      cronChanged = true;
     }
     if (cronChanged) {
       await saveCronStore(storePath, store, { previous });

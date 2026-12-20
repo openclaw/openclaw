@@ -12,6 +12,7 @@ import {
 } from "./outbound-message-context.js";
 import {
   assertTelegramProviderThread,
+  resolveTelegramWritebackThread,
   resolveTelegramProviderObservedThreadId,
 } from "./provider-thread-proof.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
@@ -187,6 +188,7 @@ export async function reportTelegramProviderDelivery(
 ): Promise<TelegramSendResult> {
   const delivery = buildTelegramProviderDeliveryResult(params);
   const confirmedChatId = String(params.message.chat?.id ?? "");
+  const confirmedThread = resolveTelegramWritebackThread(params);
   params.onPrepared?.(delivery);
   let mismatch: Error | undefined;
   try {
@@ -207,12 +209,11 @@ export async function reportTelegramProviderDelivery(
     await params.onDeliveryResult?.(delivery);
   } finally {
     if (!mismatch) {
-      const thread = params.successfulSendThread;
       await params.persistTarget?.({
         chatId: confirmedChatId,
-        ...(thread?.scope === "direct-messages"
-          ? { directMessagesTopicId: thread.id }
-          : { messageThreadId: thread?.id }),
+        ...(confirmedThread?.scope === "direct-messages"
+          ? { directMessagesTopicId: confirmedThread.id }
+          : { messageThreadId: confirmedThread?.id }),
       });
     }
   }

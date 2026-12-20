@@ -843,6 +843,49 @@ describe("Telegram physical send acceptance over HTTP", () => {
     },
   );
 
+  it.each([
+    ["absent", undefined],
+    ["disabled", false],
+  ] as const)("keeps a General alias when the returned forum flag is %s", async (_, flag) => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat"
+        ? { id: -100123, type: "supergroup" }
+        : {
+            message_id: 5,
+            chat: { id: -100123, type: "supergroup", is_forum: flag },
+          };
+    const sent = await sendMessageTelegram("@fixture:topic:1", "General", { cfg, api: bot.api });
+    expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
+    expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
+    expect(sent.receipt?.parts[0]?.threadId).toBe("1");
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each(["forum", "topic", "bare"])(
+    "saves a confirmed chat for %s without a wire topic ID",
+    async (mode) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -100123, type: "supergroup" }
+          : {
+              message_id: 5,
+              chat: { id: -100123, type: "supergroup", is_forum: mode === "forum" || undefined },
+              is_topic_message: mode === "topic" || undefined,
+            };
+      await sendMessageTelegram(mode === "bare" ? "@fixture" : "@fixture:topic:1", "General", {
+        cfg,
+        api: bot.api,
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
+      expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
+      expect(read).toHaveBeenCalledOnce();
+      expect(load).toHaveBeenCalledOnce();
+    },
+  );
+
   it("saves matching forum and inbox destinations only in their own namespaces", async () => {
     const { read, load } = observeTargetWriteback();
     fixture.responseFor = (method) => {

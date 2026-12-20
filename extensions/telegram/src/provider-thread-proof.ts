@@ -24,6 +24,21 @@ function isTelegramNonForumReplyChain(message: TelegramThreadMessage): boolean {
   );
 }
 
+export function resolveTelegramWritebackThread(params: {
+  message: TelegramThreadMessage;
+  successfulSendThread?: TelegramThreadSpec;
+}) {
+  const { message, successfulSendThread: thread } = params;
+  if (
+    thread?.scope === "forum" &&
+    thread.id === TELEGRAM_GENERAL_TOPIC_ID &&
+    (message.chat?.type !== "supergroup" || isTelegramNonForumReplyChain(message))
+  ) {
+    return undefined;
+  }
+  return thread;
+}
+
 export function resolveTelegramProviderObservedThreadId(params: {
   message: TelegramThreadMessage;
   successfulSendThread?: TelegramThreadSpec;

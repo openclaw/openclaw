@@ -206,7 +206,9 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       });
       loadCronStore.mockResolvedValue({
         version: 1,
-        jobs: [{ id: "a", delivery: { channel: "telegram", to: "t.me/mychannel" } }],
+        jobs: [
+          { id: "a", delivery: { mode: "announce", channel: "telegram", to: "t.me/mychannel" } },
+        ],
       });
 
       await maybePersistResolvedTelegramTarget({
@@ -222,7 +224,9 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       expect(saveCronStore.mock.calls[0]?.[2]).toEqual({
         previous: {
           version: 1,
-          jobs: [{ id: "a", delivery: { channel: "telegram", to: "t.me/mychannel" } }],
+          jobs: [
+            { id: "a", delivery: { mode: "announce", channel: "telegram", to: "t.me/mychannel" } },
+          ],
         },
       });
     });
@@ -251,7 +255,10 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       loadCronStore.mockResolvedValue({
         version: 1,
         jobs: [
-          { id: "a", delivery: { channel: "telegram", to: "https://t.me/mychannel" } },
+          {
+            id: "a",
+            delivery: { mode: "announce", channel: "telegram", to: "https://t.me/mychannel" },
+          },
           { id: "b", delivery: { channel: "slack", to: "C123" } },
         ],
       });
@@ -274,7 +281,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       const [cronPath, cronStore] = requireSaveCronStoreCall();
       expect(cronPath).toBe("/tmp/cron/jobs.json");
       expect(cronStore.jobs).toEqual([
-        { id: "a", delivery: { channel: "telegram", to: "-100123" } },
+        { id: "a", delivery: { mode: "announce", channel: "telegram", to: "-100123" } },
         { id: "b", delivery: { channel: "slack", to: "C123" } },
       ]);
     });
@@ -308,7 +315,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
           version: 1,
           jobs: [testCase.matchingTarget, ...testCase.unmatchedTargets].map((target, index) => ({
             id: String(index),
-            delivery: { channel: "telegram", to: target },
+            delivery: { mode: "announce", channel: "telegram", to: target },
           })),
         });
 
@@ -352,7 +359,12 @@ export function installMaybePersistResolvedTelegramTargetTests() {
         );
         loadCronStore.mockResolvedValue({
           version: 1,
-          jobs: [{ id: "a", delivery: { channel: "telegram", accountId: "work", to: defaultTo } }],
+          jobs: [
+            {
+              id: "a",
+              delivery: { mode: "announce", channel: "telegram", accountId: "work", to: defaultTo },
+            },
+          ],
         });
 
         await maybePersistResolvedTelegramTarget({
@@ -364,6 +376,91 @@ export function installMaybePersistResolvedTelegramTargetTests() {
         });
 
         expect(writeConfigFile).toHaveBeenCalledTimes(stage === "loading the schedule" ? 1 : 0);
+        expect(saveCronStore).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["destination", "job", "config", "webhook"])(
+      "saves a schedule with a separate %s alert",
+      async (mode) => {
+        const to = "@mychannel:topic:77";
+        const failure =
+          mode === "webhook"
+            ? { mode: "webhook", to: "https://example.org/notify", accountId: "ops" }
+            : { channel: "discord", to: "channel:ops", accountId: "ops" };
+        const runtimeConfig = {
+          channels: { telegram: { accounts: { work: {} } } },
+          ...(mode === "config" ? { cron: { failureAlert: failure } } : {}),
+        };
+        readConfigFileSnapshotForWrite.mockResolvedValue({
+          snapshot: { runtimeConfig, valid: true, hash: "original" },
+          writeOptions: {},
+        });
+        const delivery = {
+          mode: "announce",
+          channel: "telegram",
+          accountId: "work",
+          to,
+          ...(mode === "destination" ? { failureDestination: failure } : {}),
+        };
+        const job = {
+          id: "separate",
+          delivery,
+          ...(mode === "job" || mode === "webhook" ? { failureAlert: failure } : {}),
+        };
+        loadCronStore.mockResolvedValue({ version: 1, jobs: [job] });
+        await maybePersistResolvedTelegramTarget({
+          accountId: "work",
+          apiRoot: undefined,
+          rawTarget: to,
+          resolvedChatId: "-100123",
+          gatewayClientScopes: ["operator.admin"],
+        });
+        expect(requireSaveCronStoreCall()[1].jobs).toEqual([
+          { ...job, delivery: { ...delivery, to: "-100123:topic:77" } },
+        ]);
+      },
+    );
+
+    it.each(["agent", "account", "same recipient"])(
+      "preserves the effective failure destination with %s inheritance",
+      async (mode) => {
+        const to = "@mychannel";
+        const runtimeConfig = {
+          channels: { telegram: { accounts: { work: {} } } },
+          ...(mode === "agent"
+            ? { cron: { agents: { main: { failureAlert: { accountId: "absent" } } } } }
+            : {}),
+        };
+        readConfigFileSnapshotForWrite.mockResolvedValue({
+          snapshot: { runtimeConfig, valid: true, hash: "original" },
+          writeOptions: {},
+        });
+        const delivery = {
+          mode: "announce",
+          channel: "telegram",
+          accountId: "work",
+          to,
+          threadId: 77,
+        };
+        const job = {
+          id: "shared",
+          agentId: "main",
+          delivery,
+          ...(mode === "account"
+            ? { failureAlert: { accountId: "absent" } }
+            : mode === "same recipient"
+              ? { failureAlert: { to, channel: "telegram" } }
+              : {}),
+        };
+        loadCronStore.mockResolvedValue({ version: 1, jobs: [job] });
+        await maybePersistResolvedTelegramTarget({
+          accountId: "work",
+          apiRoot: undefined,
+          rawTarget: to,
+          resolvedChatId: "-100123",
+          gatewayClientScopes: ["operator.admin"],
+        });
         expect(saveCronStore).not.toHaveBeenCalled();
       },
     );
@@ -400,7 +497,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
             writeOptions: {},
           });
         }
-        const delivery = { channel: "telegram", to: rawTarget };
+        const delivery = { mode: "announce", channel: "telegram", to: rawTarget };
         const jobs = [
           { id: "selected", delivery: { ...delivery, accountId: "work" } },
           { id: "inherited", delivery },
@@ -461,8 +558,16 @@ export function installMaybePersistResolvedTelegramTargetTests() {
         loadCronStore.mockResolvedValue({
           version: 1,
           jobs: [
-            { id: "a", delivery: { channel: "telegram", to: defaultTo } },
-            { id: "b", delivery: { channel: "telegram", accountId: "other", to: defaultTo } },
+            { id: "a", delivery: { mode: "announce", channel: "telegram", to: defaultTo } },
+            {
+              id: "b",
+              delivery: {
+                mode: "announce",
+                channel: "telegram",
+                accountId: "other",
+                to: defaultTo,
+              },
+            },
           ],
         });
 
@@ -508,7 +613,12 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       });
       loadCronStore.mockResolvedValue({
         version: 1,
-        jobs: [{ id: "a", delivery: { channel: "telegram", to: "https://t.me/mychannel" } }],
+        jobs: [
+          {
+            id: "a",
+            delivery: { mode: "announce", channel: "telegram", to: "https://t.me/mychannel" },
+          },
+        ],
       });
 
       await maybePersistResolvedTelegramTarget({
@@ -528,7 +638,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       const [cronPath, cronStore] = requireSaveCronStoreCall();
       expect(cronPath).toBe("/tmp/cron/jobs.json");
       expect(cronStore.jobs).toEqual([
-        { id: "a", delivery: { channel: "telegram", to: "-100123" } },
+        { id: "a", delivery: { mode: "announce", channel: "telegram", to: "-100123" } },
       ]);
     });
   });
