@@ -1,5 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -206,16 +208,8 @@ it("keeps compacted context and the tool refusal note in the fork run", async ()
     const entry = { sessionId: scope.sessionId, updatedAt: 1 };
     await upsertSessionEntryCore(scope, entry);
     const manager = SessionManager.open(scope);
-    await manager.appendMessageAsync({
-      role: "user",
-      content: "Discarded conversation",
-      timestamp: 1,
-    });
-    const keptId = await manager.appendMessageAsync({
-      role: "user",
-      content: "Kept question",
-      timestamp: 100,
-    });
+    await manager.appendMessageAsync(makeUserMessage("Discarded conversation", 1));
+    const keptId = await manager.appendMessageAsync(makeUserMessage("Kept question", 100));
     await manager.appendCompactionAsync("Earlier conversation summarized", keptId!, 100);
     const parent = manager.getEntries();
     const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
@@ -345,11 +339,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
           { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
         ],
       });
-      await manager.appendMessageAsync({
-        role: "user",
-        content: "hello",
-        timestamp: 100,
-      });
+      await manager.appendMessageAsync(makeUserMessage("hello", 100));
       const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
         role: "assistant",
         content: [{ type: "text", text: "ok" }],
@@ -534,11 +524,9 @@ describe("fork history bound", () => {
         prefix: "Pinned system prompt",
         tools: [],
       });
-      await manager.appendMessageAsync({
-        role: "user",
-        content: `check the stock ${"y".repeat(params.userChars ?? 0)}`,
-        timestamp: 1,
-      });
+      await manager.appendMessageAsync(
+        makeUserMessage(`check the stock ${"y".repeat(params.userChars ?? 0)}`, 1),
+      );
       await manager.appendMessageAsync({
         role: "assistant",
         content: [{ type: "toolCall", id: "call_big", name: "exec", arguments: { cmd: "report" } }],
@@ -549,14 +537,9 @@ describe("fork history bound", () => {
         stopReason: "toolUse",
         timestamp: 2,
       });
-      await manager.appendMessageAsync({
-        role: "toolResult",
-        toolCallId: "call_big",
-        toolName: "exec",
-        content: [{ type: "text", text: "x".repeat(params.resultChars) }],
-        isError: false,
-        timestamp: 3,
-      });
+      await manager.appendMessageAsync(
+        makeTextToolResult("call_big", "exec", "x".repeat(params.resultChars), false, 3),
+      );
       const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
         role: "assistant",
         content: [{ type: "text", text: "stock is low" }],

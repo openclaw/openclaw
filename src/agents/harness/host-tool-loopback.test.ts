@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginToolMcpMeta } from "../../plugins/tool-metadata.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -763,11 +764,7 @@ describe("openHarnessToolLoopback", () => {
     expect(typeof context.resolveUserMessageExcerpt).toBe("function");
     expect(context.resolveUserMessageExcerpt?.("release freezes on Fridays")).toBeUndefined();
 
-    persisted = {
-      role: "user",
-      content: "Remember that release freezes on Fridays.",
-      timestamp: 1_700_000_000_000,
-    };
+    persisted = makeUserMessage("Remember that release freezes on Fridays.", 1_700_000_000_000);
     expect(context.resolveUserMessageExcerpt?.("release freezes on Fridays")).toBe(
       "release freezes on Fridays",
     );
@@ -776,11 +773,7 @@ describe("openHarnessToolLoopback", () => {
     ).toBeUndefined();
 
     persisted = Object.assign(
-      {
-        role: "user" as const,
-        content: "Synthetic prompt text that must never be quoted.",
-        timestamp: 1_700_000_000_001,
-      },
+      makeUserMessage("Synthetic prompt text that must never be quoted.", 1_700_000_000_001),
       { synthetic: true },
     );
     expect(

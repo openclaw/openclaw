@@ -220,11 +220,9 @@ it.each([
       }
       if (scenario === "leaf") {
         source.branch(old);
-        const inactive = source.appendMessage({
-          role: "user",
-          content: marker + "abandoned".repeat(4096),
-          timestamp: 4,
-        });
+        const inactive = source.appendMessage(
+          makeUserMessage(marker + "abandoned".repeat(4096), 4),
+        );
         source.appendLeafControl({
           targetId: result,
           appendParentId: inactive,
@@ -532,11 +530,7 @@ it.each([false, true])(
       const source = SessionManager.open(scope);
       source.appendMessage(makeUserMessage("first", 1));
       const marker = "synthetic-unread-context:";
-      source.appendMessage({
-        role: "user",
-        content: marker + "x".repeat(256 * 1024),
-        timestamp: 2,
-      });
+      source.appendMessage(makeUserMessage(marker + "x".repeat(256 * 1024), 2));
       let retained: Iterator<unknown> | undefined;
       withoutPayload([marker], () => {
         const read = () =>

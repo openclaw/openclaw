@@ -100,6 +100,7 @@ vi.mock("./attempt-stream-settle.js", () => ({
   settleEmbeddedAttemptStream: mocks.settleStream,
 }));
 
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import {
   createFixture,
   createPersistedImageNoteFixture,
@@ -726,11 +727,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
           } else if (intervening === "visible") {
             const later = await (
               await SessionManager.openAsync(target)
-            ).appendMessageAsync({
-              role: "user",
-              content: "A newer visible turn",
-              timestamp: 2,
-            });
+            ).appendMessageAsync(makeUserMessage("A newer visible turn", 2));
             const stored = await loadTranscriptEvents(target);
             expectAppended(committed, stored);
             expect((await SessionManager.openAsync(target)).getLeafId()).toBe(later);
@@ -780,11 +777,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
           updatedAt: 1,
         });
         const replacementManager = SessionManager.open(replacement);
-        replacementManager.appendMessage({
-          role: "user",
-          content: "Keep replacement",
-          timestamp: 2,
-        });
+        replacementManager.appendMessage(makeUserMessage("Keep replacement", 2));
         await waitForSessionTranscriptProjection(replacement);
         const replacementBefore = await loadTranscriptEvents(replacement);
         const replacementMessages = replacementManager.buildSessionContext().messages;

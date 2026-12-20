@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from "vitest";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
@@ -71,11 +72,7 @@ it("renders the recovery footer when Code Mode defers the session tools", async 
   const model = { ...testModel, contextWindow: 4_096, maxTokens: 512 };
   const sessionManager = SessionManager.inMemory();
   for (const [index, turn] of ["old", "latest"].entries()) {
-    await sessionManager.appendMessageAsync({
-      role: "user",
-      content: `${turn} prompt`,
-      timestamp: index * 2,
-    });
+    await sessionManager.appendMessageAsync(makeUserMessage(`${turn} prompt`, index * 2));
     await sessionManager.appendMessageAsync({
       ...createAssistant(model, `${turn} answer`),
       timestamp: index * 2 + 1,

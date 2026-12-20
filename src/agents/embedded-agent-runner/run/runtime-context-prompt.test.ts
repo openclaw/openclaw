@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { INTERNAL_RUNTIME_CONTEXT_BEGIN } from "../../internal-runtime-context.js";
 import {
   appendCurrentInboundContext,
@@ -133,11 +134,7 @@ describe("runtime context prompt submission", () => {
   });
 
   it("binds steering context to its generic user turn without changing user bytes", () => {
-    const user = {
-      role: "user" as const,
-      content: "Continue the OpenClaw runtime event.",
-      timestamp: 1,
-    };
+    const user = makeUserMessage("Continue the OpenClaw runtime event.", 1);
     let reads = 0;
     const context = {
       text: "Draft completion",

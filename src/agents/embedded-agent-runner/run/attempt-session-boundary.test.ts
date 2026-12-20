@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderMessage } from "../../../../packages/ai/src/provider-types.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { stageSessionPendingInput } from "../../../config/sessions/session-accessor.pending-inputs.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { cloneTranscriptView } from "../../../config/sessions/transcript-snapshot.js";
@@ -68,11 +69,7 @@ describe("prepareEmbeddedAttemptSessionBoundary", () => {
     activeSession.agent.convertToLlm = convertHarnessMessages;
     const completed = '{"status":"moved","projectId":"garden","branch":"openclaw/garden"}';
     const request = "Move to the garden and read the note.";
-    const user: AgentMessage = {
-      role: "user",
-      content: request,
-      timestamp: 1,
-    };
+    const user: AgentMessage = makeUserMessage(request, 1);
     const assistant = makeAssistantMessageFixture({
       content: [
         { type: "toolCall", id: "move", name: "session_project", arguments: { action: "move" } },
@@ -150,11 +147,7 @@ describe("prepareEmbeddedAttemptSessionBoundary", () => {
       timestamp: 1_717_570_800_000,
       text: "Original request",
     });
-    const original: AgentMessage = {
-      role: "user",
-      content: "Original request",
-      timestamp: 1_717_574_400_000,
-    };
+    const original: AgentMessage = makeUserMessage("Original request", 1_717_574_400_000);
     const history = [original, buildRuntimeContextCustomMessage("Original context")!];
     const first = await activeSession.agent.convertToLlm(history);
     expect(JSON.stringify(first[0])).toContain("2024-06-05 07:00");

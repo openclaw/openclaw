@@ -8,6 +8,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
@@ -107,11 +108,9 @@ it.for(["same", "unrelated"] as const)(
                 awaitGateBeforeSettlement(gate.entered.promise, reading, "Read bypassed worker"),
                 signal,
               );
-              writer = writingManager.appendMessageAsync({
-                role: "user",
-                content: `later-${index}`,
-                timestamp: index + 2,
-              });
+              writer = writingManager.appendMessageAsync(
+                makeUserMessage(`later-${index}`, index + 2),
+              );
               await withinTest(
                 awaitGateBeforeSettlement(writer, reading, "Read settled before writer finished"),
                 signal,
@@ -141,11 +140,7 @@ it("loads bounded model context across large transcript sequence gaps", async ()
     const target = createTranscriptTarget("sparse", state.statePath("transcript.sqlite"));
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
     const original = await SessionManager.openAsync(target);
-    const parentId = await original.appendMessageAsync({
-      role: "user",
-      content: "before the gap",
-      timestamp: 1,
-    });
+    const parentId = await original.appendMessageAsync(makeUserMessage("before the gap", 1));
     const answer = makeAgentAssistantMessage({
       content: [{ type: "text", text: "after the gap" }],
     });
@@ -202,11 +197,9 @@ it("captures a caller's transcript anchor before asynchronous reading", async ()
     const target = createTranscriptTarget("snapshot", state.statePath("transcript.sqlite"));
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
     const manager = await SessionManager.openAsync(target);
-    const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
-      role: "user",
-      content: "captured question",
-      timestamp: 1,
-    });
+    const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync(
+      makeUserMessage("captured question", 1),
+    );
     if (!anchor) {
       throw new Error("Missing committed transcript anchor");
     }
@@ -416,11 +409,7 @@ it.each([
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
     const manager = await SessionManager.openAsync(target);
     await manager.appendMessageAsync({ role: "user", content: "earlier", timestamp: 1 });
-    const current = await manager.appendMessageAsync({
-      role: "user",
-      content: "current",
-      timestamp: 2,
-    });
+    const current = await manager.appendMessageAsync(makeUserMessage("current", 2));
     const anchor = readActiveTranscriptEntryAnchor({ ...target, entryId: current! });
     if (!anchor) {
       throw new Error("Missing current-input anchor");
@@ -470,11 +459,7 @@ it.each([false, true])(
       const scope = createTranscriptTarget("context-reader", state.statePath("transcript.sqlite"));
       await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
       const source = await SessionManager.openAsync(scope);
-      const user = await source.appendMessageAsync({
-        role: "user",
-        content: "question",
-        timestamp: 1,
-      });
+      const user = await source.appendMessageAsync(makeUserMessage("question", 1));
       const answer = await source.appendMessageAsync(
         makeAgentAssistantMessage({ content: [{ type: "text", text: "answer" }] }),
       );
@@ -563,11 +548,7 @@ it.each(["projection", "full context"] as const)(
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
       const manager = await SessionManager.openAsync(target);
       await manager.appendMessageAsync({ role: "user", content: "earlier", timestamp: 1 });
-      const current = await manager.appendMessageAsync({
-        role: "user",
-        content: "current",
-        timestamp: 2,
-      });
+      const current = await manager.appendMessageAsync(makeUserMessage("current", 2));
       const anchor = readActiveTranscriptEntryAnchor({ ...target, entryId: current! });
       if (!anchor) {
         throw new Error("Missing current-input anchor");

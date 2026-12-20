@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
@@ -46,11 +48,9 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
     const scope = await seedScope(state, "cursors");
-    const messages = Array.from({ length: 820 }, (_, index) => ({
-      role: "user" as const,
-      content: `Question ${index}`,
-      timestamp: index,
-    }));
+    const messages = Array.from({ length: 820 }, (_, index) =>
+      makeUserMessage(`Question ${index}`, index),
+    );
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
       ...messages.map((message, index) => ({
@@ -224,18 +224,10 @@ it("keeps stored and subsequent model contexts detached from caller mutations", 
   withOpenClawTestState({ label: "model-context-payload-ownership" }, async (state) => {
     const scope = await seedScope(state, "payload-ownership");
     const manager = await SessionManager.openAsync(scope);
-    const retainedId = await manager.appendMessageAsync({
-      role: "user",
-      content: "retained question",
-      timestamp: 1,
-    });
+    const retainedId = await manager.appendMessageAsync(makeUserMessage("retained question", 1));
     assert(retainedId);
     const compactionId = await manager.appendCompactionAsync("earlier context", retainedId, 100);
-    const latestId = await manager.appendMessageAsync({
-      role: "user",
-      content: "latest question",
-      timestamp: 2,
-    });
+    const latestId = await manager.appendMessageAsync(makeUserMessage("latest question", 2));
     const stored = JSON.stringify(loadTranscriptEventsSync(scope));
     const context = readSessionTranscriptModelContext(scope, undefined, {
       maxBytes: 8192,
@@ -357,16 +349,13 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
             type: "message",
             id: toolId,
             parentId: assistantId,
-            message: {
-              role: "toolResult",
-              toolCallId: `call-${i}`,
-              toolName: "read",
-              content: [
-                { type: "text", text: `marker-${i}-` + "x".repeat(i === turns - 1 ? 64 : 1800) },
-              ],
-              isError: false,
-              timestamp: i * 3 + 3,
-            },
+            message: makeTextToolResult(
+              `call-${i}`,
+              "read",
+              `marker-${i}-` + "x".repeat(i === turns - 1 ? 64 : 1800),
+              false,
+              i * 3 + 3,
+            ),
           },
         );
         parentId = toolId;

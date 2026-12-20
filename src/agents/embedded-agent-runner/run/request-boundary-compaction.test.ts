@@ -11,6 +11,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
@@ -548,11 +550,7 @@ describe("history guard compaction at the request boundary", () => {
     return { scope, writer: await SessionManager.openAsync(scope) };
   }
   async function appendTurn(manager: SessionManager, index: number) {
-    await manager.appendMessageAsync({
-      role: "user",
-      content: `rolling history marker ${index}`,
-      timestamp: index,
-    });
+    await manager.appendMessageAsync(makeUserMessage(`rolling history marker ${index}`, index));
     await manager.appendMessageAsync(createAssistant(guardModel, "acknowledged", "stop", 100));
   }
   const open = (
@@ -729,14 +727,9 @@ describe("history guard compaction at the request boundary", () => {
           "toolUse",
         ),
       );
-      await writer.appendMessageAsync({
-        role: "toolResult",
-        toolCallId: "large",
-        toolName: "lookup",
-        content: [{ type: "text", text: "large result ".repeat(6_000) }],
-        isError: false,
-        timestamp: 3,
-      });
+      await writer.appendMessageAsync(
+        makeTextToolResult("large", "lookup", "large result ".repeat(6_000), false, 3),
+      );
       const manager = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
       expect(manager.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 })).toEqual({
         shouldCompact: true,
@@ -890,11 +883,9 @@ describe("history guard compaction at the request boundary", () => {
 
   it("refreshes pressure after a same-leaf rewrite and an intentional reset", async () => {
     const { scope, writer } = await stored();
-    const appended = await writer.appendMessageWithTranscriptAnchorAsync({
-      role: "user",
-      content: "small",
-      timestamp: 1,
-    });
+    const appended = await writer.appendMessageWithTranscriptAnchorAsync(
+      makeUserMessage("small", 1),
+    );
     expect(appended.anchor).toBeDefined();
     const limits = { maxBytes: 16_384, maxEvents: 1_000 };
     const manager = await open(scope, limits);
@@ -1080,11 +1071,7 @@ describe("warm text compaction at the request boundary", () => {
     ) => {
       const { window: contextTokenBudget = 8_000, provider: outputProvider, nativeLimit } = route;
       const history = SessionManager.inMemory();
-      await history.appendMessageAsync({
-        role: "user",
-        content: "Check the result. ".repeat(172),
-        timestamp: 1,
-      });
+      await history.appendMessageAsync(makeUserMessage("Check the result. ".repeat(172), 1));
       const f = await fixture({
         history,
         contextTokenBudget,
@@ -1167,11 +1154,7 @@ describe("warm text compaction at the request boundary", () => {
 
   async function oversizedHistory() {
     const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
-    await f.sessionManager.appendMessageAsync({
-      role: "user",
-      content: "Latest request",
-      timestamp: 3,
-    });
+    await f.sessionManager.appendMessageAsync(makeUserMessage("Latest request", 3));
     await f.sessionManager.appendMessageAsync(createAssistant(model, "Latest answer"));
     return f;
   }
@@ -1293,11 +1276,7 @@ describe("warm text compaction at the request boundary", () => {
 
   it("replays a text checkpoint without charging the system prompt twice", async () => {
     const manager = SessionManager.inMemory();
-    const keptId = await manager.appendMessageAsync({
-      role: "user",
-      content: "recall the codeword",
-      timestamp: 1,
-    });
+    const keptId = await manager.appendMessageAsync(makeUserMessage("recall the codeword", 1));
     if (!keptId) {
       throw new Error("Could not append the retained checkpoint message");
     }
@@ -1967,11 +1946,9 @@ describe("idle summary held by keep-warm", () => {
       );
       const admitted =
         view === "admitted"
-          ? await writer.appendMessageWithTranscriptAnchorAsync({
-              role: "user",
-              content: "later admitted input",
-              timestamp: 30,
-            })
+          ? await writer.appendMessageWithTranscriptAnchorAsync(
+              makeUserMessage("later admitted input", 30),
+            )
           : undefined;
       const admission = admitted && {
         ...expectDefined(admitted.anchor, "later admission"),
@@ -2034,11 +2011,7 @@ describe("idle summary held by keep-warm", () => {
     await waitForSessionTranscriptProjection(f.scope);
     const selectedWriter = await SessionManager.openAsync(f.scope);
     const nextId = expectDefined(
-      await selectedWriter.appendMessageAsync({
-        role: "user",
-        content: "admitted on new branch",
-        timestamp: 30,
-      }),
+      await selectedWriter.appendMessageAsync(makeUserMessage("admitted on new branch", 30)),
       "persisted user",
     );
     await waitForSessionTranscriptProjection(f.scope);
@@ -2335,11 +2308,7 @@ describe("idle summary held by keep-warm", () => {
     const lookup = vi
       .spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync")
       .mockImplementationOnce(async (...args) => {
-        await stale.sessionManager.appendMessageAsync({
-          role: "user",
-          content: incoming,
-          timestamp: 21,
-        });
+        await stale.sessionManager.appendMessageAsync(makeUserMessage(incoming, 21));
         return read(...args);
       });
     try {
@@ -2532,11 +2501,9 @@ describe("idle summary held by keep-warm", () => {
     "does not repeat an unacknowledged checkpoint hidden by a reopened admission fence: %s",
     async (hidden) => {
       const f = await idleSession();
-      const { anchor } = await f.manager.appendMessageWithTranscriptAnchorAsync({
-        role: "user",
-        content: "admitted question",
-        timestamp: 20,
-      });
+      const { anchor } = await f.manager.appendMessageWithTranscriptAnchorAsync(
+        makeUserMessage("admitted question", 20),
+      );
       const first = expectDefined(
         f.manager.getBranch().find((entry) => entry.type === "message"),
         "first stored user",
@@ -2562,11 +2529,7 @@ describe("idle summary held by keep-warm", () => {
       const held = expectDefined(heldFor(f.manager), "pending original");
       const originalItemId = expectDefined(held.pendingAppend?.itemId, "original append");
       const store = await storedManager();
-      await store.manager.appendMessageAsync({
-        role: "user",
-        content: "replacement question",
-        timestamp: 25,
-      });
+      await store.manager.appendMessageAsync(makeUserMessage("replacement question", 25));
       const beforeSummary = await fixture({ history: store.manager, config: idleOn });
       await expect(beforeSummary.prepareRequest()).resolves.toBeUndefined();
       const replacement = await idleSession({}, store);
@@ -2605,11 +2568,7 @@ describe("idle summary held by keep-warm", () => {
     const { scope, manager } = await idleSession();
     const held = expectDefined(heldFor(manager), "held summary");
     const retainedUserId = expectDefined(
-      await manager.appendMessageAsync({
-        role: "user",
-        content: "retained follow-up",
-        timestamp: 11,
-      }),
+      await manager.appendMessageAsync(makeUserMessage("retained follow-up", 11)),
       "retained user",
     );
     await manager.appendMessageAsync(
@@ -2683,11 +2642,9 @@ describe("idle summary held by keep-warm", () => {
         .spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync")
         .mockImplementationOnce(async (...args) => {
           if (change === "rewrite") {
-            await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
-              role: "user",
-              content: "Changed earlier request",
-              timestamp: 1,
-            }));
+            await rewritePreparedTranscriptMessageAtAnchor(anchor, () =>
+              makeUserMessage("Changed earlier request", 1),
+            );
           } else {
             const other = await storedManager();
             await manager.setSessionTargetAsync(other.scope);

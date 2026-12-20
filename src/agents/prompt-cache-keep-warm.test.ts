@@ -54,6 +54,8 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
     },
   };
 });
+import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
@@ -465,14 +467,13 @@ describe("keep-warm eligibility", () => {
           stopReason: "toolUse" as const,
           timestamp: at + 1,
         },
-        {
-          role: "toolResult" as const,
-          toolCallId: `call-${index}`,
+        makeTextToolResult(
+          `call-${index}`,
           toolName,
-          content: [{ type: "text" as const, text: JSON.stringify({ status: "accepted" }) }],
-          isError: false,
-          timestamp: at + 2,
-        },
+          JSON.stringify({ status: "accepted" }),
+          false,
+          at + 2,
+        ),
       ]) {
         await manager.appendMessageAsync(attachSessionTranscriptRunId(message, delegation.runId));
       }
@@ -1799,11 +1800,7 @@ describe("keep-warm eligibility", () => {
             }
             if ("append" in row) {
               const writer = await SessionManager.openAsync(params.source);
-              await writer.appendMessageAsync({
-                role: "user",
-                content: "new request",
-                timestamp: Date.now(),
-              });
+              await writer.appendMessageAsync(makeUserMessage("new request", Date.now()));
               const file = path.parse(params.source.storePath);
               const alias = `${file.dir}${path.sep}.${path.sep}${file.base}`;
               const change = { ...params.source, storePath: alias, scope: "transcript" as const };
@@ -1812,11 +1809,9 @@ describe("keep-warm eligibility", () => {
               vi.spyOn(SessionManager, "openModelContextAsync").mockImplementationOnce(
                 async (...args) => {
                   const view = await openContext(...args);
-                  secondAppend = await writer.appendMessageAsync({
-                    role: "user",
-                    content: "newer request",
-                    timestamp: Date.now(),
-                  });
+                  secondAppend = await writer.appendMessageAsync(
+                    makeUserMessage("newer request", Date.now()),
+                  );
                   notePromptCacheKeepWarmChange(change, Date.now());
                   return view;
                 },
@@ -1837,11 +1832,9 @@ describe("keep-warm eligibility", () => {
               if (!anchor) {
                 throw new Error("Missing original input anchor");
               }
-              await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
-                role: "user",
-                content: "corrected input",
-                timestamp: Date.now(),
-              }));
+              await rewritePreparedTranscriptMessageAtAnchor(anchor, () =>
+                makeUserMessage("corrected input", Date.now()),
+              );
               notePromptCacheKeepWarmChange({ ...params.source, scope: "transcript" }, Date.now());
             }
             if ("optOut" in row) {

@@ -3,6 +3,8 @@ import path from "node:path";
 import { expect, it as baseIt, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
@@ -63,14 +65,11 @@ function assistant(id: string, parent: string | null, content = id) {
 }
 
 function toolResult(id: string, parent: string, call: string, text: string, second: number) {
-  return transcriptMessage(id, parent, {
-    role: "toolResult",
-    toolCallId: call,
-    toolName: "read",
-    content: [{ type: "text", text }],
-    isError: false,
-    timestamp: Date.UTC(2026, 7, 15, 0, 0, second),
-  });
+  return transcriptMessage(
+    id,
+    parent,
+    makeTextToolResult(call, "read", text, false, Date.UTC(2026, 7, 15, 0, 0, second)),
+  );
 }
 
 function storedMessage(
@@ -528,11 +527,7 @@ it.for(["header", "compaction"] as const)(
         cwd: payload,
       });
     } else {
-      const kept = SessionManager.open(scope).appendMessage({
-        role: "user",
-        content: "retained",
-        timestamp: 1,
-      });
+      const kept = SessionManager.open(scope).appendMessage(makeUserMessage("retained", 1));
       await appendTranscriptEvent(scope, {
         ...compaction("oversized-boundary", kept, kept, "summary"),
         details: { payload },

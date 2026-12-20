@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { appendTranscriptEventSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
@@ -111,11 +112,7 @@ describe("CLI history account", () => {
       cwd: session.dir,
       timestamp: new Date(0).toISOString(),
     });
-    SessionManager.open(next, session.dir).appendMessage({
-      role: "user",
-      content: "fresh canary",
-      timestamp: 2,
-    });
+    SessionManager.open(next, session.dir).appendMessage(makeUserMessage("fresh canary", 2));
     expect(await session.turn(key("account-b"), next)).toContain("fresh canary");
   });
 

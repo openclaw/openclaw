@@ -24,6 +24,7 @@ import {
   makeMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -729,14 +730,7 @@ describe("checkpoint compaction", () => {
           content: [{ type: "text", text: "Screenshot sent." }],
           timestamp: 3,
         }),
-        {
-          role: "toolResult",
-          toolCallId: "call_1",
-          toolName: "read",
-          content: [{ type: "text", text: "REAL_RESULT" }],
-          isError: false,
-          timestamp: 4,
-        },
+        makeTextToolResult("call_1", "read", "REAL_RESULT", false, 4),
       ];
       const pathEntries = messages.map((message, index) => ({
         type: "message",
@@ -847,14 +841,8 @@ describe("checkpoint compaction", () => {
     name: string,
     text: string,
     timestamp: number,
-  ): Extract<AgentMessage, { role: "toolResult" }> => ({
-    role: "toolResult",
-    toolCallId: "call_1",
-    toolName: name,
-    content: [{ type: "text", text }],
-    isError: false,
-    timestamp,
-  });
+  ): Extract<AgentMessage, { role: "toolResult" }> =>
+    makeTextToolResult("call_1", name, text, false, timestamp);
 
   function coldPayload(messages: AgentMessage[]) {
     const model: Model<"openai-completions"> = {
@@ -975,14 +963,13 @@ describe("checkpoint compaction", () => {
   it.each(["call_1", "", " call_1 "])(
     "keeps the real result after shortening legacy placeholder %j",
     async (toolCallId) => {
-      const placeholder: AgentMessage = {
-        role: "toolResult",
+      const placeholder: AgentMessage = makeTextToolResult(
         toolCallId,
-        toolName: "read",
-        content: [{ type: "text", text: LEGACY_MISSING_TOOL_RESULT_TEXT }],
-        isError: true,
-        timestamp: 3,
-      };
+        "read",
+        LEGACY_MISSING_TOOL_RESULT_TEXT,
+        true,
+        3,
+      );
       const history = [
         { role: "user", content: "Send the screenshot.", timestamp: 1 } as AgentMessage,
         toolCall("read", 2),
@@ -1027,14 +1014,8 @@ describe("checkpoint compaction", () => {
       stopReason: "toolUse",
       timestamp: 2,
     });
-    const output = (id: string, timestamp: number): AgentMessage => ({
-      role: "toolResult",
-      toolCallId: id,
-      toolName: "read",
-      content: [{ type: "text", text: `OUTPUT_${id} ${"detail ".repeat(2_000)}` }],
-      isError: false,
-      timestamp,
-    });
+    const output = (id: string, timestamp: number): AgentMessage =>
+      makeTextToolResult(id, "read", `OUTPUT_${id} ${"detail ".repeat(2_000)}`, false, timestamp);
     const history = [
       { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
       calls,
@@ -1104,14 +1085,8 @@ describe("checkpoint compaction", () => {
       stopReason: "toolUse",
       timestamp: 2,
     });
-    const output = (text: string, timestamp: number): AgentMessage => ({
-      role: "toolResult",
-      toolCallId: "exec_0",
-      toolName: "read",
-      content: [{ type: "text", text }],
-      isError: false,
-      timestamp,
-    });
+    const output = (text: string, timestamp: number): AgentMessage =>
+      makeTextToolResult("exec_0", "read", text, false, timestamp);
     const sent = await sendCold(
       [
         { role: "user", content: "Run it twice.", timestamp: 1 },
@@ -1135,14 +1110,8 @@ describe("checkpoint compaction", () => {
         stopReason: "toolUse",
         timestamp,
       });
-    const output = (id: string, timestamp: number): AgentMessage => ({
-      role: "toolResult",
-      toolCallId: id,
-      toolName: "read",
-      content: [{ type: "text", text: `OUTPUT_${id} ${"detail ".repeat(2_000)}` }],
-      isError: false,
-      timestamp,
-    });
+    const output = (id: string, timestamp: number): AgentMessage =>
+      makeTextToolResult(id, "read", `OUTPUT_${id} ${"detail ".repeat(2_000)}`, false, timestamp);
     const history = [
       { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
       call("call_A", 2),
@@ -1362,14 +1331,7 @@ describe("checkpoint inputs", () => {
     };
     const results = ["old", "new"].map((id) => ({
       id,
-      message: {
-        role: "toolResult",
-        toolCallId: id,
-        toolName: "read",
-        content: [{ type: "text", text: "x".repeat(4_000) }],
-        isError: false,
-        timestamp: 1,
-      } as AgentMessage,
+      message: makeTextToolResult(id, "read", "x".repeat(4_000), false, 1) as AgentMessage,
     }));
 
     const { messages, dropped } = fitColdHistory([ask, ...results], 1_500);
@@ -1391,14 +1353,7 @@ describe("checkpoint inputs", () => {
       stopReason: "toolUse",
       timestamp: 2,
     });
-    const result: AgentMessage = {
-      role: "toolResult",
-      toolCallId: "c",
-      toolName: "exec",
-      content: [{ type: "text", text: "ok" }],
-      isError: false,
-      timestamp: 3,
-    };
+    const result: AgentMessage = makeTextToolResult("c", "exec", "ok", false, 3);
     const history = [ask, assistant, result].map((message, i) => ({ id: String(i), message }));
     const fit = fitColdHistory(history, 1_000);
     expect(fit.dropped).toBe(false);
@@ -1455,14 +1410,7 @@ describe("checkpoint inputs", () => {
     };
     const result = {
       id: "t0",
-      message: {
-        role: "toolResult",
-        toolCallId: "call-1",
-        toolName: "read",
-        content: [{ type: "text", text: "file body" }],
-        isError: false,
-        timestamp: 1,
-      } as AgentMessage,
+      message: makeTextToolResult("call-1", "read", "file body", false, 1) as AgentMessage,
     };
 
     const earlier = entry("a1", "assistant", "Earlier turn's reply.");

@@ -1,6 +1,7 @@
 import type { StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { assert, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { readSessionActorTranscriptReplica } from "../../config/sessions/session-actor-replica.js";
 import { readPreparedSessionTranscriptChange } from "../../config/sessions/session-transcript-authority.js";
 import type { SessionTranscriptAuthority } from "../../config/sessions/session-transcript-authority.types.js";
@@ -40,11 +41,7 @@ it("reuses prepared message bodies across committed actor receipts and publicati
         async (actor) => {
           assert(actor, "Expected the native actor");
           const manager = await SessionManager.openAsync(target, state.workspaceDir);
-          let parentId = await manager.appendMessageAsync({
-            role: "user",
-            content: "Run the tool",
-            timestamp: 1,
-          });
+          let parentId = await manager.appendMessageAsync(makeUserMessage("Run the tool", 1));
           for (const message of messages) {
             const requestClass =
               message.role === "toolResult"

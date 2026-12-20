@@ -1,6 +1,7 @@
 import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { renderAssistantRequestFailureCopy } from "../../agents/failover/assistant-request-failure-copy.js";
 import { appendSessionManagerActor } from "../../agents/sessions/session-manager-actor-append.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
@@ -656,14 +657,11 @@ it("admits tool appends once per transaction boundary without transferring repli
   await withActor(async ({ actor, admissions, seedTransferEntry }) => {
     seedTransferEntry(32 * 1024);
     const initial = await actor.read(authority);
-    const append = messageAppend(actor, initial.entry!.sessionId, {
-      role: "toolResult",
-      toolCallId: "call",
-      toolName: "synthetic",
-      content: [{ type: "text", text: "tool output" }],
-      isError: false,
-      timestamp: 1,
-    });
+    const append = messageAppend(
+      actor,
+      initial.entry!.sessionId,
+      makeTextToolResult("call", "synthetic", "tool output", false, 1),
+    );
     admissions.length = 0;
     const result = await actor.appendToolResult(
       { commandId: "tool", phaseId: "turn", append },
@@ -727,14 +725,7 @@ it.each([false, true])(
           actor,
           sessionId,
           toolResult
-            ? {
-                role: "toolResult",
-                toolCallId: "prepared-tool",
-                toolName: "synthetic",
-                content: [{ type: "text", text: "prepared result" }],
-                isError: false,
-                timestamp: 2,
-              }
+            ? makeTextToolResult("prepared-tool", "synthetic", "prepared result", false, 2)
             : { role: "user", content: "prepared input", timestamp: 2 },
         ),
       });

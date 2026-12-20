@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { settleReplyDispatcher } from "../../auto-reply/dispatch-dispatcher.js";
 import type { ReplyDispatchRuntimeInfo } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
@@ -88,11 +89,7 @@ describe("embedded run permissions and timeout delivery", () => {
         currentAttemptAssistant: assistant,
         currentAttemptCompletedAssistant: assistant,
         messagesSnapshot: [
-          {
-            role: "user",
-            content: `Synthetic history for ${params.runId}: ${"history ".repeat(4096)}`,
-            timestamp: 1,
-          },
+          makeUserMessage(`Synthetic history for ${params.runId}: ${"history ".repeat(4096)}`, 1),
           assistant,
         ],
       });

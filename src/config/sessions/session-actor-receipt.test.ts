@@ -4,6 +4,7 @@ import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { runRetentionNodeScript } from "../../../test/helpers/run-node-script.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { captureSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-settlement.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -253,14 +254,7 @@ it("captures a prepared append without cloning its message and restores the exac
     );
     f.read();
     const text = "Synthetic prepared tool output ".repeat(2300);
-    const message = {
-      role: "toolResult",
-      toolCallId: "prepared-tool",
-      toolName: "synthetic",
-      content: [{ type: "text", text }],
-      isError: false,
-      timestamp: 1,
-    };
+    const message = makeTextToolResult("prepared-tool", "synthetic", text, false, 1);
     const command: Mutation = {
       type: "session.actor.appendToolResult",
       input: {
@@ -546,14 +540,15 @@ it.each(["append", "tool", "patch", "adopt"] as const)(
                       input: {
                         scope: f.scope,
                         cwd: "/synthetic",
-                        messageJson: JSON.stringify({
-                          role: "toolResult",
-                          toolCallId: `tool-${mode}`,
-                          toolName: "synthetic",
-                          content: [{ type: "text", text: "x".repeat(1024) }],
-                          isError: false,
-                          timestamp: 1,
-                        }),
+                        messageJson: JSON.stringify(
+                          makeTextToolResult(
+                            `tool-${mode}`,
+                            "synthetic",
+                            "x".repeat(1024),
+                            false,
+                            1,
+                          ),
+                        ),
                       },
                     },
                   },

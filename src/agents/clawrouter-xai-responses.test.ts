@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { streamSimple } from "../llm/stream.js";
 import type { Context, Model } from "../llm/types.js";
@@ -255,14 +256,10 @@ describe("ClawRouter native xAI Responses replay", () => {
       expect(tool.arguments).toEqual({ value: "&" });
       const thinking = first.content.find((part) => part.type === "thinking");
       expect(thinking).toMatchObject({ thinkingSignature: expect.stringContaining(opaque) });
-      context.messages.push(first, {
-        role: "toolResult",
-        toolCallId: tool.id,
-        toolName: tool.name,
-        content: [{ type: "text", text: "Synthetic lookup result" }],
-        isError: false,
-        timestamp: 2,
-      });
+      context.messages.push(
+        first,
+        makeTextToolResult(tool.id, tool.name, "Synthetic lookup result", false, 2),
+      );
       const stored = structuredClone(context);
       const second = await (await hostStream(model, context, options)).result();
       expect(second.content).toContainEqual({

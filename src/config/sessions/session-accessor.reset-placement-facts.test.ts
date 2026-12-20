@@ -2,6 +2,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { assistantText } from "../../agents/sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -23,11 +24,7 @@ it.each([
       const previous = { sessionId, lifecycleRevision: "before", updatedAt: 1 };
       await sessions.upsertSessionEntryCore(scope, previous);
       const manager = await SessionManager.openAsync(scope);
-      const askId = await manager.appendMessageAsync({
-        role: "user",
-        content: "start the report",
-        timestamp: 1,
-      });
+      const askId = await manager.appendMessageAsync(makeUserMessage("start the report", 1));
       await manager.appendMessageAsync({ ...assistantText("started"), timestamp: 2 });
       const pending = {
         ...assistantText(legacyRows ? "report line. ".repeat(400) : "report ready"),

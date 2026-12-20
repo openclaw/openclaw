@@ -6,6 +6,7 @@ import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
@@ -568,14 +569,7 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
           ],
           stopReason: "toolUse",
         });
-        manager.appendMessage({
-          role: "toolResult",
-          toolCallId: "completed-tool",
-          toolName: "exec",
-          content: [{ type: "text", text: "done" }],
-          isError: false,
-          timestamp: 2,
-        });
+        manager.appendMessage(makeTextToolResult("completed-tool", "exec", "done", false, 2));
         manager.appendMessage(assistant(model, "The action is complete."));
         manager.flushPendingPersistence();
         const originalMessages = manager.getBranch().filter((entry) => entry.type === "message");

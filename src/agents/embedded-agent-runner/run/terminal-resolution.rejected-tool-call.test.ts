@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { emitToolResultMessage } from "../../../../packages/agent-core/src/agent-stream-response.js";
 import { createToolExecutionErrorResult } from "../../../../packages/agent-core/src/tool-call-outcome.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
@@ -225,14 +226,10 @@ it.each(
     active: ({ attempt }) => Object.assign(attempt.itemLifecycle, { activeCount: 1 }),
     async: ({ failedTool }) => Object.assign(failedTool, { asyncStarted: true }),
     "earlier-failure": (turn) =>
-      prependFailedExec(turn, {
-        role: "toolResult",
-        toolCallId: "call_earlier",
-        toolName: "exec",
-        content: [{ type: "text", text: "Command failed after starting" }],
-        isError: true,
-        timestamp: 0,
-      }),
+      prependFailedExec(
+        turn,
+        makeTextToolResult("call_earlier", "exec", "Command failed after starting", true, 0),
+      ),
   } satisfies Record<
     string,
     (turn: Awaited<ReturnType<typeof refusedExecThenRejectedCall>>) => unknown

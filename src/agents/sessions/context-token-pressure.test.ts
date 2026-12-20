@@ -1,5 +1,6 @@
 import * as cjk from "@openclaw/normalization-core/cjk-chars";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
@@ -57,14 +58,7 @@ describe("prepared context pressure", () => {
         makeAgentAssistantMessage({
           content: [{ type: "toolCall", id: "c", name: "read", arguments: { path: "中" } }],
         }),
-        {
-          role: "toolResult",
-          toolCallId: "c",
-          toolName: "read",
-          content: [{ type: "text", text: "中abc".repeat(20_000) }],
-          isError: false,
-          timestamp: 4,
-        },
+        makeTextToolResult("c", "read", "中abc".repeat(20_000), false, 4),
       ] satisfies AgentMessage[]
     ).map(freezeTrustedJsonSnapshot);
     const estimate = createFreshLlmBoundaryTokenEstimator({ systemPrompt: "sys" });

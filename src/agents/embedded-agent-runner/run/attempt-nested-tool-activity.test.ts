@@ -50,6 +50,7 @@ vi.mock("../../harness/lifecycle-hook-helpers.js", () => ({
   runAgentHarnessBeforeAgentFinalizeHook: mocks.runBeforeFinalizeHook,
 }));
 
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import {
   createBeforeFinalizeEvent,
   createCatalogSubscription,
@@ -201,11 +202,9 @@ describe("nested tool activity ownership", () => {
           maxEvents: 32,
           maxBytes: 8192,
         });
-        const user = await manager.appendMessageWithTranscriptAnchorAsync({
-          role: "user",
-          content: "Look up the record",
-          timestamp: 1,
-        });
+        const user = await manager.appendMessageWithTranscriptAnchorAsync(
+          makeUserMessage("Look up the record", 1),
+        );
         expect(user.anchor).toBeDefined();
         installSessionToolResultGuard(manager, {
           beforeMessageWriteHook: ({ message }) => {
@@ -269,11 +268,7 @@ describe("nested tool activity ownership", () => {
           await call(prepared, "accepted-sibling");
           await call(prepared, "current-attempt");
           await call(prepared, "accepted-tail");
-          const kept = await manager.appendMessageAsync({
-            role: "user",
-            content: "Continue",
-            timestamp: 2,
-          });
+          const kept = await manager.appendMessageAsync(makeUserMessage("Continue", 2));
           expect(kept).toBeDefined();
           await manager.appendCompactionAsync("Prior work", kept!, 100);
           await manager.reloadPersistedTranscriptAsync();

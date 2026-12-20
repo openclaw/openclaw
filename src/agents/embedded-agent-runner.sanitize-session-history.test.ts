@@ -2,6 +2,7 @@ import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { AssistantMessage, UserMessage, Usage } from "openclaw/plugin-sdk/llm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAICompletionsParams } from "../../packages/ai/src/transports/openai-completions-params.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
 import { buildAnthropicReplayPolicyForModel } from "../plugins/provider-replay-helpers.js";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_API } from "../shared/transcript-only-openclaw-assistant.js";
@@ -110,11 +111,8 @@ const makeUsage = (input = 0, output = 0, totalTokens = 0): Usage => ({
   output,
   totalTokens,
 });
-const user = (content: string, timestamp = nextTimestamp()): UserMessage => ({
-  role: "user",
-  content,
-  timestamp,
-});
+const user = (content: string, timestamp = nextTimestamp()): UserMessage =>
+  makeUserMessage(content, timestamp);
 const assistant = (
   content: AssistantMessage["content"],
   params: Partial<Pick<AssistantMessage, "stopReason" | "usage" | "timestamp">> = {},

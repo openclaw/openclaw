@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, expect, it, onTestFinished } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { isRecordedModelFallbackStop } from "../../agents/model-fallback-stop.js";
 import {
   withSessionCompactionPersistenceAsync,
@@ -182,11 +183,7 @@ it.each([false, true])(
     );
     expect(corrected).toMatchObject({ compactionCount: 8, totalTokensFresh: false });
     expect(corrected?.totalTokensVersion).toBeUndefined();
-    const nextId = await manager.appendMessageAsync({
-      role: "user",
-      content: "next",
-      timestamp: 2,
-    });
+    const nextId = await manager.appendMessageAsync(makeUserMessage("next", 2));
     expect(loadSessionEntry(scope)).toMatchObject({
       compactionCount: 8,
       label: "preserve this metadata",
