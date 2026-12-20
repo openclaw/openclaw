@@ -349,6 +349,7 @@ function storage() {
 async function measure() {
   assert(globalThis.gc, "Run with --expose-gc");
   const fixture = readFixture();
+  const iterations = numberOption(values.iterations, "iterations");
   const database = agent.openOpenClawAgentDatabase(options);
   const { backfillSessionColdNavigationInTransaction } =
     await import("../../src/config/sessions/session-cold-storage-navigation.js");
@@ -413,11 +414,14 @@ async function measure() {
   assert.partialDeepStrictEqual(expected.events.at(-1)?.event, {
     id: `event-${fixture.events - 1}`,
   });
-  return measureReads(fixture, run, expected, (result) => assert.equal(result.events.length, 40));
+  return measureReads(fixture, iterations, run, expected, (result) =>
+    assert.equal(result.events.length, 40),
+  );
 }
 
 async function measureSearch() {
   const fixture = readFixture("synthetic-transcript-search-v1");
+  const iterations = numberOption(values.iterations, "iterations");
   const keys = numberOption(values.keys, "keys");
   assert(keys <= fixture.sessions);
   const sessionKeys = Array.from({ length: keys }, (_, i) => `agent:synthetic:${sessionId(i)}`);
@@ -458,6 +462,7 @@ async function measureSearch() {
   assert(statements > 0);
   const metrics = await measureReads(
     fixture,
+    iterations,
     run,
     expected,
     (result) => assert.equal(result.hits.length, hits),
@@ -468,13 +473,13 @@ async function measureSearch() {
 
 async function measureReads<T>(
   fixture: Fixture,
+  iterations: number,
   run: (index: number) => T,
   expected: T,
   check: (result: T) => void,
   keys?: number,
 ) {
   assert(globalThis.gc, "Run with --expose-gc");
-  const iterations = numberOption(values.iterations, "iterations");
   const digest = createHash("sha256").update(JSON.stringify(expected)).digest("hex");
   for (let index = 0; index < 5; index++) {
     run(index);
