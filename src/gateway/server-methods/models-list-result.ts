@@ -390,8 +390,9 @@ export async function prepareModelsListResult({
         modelSelectionPolicy = { restricted: true, defaultModel };
       }
     }
-    const manualSelectionAllowed =
-      params.includeManualSelection || modelSelectionPolicy ? visibilityPolicy.allows : undefined;
+    const manualSelectionAllowed = params.includeManualSelection
+      ? visibilityPolicy.allows
+      : undefined;
     const configuredEntriesParams = {
       cfg,
       defaultModel: preparedCatalog.defaultModel,

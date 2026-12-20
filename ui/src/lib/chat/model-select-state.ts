@@ -250,19 +250,6 @@ export function resolveChatModelUnavailableReason(
   return reason;
 }
 
-export function hasChatModelCatalogSelection(
-  model: string | null | undefined,
-  provider: string | null | undefined,
-  catalog: ModelCatalogEntry[],
-): boolean {
-  const key = normalizeChatModelAvailabilityKey(
-    resolvePreferredServerChatModelValue(model, provider, catalog),
-  );
-  return catalog.some(
-    (entry) => entry.manualSelectionAllowed !== false && catalogModelAvailabilityKey(entry) === key,
-  );
-}
-
 function hasConfiguredChatModelRoute(
   entry: Pick<ModelCatalogEntry, "available" | "unavailableReason">,
 ): boolean {

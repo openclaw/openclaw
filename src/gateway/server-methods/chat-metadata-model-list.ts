@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
@@ -101,9 +102,17 @@ export function retainPublishedModelsList(
     return result;
   };
   const { models, decisionModels, providerOutcomes, pendingProviders, ...rest } = published;
+  const retained = models.filter((model) => keep(model.provider));
+  const fallback = rest.modelSelectionPolicy?.defaultModel;
+  if (
+    fallback &&
+    !retained.some(({ provider, id }) => buildModelCatalogRef(provider, id) === fallback)
+  ) {
+    rest.modelSelectionPolicy = { restricted: true, defaultModel: null };
+  }
   return {
     ...rest,
-    models: models.filter((model) => keep(model.provider)),
+    models: retained,
     ...(decisionModels && {
       decisionModels: decisionModels.filter((model) => keep(model.provider)),
     }),

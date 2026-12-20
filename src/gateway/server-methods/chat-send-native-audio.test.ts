@@ -17,6 +17,7 @@ import { persistInboundImagesForTranscript } from "../chat-attachments.js";
 import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
+import { retainPublishedModelsList } from "./chat-metadata-model-list.js";
 import {
   attachmentConfig,
   attachmentParams,
@@ -738,6 +739,62 @@ it.each([
     });
   },
 );
+
+it("negotiates wildcard model rows and retires a removed fallback with its provider", async () => {
+  await withOpenClawTestState({ label: "wildcard-refresh" }, async (state) => {
+    const cfg = enabledConfig(state, { mode: "off" });
+    cfg.agents = {
+      ...cfg.agents,
+      defaults: {
+        ...cfg.agents?.defaults,
+        model: { primary: "custom/blocked", fallbacks: ["remote/z-first"] },
+        modelPolicy: { allow: ["remote/*"] },
+      },
+    };
+    const authStore = modelAuthStore({
+      "remote:key": { type: "api_key", provider: "remote", key: "fixture" },
+    });
+    const context = createModelsListTestContext({
+      cfg,
+      preparedAuthStore: authStore,
+      catalog: [
+        { provider: "remote", id: "z-first", name: "First" },
+        { provider: "custom", id: "blocked", name: "Primary" },
+      ],
+    });
+    const list = (includeManualSelection: boolean) =>
+      buildModelsListResult({
+        source: { kind: "gateway", context },
+        agentId: "main",
+        params: { view: "configured" },
+        includeManualSelection,
+      });
+    const legacy = await list(false);
+    expect(legacy.models.length).toBeGreaterThan(0);
+    expect
+      .soft(legacy.models.every((row) => !Object.hasOwn(row, "manualSelectionAllowed")))
+      .toBe(true);
+    const capable = await list(true);
+    expect(capable.models.find((row) => row.id === "z-first")?.manualSelectionAllowed).toBe(true);
+    const previous = {
+      config: cfg,
+      agentId: "main",
+      authStore,
+      providerPlugins: new Map<string, readonly string[]>(),
+    };
+    const retained = (store: typeof authStore) =>
+      retainPublishedModelsList(capable, previous, {
+        config: cfg,
+        agentId: "main",
+        authStore: store,
+      });
+    expect(retained(authStore).modelSelectionPolicy?.defaultModel).toBe("remote/z-first");
+    const retired = retained(modelAuthStore({}));
+    expect(retired.models.map((row) => row.provider)).toEqual(["custom"]);
+    expect(retired.modelSelectionPolicy?.defaultModel).toBeNull();
+    expect(capable.modelSelectionPolicy?.defaultModel).toBe("remote/z-first");
+  });
+});
 
 it.each([
   { audio: false, enabled: true, operator: false },

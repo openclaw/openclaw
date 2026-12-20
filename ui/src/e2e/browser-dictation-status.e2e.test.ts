@@ -317,6 +317,54 @@ async function exercisePhoneRecording(
 
 suite.define(() => {
   it.each([
+    { locked: true, typed: true },
+    { locked: true, typed: false },
+    { locked: false, typed: false },
+  ])(
+    "keeps a retained model usable without a permitted default (locked: $locked, typed: $typed)",
+    ({ locked, typed }) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const { gateway, textarea } = await openDictation(page, {
+          ...recordingScenario,
+          sessions: [
+            {
+              key: "agent:main:main",
+              sessionId: "retained",
+              model: "voice",
+              modelProvider: "demo",
+              modelSelectionLocked: locked,
+              modelOverrideSource: locked ? "user" : "auto",
+            },
+          ],
+          methodResponses: {
+            "models.list": {
+              models: recordingScenario.models.map((row) => ({
+                ...row,
+                manualSelectionAllowed: row.id !== "voice",
+              })),
+              modelSelectionPolicy: { restricted: true, defaultModel: null },
+            },
+          },
+        });
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        if (typed) {
+          await textarea.fill("Typed control");
+        } else {
+          await mic.click();
+        }
+        const send = button(page, typed ? "Send message" : "Send", true);
+        await expect.poll(() => send.isEnabled()).toBe(true);
+        await send.click();
+        expect((await gateway.waitForRequest("chat.send")).params).toMatchObject(
+          typed
+            ? { message: "Typed control" }
+            : { attachments: [{ type: "native-audio", mimeType: "audio/wav" }] },
+        );
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      }),
+  );
+  it.each([
     { visible: true, blocked: false },
     { visible: false, blocked: false },
     { visible: false, blocked: true },

@@ -7,14 +7,16 @@ import type {
 import { t } from "../../i18n/index.ts";
 import {
   chatModelUnavailableMessage,
-  hasChatModelCatalogSelection,
   hasNoConnectedChatModel,
   resolveChatModelOverrideValue,
   resolveChatModelTarget,
   resolveChatModelUnavailableReason,
 } from "../../lib/chat/model-select-state.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
-import { isSessionRuntimePinned } from "../../lib/model-runtime-choice.ts";
+import {
+  isSessionRuntimePinned,
+  resolveModelRuntimeEntry,
+} from "../../lib/model-runtime-choice.ts";
 import type { ChatComposerDisabledBanner } from "./components/chat-composer-types.ts";
 
 type ChatModelSetupState = {
@@ -37,7 +39,11 @@ export function resolveChatModelSetup(
   const policy = state.modelCatalogState.modelSelectionPolicy;
   const catalog = state.chatModelCatalog;
   const fallback = policy?.restricted ? policy.defaultModel : state.selectedAgent?.model?.primary;
-  const { currentOverride, selectedAgentRuntime: agentRuntime } = resolveChatModelTarget({
+  const {
+    currentOverride,
+    selectedEntry,
+    selectedAgentRuntime: agentRuntime,
+  } = resolveChatModelTarget({
     current: resolveChatModelOverrideValue(state),
     fallback: fallback ?? "",
     restricted: policy?.restricted,
@@ -47,6 +53,7 @@ export function resolveChatModelSetup(
     runtimePinned: isSessionRuntimePinned(state.activeSession?.agentRuntime),
     catalog,
   });
+  const active = resolveModelRuntimeEntry(selectedEntry, agentRuntime);
   const model =
     !policy?.restricted && state.modelCatalogState.initialized === false
       ? undefined
@@ -69,7 +76,7 @@ export function resolveChatModelSetup(
   } else if (
     policy?.restricted &&
     policy.defaultModel === null &&
-    !hasChatModelCatalogSelection(model, provider, catalog)
+    (!active || (active.available === false && !active.unavailableReason))
   ) {
     modelUnavailableBanner = {
       kind: "above-composer",
