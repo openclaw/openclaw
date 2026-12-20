@@ -15,6 +15,10 @@ import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../state/config-machine-state-async.js";
+import {
+  parseOpenClawSchemaVersions,
+  type OpenClawSchemaVersions,
+} from "../state/openclaw-schema-versions.js";
 import { canWriteUpdatePackage } from "../update/package-write-access.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -44,6 +48,7 @@ import { prepareStartupUpdateInstall, withUpdateInstallStatus } from "./update-i
 import type { StartupInstallStatus } from "./update-install-status.types.js";
 import { owesAutomaticPluginRetry, UPDATE_OWED_STEP_HISTORY } from "./update-run-owed-step.js";
 import { listUpdateRunsAsync } from "./update-run-reader.js";
+import { checkUpdateTargetSchemaCompatibility } from "./update-schema-compatibility.js";
 import { runCampaignUpdate, type AutoUpdateRunner } from "./update-startup-auto-run.js";
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
@@ -63,6 +68,7 @@ type UpdateCheckState = {
   lastNotifiedTag?: string;
   lastAvailableVersion?: string;
   lastAvailableTag?: string;
+  lastAvailableSchemaVersions?: OpenClawSchemaVersions;
   autoInstallId?: string;
   autoFirstSeenVersion?: string;
   autoFirstSeenTag?: string;
@@ -163,6 +169,17 @@ function resolvePersistedUpdateAvailable(
 function clearAvailabilityState(nextState: UpdateCheckState): void {
   delete nextState.lastAvailableVersion;
   delete nextState.lastAvailableTag;
+  delete nextState.lastAvailableSchemaVersions;
+}
+
+function resolvePersistedSchemaVersions(
+  state: UpdateCheckState,
+  available: UpdateAvailable,
+): OpenClawSchemaVersions | undefined {
+  if (state.lastAvailableVersion?.trim() !== available.latestVersion) {
+    return undefined;
+  }
+  return parseOpenClawSchemaVersions(state.lastAvailableSchemaVersions);
 }
 
 function resolveUpdateCheckNowMs(valueMs: unknown): number {
@@ -526,9 +543,30 @@ async function runGatewayUpdateCheckOwned(
   const lastAttemptAt = state.autoLastAttemptAt ? Date.parse(state.autoLastAttemptAt) : null;
   const recentAttempt = hasRecentAutoAttempt(cfg, lastAttemptAt, now);
   const lastCheckedAt = state.lastCheckedAt ? Date.parse(state.lastCheckedAt) : null;
-  const persistedAvailable = isDevGit
+  const persistedOffer = isDevGit
     ? null
     : resolvePersistedUpdateAvailable(state, configuredChannel);
+  let persistedAvailable = persistedOffer;
+  let persistedSchemaRejected = false;
+  if (persistedOffer) {
+    const schemaCheck = await checkUpdateTargetSchemaCompatibility({
+      cfg,
+      schemaVersions: resolvePersistedSchemaVersions(state, persistedOffer),
+    });
+    params.signal?.throwIfAborted();
+    if (!isCurrent()) {
+      return;
+    }
+    if (!schemaCheck.compatible) {
+      persistedAvailable = null;
+      persistedSchemaRejected = true;
+      params.log.info("cached update offer skipped: target database schema is not compatible", {
+        version: persistedOffer.latestVersion,
+        channel: persistedOffer.channel,
+        reason: schemaCheck.reason,
+      });
+    }
+  }
   const cacheMatchesChannel = state.lastCheckedChannel === configuredChannel;
   const hasNewTelemetryRelease =
     !shouldRunAutoUpdate &&
@@ -553,6 +591,8 @@ async function runGatewayUpdateCheckOwned(
         ...(getUpdateSchedule() ?? initialSchedule),
         target: { kind: "package", version: persistedAvailable.latestVersion },
       });
+    } else if (persistedSchemaRejected) {
+      retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
     }
   }
   const checkIntervalMs = shouldRunAutoUpdate
@@ -658,6 +698,36 @@ async function runGatewayUpdateCheckOwned(
     return;
   }
   if (cmp != null && cmp < 0) {
+    const resolvedSchemaVersions =
+      resolved.metadata?.schemaVersions ??
+      (persistedOffer &&
+      persistedOffer.latestVersion === resolved.version &&
+      persistedOffer.channel === tag
+        ? parseOpenClawSchemaVersions(state.lastAvailableSchemaVersions)
+        : undefined);
+    const schemaCheck = await checkUpdateTargetSchemaCompatibility({
+      cfg,
+      schemaVersions: resolvedSchemaVersions,
+    });
+    params.signal?.throwIfAborted();
+    if (!isCurrent()) {
+      return;
+    }
+    if (!schemaCheck.compatible) {
+      clearAvailabilityState(nextState);
+      if (channel !== "extended-stable") {
+        clearAutoState(nextState);
+      }
+      lifecycle.manualPackageChannel = undefined;
+      retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
+      params.log.info("update target skipped: database schema is not compatible", {
+        version: resolved.version,
+        tag,
+        reason: schemaCheck.reason,
+      });
+      await writeState(nextState);
+      return;
+    }
     const nextAvailable: UpdateAvailable = {
       currentVersion: VERSION,
       latestVersion: resolved.version,
@@ -675,6 +745,11 @@ async function runGatewayUpdateCheckOwned(
     setAvailable(nextAvailable);
     nextState.lastAvailableVersion = resolved.version;
     nextState.lastAvailableTag = tag;
+    if (resolvedSchemaVersions) {
+      nextState.lastAvailableSchemaVersions = resolvedSchemaVersions;
+    } else {
+      delete nextState.lastAvailableSchemaVersions;
+    }
     const shouldNotify =
       state.lastNotifiedVersion !== resolved.version || state.lastNotifiedTag !== tag;
     if (shouldNotify) {

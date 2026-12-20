@@ -10,6 +10,7 @@ export type PersistedUpdateCheckState = {
   lastNotifiedTag?: string;
   lastAvailableVersion?: string;
   lastAvailableTag?: string;
+  lastAvailableSchemaVersions?: { state: number; agent: number };
   autoInstallId?: string;
   autoFirstSeenVersion?: string;
   autoFirstSeenTag?: string;

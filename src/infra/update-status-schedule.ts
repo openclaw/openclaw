@@ -16,6 +16,7 @@ import {
   resolveStartupInstallStatus,
   withUpdateInstallStatus,
 } from "./update-install-status.js";
+import { checkUpdateTargetSchemaCompatibility } from "./update-schema-compatibility.js";
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
   getUpdateSchedule,
@@ -76,7 +77,7 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
       if (channel !== "dev") {
         const { root, status, installReceipt } = await lifecycle.initialize();
         if ((channel === "stable" || channel === "beta") && status.installKind === "package") {
-          const { version, tag, error } = await resolveNpmChannelTag({ channel, signal });
+          const { version, tag, error, metadata } = await resolveNpmChannelTag({ channel, signal });
           signal.throwIfAborted();
           if (
             !lifecycle.isCurrent() ||
@@ -88,8 +89,25 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           if (error || !version || comparison === null) {
             throw new Error("The latest npm update could not be checked. Try again.");
           }
+          let schemaCompatible = true;
+          if (comparison < 0) {
+            const schemaCheck = await checkUpdateTargetSchemaCompatibility({
+              cfg: getConfig(),
+              schemaVersions: metadata?.schemaVersions,
+            });
+            signal.throwIfAborted();
+            if (
+              !lifecycle.isCurrent() ||
+              normalizeUpdateChannel(getConfig().update?.channel) !== configured
+            ) {
+              throw new Error(
+                "Update check was superseded by another update operation. Try again.",
+              );
+            }
+            schemaCompatible = schemaCheck.compatible;
+          }
           const available =
-            comparison < 0
+            comparison < 0 && schemaCompatible
               ? { currentVersion: VERSION, latestVersion: version, channel: tag }
               : null;
           lifecycle.packageRefreshRevision++;

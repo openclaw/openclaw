@@ -487,6 +487,190 @@ describe("update-startup", () => {
     },
   );
 
+  it("does not advertise a fresh package update rejected by configured database schemas", async () => {
+    const { targetSchemaVersions } = await (
+      await import("./update-schema-fixture.test-support.js")
+    ).seedIncompatibleUpdateTargetSchemaFixture({ env: process.env });
+    mockPackageInstallStatus();
+    vi.mocked(resolveNpmChannelTag).mockResolvedValue({
+      tag: "beta",
+      version: "2.0.0-beta.1",
+      metadata: { version: "2.0.0-beta.1", nodeEngine: null, schemaVersions: targetSchemaVersions },
+    });
+    telemetry.mockResolvedValue(null);
+    const onUpdateAvailableChange = vi.fn();
+    const log = { info: vi.fn() };
+
+    await runGatewayUpdateCheck({
+      cfg: {
+        agents: { entries: { main: {} } },
+        update: { channel: "beta" },
+      },
+      log,
+      onUpdateAvailableChange,
+    });
+
+    expect(getUpdateAvailable()).toBeNull();
+    expect(getUpdateSchedule()?.target).toBeUndefined();
+    expect(onUpdateAvailableChange).not.toHaveBeenCalledWith(expect.anything());
+    expect(resolveNpmChannelTag).toHaveBeenCalledOnce();
+    expect(log.info).toHaveBeenCalledWith(
+      expect.stringContaining("database schema"),
+      expect.objectContaining({
+        version: "2.0.0-beta.1",
+        tag: "beta",
+        reason: "incompatible",
+      }),
+    );
+    expect(readPersistedUpdateCheckState()).toMatchObject({
+      lastCheckedChannel: "beta",
+    });
+    expect(readPersistedUpdateCheckState()?.lastAvailableVersion).toBeUndefined();
+  });
+
+  it("advertises a fresh package update whose declared schemas accept configured databases", async () => {
+    const { targetSchemaVersions } = await (
+      await import("./update-schema-fixture.test-support.js")
+    ).seedIncompatibleUpdateTargetSchemaFixture({ env: process.env });
+    mockPackageInstallStatus();
+    vi.mocked(resolveNpmChannelTag).mockResolvedValue({
+      tag: "beta",
+      version: "2.0.0-beta.1",
+      metadata: {
+        version: "2.0.0-beta.1",
+        nodeEngine: null,
+        schemaVersions: {
+          ...targetSchemaVersions,
+          agent: targetSchemaVersions.agent + 1,
+        },
+      },
+    });
+    telemetry.mockResolvedValue(null);
+
+    await runGatewayUpdateCheck({
+      cfg: {
+        agents: { entries: { main: {} } },
+        update: { channel: "beta" },
+      },
+    });
+
+    expect(getUpdateAvailable()).toEqual({
+      currentVersion: "1.0.0",
+      latestVersion: "2.0.0-beta.1",
+      channel: "beta",
+    });
+    expect(getUpdateSchedule()?.target).toEqual({
+      kind: "package",
+      version: "2.0.0-beta.1",
+    });
+    expect(readPersistedUpdateCheckState()).toMatchObject({
+      lastAvailableVersion: "2.0.0-beta.1",
+      lastAvailableTag: "beta",
+      lastAvailableSchemaVersions: {
+        ...targetSchemaVersions,
+        agent: targetSchemaVersions.agent + 1,
+      },
+    });
+  });
+
+  it("does not hydrate a cached package offer rejected by configured database schemas", async () => {
+    const { targetSchemaVersions } = await (
+      await import("./update-schema-fixture.test-support.js")
+    ).seedIncompatibleUpdateTargetSchemaFixture({ env: process.env });
+    writePersistedUpdateCheckState({
+      lastCheckedAt: new Date(Date.now()).toISOString(),
+      lastCheckedChannel: "beta",
+      lastAvailableVersion: "2.0.0-beta.1",
+      lastAvailableTag: "beta",
+      lastAvailableSchemaVersions: targetSchemaVersions,
+    });
+    mockPackageInstallStatus();
+    telemetry.mockResolvedValue(null);
+    const onUpdateAvailableChange = vi.fn();
+    const log = { info: vi.fn() };
+
+    await runGatewayUpdateCheck({
+      cfg: {
+        agents: { entries: { main: {} } },
+        update: { channel: "beta" },
+      },
+      log,
+      onUpdateAvailableChange,
+    });
+
+    expect(getUpdateAvailable()).toBeNull();
+    expect(getUpdateSchedule()?.target).toBeUndefined();
+    expect(onUpdateAvailableChange).not.toHaveBeenCalledWith(expect.anything());
+    expect(resolveNpmChannelTag).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(
+      expect.stringContaining("cached update offer skipped"),
+      expect.objectContaining({
+        version: "2.0.0-beta.1",
+        channel: "beta",
+        reason: "incompatible",
+      }),
+    );
+  });
+
+  it("does not publish a manual package refresh rejected by configured database schemas", async () => {
+    const { targetSchemaVersions } = await (
+      await import("./update-schema-fixture.test-support.js")
+    ).seedIncompatibleUpdateTargetSchemaFixture({ env: process.env });
+    mockPackageInstallStatus();
+    vi.mocked(resolveNpmChannelTag).mockResolvedValue({
+      tag: "latest",
+      version: "2.0.0",
+      metadata: { version: "2.0.0", nodeEngine: null, schemaVersions: targetSchemaVersions },
+    });
+    telemetry.mockResolvedValue(null);
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      update: { channel: "stable" },
+    };
+
+    await refreshGatewayUpdateStatus(() => cfg);
+
+    expect(getUpdateAvailable()).toBeNull();
+    expect(getUpdateSchedule()?.target).toBeUndefined();
+    expect(resolveNpmChannelTag).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a cached incompatible stable target hidden when telemetry reports the same version", async () => {
+    const { targetSchemaVersions } = await (
+      await import("./update-schema-fixture.test-support.js")
+    ).seedIncompatibleUpdateTargetSchemaFixture({ env: process.env });
+    writePersistedUpdateCheckState({
+      lastCheckedAt: new Date(Date.now()).toISOString(),
+      lastCheckedChannel: "stable",
+      lastAvailableVersion: "2.0.0",
+      lastAvailableTag: "latest",
+      lastAvailableSchemaVersions: targetSchemaVersions,
+    });
+    mockPackageInstallStatus();
+    telemetry.mockResolvedValue({ version: "2.0.0" });
+    const log = { info: vi.fn() };
+
+    await runGatewayUpdateCheck({
+      cfg: {
+        agents: { entries: { main: {} } },
+        update: { channel: "stable" },
+      },
+      log,
+    });
+
+    expect(getUpdateAvailable()).toBeNull();
+    expect(getUpdateSchedule()?.target).toBeUndefined();
+    expect(resolveNpmChannelTag).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(
+      expect.stringContaining("update target skipped"),
+      expect.objectContaining({
+        version: "2.0.0",
+        tag: "latest",
+        reason: "incompatible",
+      }),
+    );
+  });
+
   it("emits an update change when a previously available version becomes current", async () => {
     mockPackageInstallStatus();
     telemetry
