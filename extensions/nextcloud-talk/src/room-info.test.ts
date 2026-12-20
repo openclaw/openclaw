@@ -54,7 +54,7 @@ describe("nextcloud talk room info", () => {
   ])(
     "requires a successful matching group response: $type/$token/$status",
     async ({ type, token, status, expected }) => {
-      const account = lookupAccount("verified");
+      const account = lookupAccount(`verified-${type}-${token}-${status}`);
       mockResponse(
         roomResponse(2),
         Response.json({ ocs: { meta: { status }, data: { type, token } } }),

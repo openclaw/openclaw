@@ -109,7 +109,10 @@ describe("nextcloud talk channel core", () => {
       resolveExactRoute({
         ...multipleAccounts,
         agents: { list: [{ id: "main" }, { id: "other" }] },
-        bindings: [{ agentId: "other", match: { channel: "nextcloud-talk", accountId: "other" } }],
+        bindings: [
+          { agentId: "main", match: { channel: "nextcloud-talk", accountId: "work" } },
+          { agentId: "other", match: { channel: "nextcloud-talk", accountId: "other" } },
+        ],
       }),
     ).resolves.toMatchObject({ recipientSessionExact: true });
   });

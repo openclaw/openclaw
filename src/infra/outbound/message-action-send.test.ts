@@ -71,6 +71,7 @@ const cardSend = (params: Record<string, unknown>, options?: Omit<SendInput, "pa
 describe("runMessageAction plugin dispatch", () => {
   beforeEach(() => {
     resetMessageActionRunnerMocks();
+    vi.mocked(resolveOutboundSessionRoute).mockReset();
   });
   it("requests an exact route before a checked send and does not send if refused", async () => {
     registerGatewayChat();
