@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resumeQaLease } from "./qa-credential-lease.mjs";
+import { resumeQaLease } from "../../../../scripts/qa/qa-credential-lease.mjs";
 import { runCommand, sanitizeChildEnvironment } from "./run-mock-sut-user-e2e.mjs";
 import { runTelegramCli, withTelegramRun } from "./telegram-run-scope.mjs";
 import { createTelegramRuntimeEnvironment, telegramPythonArgs } from "./telegram-runtime.mjs";
