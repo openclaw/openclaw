@@ -1,3 +1,4 @@
+import type { ExactFileIdentity } from "@openclaw/fs-safe/advanced";
 import type { FsSafeNativeMode } from "@openclaw/fs-safe/config";
 import type { CloneFileMetadata, TreeCloneBackend } from "@openclaw/fs-safe/copy";
 import type { FsSafeErrorCode } from "@openclaw/fs-safe/errors";
@@ -63,6 +64,17 @@ export type FsSafeExecCommand = {
 };
 export type FsSafeExecReply = { type: "exec-scratch"; directory: string };
 
+export const SESSION_MEMORY_LOCK_WAIT_MS = 30_000;
+
+export type FsSafeSessionMemoryCommand = {
+  type: "publish-session-memory-note";
+  memoryDir: string;
+  basename: string;
+  content: string;
+  nativeMode: FsSafeNativeMode;
+};
+type FsSafeSessionMemoryReply = { type: "publish-session-memory-note"; path: string };
+
 export type FsSafeBundledIdentityCommand = {
   type: "bundled-plugin-identity";
   pluginId: string;
@@ -82,13 +94,37 @@ export type FsSafeCanonicalPathsCommand = {
 };
 export type FsSafeCanonicalPathsReply = { type: "canonical-path-pair"; paths: [string, string] };
 
+export type WorkspaceObservationRoot = ExactFileIdentity & { path: string };
+export type FsSafeWorkspaceObservationCommand = { nativeMode: FsSafeNativeMode } & (
+  | { type: "probe-workspace-file"; rootDir?: string; path: string }
+  | {
+      type: "inspect-workspace-directory";
+      rootDir: string;
+      rootIdentity?: WorkspaceObservationRoot;
+      path: string;
+      maxEntries: number;
+      deadline: number;
+    }
+);
+export type FsSafeWorkspaceObservationReply =
+  | { type: "probe-workspace-file"; stat?: { size: number; mtimeMs: number } }
+  | {
+      type: "inspect-workspace-directory";
+      listing?: {
+        rootIdentity: WorkspaceObservationRoot;
+        entries: { name: string; isFile: boolean; isDirectory: boolean }[];
+      };
+    };
+
 export type FsSafeFilesystemCommand =
   | WorkspaceFilesystemCommand
   | WorkspaceFilesystemReadCommand
   | FsSafeStoreCommand
   | FsSafeBundledIdentityCommand
   | FsSafeExecCommand
-  | FsSafeCanonicalPathsCommand;
+  | FsSafeSessionMemoryCommand
+  | FsSafeCanonicalPathsCommand
+  | FsSafeWorkspaceObservationCommand;
 export type FsSafeStoreReply = Extract<FsSafeCopyReply, { type: "written" | "failed" }>;
 export type FsSafeFilesystemReply =
   | WorkspaceFilesystemReply
@@ -96,7 +132,9 @@ export type FsSafeFilesystemReply =
   | FsSafeStoreReply
   | FsSafeBundledIdentityReply
   | FsSafeExecReply
-  | FsSafeCanonicalPathsReply;
+  | FsSafeSessionMemoryReply
+  | FsSafeCanonicalPathsReply
+  | FsSafeWorkspaceObservationReply;
 
 export type FsSafeProvisionCopy = FsSafeProvisionCopyInput & { decision: SharedArrayBuffer };
 
@@ -144,7 +182,9 @@ export type FsSafeCopyReply =
   | WorkspaceFilesystemReadReply
   | FsSafeBundledIdentityReply
   | FsSafeExecReply
+  | FsSafeSessionMemoryReply
   | FsSafeCanonicalPathsReply
+  | FsSafeWorkspaceObservationReply
   | { type: "probe"; backend: TreeCloneBackend | undefined; nativeMode: FsSafeNativeMode }
   | { type: "metadata"; entries: (CloneFileMetadata | undefined)[] }
   | { type: "acl"; acl: DarwinAclInspection }

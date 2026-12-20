@@ -822,6 +822,13 @@ async function prepareCliRunContextWithinReadFence(
           ...scopedMcpTools,
           authProfileStore: mcpToolAuth?.store,
           authProfileStoreAgentDir: mcpToolAuth?.agentDir,
+          getCurrentUserMessages: () => {
+            if (params.promptOrigin === "host" || params.trigger === "memory") {
+              return [];
+            }
+            const message = params.userTurnTranscriptRecorder?.getPersistedMessage?.();
+            return message ? [message] : [];
+          },
         },
         forGrant: turnAudience.forGrant,
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
@@ -988,23 +995,6 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  // Compact and fork may replay an older native prefix. Do not acknowledge a
-  // profile change until an ordinary turn can actually deliver it.
-  const extraSystemPromptHash =
-    isControlOperation && params.cliSessionBinding
-      ? params.cliSessionBinding.extraSystemPromptHash
-      : resolveCliBootstrapPromptHash({
-          promptContribution: canTransportSystemPrompt(backendResolved.config)
-            ? promptContribution
-            : undefined,
-          baseHash: resolveCliToolAvailabilityHash(
-            baseExtraSystemPromptHash,
-            params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
-          ),
-          bootstrapMode,
-          bootstrapTruncationNotice,
-          contextFiles,
-        });
   let activeWorkspaceCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
   const prepareNativeWorktreeWorkspaceBinding = () => {
     if (!mcpLoopbackRuntime || !mcpGrant) {
@@ -1373,6 +1363,36 @@ async function prepareCliRunContextWithinReadFence(
         )
       : undefined;
     const backend = preparedBackendFinal.backend;
+    const carriesSystem = canTransportSystemPrompt(backend);
+    const boundHook =
+      executionTarget.kind !== "plugin" &&
+      carriesSystem &&
+      (backend.systemPromptWhen ?? "first") === "first"
+        ? promptBuildHookResult
+        : undefined;
+    // Compact and fork may replay an older native prefix. Do not acknowledge a
+    // profile change until an ordinary turn can actually deliver it.
+    const extraSystemPromptHash =
+      isControlOperation && params.cliSessionBinding
+        ? params.cliSessionBinding.extraSystemPromptHash
+        : resolveCliBootstrapPromptHash({
+            promptContribution: carriesSystem ? promptContribution : undefined,
+            baseHash: resolveCliToolAvailabilityHash(
+              boundHook?.systemPrompt?.trim() ? undefined : baseExtraSystemPromptHash,
+              params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
+            ),
+            bootstrapMode,
+            hookResult: boundHook,
+            bootstrapTruncationNotice:
+              executionTarget.kind === "plugin" || carriesSystem
+                ? bootstrapTruncationNotice
+                : undefined,
+            untransportedBindingHash:
+              executionTarget.kind !== "plugin" && !carriesSystem
+                ? params.cliSessionBinding?.extraSystemPromptHash
+                : undefined,
+            contextFiles,
+          });
     const ignoreCliSessionCandidate = backend.sessionMode === "none";
     let reusableCliSession: CliReusableSession = { mode: "none" };
     if (!ignoreCliSessionCandidate) {
@@ -1395,7 +1415,7 @@ async function prepareCliRunContextWithinReadFence(
           mcpConfigHash: preparedBackendFinal.mcpConfigHash,
           mcpResumeHash: preparedBackendFinal.mcpResumeHash,
         });
-        if (reusableCliSession.mode === "reuse-with-drift" && !canTransportSystemPrompt(backend)) {
+        if (reusableCliSession.mode === "reuse-with-drift" && !carriesSystem) {
           reusableCliSession = { mode: "invalidate", invalidatedReason: "system-prompt" };
         }
       } else if (params.cliSessionId) {
@@ -1645,6 +1665,10 @@ async function prepareCliRunContextWithinReadFence(
         capabilityToolNames: new Set(promptToolNames),
         sessionKey: params.sessionKey,
         agentId: sessionAgentId,
+        cfg: runConfig,
+        execOverrides: params.execOverrides,
+        sessionEntry: params.sessionEntry,
+        bashElevated: params.bashElevated,
         backend,
         isNewSession:
           !reusableCliSessionId?.trim() || reusableCliSession.mode === "reuse-with-drift",

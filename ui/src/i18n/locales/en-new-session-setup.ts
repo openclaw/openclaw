@@ -33,6 +33,8 @@ const enNewSessionSetup = {
     cloudRuntimeUnsupported: "The {runtime} harness doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
+    cloudProfileWorkerInferenceUnsupported:
+      "This cloud device runs models on the worker, which OpenClaw sessions no longer support. Ask an operator to switch it to Gateway inference, or choose another destination if one is available.",
     deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
     placementStartFailed: runtime.placementStartFailed,
     placementCreateFailed:
@@ -239,6 +241,7 @@ const enNewSessionSetup = {
       "No devices have session hosting enabled. Connect a device with session hosting enabled, or enable it on a paired device.",
     deviceUnavailable: "This device isn’t connected. Reconnect it and try again.",
     environmentUnavailable: "Unavailable",
+    sshCommands: "SSH · Commands only",
     sessionHostingDisabled:
       "Session hosting is disabled. On the paired device, run openclaw config set nodeHost.workerRuns.enabled true, then openclaw node install --force.",
     deviceCapacityUnavailable: "Session capacity unknown. Pick another device.",

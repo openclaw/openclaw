@@ -16,12 +16,14 @@ import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
   assistantGroupCanOwnActiveRunStatus,
+  assistantMessageCanOwnTurnActions,
   assistantMessageIsInterrupted,
   assistantMessageKind,
   groupEndsRunInFailure,
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
+import { isHandoffBoundaryItem, readHandoffDisplay } from "./chat-sessions-yield.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -217,6 +219,7 @@ function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number)
         record?.role !== "assistant" ||
         isTranscriptArtifactProvider(record.provider) ||
         isKeyedAssistantStreamFallbackMessage(record) ||
+        readHandoffDisplay(record) ||
         messageSubagentCompletions(record).length > 0
       ) {
         continue;
@@ -247,6 +250,11 @@ type RunTimingOptions = {
   sessionKey: string;
   session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
 };
+
+function recordedOutputTime(message: unknown) {
+  const time = asRecord(asRecord(message)?.["__openclaw"])?.recordTimestampMs;
+  return typeof time === "number" && Number.isFinite(time) ? time : undefined;
+}
 
 export function resolveTurnRunDurations(
   items: readonly TurnRenderItem[],
@@ -279,8 +287,8 @@ export function resolveTurnRunDurations(
         continue;
       }
       const runId = item.kind === "group" && item.role !== "user" ? item.runId : undefined;
-      const recordedAt = asRecord(asRecord(message)?.["__openclaw"])?.recordTimestampMs;
-      if (runId && typeof recordedAt === "number" && Number.isFinite(recordedAt)) {
+      const recordedAt = recordedOutputTime(message);
+      if (runId && recordedAt !== undefined) {
         ends.set(runId, Math.max(ends.get(runId) ?? Number.NEGATIVE_INFINITY, recordedAt));
       }
     }
@@ -369,10 +377,26 @@ export function collapseCompletedTurnWork(
     const finalReplyIndex = turn.lastIndexOf(terminalReply);
     let segmentStart = finalReplyIndex;
     let segmentEnd = segmentStart;
-    while (segmentStart > 0 && isTurnOutputGroup(turn[segmentStart - 1]!)) {
+    const lastHandoff = turn.findLastIndex(isHandoffBoundaryItem);
+    while (segmentStart > 0) {
+      const previous = turn[segmentStart - 1]!;
+      if (
+        !isTurnOutputGroup(previous) &&
+        !(previous.kind === "notice" && previous.handoffBoundary && !previous.startsTurn)
+      ) {
+        break;
+      }
       segmentStart -= 1;
     }
-    if (turn.some((item) => item.kind === "notice" && item.handoffBoundary)) {
+    if (
+      lastHandoff >= 0 &&
+      (lastHandoff >= finalReplyIndex ||
+        !terminalReply.messages.some(
+          ({ message }) =>
+            assistantMessageCanOwnTurnActions(message, true) &&
+            isRecordedOpenAIModel(asRecord(message) ?? {}),
+        ))
+    ) {
       const trailing = turn.slice(finalReplyIndex + 1);
       const answerLast =
         terminalReply.runId !== undefined &&
@@ -467,21 +491,36 @@ export function collapseCompletedTurnWork(
         : workRunIds.size === 1 && firstAnswer && workRunIds.has(firstAnswer.runId)
           ? firstAnswer
           : undefined;
+    const firstOutput = turn[segmentStart]!;
+    const resumed = lastHandoff >= segmentStart;
+    const owner = resumed && isTurnOutputGroup(firstOutput) ? firstOutput : ownerReply;
     const replyRunId =
-      ownerReply &&
-      !hasForwardedSource(ownerReply) &&
+      owner &&
+      !hasForwardedSource(owner) &&
       !groups.some(hasForwardedSource) &&
-      answers
-        .slice(0, answers.indexOf(ownerReply))
-        .every(
-          (answer) =>
-            answer.kind === "group" &&
-            !hasForwardedSource(answer) &&
-            answer.runId === ownerReply.runId,
-        )
-        ? ownerReply.runId
+      (owner === firstOutput ||
+        answers
+          .slice(0, answers.indexOf(owner))
+          .every(
+            (answer) =>
+              answer.kind === "group" &&
+              !hasForwardedSource(answer) &&
+              answer.runId === owner.runId,
+          ))
+        ? owner.runId
         : undefined;
-    const durationMs = replyRunId ? (runDurations.get(replyRunId) ?? null) : null;
+    let durationMs = replyRunId ? (runDurations.get(replyRunId) ?? null) : null;
+    if (resumed && replyRunId && replyRunId !== terminalReply.runId) {
+      const prompt = turnUserMessages(turn).find(
+        (message) => userTurnRunId(message) === replyRunId,
+      );
+      const start = asRecord(prompt)?.timestamp;
+      const end = recordedOutputTime(terminalReply.messages.at(-1)?.message);
+      durationMs =
+        typeof start === "number" && start >= 0 && end !== undefined && end >= start
+          ? end - start
+          : null;
+    }
     result.push(...turn.slice(0, segmentStart));
     result.push({
       kind: "work-group",

@@ -869,15 +869,49 @@ describe("gateway sessions patch", () => {
       const entry = await patchOk({ store, ...patch });
       expect(entry.thinkingLevel).toBe(thinking);
       expect(entry.contextWindow).toBe(context);
+      if (!thinking) {
+        expect(entry.modelFallback).not.toHaveProperty("prevThinkingLevel");
+      }
+      if (!context) {
+        expect(entry.modelFallback).not.toHaveProperty("prevContextWindow");
+      }
+      expect(entry.modelFallback?.prevThinkingLevel).toBe(thinking);
+      expect(entry.modelFallback?.prevContextWindow).toBe(context);
       expect(entry.modelFallback).toMatchObject({
         prevModel: OPENAI_GPT_ID,
         prevProvider: "openai",
-        prevThinkingLevel: thinking,
-        prevContextWindow: context,
+        preferencePatchTs: {
+          ...("thinkingLevel" in patch ? { thinkingLevel: 1 } : {}),
+          ...("contextWindow" in patch ? { contextWindow: 1 } : {}),
+        },
         ts: 1,
         source: "agent-patch",
       });
       expect(input).toEqual(before);
+    },
+  );
+
+  test.each([false, "ultrafast", null] as const)(
+    "keeps the previous model's speed separate from a pending speed edit: %s",
+    async (fastMode) => {
+      const store = mainStoreEntry({
+        fastMode: true,
+        modelFallback: {
+          source: "agent-patch",
+          ts: 1,
+          prevModel: OPENAI_GPT_ID,
+          prevProvider: "openai",
+          prevThinkingLevel: "high",
+          prevFastMode: true,
+        },
+      });
+      const entry = await patchOk({ store, fastMode });
+      expect(entry.modelFallback).toMatchObject({
+        prevFastMode: true,
+        prevThinkingLevel: "high",
+        ts: 1,
+      });
+      expect(entry.fastMode).toBe(fastMode ?? undefined);
     },
   );
 
@@ -1114,6 +1148,18 @@ describe("gateway sessions patch", () => {
     });
 
     expectPatchError(result, 'thinkingLevel "medium" is not supported');
+  });
+
+  test("accepts a thinking level supported only by the active fallback", async () => {
+    const selectedModel = "gmn/gpt-5.4";
+    const activeModel = "openai/gpt-5.5";
+    const entry = await patchOk({
+      cfg: modelConfig(selectedModel),
+      mainEntry: { fallbackNotice: { kind: "active", selectedModel, activeModel } },
+      thinkingLevel: "xhigh",
+      loadGatewayModelCatalog: loadCatalog(selectedModel, activeModel),
+    });
+    expect(entry.thinkingLevel).toBe("xhigh");
   });
 
   test("validates global patches against the selected agent", async () => {

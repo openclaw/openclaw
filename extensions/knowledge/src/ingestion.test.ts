@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { copyFile, writeFile, readFile, rename } from "node:fs/promises";
+import { copyFile, cp, writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -22,6 +22,7 @@ import {
   apiFor,
   createVault,
   operatorContext,
+  plainAccess,
   toolContext,
   useTestTempDirs,
 } from "./test-support.js";
@@ -794,6 +795,59 @@ it.each(["created", "deleted"])(
     } else {
       expect(await readFile(file, "utf8")).toBe("External edit");
     }
+  },
+);
+
+it.each(["device", "directory", "bulk"])(
+  "reports a changed publisher root without publishing or exposing the pending write (%s)",
+  async (change) => {
+    const f = await batchFixture();
+    const access = f.access();
+    const writer = new KnowledgeStorage(f.config, f.store, (stage) => {
+      if (stage === "after-accept") {
+        throw new Error("interrupted");
+      }
+    });
+    const input = draft();
+    const claims = ["First", "Second"].map((title) => literalClaim(f, title, title, title));
+    const bulk = change === "bulk";
+    await expect(
+      bulk ? writer.createClaims(claims, access, "agent") : writer.save(input, access, "agent"),
+    ).rejects.toThrow("interrupted");
+    const request = bulk ? claims[1]!.requestId : input.requestId;
+    const before = writer.history(access, {}).mutations;
+    const manifest = await readFile(path.join(f.root, "vault.json"), "utf8");
+    expect(() => writer.assertReadable()).toThrow(/pending or conflicted/);
+    const assertBlocked = async () => {
+      const conversation = plainAccess({ visibility: "conversation", sessionId: randomUUID() });
+      await expect(writer.run(conversation, async () => [])).rejects.toThrow(
+        /^Knowledge publication blocked because the vault root identity changed\. Ask the store owner to review recovery before retrying\. No partial catalog returned\.$/,
+      );
+      expect(() => writer.resume(access, request)).toThrow("Stale publisher root identity");
+      expect(await readFile(path.join(f.root, "vault.json"), "utf8")).toEqual(manifest);
+    };
+    if (change === "device") {
+      const [device, inode] = new PublicationFiles(f.root).identity().split(":");
+      using identity = vi
+        .spyOn(PublicationFiles.prototype, "identity")
+        .mockReturnValue(`${device}1:${inode}`);
+      await assertBlocked();
+      expect(identity).toHaveBeenCalled();
+    } else {
+      const original = `${f.root}.original`;
+      await rename(f.root, original);
+      await cp(original, f.root, { recursive: true });
+      await assertBlocked();
+      await expect(f.service.records_detail({}, f.owner)).rejects.toThrow(
+        "vault root identity changed",
+      );
+      await rename(f.root, `${f.root}.copy`);
+      await rename(original, f.root);
+    }
+    expect(writer.history(access, {}).mutations).toEqual(before);
+    expect(await readFile(path.join(f.root, "vault.json"), "utf8")).toEqual(manifest);
+    expect(writer.resume(access, request).state).toBe("published");
+    expect((await f.service.records_detail({}, f.owner)).total).toBe(bulk ? 2 : 1);
   },
 );
 

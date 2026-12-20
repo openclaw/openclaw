@@ -14,13 +14,12 @@ import {
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { XIAOMI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
+import { XIAOMI_VOICEDESIGN_DEFAULTS } from "./model-profiles/voicedesign.generated.js";
 import responseFormats from "./speech-formats.json" with { type: "json" };
 
 const DEFAULT_XIAOMI_TTS_BASE_URL = "https://api.xiaomimimo.com/v1";
 const DEFAULT_XIAOMI_TTS_MODEL = "mimo-v2.5-tts";
 const XIAOMI_TTS_VOICE_DESIGN_MODEL = "mimo-v2.5-tts-voicedesign";
-const DEFAULT_XIAOMI_TTS_VOICE_DESIGN_STYLE =
-  "Warm, natural, and friendly voice with clear pronunciation and conversational pacing.";
 
 const XIAOMI_TTS_MODELS = ["mimo-v2.5-tts", XIAOMI_TTS_VOICE_DESIGN_MODEL] as const;
 
@@ -145,7 +144,8 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         await import("openclaw/plugin-sdk/ssrf-runtime");
       const voiceDesign = model === XIAOMI_TTS_VOICE_DESIGN_MODEL;
       const resolvedStyle =
-        trimToUndefined(style) ?? (voiceDesign ? DEFAULT_XIAOMI_TTS_VOICE_DESIGN_STYLE : undefined);
+        trimToUndefined(style) ??
+        (voiceDesign ? XIAOMI_VOICEDESIGN_DEFAULTS.prompt.text : undefined);
       let audioBuffer: Buffer;
       const { response, release } = await fetchWithSsrFGuard({
         url: `${config.baseUrl}/chat/completions`,
@@ -165,6 +165,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
           }),
         },
         timeoutMs: requestTimeoutMs,
+        signal: req.signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
         auditContext: "xiaomi.tts",
       });

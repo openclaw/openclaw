@@ -497,8 +497,9 @@ export class TranscriptReadingPosition {
       this.syncColumn();
       this.syncVirtual();
     } else {
+      const target = element.scrollTop + drift;
       this.syncVirtual();
-      this.scrollBy(drift);
+      this.scrollTo(target);
     }
     const applied = this.logicalOffset(element) - logical;
     anchor.logical += applied;
@@ -576,7 +577,7 @@ export class TranscriptReadingPosition {
     this.syncColumn();
     this.syncVirtual(true);
     if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
-      this.scrollBy(shift);
+      this.scrollTo(offset + shift);
     }
   }
 
@@ -621,13 +622,12 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollBy(delta: number): void {
+  private scrollTo(target: number): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
     const before = element.scrollTop;
-    const target = before + delta;
     if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }

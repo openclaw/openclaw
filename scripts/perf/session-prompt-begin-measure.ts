@@ -249,6 +249,7 @@ function preparePrompt(index: number, entries = history) {
   });
   prepared.commit();
   assert.equal(prepared.systemPrompt, prompts[index]);
+  assert.equal(prepared.update, undefined);
   return prepared;
 }
 function verifyProviderRequests() {

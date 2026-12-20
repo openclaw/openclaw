@@ -623,7 +623,7 @@ defineDiscordVoiceTests(
           voice: { enabled: true, mode: "stt-tts" },
           groupPolicy: "allowlist",
           guilds: {
-            "guild-one": {
+            g1: {
               channels: {
                 "*": {
                   users: ["discord:u-owner"],

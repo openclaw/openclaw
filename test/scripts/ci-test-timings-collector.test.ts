@@ -18,9 +18,7 @@ it.skipIf(process.platform === "win32").each(["", '{"total_count":'])(
       [
         `#!${process.execPath}`,
         'const fs = require("node:fs");',
-        'if (process.argv.includes("--help")) {',
-        '  console.log("--allow-escape-sequences");',
-        "} else {",
+        'if (!process.argv.includes("--help")) {',
         "  const retried = fs.existsSync(process.env.REQUESTS);",
         '  fs.appendFileSync(process.env.REQUESTS, "metadata\\n");',
         "  process.stdout.write(retried ? JSON.stringify({total_count: 0, workflow_runs: []}) : process.env.RESPONSE);",

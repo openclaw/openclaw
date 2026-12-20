@@ -141,7 +141,7 @@ turning checks back on resumes discovery and any enabled automatic-update policy
 This does not change your separate feature-statistics preference.
 Recorded failures on that page include typed **Check status** and **Retry
 update** actions when the connected Gateway supports them. See [Update
-troubleshooting](/install/update-troubleshooting) for reason codes, guided
+troubleshooting](/cli/update/repair-and-recovery) for reason codes, guided
 recovery, CLI fallbacks, and diagnostics to collect.
 For a `dev` git install, opening this page refreshes the tracked upstream and
 shows whether the checkout is current, ahead, diverged, unavailable, or a

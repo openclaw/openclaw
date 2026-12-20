@@ -47,6 +47,32 @@ afterEach(() => {
 });
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
+it("reads only the scanned side's fingerprints during checkpoint prehash", () => {
+  using db = new DatabaseSync(":memory:");
+  const canonicalRoot = dirs.make("workspace-prehash-");
+  const row = {
+    ...localWorkspaceProjectionFixture("prehash", canonicalRoot),
+    canonical_fingerprints: Buffer.from([1]),
+    projection_fingerprints: Buffer.from([2]),
+  };
+  mutateLocalWorkspaceProjection(db, row.worktree_id, { kind: "create", row });
+  const read = (target: "canonical" | "projection", prehash?: true) =>
+    readLocalWorkspaceManifestRows(db, {
+      id: row.worktree_id,
+      revision: 0,
+      action: { kind: "scan", target, canonicalRoot, prehash },
+    }).row;
+  const toCanonical = read("canonical", true);
+  expect(toCanonical.canonical_fingerprints).toBeNull();
+  expect(toCanonical.projection_fingerprints?.[0]).toBe(2);
+  const toProjection = read("projection", true);
+  expect(toProjection.canonical_fingerprints?.[0]).toBe(1);
+  expect(toProjection.projection_fingerprints).toBeNull();
+  const ordinary = read("canonical");
+  expect(ordinary.canonical_fingerprints?.[0]).toBe(1);
+  expect(ordinary.projection_fingerprints?.[0]).toBe(2);
+});
+
 it("scans selected paths to the same result in any order", async () => {
   using db = new DatabaseSync(":memory:");
   const root = await fs.realpath(dirs.make("workspace-scan-order-"));
@@ -88,6 +114,7 @@ it("scans selected paths to the same result in any order", async () => {
   }
   await fs.rm(path.join(root, "e/y.txt"));
   const select = inventory.selectLocalWorkspaceCanonicalPaths;
+  const ignoreDiscovery = vi.spyOn(inventory, "readLocalWorkspaceGitExclusions");
   let order: (paths: string[]) => string[] = (paths) => paths.toSorted();
   vi.spyOn(inventory, "selectLocalWorkspaceCanonicalPaths").mockImplementation(
     async (...args) => new Set(order([...(await select(...args))])),
@@ -117,6 +144,53 @@ it("scans selected paths to the same result in any order", async () => {
   for (let round = 0; round < 8; round++) {
     expect(await scan()).toEqual(expected);
   }
+  expect(ignoreDiscovery).not.toHaveBeenCalled();
+
+  await fs.mkdir(path.join(root, "dist"));
+  await fs.writeFile(path.join(root, "dist", "checked-in.txt"), "tracked");
+  await requireGit(root, ["add", "-f", "dist/checked-in.txt"]);
+  expect((await scan()).currentManifestRaw).toContain("dist/checked-in.txt");
+  expect(ignoreDiscovery).toHaveBeenCalledTimes(1);
+});
+
+it("queries Git ignores only when a guest scan reaches a build output", async () => {
+  using db = new DatabaseSync(":memory:");
+  const canonicalRoot = dirs.make("workspace-guest-canonical-");
+  const row = localWorkspaceProjectionFixture("guest", dirs.make("workspace-guest-scan-"));
+  await fs.mkdir(row.projection_path, { recursive: true });
+  await requireGit(canonicalRoot, ["init", "--quiet"]);
+  await fs.writeFile(
+    path.join(row.projection_path, ".gitignore"),
+    "/dist/\n/.cache/openclaw-bun/\n",
+  );
+  await fs.writeFile(path.join(row.projection_path, "edit.txt"), "include\n");
+  mutateLocalWorkspaceProjection(db, row.worktree_id, { kind: "create", row });
+  const ignoreDiscovery = vi.spyOn(inventory, "readLocalWorkspaceGitExclusions");
+  const scan = async () => {
+    const action = { kind: "scan", target: "canonical", canonicalRoot } as const;
+    const result = await executeLocalWorkspaceManifestRead(
+      readLocalWorkspaceManifestRows(db, { id: row.worktree_id, revision: 0, action }),
+      action,
+    );
+    assert(result.kind === "scan");
+    return result.currentManifestRaw;
+  };
+  expect(await scan()).toContain("edit.txt");
+  expect(ignoreDiscovery).not.toHaveBeenCalled();
+
+  await fs.mkdir(path.join(row.projection_path, "dist"));
+  await fs.mkdir(path.join(row.projection_path, ".cache/openclaw-bun"), { recursive: true });
+  await fs.writeFile(path.join(row.projection_path, "dist/new.txt"), "generated\n");
+  await fs.writeFile(path.join(row.projection_path, ".cache/openclaw-bun/new.txt"), "generated\n");
+  await fs.writeFile(path.join(row.projection_path, "dist/retained.txt"), "tracked\n");
+  await fs.mkdir(path.join(canonicalRoot, "dist"));
+  await fs.writeFile(path.join(canonicalRoot, "dist/retained.txt"), "tracked\n");
+  await requireGit(canonicalRoot, ["add", "--", "dist/retained.txt"]);
+
+  const manifest = await scan();
+  expect(manifest).toContain("dist/retained.txt");
+  expect(manifest).not.toContain("new.txt");
+  expect(ignoreDiscovery).toHaveBeenCalledTimes(1);
 });
 
 it.each(["edit", "delete one-child root", "delete two-sided root"])(

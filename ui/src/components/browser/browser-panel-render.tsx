@@ -437,7 +437,12 @@ export function BrowserPanelChrome(
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
-      browserPanelHostedTabs(sourceTabs(), document).map((tab, index) => ({
+      browserPanelHostedTabs(
+        sourceTabs(),
+        document,
+        (id) => void props.controller.selectTab(id, undefined, { focusBrowserTab: true }),
+        props.controller.muteTab,
+      ).map((tab, index) => ({
         id: tab.id,
         domId: `${panelId}-tab-${tab.id}`,
         label: tab.label,
@@ -448,6 +453,8 @@ export function BrowserPanelChrome(
           tab.icon
         ),
         closeLabel: `${t("browser.closeTab")}: ${tab.label}`,
+        audio: tab.audio,
+        onActivate: tab.onActivate,
       })),
     );
     return (

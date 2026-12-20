@@ -1,8 +1,12 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
+import {
+  enqueueBatchedSessionEventForHost as enqueueSessionEvent,
+  takeSessionEventBatchRetry,
+} from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
+  SessionEventReceipt,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
@@ -15,15 +19,18 @@ import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
-import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { withSystemEventOwner } from "../infra/system-event-ownership.js";
+import {
+  resolveSystemEventQueueKey,
+  withSystemEventOwner,
+} from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
+  hasSystemEventWakeCapacity,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
 import { logInfo, logWarn } from "../logger.js";
@@ -174,7 +181,7 @@ export function openExecYieldResume(chat: ExecChat) {
 
 const EXEC_STALL_QUIET_MS = 15 * 60_000;
 const execStallDeadlines = new WeakMap<ProcessSession, NodeJS.Timeout>();
-const execStallNoticed = new WeakSet<ProcessSession>();
+const execStallNotices = new WeakMap<ProcessSession, SessionEventReceipt | null>();
 
 export function armExecStallNotice(session: ProcessSession, subagentSession: boolean) {
   const sessionKey = session.sessionKey?.trim();
@@ -189,7 +196,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
   const check = () => {
     execStallDeadlines.delete(session);
     if (
-      execStallNoticed.has(session) ||
+      execStallNotices.has(session) ||
       session.durable ||
       session.exitWakeAfterYield ||
       session.resumesYieldedRun !== undefined ||
@@ -204,7 +211,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
       return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
     }
-    execStallNoticed.add(session);
+    execStallNotices.set(session, null);
     notifyExecStall(session, sessionKey, quietMs);
   };
   schedule(EXEC_STALL_QUIET_MS);
@@ -228,9 +235,9 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
   ].join("\n");
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
-    void runOutsideAsyncWorkScope(() =>
-      runWithoutSessionActorStorage(() =>
-        enqueueSessionEvent(
+    runOutsideAsyncWorkScope(() =>
+      runWithoutSessionActorStorage(() => {
+        const notice = enqueueSessionEvent(
           text,
           withExecRequestOwners(
             {
@@ -245,14 +252,18 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
             },
             notificationOwners(session),
           ),
-        ).settled.then((outcome) => {
+          "individual",
+        );
+        execStallNotices.set(session, notice);
+        void notice.settled.then((outcome) => {
+          execStallNotices.set(session, null);
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
             );
           }
-        }),
-      ),
+        });
+      }),
     );
   } catch (error) {
     logWarn(
@@ -270,6 +281,15 @@ export async function maybeNotifyOnExit(
   const chat = processChat(session);
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
+  const stall = execStallNotices.get(session);
+  if (stall) {
+    execStallNotices.set(session, null);
+    try {
+      stall.cancel();
+    } catch {
+      logWarn("exec: could not withdraw a pending stall notice on command exit");
+    }
+  }
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
     return notifyOnExit(session, status, subagentSession, resolveGatewayContext);
@@ -368,6 +388,9 @@ export async function captureOwedRequesterTarget(
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
   }
+  // Load Gateway sharing policy only for owed wakes, before taking custody of the admission.
+  const { prepareSessionPrincipalRunAuthority } =
+    await import("../gateway/session-sharing-authorization-async.js");
   const admitted = await restoreGatewayQueuedOperatorRecovery({
     agentId: to.agentId,
     context,
@@ -416,24 +439,79 @@ export function wakeOwedExec(
       : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
-    receipt = enqueueSessionEvent(owed.text, {
-      ...options,
-      execResultStored: storedRetries !== undefined,
-      agentId: owed.to.agentId,
-      sessionKey: owed.to.sessionKey,
-      source: "exec",
-      sourceRunId: owed.originFacts?.sourceRunId,
-      contextKey: owed.id,
-      sourceTurnId: owed.id,
-    });
+    receipt = enqueueSessionEvent(
+      owed.text,
+      {
+        ...options,
+        execResultStored: storedRetries !== undefined,
+        agentId: owed.to.agentId,
+        sessionKey: owed.to.sessionKey,
+        source: "exec",
+        sourceRunId: owed.originFacts?.sourceRunId,
+        contextKey: owed.id,
+        sourceTurnId: owed.id,
+      },
+      storedRetries === 0 ? "retry" : "shared",
+    );
   } catch (error) {
-    const failed = { status: "failed", executionStarted: false, delivered: false } as const;
-    return settleOwedExecWake(owed, { ...failed, error: formatErrorMessage(error) }, wakeAgain);
+    const failure: SessionEventOutcome = {
+      status: "failed",
+      executionStarted: false,
+      delivered: false,
+      error: formatErrorMessage(error),
+    };
+    if (wakeAgain && error instanceof SystemEventQueueFullError) {
+      const ready = takeSessionEventBatchRetry(owed.to.agentId, owed.to.sessionKey);
+      let stopped = false;
+      if (ready) {
+        onWake?.(() => {
+          if (stopped) {
+            return false;
+          }
+          stopped = true;
+          ready.release();
+          return true;
+        });
+      }
+      return Promise.resolve(ready?.promise)
+        .then(() =>
+          settleOwedExecWake(owed, failure, (pending) => {
+            if (stopped) {
+              return withhold(pending, "user-stop");
+            }
+            const queueKey = resolveSystemEventQueueKey(pending.to.sessionKey, pending.to.agentId);
+            const retry = hasSystemEventWakeCapacity(queueKey)
+              ? wakeAgain(pending)
+              : withhold(pending, "failed");
+            ready?.release();
+            return retry;
+          }),
+        )
+        .finally(() => ready?.release());
+    }
+    return settleOwedExecWake(owed, failure, wakeAgain);
   }
   onWake?.(receipt.cancel);
   return receipt.settled.then((outcome) => {
     if (outcome.status === "completed") {
       onCompleted?.();
+    } else if (outcome.status === "failed") {
+      const shared = receipt.retryFolded?.(async (target, bind) => {
+        let completed = false;
+        const retry = (stored: Owed) =>
+          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
+            completed = true;
+          });
+        await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);
+        return completed;
+      });
+      if (shared) {
+        return shared.then((completed) => {
+          if (completed) {
+            onCompleted?.();
+          }
+        });
+      }
     }
     return settleOwedExecWake(owed, outcome, wakeAgain);
   });
@@ -557,6 +635,11 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          if (session.resumesYieldedRun) {
+            logInfo(
+              `exec: delivering exit wake ${owed.id} for ${session.id} (${sessionKind(eventSessionKey)} session; yielded run ${session.yieldWaiterRunId ?? "none"}).`,
+            );
+          }
           beginNotifyOnExit(session);
           void wakeOwedExec(
             owed,

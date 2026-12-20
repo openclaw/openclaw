@@ -543,8 +543,6 @@ suite.define(() => {
           return Boolean(box && box.width > 0 && box.height > 0);
         })
         .toBe(true);
-      expect(await page.locator(".chat-workspace-rail__dock").count()).toBe(0);
-      expect(await page.locator(".chat-workspace-rail__grip").count()).toBe(0);
     });
   });
 

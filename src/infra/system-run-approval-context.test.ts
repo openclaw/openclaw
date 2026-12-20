@@ -81,6 +81,14 @@ describe("parsePreparedSystemRunPayload", () => {
     },
   );
 
+  test.each([
+    ["app", "app"],
+    ["other", undefined],
+    [undefined, undefined],
+  ])("recognizes only the app exec host in prepare metadata (%s)", (execHost, expected) => {
+    expect(parsePayload({ plan: preparedPlan, execHost })?.execHost).toBe(expected);
+  });
+
   test("parses prepared exec policy metadata", () => {
     const execPolicy = { security: "allowlist", ask: "always" };
     expect(parsePayload({ plan: preparedPlan, execPolicy })).toEqual({

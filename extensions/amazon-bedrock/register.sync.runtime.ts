@@ -25,6 +25,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveBedrockPromptCachePolicy,
   resolveBedrockCachePoint,
+  resolveBedrockCacheRetention,
   resolveModelProfileClasses,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
@@ -438,7 +439,10 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
             if (traits) {
               injectBedrockCachePoints(
                 payloadRecord,
-                resolveBedrockCachePoint(traits.cachePolicy, merged.cacheRetention ?? "short"),
+                resolveBedrockCachePoint(
+                  traits.cachePolicy,
+                  resolveBedrockCacheRetention(traits.cachePolicy, merged),
+                ),
                 context,
               );
             }

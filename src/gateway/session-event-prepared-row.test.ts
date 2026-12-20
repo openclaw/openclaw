@@ -80,7 +80,7 @@ it.each([0, 7])(
       await settled;
       await drainSessionEventPublications(projection);
       expect(published).toEqual([...keys.slice(1), keys[0]]);
-      expect(preparations).toBeLessThanOrEqual(keys.length * 2);
+      expect(preparations).toBe(keys.length);
       expect(tasks).toEqual(new Set(["gateway:session-event"]));
     } finally {
       held.resolve();
@@ -93,6 +93,38 @@ it.each([0, 7])(
     }
   },
 );
+
+it("does not livelock when synchronous row preparation exceeds the turn budget", async () => {
+  vi.useFakeTimers({ toFake: ["setImmediate", "clearImmediate"] });
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const cfg = { agents: { entries: { main: {} } } };
+  setRuntimeConfigSnapshot(cfg);
+  const key = "agent:main:slow-prep";
+  const projection = createSessionRowProjectionFixture({
+    cfg,
+    store: { [key]: { sessionId: key, updatedAt: 1 } },
+  });
+  let preparations = 0;
+  projection.withPreparedExactRows = async (queries, consume) => {
+    preparations++;
+    now += 7;
+    return readPreparedSessionRows(projection, () => true, queries, consume);
+  };
+  const published = vi.fn();
+  try {
+    const work = withPreparedSessionEventRow(projection, key, "main", published);
+    await vi.runAllTimersAsync();
+    await work;
+    await drainSessionEventPublications(projection);
+    expect(published).toHaveBeenCalledOnce();
+    expect(preparations).toBe(1);
+  } finally {
+    projection.dispose();
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
+});
 
 it.each(["replacement", "reset"])(
   "drops an old lifecycle receipt after a yielded %s",

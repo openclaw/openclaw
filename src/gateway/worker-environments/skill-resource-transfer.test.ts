@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
@@ -839,4 +839,73 @@ it.each(
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(transport.allocated).toBeDefined();
   await expectMissing(transport.allocated!);
+});
+
+it("sizes batched uploads incrementally for Unicode, empty, metadata-heavy, and exact-limit chunks", async () => {
+  const { snapshot, filePath, carrier } = await fixture("ssh", 0);
+  const base = path.dirname(filePath);
+  const cjkDir = "日".repeat(80);
+  const cjkStem = "本".repeat(75);
+  const expected = new Map<string, Buffer>();
+  for (let index = 0; index < 245; index += 1) {
+    expected.set(`metadata/${cjkDir}/${cjkStem}-${index}-🦞.txt`, Buffer.alloc(0));
+  }
+  const exactLimitPayload = Buffer.alloc(110_000, 0xab);
+  expected.set("z-exact-limit.bin", exactLimitPayload);
+  expected.set("z-trailing-empty.txt", Buffer.alloc(0));
+  expected.set("z-trailing-unicode-日本語.txt", Buffer.from("trailing utf8 🦞\n"));
+
+  for (const [name, content] of expected) {
+    await writeFile(base, name, content);
+  }
+
+  const writeSizes: number[] = [];
+  let writeEnvelopeStringifies = 0;
+  const origStringify = JSON.stringify;
+  const stringifySpy = vi.spyOn(JSON, "stringify").mockImplementation((value, replacer, space) => {
+    const out = origStringify.call(
+      JSON,
+      value,
+      replacer as Parameters<typeof JSON.stringify>[1],
+      space as Parameters<typeof JSON.stringify>[2],
+    );
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      (value as { op?: unknown }).op === "write" &&
+      Array.isArray((value as { files?: unknown }).files) &&
+      (value as { files: unknown[] }).files.length > 0
+    ) {
+      writeEnvelopeStringifies += 1;
+    }
+    return out;
+  });
+
+  let resources: Awaited<ReturnType<typeof transferSkillResources>>;
+  try {
+    resources = await transfer(carrier, snapshot, {
+      before: (command, op) => {
+        if (op === "write") {
+          writeSizes.push(Buffer.byteLength(command.input!));
+        }
+        return command;
+      },
+    });
+  } finally {
+    stringifySpy.mockRestore();
+  }
+
+  await withResources(resources, async (_resources, remote) => {
+    for (const [name, content] of expected) {
+      expect(await fs.readFile(path.join(remote, name))).toEqual(content);
+    }
+  });
+
+  expect(carrier.writes).toBeGreaterThanOrEqual(3);
+  expect(writeSizes).toHaveLength(carrier.writes);
+  const largestRequest = Math.max(...writeSizes);
+  expect(largestRequest).toBeLessThanOrEqual(INPUT_LIMIT);
+  expect(INPUT_LIMIT - largestRequest).toBeLessThan(4);
+  expect(writeEnvelopeStringifies).toBe(carrier.writes);
 });

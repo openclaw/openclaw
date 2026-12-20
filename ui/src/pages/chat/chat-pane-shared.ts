@@ -22,7 +22,7 @@ import {
 } from "./chat-pane-handoff-lifecycle.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
-export type PaneSessionChangeOptions = { replace?: boolean };
+export type PaneSessionChangeOptions = { replace?: boolean; splitRight?: { draft: string } };
 const PANE_SESSION_HANDOFF_LIMIT = 4;
 
 function paneHandoffs(
