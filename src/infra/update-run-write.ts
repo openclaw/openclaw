@@ -86,14 +86,6 @@ export function applyUpdateRunStep(
     }
   };
   if (
-    record.status === "succeeded" &&
-    step.status === "completed" &&
-    step.step === "finalize:owed:service-definition"
-  ) {
-    upsertStep(record, step);
-    return;
-  }
-  if (
     record.finishedAtMs !== null &&
     (record.status === "succeeded" ||
       (record.status === "skipped" && record.reason === "already-current") ||
@@ -106,6 +98,7 @@ export function applyUpdateRunStep(
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
       "diagnostic:recovery-artifact-cleanup",
+      "finalize:owed:service-definition",
       "plugins",
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
