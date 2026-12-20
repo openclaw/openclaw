@@ -145,11 +145,13 @@ function createLazyGoogleRealtimeVoiceBridge(
           }
           pendingGreeting = instructions;
         },
-    handleBargeIn: (options) => {
-      if (lifecycle.isActive()) {
-        requireBridge().handleBargeIn?.(options);
-      }
-    },
+    handleBargeIn: duplex
+      ? undefined
+      : (options) => {
+          if (lifecycle.isActive()) {
+            requireBridge().handleBargeIn?.(options);
+          }
+        },
     submitToolResult: (callId, result, options) => {
       if (!lifecycle.isActive()) {
         return undefined;

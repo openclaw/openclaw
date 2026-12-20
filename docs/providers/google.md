@@ -489,10 +489,11 @@ keeps Google's default.
 
 For **Gemini Live Duplex 1**, select Google in Settings → Talk, set
 `talk.realtime.model` to `gemini-live-duplex-1`, and select `gateway-relay`.
-For Voice Call, use the Google model path above. Start the call and speak.
-To hear a greeting first, request one in the session instructions.
+For Voice Call, use the Google model path above. Speak into the microphone. Request a greeting in the session instructions.
 Duplex supports continuous audio and function calls. Typed turns and camera
-frames are unavailable. End the call to stop streaming.
+frames are unavailable. Voice Call can greet at connection time. Use another
+Live model for an outbound greeting held for answering-machine detection. End
+the call to stop streaming.
 [Google's Duplex guide](https://aistudio.google.com/docs/live-api/duplex).
 
 In Control UI Video Talk, the browser sends up to one JPEG frame per second

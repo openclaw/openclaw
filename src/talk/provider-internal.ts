@@ -25,6 +25,8 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   modelFamilySettings?: TalkCatalogResult["realtime"]["providers"][number]["modelFamilySettings"];
   supportsAgentConsult?: false;
   supportsPromptedSpeech?: false;
+  /** Open a conversation with create-time instructions on providers that cannot inject a later greeting. */
+  initialGreetingMode?: "session-instructions";
   handlesAgentConsult?: boolean;
   supportsGatewayControl?: boolean;
 };

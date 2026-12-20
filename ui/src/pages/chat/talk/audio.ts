@@ -223,9 +223,20 @@ export class RealtimeTalkPcmOutputQueue {
     return this.sources.size > 0;
   }
 
+  get playbackBoundary(): number {
+    return this.playhead;
+  }
+
   get playbackDelayMs(): number {
+    return this.remainingDelayMs(this.playhead);
+  }
+
+  remainingDelayMs(boundary: number): number {
     return this.context
-      ? Math.max(0, Math.ceil((this.playhead - this.context.currentTime) * 1000))
+      ? Math.max(
+          0,
+          Math.ceil((Math.min(this.playhead, boundary) - this.context.currentTime) * 1000),
+        )
       : 0;
   }
 

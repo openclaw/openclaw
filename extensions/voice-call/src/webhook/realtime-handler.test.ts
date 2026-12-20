@@ -3,6 +3,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type {
   RealtimeVoiceBridge,
+  ResolvedRealtimeVoiceProvider,
   RealtimeVoiceProviderPlugin,
   RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -111,6 +112,7 @@ function makeCallHarness(
     deps?: {
       manager?: Partial<CallManager>;
       providerConfig?: Record<string, unknown>;
+      capabilities?: ResolvedRealtimeVoiceProvider["capabilities"];
       realtimeProvider?: RealtimeVoiceProviderPlugin;
       resolveInstructions?: (call: CallRecord) => string;
       streamDisconnectLifecycle?: StreamDisconnectGrace;
@@ -158,6 +160,7 @@ function makeCallHarness(
       agentId: record.agentId ?? "main",
       provider,
       providerConfig: options.deps?.providerConfig ?? { apiKey: "test-key" },
+      capabilities: options.deps?.capabilities,
       instructions: options.deps?.resolveInstructions?.(record) ?? config.instructions,
     }),
     "/voice/webhook",
@@ -386,6 +389,65 @@ describe("RealtimeCallHandler path routing", () => {
     expect(payload.body).toMatch(
       /wss:\/\/public\.example:8443\/api\/custom\/stream\/realtime\/[0-9a-f-]{36}/,
     );
+  });
+
+  it("speaks a create-time opening once and forwards the microphone over continuous output", async () => {
+    const greeting = "The lab is open.";
+    const call = makeCallRecord("CA-continuous", {
+      direction: "outbound",
+      metadata: { initialMessage: greeting },
+    });
+    const sendAudio = vi.fn();
+    const triggerGreeting = vi.fn();
+    const { start } = makeCallHarness(
+      { sendAudio, triggerGreeting, outputAudioMode: "continuous" },
+      {
+        call,
+        deps: {
+          capabilities: {
+            ...PROVIDER_BARGE_IN_CAPABILITIES,
+            supportsPromptedSpeech: false,
+            initialGreetingMode: "session-instructions",
+          },
+        },
+      },
+    );
+    const { ws, callbacks } = await start();
+    expect(callbacks.instructions).toContain(greeting);
+    callbacks.onReady?.();
+    callbacks.onAudio(Buffer.alloc(1600, 0xff));
+    const mic = Buffer.alloc(160, 0x89);
+    sendMedia(ws, mic);
+    await waitFor(() => expect(sendAudio).toHaveBeenCalledWith(mic));
+    expect(triggerGreeting).not.toHaveBeenCalled();
+  });
+
+  it("preserves an AMD-gated greeting before rejecting a provider with only create-time speech", async () => {
+    const call = makeCallRecord("CA-screened", {
+      direction: "outbound",
+      metadata: { initialMessage: "Private opening.", voicemailManagedByHost: true },
+    });
+    const { handler, createBridge } = makeCallHarness(
+      {},
+      {
+        call,
+        deps: {
+          capabilities: {
+            ...PROVIDER_BARGE_IN_CAPABILITIES,
+            supportsPromptedSpeech: false,
+            initialGreetingMode: "session-instructions",
+          },
+        },
+      },
+    );
+    const ws = await connectWs((await startRealtimeServer(handler, call.providerCallId)).url);
+    const closed = once(ws, "close");
+    sendCarrierStart(ws, "MZ-screened", "CA-screened");
+    const [code, reason] = await closed;
+    expect(code).toBe(1008);
+    expect(String(reason)).toMatch(/prompted speech/);
+    expect(createBridge).not.toHaveBeenCalled();
+    expect(call.metadata?.initialMessage).toBe("Private opening.");
   });
 
   it("normalizes Twilio outbound realtime directions", async () => {

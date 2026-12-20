@@ -74,6 +74,8 @@ export function withGoogleLiveCapabilities(
         ...capabilities,
         transports: ["gateway-relay"],
         supportsBrowserSession: false,
+        supportsBargeIn: false,
+        initialGreetingMode: "session-instructions",
         supportsPromptedSpeech: false,
         supportsVideoFrames: false,
         supportsSessionResumption: false,

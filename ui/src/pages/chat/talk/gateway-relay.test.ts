@@ -425,6 +425,26 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     void transport.stop();
   });
 
+  it("releases marks and a final consult result as their audio finishes during continuous playback", async () => {
+    vi.useFakeTimers();
+    const { client, transport } = await startRelay(createConsultClient());
+    emitAudio(zeroPcmBase64(24000));
+    relayEvent({ type: "mark", markName: "first" });
+    await emitConsultAndWait(client);
+    emitFinal("ready");
+    await vi.advanceTimersByTimeAsync(0);
+    audioClock.currentTime = 0.5;
+    emitAudio(zeroPcmBase64(24000));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(0);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+    audioClock.currentTime = 1;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(1);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toEqual([readyResultCall]);
+    void transport.stop();
+  });
+
   it("clears pending provider mark timers when stopped", async () => {
     vi.useFakeTimers();
     const { client, transport } = await startRelay();

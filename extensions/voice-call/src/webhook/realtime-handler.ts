@@ -205,7 +205,7 @@ type RealtimeTelephonyBinding = {
   close: (cause?: RealtimeCallEndCause) => Promise<void>;
   endCall: () => void;
   noteMediaActivity: () => void;
-  playVoicemail: (instructions: string) => Promise<void>;
+  playVoicemail?: (instructions: string) => Promise<void>;
   retire: () => void;
 };
 
@@ -522,11 +522,15 @@ export class RealtimeCallHandler {
   }
 
   speak(callId: string, instructions: string): RealtimeCallControlResult {
+    const active = this.activeBridgesByCallId.get(callId);
+    if (active && !active.bridge.triggerGreeting) {
+      return { success: false, error: "This realtime provider cannot speak a mid-call prompt." };
+    }
     return speakOnRealtimeBridge(this.activeBridgesByCallId, callId, instructions);
   }
 
   playVoicemail(callId: string, instructions: string): Promise<void> | undefined {
-    return this.activeTelephonyBindingsByCallId.get(callId)?.playVoicemail(instructions);
+    return this.activeTelephonyBindingsByCallId.get(callId)?.playVoicemail?.(instructions);
   }
 
   async drainCall(callId: string): Promise<void> {
@@ -679,6 +683,26 @@ export class RealtimeCallHandler {
       return null;
     }
 
+    const createTimeGreeting =
+      registration.capabilities?.initialGreetingMode === "session-instructions";
+    if (
+      createTimeGreeting &&
+      callRecord.direction === "outbound" &&
+      (callRecord.metadata?.voicemailManagedByHost || callRecord.metadata?.pendingNotifyAmd) &&
+      callRecord.metadata?.answeredBy !== "human" &&
+      normalizeOptionalString(callRecord.metadata?.initialMessage)
+    ) {
+      // The recipient is still unknown. Putting the greeting into session instructions
+      // here would speak before AMD, and the model cannot accept it after admission.
+      const message = "Select a realtime model with prompted speech for an AMD-gated opening.";
+      console.warn(`[voice-call] ${message}`);
+      if (!this.activeBridgesByCallId.has(callId)) {
+        await emitCallEnd("error");
+      }
+      ws.close(1008, message);
+      return null;
+    }
+
     const { baseFields } = preparedCall;
     let initialGreeting: string | undefined;
     await this.manager.updateCallMetadata(callRecord, (metadata) => {
@@ -724,9 +748,10 @@ export class RealtimeCallHandler {
         "[voice-call] This realtime model uses native agent delegation; hang-up is available through the call-scoped OpenClaw agent, while other custom realtime function tools remain unavailable.",
       );
     }
-    const initialGreetingInstructions = handlesAgentConsult
-      ? buildVerbatimGreetingInstructions(instructions, initialGreeting)
-      : buildGreetingInstructions(instructions, initialGreeting);
+    const initialGreetingInstructions =
+      handlesAgentConsult || createTimeGreeting
+        ? buildVerbatimGreetingInstructions(instructions, initialGreeting)
+        : buildGreetingInstructions(instructions, initialGreeting);
     const isDelayedOutboundGreeting =
       handlesAgentConsult &&
       callRecord.direction === "outbound" &&
@@ -737,9 +762,10 @@ export class RealtimeCallHandler {
       (handlesAgentConsult ||
         (Boolean(callRecord.metadata?.voicemailManagedByHost) &&
           callRecord.metadata?.mode !== "notify"));
-    const sessionInstructions = isDelayedOutboundGreeting
-      ? initialGreetingInstructions
-      : instructions;
+    const sessionInstructions =
+      isDelayedOutboundGreeting || (createTimeGreeting && initialGreetingInstructions)
+        ? initialGreetingInstructions
+        : instructions;
     const harness = createRealtimeVoiceSessionHarness({
       forcedConsults: {
         questionsMatch: (left, right) => Boolean(left && right && left.trim() === right.trim()),
@@ -788,7 +814,9 @@ export class RealtimeCallHandler {
         adapter,
         harness,
         capabilities: capabilities ?? realtimeProvider.capabilities,
-        initialGreetingInstructions,
+        // Continuous providers greet on their own clock. Their silence must never
+        // claim the opening playback gate and mute the caller indefinitely.
+        initialGreetingInstructions: createTimeGreeting ? undefined : initialGreetingInstructions,
         hostOwnsOpening,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
         idleHangupMs: this.config.idleHangupMs,
@@ -1406,7 +1434,11 @@ export class RealtimeCallHandler {
         }
       },
       noteMediaActivity: () => activity.noteMedia(),
-      playVoicemail: (speechInstructions) => hostSpeech.speak(speechInstructions),
+      // Without prompted speech, the manager retires the bridge for carrier voicemail playback.
+      playVoicemail:
+        capabilities?.supportsPromptedSpeech === false
+          ? undefined
+          : (speechInstructions) => hostSpeech.speak(speechInstructions),
       retire: () => {
         void closeBinding();
       },
