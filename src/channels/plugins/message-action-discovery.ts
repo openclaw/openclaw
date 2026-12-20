@@ -379,8 +379,9 @@ export function* listCrossChannelSchemaSupportedMessageActionsSteps(
 const MAX_COMBINED_FIELD_HELP_LENGTH = 512;
 
 function plainStringHelp(schema: TSchema) {
-  return "type" in schema &&
-    schema.type === "string" &&
+  return Type.IsString(schema) &&
+    !Type.IsRefine(schema) &&
+    !Type.IsCodec(schema) &&
     "description" in schema &&
     typeof schema.description === "string" &&
     Object.keys(schema).every((key) => key === "type" || key === "description")
@@ -405,7 +406,7 @@ function mergeToolSchemaProperties(
           first !== next &&
           first.length + next.length < MAX_COMBINED_FIELD_HELP_LENGTH
         ) {
-          target[name] = Type.Optional(Type.String({ description: first + " " + next }));
+          target[name] = Type.With(existing, { description: first + " " + next });
         }
       }
       continue;

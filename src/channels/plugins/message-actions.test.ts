@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { jsonResult } from "../../agents/tools/common.js";
@@ -579,6 +580,39 @@ it("combines only visible help for the same plain string field within one plugin
   expect(
     (await schemaProperties({ channel: "demo", advertisedActions: ["thread-list"] })).cursor,
   ).toEqual(other);
+});
+
+it("preserves custom string validation when action help overlaps", async () => {
+  const cursor = Type.Optional(
+    Type.Refine(Type.String({ description: "Read cursor." }), (value) => value.startsWith("msg-")),
+  );
+  const plain = Type.Optional(Type.String({ description: "List cursor." }));
+  const encoded = Type.Optional(
+    Type.Decode(Type.String({ description: "Encoded cursor." }), (value) => value.length),
+  );
+  const custom = Type.Optional(Type.Unsafe({ type: "string", description: "Custom cursor." }));
+  activateDiscovery({
+    actions: ["read", "thread-list"],
+    schema: [
+      { actions: ["read"], properties: { cursor, encoded, custom, after: plain } },
+      {
+        actions: ["thread-list"],
+        properties: { cursor: plain, encoded: plain, custom: plain, after: cursor },
+      },
+    ],
+  });
+  const fields = await schemaProperties({
+    channel: "demo",
+    advertisedActions: ["read", "thread-list"],
+  });
+  expect(fields.cursor).toBe(cursor);
+  expect(fields.encoded).toBe(encoded);
+  expect(fields.custom).toBe(custom);
+  expect(fields.after).toBe(plain);
+  const schema = Type.Object(fields);
+  expect(Value.Check(schema, {})).toBe(true);
+  expect(Value.Check(schema, { cursor: "msg-42" })).toBe(true);
+  expect(Value.Check(schema, { cursor: "other" })).toBe(false);
 });
 
 it("makes required and serialized properties optional", async () => {
