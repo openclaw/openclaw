@@ -11,8 +11,11 @@ export async function offerProtectedCommandInput(
     cfg: OpenClawConfig;
     submissions: ReturnType<typeof createProtectedCommandSubmissions>;
     send: (text: string) => Promise<void>;
+    revalidate?: () => Promise<void>;
+    observeExit?: (result: Promise<number | null>) => void;
+    signal?: AbortSignal;
   },
-): Promise<{ id: string; cancel: () => void } | null> {
+) {
   const base = resolveControlUiSessionLinkBase(options.cfg);
   const approval = options.manager.getLocalSnapshot(options.approved.approvalId);
   if (!base?.startsWith("https://") || approval?.decision !== "allow-once") {
@@ -20,7 +23,12 @@ export async function offerProtectedCommandInput(
   }
   const gate = createGatewayProtectedCommandGate({
     ...options,
-    openApprovedStdin: createProtectedCommandRunner(),
+    openApprovedStdin: createProtectedCommandRunner(
+      undefined,
+      options.revalidate,
+      options.observeExit,
+      options.signal,
+    ),
   });
   if (!gate) {
     return null;

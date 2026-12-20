@@ -5,6 +5,9 @@ import { getProcessSupervisor, type ProcessSupervisor } from "../process/supervi
 
 export function createProtectedCommandRunner(
   getSupervisor: () => ProcessSupervisor = getProcessSupervisor,
+  revalidate?: () => Promise<void>,
+  observeExit?: (result: Promise<number | null>) => void,
+  signal?: AbortSignal,
 ): OpenApprovedStdin {
   return async (binding, { assertCurrent }) => {
     if (
@@ -38,8 +41,26 @@ export function createProtectedCommandRunner(
       timeoutMs: 60_000,
       executionIntent: "agent-tool",
       assertCurrent,
-      prepareTargetSpawn: assertCurrent,
+      prepareTargetSpawn: async () => {
+        assertCurrent();
+        await revalidate?.();
+        assertCurrent();
+      },
     });
+    const abort = () => run.cancel();
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) {
+      abort();
+    }
+    observeExit?.(
+      run
+        .wait()
+        .then(
+          (result) => (result.reason === "exit" ? result.exitCode : null),
+          () => null,
+        )
+        .finally(() => signal?.removeEventListener("abort", abort)),
+    );
     const stdin = run.stdin;
     if (!stdin) {
       run.cancel();

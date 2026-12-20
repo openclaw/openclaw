@@ -35,6 +35,10 @@ import {
 } from "../infra/exec-auto-review.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
 import {
+  getProtectedExecRuntime,
+  withProtectedExecReservation,
+} from "../infra/protected-exec-runtime.js";
+import {
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
@@ -86,6 +90,7 @@ import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
+import { hasInProcessGatewayToolCaller } from "./tools/gateway-caller-availability.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -104,7 +109,32 @@ export async function processGatewayAllowlist(
     bypassHostApprovalFloors: params.bypassHostApprovalFloors,
     host: "gateway",
   });
-  const cwdAuthorizationBound = hostSecurity === "allowlist" || hostAsk !== "off";
+  const protectedRuntime = params.protectedInput ? getProtectedExecRuntime() : undefined;
+  const protectedArgv =
+    params.protectedInput &&
+    /^\/[a-zA-Z0-9_./+-]+(?: [a-zA-Z0-9_./:+@%=-]+)*$/u.test(params.command)
+      ? params.command.split(" ")
+      : undefined;
+  const protectedRunId = params.runId;
+  if (
+    params.protectedInput &&
+    (process.platform === "win32" ||
+      !hasInProcessGatewayToolCaller() ||
+      !protectedRuntime ||
+      !protectedArgv ||
+      !protectedRunId ||
+      !params.toolCallId ||
+      params.turnSourceChannel !== "discord" ||
+      !params.turnSourceTo ||
+      hostSecurity === "deny")
+  ) {
+    return deny(
+      "Protected input requires an admitted Discord Gateway turn and one absolute command with literal arguments.",
+    );
+  }
+  const autoReview = !params.protectedInput && params.autoReview === true;
+  const cwdAuthorizationBound =
+    params.protectedInput || hostSecurity === "allowlist" || hostAsk !== "off";
   const capturedCwd = cwdAuthorizationBound
     ? await captureApprovedCwdSnapshot(params.workdir)
     : undefined;
@@ -346,6 +376,7 @@ export async function processGatewayAllowlist(
     !enforcedCommand &&
     allowlistPlanUnavailableReason !== null;
   const policyRequiresAsk =
+    params.protectedInput ||
     requiresExecApproval({
       ask: hostAsk,
       security: hostSecurity,
@@ -375,11 +406,11 @@ export async function processGatewayAllowlist(
       `Warning: allowlist auto-execution is unavailable on ${process.platform}; reviewer or explicit approval is required.`,
     );
   }
-  if (policyRequiresAsk && params.nonInteractiveApproval && params.autoReview !== true) {
+  if (policyRequiresAsk && params.nonInteractiveApproval && !autoReview) {
     return denyHeadlessApproval();
   }
   const shouldDenyUnpromptedShellExpansion =
-    params.autoReview !== true &&
+    !autoReview &&
     requiresAllowlistPlanApproval &&
     allowlistPlanUnavailableReason === "shell expansion in enforced arguments" &&
     hostAsk === "off" &&
@@ -428,6 +459,7 @@ export async function processGatewayAllowlist(
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const cronStandingGrantEligible =
+    !params.protectedInput &&
     policyRequiresAsk &&
     hostAsk !== "always" &&
     hostSecurity !== "deny" &&
@@ -577,28 +609,24 @@ export async function processGatewayAllowlist(
     const autoReviewResolvedPath = autoReviewSingleSegment
       ? await resolveExecutionTargetTrustPath(autoReviewSingleSegment.resolution, params.workdir)
       : undefined;
-    if (params.autoReview === true && autoReviewBlockedByShellStartup) {
+    if (autoReview && autoReviewBlockedByShellStartup) {
       params.warnings.push(EXEC_AUTO_REVIEW_SHELL_STARTUP_WARNING);
     }
     const autoReviewBlockedByDispatchIdentity = !unpinnedEligibility.eligible;
-    if (
-      params.autoReview === true &&
-      !autoReviewBlockedByShellStartup &&
-      !unpinnedEligibility.eligible
-    ) {
+    if (autoReview && !autoReviewBlockedByShellStartup && !unpinnedEligibility.eligible) {
       params.warnings.push(unpinnedEligibility.reason);
     }
     const canAutoReviewApprovalMiss =
-      params.autoReview === true &&
+      autoReview &&
       hostAsk !== "always" &&
       Math.max(authorizationCandidates.length, allowlistEval.segments.length) <=
         MAX_GATEWAY_AUTO_REVIEW_CANDIDATES &&
       !autoReviewBlockedByShellStartup &&
       !autoReviewBlockedByDispatchIdentity;
     let autoReviewRequiresHumanApproval =
-      (params.autoReview === true && autoReviewBlockedByShellStartup) ||
-      (params.autoReview === true && autoReviewBlockedByDispatchIdentity) ||
-      (params.autoReview === true && hostAsk !== "always" && !canAutoReviewApprovalMiss) ||
+      (autoReview && autoReviewBlockedByShellStartup) ||
+      (autoReview && autoReviewBlockedByDispatchIdentity) ||
+      (autoReview && hostAsk !== "always" && !canAutoReviewApprovalMiss) ||
       requiresAllowlistPlanApproval ||
       requiresHeredocApproval;
     if (canAutoReviewApprovalMiss) {
@@ -714,35 +742,62 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
-    const registerGatewayApproval = async (approvalId: string, acceptsNote: boolean) =>
-      await registerExecApprovalRequestForHostOrThrow({
-        approvalTransport: params.approvalTransport,
-        approvalId,
-        command: params.command,
-        env: params.requestedEnv,
-        workdir: params.workdir,
-        host: "gateway",
-        security: hostSecurity,
-        ask: hostAsk,
-        ...unavailableDecisionRequestParams,
-        commandHighlighting: params.commandHighlighting,
-        warningText: params.warnings.join("\n").trim() || undefined,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        sessionId: params.sessionId,
-        runId: params.runId,
-        toolCallId: params.toolCallId,
-        approvalDetails: acceptsNote ? params.approvalDetails : undefined,
-        trigger: params.trigger,
-        approvalReviewerDeviceIds: params.approvalReviewerDeviceId
-          ? [params.approvalReviewerDeviceId]
-          : undefined,
-        resolvedPath: await resolveApprovalAuditTrustPath(
-          allowlistEval.segments[0]?.resolution ?? null,
-          params.workdir,
-        ),
-        ...buildExecApprovalTurnSourceContext(params),
-      });
+    const protectedCommand =
+      protectedArgv && protectedRunId && protectedRuntime
+        ? {
+            runId: protectedRunId,
+            executable: protectedArgv[0]!,
+            argv: protectedArgv.slice(1),
+            cwd: params.workdir,
+          }
+        : undefined;
+    if (
+      protectedCommand &&
+      (!analysisOk ||
+        allowlistEval.segments.length !== 1 ||
+        JSON.stringify(allowlistEval.segments[0]?.argv) !== JSON.stringify(protectedArgv))
+    ) {
+      return deny("Protected input does not support shell syntax or rewritten command arguments.");
+    }
+    const registerGatewayApproval = async (approvalId: string, acceptsNote: boolean) => {
+      const register = async () =>
+        await registerExecApprovalRequestForHostOrThrow({
+          approvalTransport: params.approvalTransport,
+          approvalId,
+          command: params.command,
+          ...(protectedCommand
+            ? { commandArgv: [protectedCommand.executable, ...protectedCommand.argv] }
+            : {}),
+          env: params.requestedEnv,
+          workdir: params.workdir,
+          host: "gateway",
+          security: hostSecurity,
+          ask: hostAsk,
+          ...unavailableDecisionRequestParams,
+          commandHighlighting: params.commandHighlighting,
+          warningText: params.warnings.join("\n").trim() || undefined,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          runId: params.runId,
+          toolCallId: params.toolCallId,
+          approvalDetails: acceptsNote ? params.approvalDetails : undefined,
+          trigger: params.trigger,
+          approvalReviewerDeviceIds: params.approvalReviewerDeviceId
+            ? [params.approvalReviewerDeviceId]
+            : undefined,
+          resolvedPath:
+            protectedCommand?.executable ??
+            (await resolveApprovalAuditTrustPath(
+              allowlistEval.segments[0]?.resolution ?? null,
+              params.workdir,
+            )),
+          ...buildExecApprovalTurnSourceContext(params),
+        });
+      return protectedCommand
+        ? await withProtectedExecReservation({ ...protectedCommand, approvalId }, register)
+        : await register();
+    };
     const approvalRoute = await createExecApprovalRequestRoute({
       warnings: params.warnings,
       approvalRunningNoticeMs: params.approvalRunningNoticeMs,
@@ -752,7 +807,7 @@ export async function processGatewayAllowlist(
       register: (id, surface) => registerGatewayApproval(id, surface.kind !== "disabled"),
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
-      requiresExplicitApproval: requiresInlineEvalApproval,
+      requiresExplicitApproval: params.protectedInput === true || requiresInlineEvalApproval,
       requiresAutoReviewHumanApproval:
         autoReviewRequiresHumanApproval ||
         requiresHeredocApproval ||
@@ -773,6 +828,9 @@ export async function processGatewayAllowlist(
       outcome: "success",
       severity: "low",
     });
+    if (protectedCommand && approvalRoute.kind === "inline") {
+      return deny("Protected input needs a human allow-once decision.", approvalId);
+    }
     if (approvalRoute.kind === "inline") {
       const strictInlineEvalDecision = approvalRoute.state;
 
@@ -837,7 +895,7 @@ export async function processGatewayAllowlist(
         signal: params.signal,
         askFallback,
         resolveTimedOut: applyTimedOutAllowlistFallback,
-        requiresExplicitApproval: requiresInlineEvalApproval,
+        requiresExplicitApproval: params.protectedInput === true || requiresInlineEvalApproval,
         requiresAutoReviewHumanApproval:
           autoReviewRequiresHumanApproval ||
           requiresHeredocApproval ||
@@ -894,6 +952,7 @@ export async function processGatewayAllowlist(
       });
       return {
         deniedReason,
+        decision,
         requestFailed: false,
         authorizationSource:
           decision === null ? ("ask-fallback" as const) : ("explicit-approval" as const),
@@ -918,6 +977,63 @@ export async function processGatewayAllowlist(
           ? { allowAlwaysDecision: decision.allowAlwaysDecision }
           : {}),
       });
+
+    if (protectedCommand && protectedRuntime) {
+      const decision = await resolveApprovalForExecution(() => undefined);
+      if (decision.deniedReason || decision.decision !== "allow-once") {
+        return deny("Protected input was not explicitly approved.", approvalId);
+      }
+      await commitApprovalDecision(decision);
+      const recordOutcome = await params.admitShellDispatch?.();
+      const target = buildExecApprovalFollowupTarget(params, approvalId);
+      const outcome = await protectedRuntime({
+        ...protectedCommand,
+        approvalId,
+        signal: params.signal,
+        assertCurrent: () => {
+          params.signal?.throwIfAborted();
+          assertCurrent();
+        },
+        revalidate: async () => {
+          if (await resolveApprovalDrift()) {
+            throw new Error("Protected exec approval binding changed.");
+          }
+        },
+        send: async (text) => {
+          const { sendExecApprovalFollowup } =
+            await import("./bash-tools.exec-approval-followup.js");
+          if (!(await sendExecApprovalFollowup({ ...target, direct: true, resultText: text }))) {
+            throw new Error("Could not deliver the protected input link.");
+          }
+        },
+      });
+      if (outcome.status !== "exited") {
+        if (outcome.status === "denied") {
+          await recordOutcome?.({ kind: "not-dispatched" });
+        }
+        return deny(
+          outcome.status === "unconfirmed"
+            ? "Protected command outcome unconfirmed; do not retry the code."
+            : "Protected input unavailable.",
+          approvalId,
+        );
+      }
+      await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
+      const text = `Protected command exited with code ${outcome.exitCode}. Output was suppressed.`;
+      return {
+        pendingResult: {
+          content: [{ type: "text", text }],
+          details: {
+            status: outcome.exitCode === 0 ? "completed" : "failed",
+            exitCode: outcome.exitCode,
+            durationMs: 0,
+            aggregated: text,
+            timedOut: false,
+            cwd: params.workdir,
+          },
+        },
+      };
+    }
 
     if (
       params.approvalFollowupMode === undefined &&

@@ -17,6 +17,7 @@ import {
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
+import { bindProtectedExecRuntime } from "../infra/protected-exec-runtime.js";
 import {
   SYSTEM_AGENT_APPROVAL_DECISIONS,
   type SystemAgentApprovalRequestPayload,
@@ -186,6 +187,57 @@ export function createGatewayAuxHandlers(
     { cacheRejections: true },
   );
   const protectedCommandSubmissions = createProtectedCommandSubmissions();
+  const unbindProtectedExec = bindProtectedExecRuntime(async (options) => {
+    const approval = execApprovalManager.getLocalSnapshot(options.approvalId);
+    const claim = approval && execApprovalManager.readProtectedStdinClaim(approval);
+    const requesterId = approval?.requestedByProfileId;
+    if (
+      !approval ||
+      !claim ||
+      !requesterId ||
+      approval.request.runId !== options.runId ||
+      options.signal?.aborted
+    ) {
+      return { status: "denied" };
+    }
+    let exit: Promise<number | null> | undefined;
+    const prompt = await offerProtectedCommandInput({
+      manager: execApprovalManager,
+      cfg: getRuntimeConfig(),
+      submissions: protectedCommandSubmissions,
+      claim,
+      approved: { ...options, hostId: "gateway", requesterId },
+      assertCurrent: options.assertCurrent,
+      revalidate: options.revalidate,
+      signal: options.signal,
+      observeExit: (result) => {
+        exit = result;
+      },
+      send: options.send,
+    });
+    if (!prompt) {
+      return { status: "denied" };
+    }
+    const timer = setTimeout(prompt.cancel, Math.max(0, approval.expiresAtMs - Date.now()));
+    timer.unref();
+    options.signal?.addEventListener("abort", prompt.cancel, { once: true });
+    if (options.signal?.aborted) {
+      prompt.cancel();
+    }
+    try {
+      const status = await prompt.result;
+      if (status === "written") {
+        const exitCode = await exit;
+        return typeof exitCode === "number"
+          ? { status: "exited", exitCode }
+          : { status: "unconfirmed" };
+      }
+      return { status: status === "unconfirmed" ? "unconfirmed" : "denied" };
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", prompt.cancel);
+    }
+  });
   const questionManager = new QuestionManager(params.scheduler, () =>
     params.log.warn?.("Question terminal publication failed; answer state retained."),
   );
@@ -423,6 +475,7 @@ export function createGatewayAuxHandlers(
         for (const manager of approvalManagers) {
           manager.retire();
         }
+        unbindProtectedExec();
         protectedCommandSubmissions.close();
         questionManager.close();
         await Promise.allSettled([ready]);
@@ -481,18 +534,6 @@ export function createGatewayAuxHandlers(
     beginCloseApprovalObservers,
     stopOperatorInteractions,
     questionManager,
-    offerProtectedCommandInput: (
-      options: Omit<
-        Parameters<typeof offerProtectedCommandInput>[0],
-        "manager" | "cfg" | "submissions"
-      >,
-    ) =>
-      offerProtectedCommandInput({
-        ...options,
-        manager: execApprovalManager,
-        cfg: getRuntimeConfig(),
-        submissions: protectedCommandSubmissions,
-      }),
     extraHandlers: {
       "exec.protectedInput.submit": createProtectedCommandInputHandler(protectedCommandSubmissions),
       "exec.approval.get": execApprovalHandler("exec.approval.get"),

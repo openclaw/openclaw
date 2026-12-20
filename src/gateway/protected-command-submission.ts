@@ -11,6 +11,7 @@ type Entry = {
   gate: Gate;
   expiresAtMs: number;
   claimed: boolean;
+  finish: (status: Status) => void;
 };
 
 const MAX_PENDING = 128;
@@ -22,6 +23,7 @@ export function createProtectedCommandSubmissions() {
   let closed = false;
   const drop = (id: string, entry: Entry) => {
     entry.gate.cancel();
+    entry.finish("denied");
     entries.delete(id);
   };
   return {
@@ -45,10 +47,12 @@ export function createProtectedCommandSubmissions() {
       }
       const id = `stdin_${randomUUID().replaceAll("-", "")}`;
       const binding = { ...options.binding, argv: [...options.binding.argv] };
-      const entry = { ...options, binding, claimed: false };
+      const settlement = Promise.withResolvers<Status>();
+      const entry = { ...options, binding, claimed: false, finish: settlement.resolve };
       entries.set(id, entry);
       return {
         id,
+        result: settlement.promise,
         cancel() {
           if (entries.get(id) === entry) {
             drop(id, entry);
@@ -76,8 +80,11 @@ export function createProtectedCommandSubmissions() {
         }
         entry.claimed = true;
         try {
-          return await entry.gate.submit(entry.binding, input, submitter.assertCurrent);
+          const status = await entry.gate.submit(entry.binding, input, submitter.assertCurrent);
+          entry.finish(status);
+          return status;
         } catch {
+          entry.finish("unconfirmed");
           return "unconfirmed";
         } finally {
           if (entries.get(id) === entry) {

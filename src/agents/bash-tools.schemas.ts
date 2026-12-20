@@ -22,6 +22,12 @@ const PROCESS_TOOL_ACTIONS = [
 export const execSchema = Type.Object({
   title: executionTitleSchema(),
   command: Type.String({ description: "Shell command." }),
+  protectedInput: Type.Optional(
+    Type.Boolean({
+      description:
+        "Request one-time private stdin from the Discord requester. Gateway-only; use one absolute executable and literal arguments, with no shell syntax. Requires explicit approval. Never put the value in the command.",
+    }),
+  ),
   workdir: Type.Optional(
     Type.String({
       description:

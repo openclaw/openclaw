@@ -106,6 +106,10 @@ export class ExecApprovalManager<
     return { record, claim };
   }
 
+  readProtectedStdinClaim(record: ExecApprovalRecord<TPayload>): symbol | undefined {
+    return this.protectedStdinClaims.get(record);
+  }
+
   isProtectedStdinClaim(record: ExecApprovalRecord<TPayload>, claim: symbol): boolean {
     return this.protectedStdinClaims.get(record) === claim;
   }

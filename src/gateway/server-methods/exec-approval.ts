@@ -32,6 +32,7 @@ import {
   resolveExecApprovalsFromFile,
   loadExecApprovalsReadOnlyAsync,
 } from "../../infra/exec-approvals.js";
+import { readProtectedExecReservation } from "../../infra/protected-exec-runtime.js";
 import {
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
@@ -348,9 +349,27 @@ export function createExecApprovalHandlers(
               })
             : null,
         };
+        const protectedExec = readProtectedExecReservation(explicitId);
+        if (
+          protectedExec &&
+          (host !== "gateway" ||
+            nodeId ||
+            !trustedAgentRuntime ||
+            request.runId !== protectedExec.runId ||
+            request.turnSourceChannel !== "discord" ||
+            request.resolvedPath !== protectedExec.executable ||
+            request.cwd !== protectedExec.cwd ||
+            JSON.stringify(request.commandArgv) !==
+              JSON.stringify([protectedExec.executable, ...protectedExec.argv]))
+        ) {
+          rejectRequest("Protected exec approval binding is unavailable.");
+          return;
+        }
         let record: ReturnType<typeof manager.create>;
         try {
-          record = manager.create(request, timeoutMs, explicitId);
+          record = protectedExec
+            ? manager.createProtectedStdinApproval(request, timeoutMs, explicitId).record
+            : manager.create(request, timeoutMs, explicitId);
         } catch (error) {
           if (error instanceof InvalidApprovalIdError) {
             respond(

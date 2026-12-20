@@ -529,6 +529,22 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           trustedSafeBinDirs,
         });
 
+        if (
+          params.protectedInput &&
+          (host !== "gateway" ||
+            sandbox ||
+            bypassApprovals ||
+            params.pty ||
+            params.background ||
+            params.elevated ||
+            params.env ||
+            approvalTransport)
+        ) {
+          throw new Error(
+            "Protected input requires a directly admitted foreground Gateway exec without PTY, elevation or environment overrides.",
+          );
+        }
+
         // Recorded Full access consent clears the Gateway's strict inline-eval
         // floor on both device routes; the device's own policy still applies.
         const nodeStrictInlineEval =
@@ -588,6 +604,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
             shellPathBaseline,
+            protectedInput: params.protectedInput === true,
             title,
             legacyScratchRequestedEnv,
             hostAddedEnvKeys,
