@@ -162,7 +162,9 @@ Mattermost responds to DMs automatically. Channel behavior is controlled by `cha
     Respond to every channel message.
   </Tab>
   <Tab title="onchar">
-    Respond when a message starts with a trigger prefix.
+    A prefix starts chat. `! hello` sends `hello` to the agent. With `commands.text`
+    and [`commands.bash`](/tools/slash-commands) enabled, authorized senders can use
+    `@<bot-username> /bash <command>`.
   </Tab>
 </Tabs>
 

@@ -521,6 +521,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
         MessageSidLast:
           allMessageIds.length > 1 ? allMessageIds[allMessageIds.length - 1] : undefined,
         CommandSource: commandAuthorized && isControlCommand ? ("text" as const) : undefined,
+        CommandInterpretationSuppressed: oncharTriggered && !isControlCommand ? true : undefined,
       },
     });
     const pinnedMainDmOwner =
