@@ -21,6 +21,7 @@ import * as discordMessagingActionRuntime from "../send.js";
 import type { DiscordSendComponents, DiscordSendEmbeds } from "../send.shared.js";
 import { resolveDiscordChannelId } from "../target-parsing.js";
 import type { DiscordMessagingActionContext } from "./runtime.messaging.shared.js";
+import { isDiscordActiveThreadCursor } from "./runtime.messaging.thread-list.js";
 import { readDiscordAutoArchiveDurationParam } from "./runtime.shared.js";
 
 function resolveActionReplyReference(ctx: DiscordMessagingActionContext, replyToId?: string) {
@@ -270,7 +271,7 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
       if (archived && !channelId) {
         throw new Error("Choose a parent channel ID to list public archived threads.");
       }
-      if (!archived && before && !/^\d{1,20}$/.test(before)) {
+      if (!archived && before && !isDiscordActiveThreadCursor(before)) {
         throw new Error(
           "Use a Discord thread ID as the active list cursor. Archive pages use ISO timestamps.",
         );

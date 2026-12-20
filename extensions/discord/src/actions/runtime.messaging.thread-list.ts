@@ -51,6 +51,12 @@ export function readDiscordChannelType(value: unknown): number | undefined {
   return typeof type === "number" ? type : undefined;
 }
 
+const INCOMPLETE_THREAD_PAGE = "Discord returned an incomplete thread page. Retry this listing.";
+
+export function isDiscordActiveThreadCursor(value: string): boolean {
+  return /^\d{1,20}$/.test(value);
+}
+
 export async function projectDiscordThreadPage(params: {
   value: unknown;
   guildId: string;
@@ -67,7 +73,7 @@ export async function projectDiscordThreadPage(params: {
     !Array.isArray(response.members) ||
     (params.archived && typeof response.has_more !== "boolean")
   ) {
-    throw new Error("Discord returned an incomplete thread page. Retry this listing.");
+    throw new Error(INCOMPLETE_THREAD_PAGE);
   }
   const { guildId, parent, archived } = params;
   const threads: unknown[] = [];
@@ -81,14 +87,23 @@ export async function projectDiscordThreadPage(params: {
     const threadGuildId = readDiscordChannelStringField(thread, "guild_id");
     const channelType = readDiscordChannelType(thread);
     if (
+      (threadGuildId && threadGuildId !== guildId) ||
+      (parent && (parentId !== parent.channelId || (!archived && !threadGuildId)))
+    ) {
+      continue;
+    }
+    if (
       !id ||
       !parentId ||
-      threadIds.has(id) ||
-      (parent && parentId !== parent.channelId) ||
-      (threadGuildId !== guildId && !(archived && parent && !threadGuildId)) ||
       !isDiscordThreadChannelType(channelType) ||
-      (before !== undefined && (!/^\d+$/.test(id) || BigInt(id) >= before))
+      (!archived && (!threadGuildId || !isDiscordActiveThreadCursor(id)))
     ) {
+      if (archived) {
+        continue;
+      }
+      throw new Error(INCOMPLETE_THREAD_PAGE);
+    }
+    if (threadIds.has(id) || (before !== undefined && BigInt(id) >= before)) {
       continue;
     }
     const channelName = readDiscordChannelStringField(thread, "name");

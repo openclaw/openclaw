@@ -310,14 +310,14 @@ describe("handleDiscordAction messaging", () => {
       page: {
         threads: [
           {
-            id: "thread-active",
+            id: "333",
             name: "Current project",
             type: ChannelType.PublicThread,
             parent_id: "222",
             guild_id: "111",
           },
         ],
-        members: [{ id: "thread-active" }],
+        members: [{ id: "333" }],
       },
       cfg: discordGuildChannelsCfg({ "*": { enabled: true } }),
       expected: { complete: true, hasMore: false, source: "discord.threadList.active" },
@@ -471,6 +471,28 @@ describe("handleDiscordAction messaging", () => {
       expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { parent_id: undefined },
+    { guild_id: undefined },
+    { type: ChannelType.GuildText },
+    { id: undefined },
+    { id: "not-a-cursor" },
+    { id: "123456789012345678901" },
+  ])("rejects an incomplete active guild inventory for %o", async (invalid) => {
+    const row = { id: "444", guild_id: "111", parent_id: "222", type: ChannelType.PublicThread };
+    listThreadsDiscord.mockResolvedValueOnce({
+      threads: [
+        { ...row, ...invalid },
+        { ...row, id: "333" },
+      ],
+      members: [],
+    });
+    const cfg = discordGuildChannelsCfg({ "*": { enabled: true } });
+    await expect(
+      handleMessagingAction("threadList", { guildId: "111", limit: 1 }, {}, cfg),
+    ).rejects.toThrow("Discord returned an incomplete thread page. Retry this listing.");
+  });
 
   it("refuses incomplete parent proof and malformed listings", async () => {
     await expect(
