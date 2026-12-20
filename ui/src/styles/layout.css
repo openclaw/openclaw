@@ -1491,6 +1491,12 @@ div.shell.shell--onboarding {
   color: var(--muted);
 }
 
+.sidebar-recent-sessions__group[data-zone="category"] .sidebar-recent-sessions__label-text,
+.sidebar-recent-sessions__group[data-zone="project-category"] .sidebar-recent-sessions__label-text {
+  letter-spacing: normal;
+  text-transform: none;
+}
+
 .sidebar-session-group-toggle > .sidebar-recent-sessions__label-text,
 .sidebar-session-group-person > .sidebar-recent-sessions__label-text {
   min-width: 0;
