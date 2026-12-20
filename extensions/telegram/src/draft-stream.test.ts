@@ -810,6 +810,61 @@ describe("createTelegramDraftStream", () => {
 describe("draft stream initial message debounce", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  function shortPreview(signal?: AbortSignal) {
+    const api = createMockDraftApi();
+    const stream = createDraftStream(api, {
+      minInitialChars: 30,
+      initialPreviewDelay: { ms: 5_000, signal },
+    });
+    return { api, stream };
+  }
+
+  it("uses the latest text at the original deadline and starts a fresh delay after rotation", async () => {
+    const { api, stream } = shortPreview();
+    await updateAndFlush(stream, "Old");
+    await vi.advanceTimersByTimeAsync(2_000);
+    stream.forceNewMessage();
+    await updateAndFlush(stream, "Hi");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await updateAndFlush(stream, "Hi there");
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expectPreviewSend(api, "Hi there");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each(["clear", "discard", "stop", "abort"] as const)(
+    "cancels the pending short preview on %s",
+    async (action) => {
+      const controller = new AbortController();
+      const { api, stream } = shortPreview(controller.signal);
+      await updateAndFlush(stream, "Hi");
+      if (action === "abort") {
+        controller.abort();
+      } else {
+        await stream[action]();
+      }
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(api.sendMessage).toHaveBeenCalledTimes(action === "stop" ? 1 : 0);
+    },
+  );
+
+  it("sends a longer update immediately and cancels the short preview", async () => {
+    const { api, stream } = shortPreview();
+    await updateAndFlush(stream, "Hi");
+    const longer = "Hi there, this is the longer preview.";
+    await updateAndFlush(stream, longer);
+    expectPreviewSend(api, longer);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+    expect(api.editMessageText).not.toHaveBeenCalled();
+  });
+
   it("sends short complete rich progress and resumes after clear", async () => {
     const api = createMockDraftApi(async () => ({ message_id: 42 }));
     const stream = createDraftStream(api, { richMessages: true, minInitialChars: 30 });

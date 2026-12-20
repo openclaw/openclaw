@@ -128,6 +128,21 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
   });
 
+  it("shows a short partial after five seconds without another update and finalizes it in place", async () => {
+    const finalText = "Hi there!";
+    await runTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: "Hi" });
+        expect(sentTexts()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.waitFor(() => expect(sentTexts()).toEqual(["Hi"]));
+      },
+      { finalReply: { text: finalText } },
+    );
+    expect(sentTexts()).toEqual(["Hi"]);
+    expect([...visibleMessages]).toEqual([[1, finalText]]);
+  });
+
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
     const initial = "The initial answer is visible while the remaining work completes.";
     const updated = `${initial} More details are ready.`;

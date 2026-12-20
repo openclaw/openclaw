@@ -89,6 +89,10 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
       richMessages: params.richMessages,
       linkPreview: params.telegramCfg.linkPreview,
       minInitialChars: DRAFT_MIN_INITIAL_CHARS,
+      initialPreviewDelay:
+        laneName === "answer" && params.streamMode !== "progress"
+          ? { ms: 5_000, signal: params.turnAdoptionLifecycle?.abortSignal }
+          : undefined,
       renderText: renderDraftText,
       onRetainedPage: (page) => {
         lanes[laneName].retainedPromptContextPages.push({
