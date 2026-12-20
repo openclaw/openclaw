@@ -997,11 +997,11 @@ describe("subagent registry lifecycle hardening", () => {
         runs,
         runSubagentAnnounceFlow: announce,
       });
+      const join = observeRootWork();
+      let tick: ReturnType<typeof vi.advanceTimersByTimeAsync> | undefined;
       try {
-        const join = observeRootWork();
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-        await join();
-        let tick: ReturnType<typeof vi.advanceTimersByTimeAsync> | undefined;
+        await join(true);
         if (phase === "executing") {
           tick = vi.advanceTimersByTimeAsync(1_000);
           await gate.entered;
@@ -1019,15 +1019,16 @@ describe("subagent registry lifecycle hardening", () => {
         if (phase === "scheduled") {
           await vi.advanceTimersByTimeAsync(1_000);
         }
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-        );
+        await join(true);
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
         expect(settle).toHaveBeenCalledTimes(2);
         expect(announce).toHaveBeenCalledOnce();
       } finally {
         gate.release();
-        settle.mockReset().mockImplementation(settleNormally);
+        await tick;
         controller.clearRuntimeState();
+        await join();
+        settle.mockReset().mockImplementation(settleNormally);
         vi.useRealTimers();
       }
     },

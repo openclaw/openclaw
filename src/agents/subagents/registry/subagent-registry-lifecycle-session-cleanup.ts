@@ -126,6 +126,10 @@ export function createSubagentChildSessionCleanup(
         resolveSubagentChildAgentId(entry),
       );
       if (await prepareChildSessionEffects()) {
+        if (!currentSession && entry.deleteCleanupDispatchedAt !== undefined) {
+          // Deletion may finish before its registry bookkeeping is retried.
+          return true;
+        }
         const childAuthority = resolveSubagentChildAuthority(entry, currentSession ?? null);
         if (childAuthority.status !== "verified") {
           await suppressChildSessionEffects();

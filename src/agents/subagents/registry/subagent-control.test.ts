@@ -541,6 +541,54 @@ describe("killSubagentRunAdmin", () => {
     },
   );
 
+  it("reports rejected terminal retirement while cancelling its active descendant", async () => {
+    const endedAt = Date.now() - 1_000;
+    const root = await addRun(
+      runFixture("terminal-retirement-refusal", {
+        ...adminOwner,
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        outcome: { status: "ok" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "completed", capturedAt: endedAt },
+        delivery: { status: "pending" },
+        requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+      }),
+    );
+    const child = await addRun(
+      runFixture("terminal-retirement-descendant", {
+        ...runOwner(root.childSessionKey),
+        task: "active descendant",
+      }),
+    );
+    const storePath = await writeSessionStoreFixture("terminal-retirement-tree", {
+      [root.childSessionKey]: { ...root.childSessionIdentity, updatedAt: Date.now() },
+      [child.childSessionKey]: { ...child.childSessionIdentity, updatedAt: Date.now() },
+    });
+    const producer = startProducer(
+      child.childSessionKey,
+      child.childSessionIdentity!.sessionId,
+      storePath,
+    );
+    fixture.rejectRegistryWrites(
+      (row) => row.runId === root.runId && row.suppressCompletionDelivery === true,
+      "root retirement rejected",
+    );
+    const result = await adminKill(root.childSessionKey, storePath, { suppressTaskDelivery: true });
+    expect(result).toMatchObject({
+      found: true,
+      killed: true,
+      cascadeKilled: 1,
+      error: expect.stringContaining("root retirement rejected"),
+    });
+    expect(result).not.toHaveProperty("continuationRetired");
+    expect(subagentRuns.get(root.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(root.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
+    expect(subagentRuns.get(root.runId)?.requesterSettleWake).toBeDefined();
+    expect(producer.cancel).toHaveBeenCalledOnce();
+    expect(subagentRuns.get(child.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+  });
+
   it.each([
     "unclaimed",
     "claimed",

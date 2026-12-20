@@ -62,6 +62,10 @@ import {
   resumeSubagentRun,
   retireSubagentObligations,
 } from "./subagent-registry.js";
+import {
+  removeSubagentSessionEntry,
+  writeChildSession,
+} from "./subagent-registry.persistence.test-support.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { testing } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -832,6 +836,82 @@ it.each(["missing idle", "missing busy", "valid late child"] as const)(
         await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
       }
       await fixture.settle();
+    }
+  },
+);
+
+it.each([false, true])(
+  "finishes cleanup after a successful delete and bookkeeping retry (replacement: %s)",
+  async (replacement) => {
+    vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
+    const run = await registerCompletion("deleted-before-bookkeeping", { cleanup: "delete" });
+    const ended = vi.fn(async () => {});
+    installEndedHook(ended);
+    let rejected = false;
+    fixture.interceptWorkerCommand((command) => {
+      if (
+        !rejected &&
+        isSubagentRegistryWriteCommand(command) &&
+        (command.input.deleteRunIds.includes(run.runId) ||
+          command.input.values.some(
+            (row) =>
+              row.run_id === run.runId &&
+              rowToSubagentRunRecord(row)?.cleanupCompletedAt !== undefined,
+          ))
+      ) {
+        rejected = true;
+        throw new Error("bookkeeping failed after deletion");
+      }
+    });
+    let deletions = 0;
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method === "agent.wait") {
+        return await new Promise<never>(() => {});
+      }
+      if (request.method === "chat.history") {
+        return {
+          messages: [
+            { role: "assistant", content: [{ type: "text", text: "Synthetic completed result." }] },
+          ],
+        };
+      }
+      if (request.method !== "sessions.delete") {
+        throw new Error(`Unexpected completion RPC ${request.method}`);
+      }
+      await request.prepareDispatchCurrent?.();
+      request.assertDispatchCurrent?.();
+      deletions += 1;
+      await removeSubagentSessionEntry({
+        stateDir: fixture.stateDir,
+        sessionKey: run.childSessionKey,
+        agentId: "main",
+      });
+      if (replacement) {
+        await writeChildSession(
+          fixture.stateDir,
+          run.childSessionKey,
+          "replacement-session",
+          "replacement-revision",
+        );
+      }
+      return {};
+    });
+    fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
+    completeRegistered(run);
+    await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), { timeout: 10_000 });
+    await fixture.settle();
+    expect(rejected).toBe(true);
+    expect(deletions).toBe(1);
+    expect(fixture.announce).toHaveBeenCalledOnce();
+    expect(ended).toHaveBeenCalledTimes(replacement ? 0 : 1);
+    const session = await announceDelivery.loadSessionEntryByKey(run.childSessionKey, "main");
+    if (replacement) {
+      expect(session).toMatchObject({
+        sessionId: "replacement-session",
+        lifecycleRevision: "replacement-revision",
+      });
+    } else {
+      expect(session).toBeUndefined();
     }
   },
 );
