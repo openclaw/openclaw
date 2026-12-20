@@ -219,6 +219,44 @@ it("accepts a verified native ChatGPT sign-in but not other unprepared routes", 
   ).rejects.toThrow("Send text");
 });
 
+it("only lifts generic hydration suppression for the admitted current Chat recording", async () => {
+  const clip = {
+    ...valid,
+    kind: "audio" as const,
+    nativeAudio: true as const,
+    hydrationSuppressed: true,
+  };
+  const recorder = {
+    ...attempt([clip]).userTurnTranscriptRecorder,
+    message: attempt([]).userTurnTranscriptRecorder.message,
+    getAdmissionReceipt: () => ({ entryId: "admitted" }),
+  };
+  const input = { ...attempt(), userTurnTranscriptRecorder: recorder, media: [clip] };
+  const supportsAudio = vi.fn(route.supportsAudio);
+  for (const params of [
+    { ...input, userTurnTranscriptRecorder: { ...recorder, getAdmissionReceipt: () => undefined } },
+    { ...input, media: [{ ...clip, sizeBytes: clip.sizeBytes - 1 }] },
+    { ...input, media: [{ ...clip, kind: undefined }] },
+    { ...input, media: [{ ...clip, hydrationSuppressed: false }] },
+    { ...input, media: [{ ...clip, unresolvedThisTurn: true }] },
+    { ...input, media: [{ ...clip, source: "quote" as const }] },
+    { ...input, media: [{ ...clip, path: "/tmp/elsewhere.wav" }] },
+  ]) {
+    await expect(nativeVoiceInput(params, { ...route, supportsAudio })).rejects.toThrow(
+      "Send text",
+    );
+  }
+  expect(supportsAudio).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce({
+    buffer: Buffer.concat([Buffer.from("RIFF\0\0\0\0WAVE"), Buffer.alloc(88)]),
+  });
+  await expect(nativeVoiceInput(input, { ...route, supportsAudio })).resolves.toMatchObject({
+    type: "audio",
+    url: expect.stringMatching(/^data:audio\/wav;base64,/),
+  });
+  expect(supportsAudio).toHaveBeenCalledOnce();
+});
+
 it("binds deferred Chat audio to the same current and admitted managed reference", async () => {
   const base = attempt();
   const current = { nativeAudio: true as const, url: valid.url, contentType: valid.contentType };

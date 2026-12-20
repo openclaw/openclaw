@@ -220,6 +220,13 @@ it.each([
         logContext: "audio fixture",
       });
       assert(entries[0]);
+      expect(entries[0].fact).toMatchObject({
+        kind: "audio",
+        nativeAudio: true,
+        hydrationSuppressed: true,
+        sizeBytes: wav.length,
+        url: expect.stringMatching(/^media:\/\/inbound\//),
+      });
       entries[0].fact.audioCaption = "DISPLAY ONLY";
       const saved = buildPersistedUserTurnMessage({
         text: "",

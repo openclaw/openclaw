@@ -31,6 +31,7 @@ export async function nativeVoiceInput(
     userTurnTranscriptRecorder?: {
       message?: unknown;
       getPersistedMessage?: () => unknown;
+      getAdmissionReceipt?: () => { entryId: string } | undefined;
       isBlocked: () => boolean;
     };
   },
@@ -58,6 +59,13 @@ export async function nativeVoiceInput(
     return undefined;
   }
   const fact = recordings[0];
+  const admittedOffload =
+    fact?.hydrationSuppressed === true &&
+    fact.kind === "audio" &&
+    current[0]?.hydrationSuppressed === true &&
+    current[0].kind === "audio" &&
+    current[0].sizeBytes === fact.sizeBytes &&
+    Boolean(recorder?.getAdmissionReceipt?.()?.entryId);
   const match =
     typeof fact?.url === "string" &&
     /^media:\/\/inbound\/((?:[\w.-]+---)?[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\.wav)$/i.exec(
@@ -87,7 +95,8 @@ export async function nativeVoiceInput(
         item?.url !== fact.url ||
         item?.path !== undefined ||
         item?.source === "quote" ||
-        item?.hydrationSuppressed === true ||
+        (item?.hydrationSuppressed === true && !admittedOffload) ||
+        (item?.sizeBytes !== undefined && item.sizeBytes !== fact.sizeBytes) ||
         item?.unresolvedThisTurn === true ||
         (item?.kind !== undefined && item.kind !== "audio") ||
         item?.contentType !== "audio/wav",

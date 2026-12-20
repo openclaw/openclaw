@@ -20,7 +20,7 @@ import { createCodexTestOAuthProfile } from "./test-support.js";
 
 setupRunAttemptTestHooks();
 
-it.each(["prepared", "user"] as const)(
+it.each(["prepared", "user", "deferred"] as const)(
   "submits retained voice only on the admitted %s subscription turn",
   { timeout: 120000 },
   async (source) => {
@@ -89,24 +89,29 @@ it.each(["prepared", "user"] as const)(
       p.runId = "run-" + step;
       p.prompt = step === "text" ? "Continue" : "Listen";
 
+      const deferred = source === "deferred" && step !== "text";
+      const media =
+        step === "text"
+          ? []
+          : [
+              {
+                kind: "audio" as const,
+                nativeAudio: true as const,
+                url: "media://inbound/" + saved.id,
+                contentType: "audio/wav",
+                sizeBytes: bytes.length,
+                ...(deferred ? { hydrationSuppressed: true } : {}),
+              },
+            ];
+      const input = {
+        text: p.prompt,
+        provenance: { kind: "external_user" as const },
+        idempotencyKey: p.runId + ":user",
+      };
+      p.media = deferred ? media : undefined;
       const recorder = createRecorder({
-        input: {
-          text: p.prompt,
-          provenance: { kind: "external_user" },
-          idempotencyKey: p.runId + ":user",
-          media:
-            step !== "text"
-              ? [
-                  {
-                    kind: "audio",
-                    nativeAudio: true,
-                    url: "media://inbound/" + saved.id,
-                    contentType: "audio/wav",
-                    sizeBytes: bytes.length,
-                  },
-                ]
-              : [],
-        },
+        input: deferred ? input : { ...input, media },
+        resolveInput: deferred ? () => ({ ...input, media }) : undefined,
         target: {
           agentId: "main",
           sessionId: p.sessionId,
@@ -116,6 +121,11 @@ it.each(["prepared", "user"] as const)(
         },
       });
       await recorder.persistApproved();
+      if (deferred) {
+        expect(recorder.getAdmissionReceipt()?.entryId).toBeTruthy();
+        expect(JSON.stringify(recorder.message)).not.toContain(saved.id);
+        expect(JSON.stringify(recorder.getPersistedMessage?.())).toContain(saved.id);
+      }
       p.userTurnTranscriptRecorder = recorder;
       p.suppressNextUserMessagePersistence = true;
       const h = first
@@ -127,7 +137,7 @@ it.each(["prepared", "user"] as const)(
           });
       const run = runCodexAppServerAttempt(
         p,
-        source === "user" ? { pluginConfig: { appServer: { homeScope: "user" } } } : {},
+        source !== "prepared" ? { pluginConfig: { appServer: { homeScope: "user" } } } : {},
       );
       if (step.startsWith("reject")) {
         await expect(run).rejects.toMatchObject({
