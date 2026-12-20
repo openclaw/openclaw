@@ -120,7 +120,7 @@ export function createLifecycleEventBroadcastHandler(params: {
         : undefined;
     const coalesceKey =
       !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
-        ? `lifecycle:${event.reason}:${routingAgentId}\0${event.sessionKey}`
+        ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
         : undefined;
     const onPreparationError = runStatusChange ? () => broadcastInvalidation(true) : undefined;
     const publish = () =>

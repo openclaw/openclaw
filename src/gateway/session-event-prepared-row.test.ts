@@ -443,6 +443,54 @@ it("does not let a non-lifecycle event overtake a lifecycle-capacity-blocked eve
   expect(order).toEqual(["unrelated", "lifecycle:run-capacity", "chat"]);
 });
 
+it("dispatches an idle session's uncoalesced publication immediately ahead of queued coalesced workspace updates", async () => {
+  vi.useFakeTimers({ toFake: ["setImmediate", "clearImmediate"] });
+  const cfg = { agents: { entries: { main: {} } } };
+  setRuntimeConfigSnapshot(cfg);
+  const workspaceKeys = Array.from({ length: 8 }, (_, i) => `agent:main:ws-queued-${i}`);
+  const transcriptKey = "agent:main:transcript-idle";
+  const allKeys = [...workspaceKeys, transcriptKey];
+  const projection = createSessionRowProjectionFixture({
+    cfg,
+    storePath: "/synthetic/idle-fast-path.sqlite",
+    store: Object.fromEntries(allKeys.map((key) => [key, { sessionId: key, updatedAt: 1 }])),
+  });
+  const published: string[] = [];
+  const handler = createLifecycleEventBroadcastHandler({
+    broadcastToConnIds: (_event, payload) => {
+      if (
+        payload &&
+        typeof payload === "object" &&
+        "sessionKey" in payload &&
+        typeof payload.sessionKey === "string"
+      ) {
+        published.push(payload.sessionKey);
+      }
+    },
+    sessionEventSubscribers: { getAll: () => new Set(["viewer"]) },
+    getSessionRowProjection: () => projection,
+  });
+  onTestFinished(async () => {
+    await vi.runAllTimersAsync();
+    await drainSessionEventPublications(projection);
+    projection.dispose();
+    vi.useRealTimers();
+  });
+
+  const wsWork = workspaceKeys.map((sessionKey) => handler({ sessionKey, reason: "workspace" }));
+  const transcriptWork = withPreparedSessionEventRow(projection, transcriptKey, "main", () => {
+    published.push(transcriptKey);
+  });
+
+  await transcriptWork;
+  expect(published).toEqual([transcriptKey]);
+
+  await vi.runAllTimersAsync();
+  await Promise.all(wsWork);
+  await drainSessionEventPublications(projection);
+  expect(published).toEqual([transcriptKey, ...workspaceKeys]);
+});
+
 it.each(["replacement", "reset"])(
   "drops an old lifecycle receipt after a yielded %s",
   async (kind) => {

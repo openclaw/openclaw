@@ -232,11 +232,13 @@ function createPublicationOwner(projection: SessionRowProjection) {
     turnReset = undefined;
     const now = ensureTurnWindow();
     let dispatched = 0;
+    let scanned = 0;
     while (
       readyLanes.size > 0 &&
-      dispatched < MAX_SESSION_ROW_FACTS_KEYS &&
-      !isTurnBudgetSpent(dispatched === 0 ? now : performance.now())
+      dispatched < PUBLICATIONS_PER_TURN &&
+      !isTurnBudgetSpent(scanned === 0 ? now : performance.now())
     ) {
+      scanned++;
       const laneKey = readyLanes.values().next().value;
       if (laneKey === undefined) {
         break;
@@ -346,8 +348,6 @@ function createPublicationOwner(projection: SessionRowProjection) {
             fullCoalesceKey === undefined &&
             !lane.inFlight &&
             lane.head >= lane.entries.length &&
-            !flushTimer &&
-            readyLanes.size === 0 &&
             (!turnReset || !isTurnBudgetSpent(performance.now())) &&
             (!lifecycleLimited || activeLifecycleCount < MAX_SESSION_ROW_FACTS_KEYS)
           ) {
