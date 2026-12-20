@@ -85,7 +85,10 @@ describe("runMessageAction plugin dispatch", () => {
     expect(resolveOutboundSessionRoute).toHaveBeenLastCalledWith(
       expect.objectContaining({ requireExactSession: true }),
     );
-    expect(checkSessionRoute).toHaveBeenCalledWith(null);
+    expect(checkSessionRoute).toHaveBeenCalledTimes(1);
+    const [route, resolvedAccount] = checkSessionRoute.mock.calls[0] as unknown[];
+    expect(route).toBeNull();
+    expect(resolvedAccount).toBeUndefined();
     expect(mocks.executeSendAction).not.toHaveBeenCalled();
     expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
 
