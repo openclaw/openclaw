@@ -346,6 +346,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       // SAFETY: chat.history answers with transcript messages; each field is checked below.
       const messages = (history.payload as { messages?: unknown[] } | undefined)?.messages ?? [];
       const turns = messages.flatMap((entry) => {
+        // SAFETY: transcript messages are objects; every field is type-checked before use.
         const { role, content, timestamp } = (entry ?? {}) as {
           role?: unknown;
           content?: unknown;
