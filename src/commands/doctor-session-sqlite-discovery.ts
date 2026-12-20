@@ -530,11 +530,20 @@ export function listUnreferencedJsonlFiles(
   } catch {
     return [];
   }
-  const referenced = new Set(referencedPaths.map((filePath) => canonicalFilePath(filePath)));
-  return entries
-    .filter((entry) => entry.endsWith(".jsonl"))
+  const transcripts = entries.filter((entry) => entry.endsWith(".jsonl"));
+  if (transcripts.length === 0) {
+    return [];
+  }
+  const referenced = new Set(referencedPaths);
+  const unreferenced = transcripts
     .map((entry) => path.join(sessionsDir, entry))
-    .filter((filePath) => !referenced.has(canonicalFilePath(filePath)))
+    .filter((filePath) => !referenced.has(filePath));
+  if (unreferenced.length === 0) {
+    return [];
+  }
+  const canonicalReferences = new Set([...referenced].map(canonicalFilePath));
+  return unreferenced
+    .filter((filePath) => !canonicalReferences.has(canonicalFilePath(filePath)))
     .toSorted((a, b) => a.localeCompare(b));
 }
 
