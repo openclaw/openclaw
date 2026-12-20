@@ -219,10 +219,8 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         if (result.status === "timeout" && result.endedAt === undefined) {
           continue;
         }
-        if (
-          result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-        ) {
+        const state = statusFromText(result.terminalReply?.text ?? "")?.state;
+        if (result.status !== "ok" || (state !== "done" && state !== "needs-attention")) {
           throw incomplete();
         }
         break;

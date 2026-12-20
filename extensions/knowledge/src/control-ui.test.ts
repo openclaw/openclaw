@@ -277,7 +277,7 @@ it.each([
   { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
   { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
   { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("describes partial import failures ($name)", async (scenario) => {
+])("continues past retryable notes and reports an agent failure ($name)", async (scenario) => {
   const { name, identityName, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
@@ -320,7 +320,7 @@ it.each([
         queued = false;
         return { status: "pending" };
       }
-      const state = params.runId === "ember" ? "done" : "needs attention";
+      const state = params.runId === "ember" ? "needs attention" : "failed";
       return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
     }
     throw new Error(method);

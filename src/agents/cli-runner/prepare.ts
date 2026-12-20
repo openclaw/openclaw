@@ -823,6 +823,7 @@ async function prepareCliRunContextWithinReadFence(
         scope: {
           cfg: runConfig,
           ...scopedMcpTools,
+          observeMemoryImport: memoryScribe?.observe,
           authProfileStore: mcpToolAuth?.store,
           authProfileStoreAgentDir: mcpToolAuth?.agentDir,
           getCurrentUserMessages: () => {
@@ -1806,6 +1807,7 @@ async function prepareCliRunContextWithinReadFence(
       params: preparedParams,
       ...(contextHandoff && { contextHandoff }),
       memoryScribe,
+      memoryImportTools: memoryScribe?.sources ? projectedTools : undefined,
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,
       effectiveAuthProfileId,

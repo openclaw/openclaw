@@ -461,33 +461,49 @@ async function runPreparedCliAgentOwned(
       context.modelId,
       context.memoryScribe?.formatReport,
     );
-    const nativeOutput = await executePreparedCliRun(
-      attemptContext,
-      cliSessionIdToUse,
-      diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
-        ? {
-            promptImages,
-            promptImageFailedCount,
-            forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
-            ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
-            ...(diagnosticLifecycle
-              ? {
-                  onPhase: diagnosticLifecycle.setPhase,
-                  onPromptPrepared: (prompt: string) =>
-                    diagnosticLifecycle.publishCapturedContent({ userPrompt: prompt }),
-                }
-              : {}),
+    const nativeOutput: CliOutput = context.memoryScribe?.sources
+      ? {
+          text: await context.memoryScribe.runSelected({
+            tools: context.memoryImportTools ?? [],
+            instructions: params.userTurnTranscriptRecorder?.message?.content,
+            provider: params.provider,
+            model: context.modelId,
+            agentId: params.agentId,
+            config: params.config,
+            authProfileId: context.effectiveAuthProfileId,
+            operatorAuthority: readRunOperatorAuthority(params),
+            abortSignal: params.abortSignal,
+            assertCurrent: params.assertCurrent,
+            timeoutMs,
+          }),
+        }
+      : await executePreparedCliRun(
+          attemptContext,
+          cliSessionIdToUse,
+          diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
+            ? {
+                promptImages,
+                promptImageFailedCount,
+                forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
+                ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
+                ...(diagnosticLifecycle
+                  ? {
+                      onPhase: diagnosticLifecycle.setPhase,
+                      onPromptPrepared: (prompt: string) =>
+                        diagnosticLifecycle.publishCapturedContent({ userPrompt: prompt }),
+                    }
+                  : {}),
+              }
+            : undefined,
+        ).catch(async (error: unknown) => {
+          const refused = readCliStreamRefusalOutput(error);
+          if (refused) {
+            stopFallbackAfterToolEffects(error, refused);
+            await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
           }
-        : undefined,
-    ).catch(async (error: unknown) => {
-      const refused = readCliStreamRefusalOutput(error);
-      if (refused) {
-        stopFallbackAfterToolEffects(error, refused);
-        await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
-      }
-      await nativeReplies.persistFailed(error);
-      throw error;
-    });
+          await nativeReplies.persistFailed(error);
+          throw error;
+        });
     const report = context.memoryScribe?.formatReport(
       nativeOutput.rawFinalText ?? nativeOutput.rawText ?? nativeOutput.text,
     );

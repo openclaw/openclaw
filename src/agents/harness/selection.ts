@@ -367,6 +367,11 @@ export async function runAgentHarnessAttempt(
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
+            const work = internalParams.completionCheck?.memoryScribe;
+            if (work?.sources) {
+              const { runHarnessMemoryImport } = await import("./knowledge-memory-import.js");
+              return runHarnessMemoryImport(attempt, work, operatorAuthority);
+            }
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);

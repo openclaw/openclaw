@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { memoryImportSourceForPath } from "../plugin-sdk/memory-host-markdown.js";
 import { AsyncContext } from "../shared/async-context.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
+import type { MemoryImportRun, NoteExtraction } from "./knowledge-memory-import-run.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -38,6 +39,8 @@ const savedMemoryRecovery = {
   failed: "Couldn’t read the saved memories. Check that the originals are still available.",
 };
 type ImportProgress = {
+  extraction?: NoteExtraction;
+  nextCursor?: string;
   expectsLanceDb?: boolean;
   lanceDbStatus?: keyof typeof savedMemoryRecovery;
   sourceRoot?: string;
@@ -117,7 +120,8 @@ export class MemoryScribeWork {
   private savedMemories?: "pending" | "complete" | keyof typeof savedMemoryRecovery;
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
-  private lastContinuation?: string;
+  private extraction?: NoteExtraction;
+  private nextCursor?: string;
 
   constructor(readonly sources?: readonly MemoryScribeSource[]) {
     if (sources?.includes("memory-md")) {
@@ -126,6 +130,24 @@ export class MemoryScribeWork {
     if (sources?.includes("daily-notes")) {
       this.missingWorkspace.add("memory/");
     }
+  }
+
+  async runSelected(input: MemoryImportRun) {
+    const { runMemoryImport } = await import("./knowledge-memory-import-run.js");
+    return runMemoryImport(input, {
+      nextCursor: () => this.nextCursor,
+      inventory: () => ({
+        files: Array.from(this.files).flatMap(([path, file]) =>
+          file.state === "unverified" && file.sha256 && !file.savedMemory
+            ? [{ path, sha256: file.sha256, readPath: this.sourcePath(path) }]
+            : [],
+        ),
+        extraction: this.extraction,
+        savedMemories: this.savedMemories === "pending",
+      }),
+      receipt: (path) => this.reads.get(path)?.readReceipt,
+      report: () => this.report(),
+    });
   }
 
   observe = async (
@@ -208,6 +230,8 @@ export class MemoryScribeWork {
             : "processed";
       }
     } else if (progress.files) {
+      this.extraction = progress.extraction;
+      this.nextCursor = progress.nextCursor;
       const found = new Set(progress.files.map((file) => file.path));
       if (this.missingWorkspace.has("memory/") && listDaily) {
         this.dailyInventory ??= listDaily()
@@ -352,19 +376,6 @@ export class MemoryScribeWork {
     return undefined;
   }
 
-  continueIncomplete(finalText: string): string | undefined {
-    const next = this.nextAction();
-    if (
-      !next ||
-      next === this.lastContinuation ||
-      (this.formatReport(finalText) === undefined && finalText.trim() !== this.report())
-    ) {
-      return undefined;
-    }
-    this.lastContinuation = next;
-    return next;
-  }
-
   formatReport = (text: string): string | undefined => {
     const status = text
       .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
@@ -441,9 +452,10 @@ export class MemoryScribeWork {
         .join(" ");
     }
     const summary = [counts, issues].filter(Boolean).join(" ");
-    const needsRetry =
-      Boolean(savedIssue) || !this.workspaceChecked || missing.length > 0 || unverified > 0;
-    return needsRetry
+    if (issues && this.extraction) {
+      return `Scribe status: failed — ${summary}`;
+    }
+    return issues || unverified > 0
       ? `Scribe status: needs attention — ${summary} Try again.`
       : `Scribe status: done — ${summary}`;
   }

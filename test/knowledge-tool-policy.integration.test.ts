@@ -155,6 +155,92 @@ async function openImport(text: string) {
   return { f, workspace, work, file, checkpoints, key, selectSavedMemories };
 }
 
+it("continues the selected import after a failed read and model reply, then retries only unfinished notes", async () => {
+  const { f, workspace } = await openImport("Excluded root note.");
+  const sources = ["daily-notes"] as const;
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  const notes = [
+    "The label is Cedar. The office is in Oslo.",
+    "The label is Rowan.",
+    "# Labels\nThe label is Birch-42.\nPrivate unrelated entry.",
+  ];
+  for (const [index, text] of notes.entries()) {
+    await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
+  }
+  const isolated = await import("../src/agents/isolated-completion.js");
+  const seen: string[] = [];
+  const complete = vi
+    .spyOn(isolated, "runIsolatedCompletion")
+    .mockImplementation(async ({ prompt }) => {
+      const { note, guidance } = JSON.parse(prompt);
+      expect(guidance).toBe("Keep exact labels.");
+      seen.push(note);
+      const label = "The label is Birch-42.";
+      const items =
+        note === notes[0]
+          ? [
+              { kind: "fact", text: "Cedar is the label.", excerpt: "The label is Cedar." },
+              { kind: "fact", text: "Oslo has the office.", excerpt: "The office is in Oslo." },
+            ]
+          : [
+              { kind: "fact", text: "The label is Birch-4", excerpt: label },
+              { kind: "decision", text: "Use Birch-43.", excerpt: label },
+              { kind: "event", text: "Use Birch-44.", excerpt: "Use Birch-44." },
+            ];
+      return {
+        text:
+          seen.length === 1
+            ? "Scribe status: failed"
+            : JSON.stringify(
+                note === notes[1] ? { noDurableFacts: "No facts to save." } : { items },
+              ),
+        provider: "test",
+        model: "scribe",
+        owner: { kind: "harness", id: "openclaw" },
+      };
+    });
+  onTestFinished(() => complete.mockRestore());
+  const run = async (failRead: boolean) => {
+    const work = new MemoryScribeWork(sources);
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources },
+      knowledge_memory_import_progress: work.observe,
+    });
+    const read = wrapReadSourceCapture(
+      createReadTool(workspace),
+      workspace,
+      (page) => work.observe({ completed: [], readPage: page }),
+      { sources },
+    );
+    if (failRead) {
+      vi.spyOn(read, "execute").mockRejectedValueOnce(new Error("Unreadable note"));
+    }
+    return work.runSelected({
+      tools: [read, ...f.registeredTools()],
+      provider: "test",
+      model: "scribe",
+      instructions: "Keep exact labels.",
+      timeoutMs: 10000,
+    });
+  };
+  expect(await run(true)).toMatch(/needs attention.*Processed 1 file.*2 files/);
+  expect(seen).toEqual(notes.slice(1));
+  const { hits } = await f.ui("grep", { query: "Birch", kind: "claim" });
+  expect(hits).toHaveLength(1);
+  expect(hits[0].record.title).toContain("Birch-42");
+  const detail = await f.ui("record_detail", { id: hits[0].record.id, includeEvidence: true });
+  expect(detail.evidence[0].sha256).toBe(
+    createHash("sha256").update("The label is Birch-42.").digest("hex"),
+  );
+
+  expect(await run(false)).toMatch(
+    /done.*Processed 1 file.*Checked 1 file.*Already imported: 1 file/,
+  );
+  expect(seen.slice(2)).toEqual(notes.slice(0, 2));
+  expect((await f.ui("grep", { query: "Cedar", kind: "claim" })).hits).toHaveLength(1);
+  expect((await f.ui("grep", { query: "Oslo", kind: "claim" })).hits).toHaveLength(1);
+});
+
 it("copies whole saved rows on the first import and leaves published rows alone on repeat", async () => {
   const first = {
     id: "overlong",
@@ -296,7 +382,7 @@ it("resumes a partial transfer without duplicating rows or touching workspace pr
 
 async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handover.md") {
   const { f, workspace } = await openImport("");
-  const sources = ["daily-notes"] as const;
+  const sources = note === "MEMORY.md" ? (["memory-md"] as const) : (["daily-notes"] as const);
   f.context.config = { memory: { search: { enabled: false, extraPaths: ["custom-memory"] } } };
   await mkdir(path.dirname(path.join(workspace, note)), { recursive: true });
   await writeFile(path.join(workspace, note), excerpt);
@@ -730,6 +816,24 @@ it("keeps a completion authored alongside the last page pending until a later re
   });
 });
 
+it("accepts an empty date map on MEMORY.md but rejects an actual relative date", async () => {
+  const text = "The reference kit is called Copper Wren.";
+  const { submit, note } = await openDailyImport(text, "MEMORY.md");
+  const item = { kind: "fact", text };
+  await expect(
+    submit([
+      {
+        ...item,
+        sourceRelativeDates: { occurred_at: { quote: "Yesterday", expression: "Yesterday" } },
+      },
+    ]),
+  ).rejects.toThrow("Source-relative dates require a dated daily note");
+  expect(await submit([{ ...item, sourceRelativeDates: {} }])).toMatchObject({
+    completed: [note],
+    saved: 1,
+  });
+});
+
 it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is retried", async () => {
   const fact = "The reference kit is called Copper Wren.";
   const source = `Bench decision: ${fact}`;
@@ -782,7 +886,7 @@ it("refreshes the checked hash when MEMORY.md changes before the final page", as
   };
   await expect(f.tool(progress, complete)).rejects.toThrow("Check MEMORY.md again before saving");
   const check = { operation: "check", files: [{ path: file.path }] };
-  expect(work.continueIncomplete(work.report())).toContain(JSON.stringify(check));
+  expect(await work.observe({ completed: [], requireRead: file })).toContain(JSON.stringify(check));
   const refreshed = await f.tool(progress, check);
   expect(refreshed.files[0].sha256).not.toBe(file.sha256);
   expect(await f.tool(progress, { ...complete, file: refreshed.files[0] })).toMatchObject({

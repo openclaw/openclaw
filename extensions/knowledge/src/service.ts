@@ -21,6 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import { memoryNoteExtraction } from "./memory-import-progress-contract.js";
 import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
@@ -53,7 +54,7 @@ import {
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
 } from "./remember-contract.js";
-import { scribeById } from "./scribes-catalog.js";
+import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -622,13 +623,23 @@ export function createKnowledgeService(
                   if (sources && !sources.includes(file.path)) {
                     continue;
                   }
-                  const resolved = await resolveMemoryImportFile(file, tool, context.signal);
+                  const resolved = await resolveMemoryImportFile(file, tool, context.signal).catch(
+                    (error: unknown) => {
+                      if (context.signal?.aborted || check?.files || !sources) {
+                        throw error;
+                      }
+                      return undefined;
+                    },
+                  );
                   if (resolved) {
                     files.push(resolved);
                   } else if (sources?.includes(file.path)) {
-                    throw new Error(
-                      "A selected memory file disappeared while checking it. Restore the source before continuing.",
-                    );
+                    if (check?.files) {
+                      throw new Error(
+                        "A selected memory file disappeared while checking it. Restore the source before continuing.",
+                      );
+                    }
+                    files.push({ path: file.path });
                   }
                 }
               }
@@ -654,7 +665,22 @@ export function createKnowledgeService(
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            { ...result, sourceRoot, expectsLanceDb: savedMemories },
+            {
+              ...result,
+              sourceRoot,
+              expectsLanceDb: savedMemories,
+              ...(check &&
+                hasMemorySourceSelection(selection) && {
+                  extraction: {
+                    ...memoryNoteExtraction,
+                    defaultPrompt: setupPrompt(
+                      scribeSetup("memory", "once", {
+                        sources: previousMemorySources(selection.sources),
+                      }),
+                    ),
+                  },
+                }),
+            },
             input.operation === "complete" || "unresolvedDate" in result
               ? finishing?.file
               : undefined,

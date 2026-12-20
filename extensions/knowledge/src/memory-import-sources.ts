@@ -134,7 +134,11 @@ function statesNoteDay(text: string, day: string) {
 export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearning) {
   const day = /^(\d{4}-\d{2}-\d{2})(?:-[a-z0-9]+)*\.md$/u.exec(path.basename(sourcePath))?.[1];
   if (!day) {
-    if (learning.items.some((item) => item.sourceRelativeDates)) {
+    if (
+      learning.items.some(
+        (item) => item.sourceRelativeDates && Object.keys(item.sourceRelativeDates).length,
+      )
+    ) {
       throw new Error("Source-relative dates require a dated daily note.");
     }
     return learning;
