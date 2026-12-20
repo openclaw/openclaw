@@ -1198,7 +1198,6 @@ suite.define(() => {
         expect(media).toEqual([
           `/api/chat/media/outgoing/${encodeURIComponent(key)}/badge-attachment/thumbnail?mediaTicket=ticket-1&v=5&width=480`,
         ]);
-        expect(media.some((url) => url.includes("/full"))).toBe(false);
       },
     ));
 

@@ -14,7 +14,6 @@ import {
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import { saveSubagentRegistryChangesToSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { ANSWERED_MESSAGE_WAIT_RESULT } from "./subagent-registry-sweep-settle.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { createSubagentRegistryMockState } from "./subagent-registry.mock-state.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -417,7 +416,9 @@ export function registerYieldFollowupAdoptionTests({
     });
     expect(settled.pauseReason).toBeUndefined();
     expect(settled.requesterSettleWake).toBeUndefined();
-    expect(settled.completion?.resultText).toBe(ANSWERED_MESSAGE_WAIT_RESULT);
+    expect(settled.completion?.resultText).toBe(
+      "The requester answered this wait with a separate follow-up, which carries its result.",
+    );
     expect(requireRun(followupId, requester)).toMatchObject({
       expectsCompletionMessage: true,
       execution: { status: "running" },

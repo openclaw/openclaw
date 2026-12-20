@@ -2,6 +2,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway, ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { openClawIdAccount, subscribeOpenClawIdAccount } from "./account.ts";
 import { subscribeOwnerDeviceKey } from "./device-key.ts";
+import { usesMembership } from "./membership.ts";
 import {
   createOwnerApproval,
   type OwnerApproval,
@@ -54,7 +55,10 @@ export function bindOwnerApproval(
     void (async () => {
       const status = await next.request<OpenClawIdStatusResult>("openclawId.status", {});
       const link =
-        status.channel === "local_operator" && status.owner && status.link.linked
+        status.channel === "local_operator" &&
+        status.owner &&
+        status.link.linked &&
+        !usesMembership(status.link)
           ? (await next.request<{ link: OpenClawIdPeopleLink }>("openclawId.people", {})).link
           : null;
       const owned = Boolean(link && (await thisOwnerDevice(link)));

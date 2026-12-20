@@ -674,6 +674,9 @@ export async function prepareAnthropicRequest(
   applyAnthropicContextManagementToRequest(params, model, options, directApiKeyBetaHeader);
   const hooked = await applyAnthropicPayloadHook(params, model, options);
   params = hooked.params;
+  if (model.compat?.supportsTemperature === false) {
+    delete params.temperature;
+  }
   applyClaudeRequestContract(params, model);
   const betaHeader = resolveAnthropicRequestBetaHeader(params, directApiKeyBetaHeader);
   const headers =

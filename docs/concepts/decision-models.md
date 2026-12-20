@@ -76,8 +76,8 @@ Configure the provider plugin before selecting its model:
 - [Fastino](/providers/fastino) connects to hosted GLiDE. Its current hosted
   selector is unversioned; selecting it does not pin an evaluation checkpoint.
 - [Google](/providers/google#decision-models) sends text, JSON, or an inline
-  image to the Gemini Decisions API. Both models require a Gemini API key and
-  incur usage charges.
+  image to the Gemini Decisions API. Decision 2 also accepts audio, video and PDFs.
+  Both models require a Gemini API key and incur usage charges.
 - [Liquid AI](/providers/liquid-ai) connects directly to hosted d1 and d1 Ultra.
   Install the plugin candidate from a compatible development checkout and
   configure a Liquid AI API key. Text/JSON and inline image evidence use the
@@ -248,7 +248,7 @@ binding selects the provider and model; input cannot override that identity or
 selection.
 
 The tool preserves this input format and also accepts `contractVersion: 2` with
-tagged state: `text`, `json`, `image`, or `list`. This explicit discriminator keeps
+tagged state: `text`, `json`, `image`, `audio`, `video`, `document`, or `list`. This explicit discriminator keeps
 existing JSON state from being mistaken for image or list instructions. For example:
 
 ```json
@@ -263,8 +263,9 @@ existing JSON state from being mistaken for image or list instructions. For exam
 ```
 
 The selected provider must declare support for the input and question types.
-Images use inline PNG, JPEG, or WebP data, up to 4 MiB decoded; provider limits can
-be stricter. Box questions require image state and return normalized edges, not
+Media state takes one inline base64 `dataUri` and optional `text`, up to 4 MiB of
+decoded media. Use PNG, JPEG or WebP for images and `application/pdf` for documents.
+Providers can set stricter limits. Box questions require image state and return normalized edges, not
 proof that the target exists. V2 also supports `sort` over list item IDs and
 `tags` over named criteria when the provider declares those operations.
 

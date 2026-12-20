@@ -364,13 +364,11 @@ it("keeps settings available after an admitted command rejects", async () => {
 
 type DevicePreferencesListener = NonNullable<NotificationProps["onWebPushSetDevicePreferences"]>;
 
-function renderPreferences(
-  options: {
-    onDevice?: DevicePreferencesListener;
-    onUser?: NotificationProps["onWebPushSetUserPreferences"];
-    timeZone?: string;
-  } = {},
-) {
+function renderPreferences(options: {
+  onDevice?: DevicePreferencesListener;
+  onUser?: NotificationProps["onWebPushSetUserPreferences"];
+  timeZone?: string;
+}) {
   const [timeZone, setTimeZone] = createSignal(options.timeZone ?? "UTC");
   const device = { enabled: true, label: "phone", agentIds: ["main"] };
   const mounted = renderSection({

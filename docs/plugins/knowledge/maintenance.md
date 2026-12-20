@@ -11,7 +11,7 @@ sidebarTitle: "Maintenance"
 Knowledge runs one small scheduled pass. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
-The pass currently does one job, **relink**: it links claims that
+The pass does one job, **relink**: it links claims that
 `knowledge_remember` saved without a subject to the one entity page they name.
 Relink never calls a model, never creates pages or stores, and never changes
 claim text, evidence, or lifecycle.
@@ -28,10 +28,9 @@ retained `knowledge_remember` excerpt. Claims are processed in stable ID order:
 | `linked` (tier `mention`)  | The claim text names exactly one entity page by ID, title, or alias, with no competing name. |
 | `ambiguous` / `no_subject` | Anything else. The claim stays unlinked.                                                     |
 
-A link is an `entities` annotation, published through the normal journal,
-receipt, and local Git path. Each link's request ID derives from the claim ID,
-revision, and subject, so an interrupted pass replays instead of duplicating. A
-link that cannot publish counts as `failed` and is retried on the next pass.
+A link is an `entities` annotation with a normal receipt and history entry. An
+interrupted pass replays instead of duplicating. A link that cannot publish
+counts as `failed` and is retried on the next pass.
 
 ### Run it on demand
 
@@ -71,27 +70,16 @@ automations. It runs only while `writesEnabled` is `true`.
 ```
 
 `schedule` is a five-field cron expression (minute, hour, day, month, weekday).
-Schedules use local civil time in the configured zone. A spring-forward change
-on a skipped day does not discard matching midnight slots on the following day.
-A configured time that does not exist during the forward jump is skipped.
-An invalid schedule or time zone does not disable the plugin: the pass is not
+Schedules use local time in the configured zone; a time skipped by a
+daylight-saving jump is skipped. An invalid schedule or time zone does not disable the plugin: the pass is not
 scheduled, a warning is logged, and **Settings → Maintenance** shows the error.
 
-Each pass visits every store and the knowledge kept separately for each session in it, in pages of
-500 claims. Stores that do not exist yet or are not ready are skipped and never
-created. One failing store does not stop the others. A plugin reload or store
-reassignment ends the current pass.
-
-The next slot and the last results persist in
-`<state dir>/knowledge/registry.sqlite`. If a slot passes while the Gateway is
-down, the pass catches up 60 seconds after the next start. Two passes never run
-at once.
-
-With the `lean` resource profile, initialization waits for Knowledge's first
-use, including an authorized maintenance-status read. Catch-up is scheduled 60
-seconds after that activation instead of Gateway startup. Status reads await
-initialization before reporting saved results. See
-[Lean resource policy](/plugins/knowledge#lean-resource-policy).
+Each pass visits every existing store and its conversation partitions. Stores
+that do not exist yet are never created, and one failing store does not stop
+the others. If a slot passes while the Gateway is down, the pass catches up 60
+seconds after the next start (with the `lean` resource profile, 60 seconds after
+Knowledge's first use; see
+[Lean resource policy](/plugins/knowledge#lean-resource-policy)).
 
 ## Status
 
@@ -105,51 +93,31 @@ openclaw gateway call plugins.sessionAction --params '{"pluginId":"knowledge","a
 
 Each pass logs one summary line, as a warning if any store failed.
 
-Relink adapts the free `page` and `mention` tiers of gbrain's relink. It has no
-model tier: a claim that cannot be resolved stays unlinked rather than receiving
-an unsupported guess.
+Relink has no model tier: a claim that cannot be resolved stays unlinked
+rather than receiving a guess.
 
 ## Agent review
 
-Relink leaves claims that name no page, or more than one. Maintenance does not
-review them: it runs relink only and never runs an agent. An agent review
-handles them on its own schedule: an automation whose agent reply follows
-the `knowledge-claim-consolidation` skill over every private claim with no linked
-page and no source page, whichever tool saved it. It runs weekly by default
-(Sundays at 3:45 AM) or, if you choose, nightly at 3:45 AM, after the default
-3:30 AM maintenance pass. Each run is one agent reply over every unlinked claim,
-so nightly costs more. It reviews pages even when no claims need linking. The
-retired `maintenance.reviewJobId` setting fails validation; run
+Maintenance never runs an agent. The claims relink leaves unlinked are handled
+by **Knowledge Consolidation**, a [scribe](/plugins/knowledge/scribes) that
+follows the `knowledge-claim-consolidation` skill over every private claim with
+no linked page and no source page. It runs weekly (Sundays at 3:45 AM) by
+default, or nightly at 3:45 AM, after the 3:30 AM maintenance pass; nightly
+costs more. It reviews pages even when no claims need linking. When an
+administrator connects to the Control UI, Knowledge schedules it for the
+default agent; the first run waits for Sunday. To run it sooner or set it up
+for another agent, open the Scribes tab. Each run receives the
+[example run message](/plugins/knowledge/scribes#example-run-message). If the
+scribe's session is reset or removed, start the scribe again. It doesn't
+review conversation partitions.
+
+The retired `maintenance.reviewJobId` setting fails validation; run
 `openclaw doctor --fix` to remove it.
 
-The review edits private knowledge, so its automation must run in a session
-with the owner's private access. When an administrator connects to the Control
-UI, Knowledge schedules **Knowledge Consolidation** for the default agent.
-The first run waits for Sunday. To run it sooner or set it up for another
-agent, open [Knowledge → Scribes](/plugins/knowledge/scribes).
-Each run starts in a fresh session under
-the scribe's session and receives the
-[example run message](/plugins/knowledge/scribes#example-run-message).
-
-To change the schedule and time zone, use **Change…** next to **Schedule** in
-the scribe's detail. To change what later runs do, edit the run message on the
-Automations page. To fix a broken setup,
-use **Repair** on the Scribes tab. If the scribe’s session is reset or
-removed, it loses access: start the scribe again from a new session.
-The scribe doesn’t review knowledge kept separately for individual sessions.
-
-The `knowledge-claim-consolidation` skill is the agent workflow for the claims relink
-leaves unlinked. It chooses subject pages with judgment, creates pages for
-substantial missing subjects, retires exact duplicates, supersedes explicitly
-replaced claims and status snapshots by their outcome, and folds durable
-outcomes into page State. The same skill runs as a claim consolidation review
-over other scopes when you ask for one: the claims on one hub or oversized page,
-or the claims about one subject since a date. A one-page review ends by
-reviewing that page against its type's layout. The default result is no
-change: a page with a current State and sections that fit its type only gets
-fixes such as a broken citation or a fact a newer claim contradicts.
-Restructuring or splitting a page needs a reason the report names, and dated
-sections and written Timelines are retired into State, claims and source notes
-without losing any citation. Scribe runs review the unlinked residue, retire up
-to 10 written Timelines, and review up to 5 pages, tracked as
-[scribe progress](/plugins/knowledge/scribes#scribe-progress).
+The same skill also runs a claim consolidation review over other scopes when
+you ask: the claims on one hub or oversized page, or the claims about one
+subject since a date. It chooses subject pages with judgment, creates pages for
+substantial missing subjects, retires exact duplicates, supersedes replaced
+claims and status snapshots by their outcome, and folds durable outcomes into
+page State. The default result is no change: restructuring or splitting a page
+needs a reason the report names, and no citation is lost.

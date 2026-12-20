@@ -278,13 +278,20 @@ export function createSessionRowProjectionFixture(params: {
         ? query.parentSessionKey
         : query.parentSessionKey?.key;
     const identities =
+      query.usageOwnerCandidates?.idsOrKeys ??
       query.candidateSessionIdsOrKeys ??
       (query.sessionIdOrKey ? new Set([query.sessionIdOrKey]) : undefined);
     const matchingKeys =
       identities &&
       new Set(
         [...rows.values()]
-          .filter((row) => identities.has(row.key) || identities.has(row.entry.sessionId))
+          .filter(
+            (row) =>
+              identities.has(row.key) ||
+              identities.has(row.entry.sessionId) ||
+              (query.usageOwnerCandidates?.includeHistory &&
+                row.entry.usageFamilySessionIds?.some((sessionId) => identities.has(sessionId))),
+          )
           .map((row) => row.key),
       );
     const selected = matching(query).filter(

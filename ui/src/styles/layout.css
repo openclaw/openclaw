@@ -74,6 +74,10 @@
   overflow: hidden;
 }
 
+.shell--nav-resizing {
+  transition: none;
+}
+
 .control-ui-environment-stripe {
   position: fixed;
   z-index: 260;
@@ -3191,7 +3195,6 @@ openclaw-sidebar-attention {
 .sidebar-identity-menu__name,
 .sidebar-identity-menu__email,
 .palette-session-settings__label,
-.palette-session-settings__secondary,
 .sidebar-issues-panel__entity,
 .sidebar-issues-panel__state {
   overflow: hidden;
@@ -3850,12 +3853,10 @@ html.openclaw-native-web-chrome
   align-items: center;
 }
 
-@media (max-width: 900px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .shell--mobile-nav .topbar {
-    position: static;
-    padding: 6px 12px;
-    gap: 10px;
-  }
+.shell--mobile-nav .topbar {
+  position: static;
+  padding: 6px 12px;
+  gap: 10px;
 }
 
 .terminal-view-unavailable,

@@ -31,6 +31,7 @@ export type PreparedModelRuntimeAgentBaseFacts = {
   authStore: AuthProfileStore;
   templateAuthStorage: AuthStorage;
   credentials: Readonly<AuthStorageData>;
+  selectedProfileIds?: ReadonlyMap<string, string>;
   providerIds: string[];
   configuredModelRefs: readonly ModelCatalogRef[];
 };

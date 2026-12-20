@@ -435,6 +435,18 @@ export async function prepareSkillSourcePlan(
   }
   const input = captureSkillsSourcePlanInput(workspaceDir, options);
   const key = JSON.stringify(input);
+  if (state.pending && !state.plans.has(key)) {
+    for (const source of state.sources.values()) {
+      if (
+        source.workspaceDir === workspaceDir &&
+        source.selection.plan &&
+        JSON.stringify(source.selection.plan.input) === key
+      ) {
+        await state.pending;
+        break;
+      }
+    }
+  }
   return getOrCreatePromise(
     state.plans,
     key,

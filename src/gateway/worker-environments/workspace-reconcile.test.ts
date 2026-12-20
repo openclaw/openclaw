@@ -68,7 +68,7 @@ const apply = (
 const replayResult = (
   ref: string,
   expectedBaseManifestRef: string,
-  options: { journal?: ReturnType<typeof emptyJournal>; alreadyAccepted?: boolean } = {},
+  options: { journal?: ReturnType<typeof emptyJournal>; alreadyAccepted?: boolean },
 ) =>
   applyStagedWorkerWorkspaceResult({
     root: local,

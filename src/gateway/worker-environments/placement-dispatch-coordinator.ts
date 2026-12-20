@@ -260,7 +260,7 @@ export function coordinateWorkerPlacementDispatch(
         for (const operation of operations) {
           if (
             operation.kind === "dispatch" &&
-            operation.request.executionMode === "worker-turn" &&
+            operation.request.devicePlacement?.consumesWorkerSlot === true &&
             operation.request.deviceId === deviceId
           ) {
             count += 1;

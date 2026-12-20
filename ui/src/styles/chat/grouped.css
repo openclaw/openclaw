@@ -954,7 +954,7 @@ img.chat-avatar {
   object-position: center;
 }
 
-:is(.chat-thread, .chat-session-rail__thread) .chat-bubble {
+.chat-thread .chat-bubble {
   letter-spacing: 0;
 }
 

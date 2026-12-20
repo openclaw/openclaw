@@ -3,6 +3,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type {
   RealtimeVoiceBridge,
+  ResolvedRealtimeVoiceProvider,
   RealtimeVoiceProviderPlugin,
   RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -111,6 +112,7 @@ function makeCallHarness(
     deps?: {
       manager?: Partial<CallManager>;
       providerConfig?: Record<string, unknown>;
+      capabilities?: ResolvedRealtimeVoiceProvider["capabilities"];
       realtimeProvider?: RealtimeVoiceProviderPlugin;
       resolveInstructions?: (call: CallRecord) => string;
       streamDisconnectLifecycle?: StreamDisconnectGrace;
@@ -158,6 +160,7 @@ function makeCallHarness(
       agentId: record.agentId ?? "main",
       provider,
       providerConfig: options.deps?.providerConfig ?? { apiKey: "test-key" },
+      capabilities: options.deps?.capabilities,
       instructions: options.deps?.resolveInstructions?.(record) ?? config.instructions,
     }),
     "/voice/webhook",
@@ -385,6 +388,82 @@ describe("RealtimeCallHandler path routing", () => {
     expect(handler.getStreamPathPattern()).toBe("/api/custom/stream/realtime");
     expect(payload.body).toMatch(
       /wss:\/\/public\.example:8443\/api\/custom\/stream\/realtime\/[0-9a-f-]{36}/,
+    );
+  });
+
+  it("forwards caller-first outbound audio while the provider streams continuous silence", async () => {
+    const call = makeCallRecord("CA-continuous", {
+      direction: "outbound",
+      metadata: { mode: "conversation" },
+    });
+    const sendAudio = vi.fn();
+    const { start } = makeCallHarness(
+      { sendAudio, outputAudioMode: "continuous", outputAudioTargetMs: 250 },
+      {
+        call,
+        deps: {
+          capabilities: {
+            ...PROVIDER_BARGE_IN_CAPABILITIES,
+            supportsPromptedSpeech: false,
+            initialGreetingUnavailableReason: "Caller-first audio required.",
+          },
+        },
+      },
+    );
+    const { ws, callbacks } = await start();
+    callbacks.onReady?.();
+    callbacks.onAudio(Buffer.alloc(1600, 0xff));
+    const mic = Buffer.alloc(160, 0x89);
+    sendMedia(ws, mic);
+    await waitFor(() => expect(sendAudio).toHaveBeenCalledWith(mic));
+  });
+
+  it.each(["inbound greeting", "outbound greeting", "forced consult"] as const)(
+    "rejects %s before consuming the opening or creating a bridge",
+    async (mode) => {
+      const initialMessage = "The scheduled opening.";
+      const reason = "Choose a model with a prompted greeting.";
+      const call = makeCallRecord("CA-screened", {
+        direction: mode === "inbound greeting" ? "inbound" : "outbound",
+        metadata: { initialMessage },
+      });
+      const { handler, createBridge } = makeCallHarness(
+        {},
+        {
+          call,
+          config: { consultPolicy: mode === "forced consult" ? "always" : "auto" },
+          deps: {
+            capabilities: {
+              ...PROVIDER_BARGE_IN_CAPABILITIES,
+              supportsPromptedSpeech: false,
+              initialGreetingUnavailableReason: reason,
+            },
+          },
+        },
+      );
+      const ws = await connectWs((await startRealtimeServer(handler, call.providerCallId)).url);
+      const closed = once(ws, "close");
+      sendCarrierStart(ws, "MZ-screened", "CA-screened");
+      const [code, closeReason] = await closed;
+      expect(code).toBe(1008);
+      expect(String(closeReason)).toContain(
+        mode === "forced consult" ? "consultPolicy always" : reason,
+      );
+      expect(createBridge).not.toHaveBeenCalled();
+      expect(call.metadata?.initialMessage).toBe(initialMessage);
+    },
+  );
+
+  it("persists only the corrected words from replacement transcript snapshots", async () => {
+    const { start, processEvent } = makeCallHarness();
+    const { callbacks } = await start();
+    callbacks.onTranscript?.("user", "Tuesday", false, { textMode: "snapshot" });
+    callbacks.onTranscript?.("user", "Friday", false, { textMode: "snapshot" });
+    callbacks.onTranscript?.("user", "Friday", true, { textMode: "snapshot" });
+    await waitFor(() =>
+      expect(processEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "call.speech", transcript: "Friday" }),
+      ),
     );
   });
 

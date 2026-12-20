@@ -1,7 +1,11 @@
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -32,7 +36,14 @@ export const WORKTREE_RECORD_COLUMNS = [
   "gc_protection_json",
 ] as const satisfies readonly (keyof WorktreeRow)[];
 export type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
-export type WorktreeRegistryListOptions = { liveOnly?: boolean; unordered?: boolean };
+export type WorktreeRegistryListOptions = {
+  liveOnly?: boolean;
+  unordered?: boolean;
+  reservationCandidatesFor?: Pick<
+    ManagedWorktreeRecord,
+    "id" | "path" | "name" | "repoFingerprint" | "ownerId"
+  >;
+};
 
 function parseRunEndCleanup(
   raw: string | null | undefined,
@@ -146,6 +157,25 @@ export function getRegistryWorktreeInDatabase(
   return row ? rowToRecord(row) : undefined;
 }
 
+export function getRegistryWorktreesInDatabase(
+  db: EngineConnection,
+  ids: readonly string[],
+): (ManagedWorktreeRecord | undefined)[] {
+  if (ids.length <= 1) {
+    return ids.map((id) => getRegistryWorktreeInDatabase(db, id));
+  }
+  const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
+    .selectFrom("worktrees")
+    .select(WORKTREE_RECORD_COLUMNS)
+    .where("id", "in", sqliteStringSet(ids));
+  const byId = new Map(executeSqliteQuerySync(db, query).rows.map((row) => [row.id, row]));
+  return ids.map((id) => {
+    // Match the text encoding used by SQLite bindings and sqliteStringSet.
+    const row = byId.get(id.toWellFormed());
+    return row ? rowToRecord(row) : undefined;
+  });
+}
+
 export function findLiveRegistryWorktreeByOwnerInDatabase(
   db: EngineConnection,
   ownerKind: ManagedWorktreeOwnerKind,
@@ -189,6 +219,22 @@ export function listRegistryWorktreesInDatabase(
     .select(WORKTREE_RECORD_COLUMNS);
   if (options.liveOnly) {
     query = query.where("removed_at", "is", null);
+  }
+  const record = options.reservationCandidatesFor;
+  if (record) {
+    // A name is the last component of the stored path. The suffix narrows candidates,
+    // then rowToRecord and the exact comparisons below handle casing and both separators.
+    query = query.where((eb) =>
+      eb.or([
+        eb("id", "=", record.id),
+        eb("path", "=", record.path),
+        eb.and([
+          eb("repo_fingerprint", "=", record.repoFingerprint),
+          eb("path", "like", `%${record.name}`),
+        ]),
+        ...(record.ownerId === undefined ? [] : [eb("owner_id", "=", record.ownerId)]),
+      ]),
+    );
   }
   if (!options.unordered) {
     query = query.orderBy("created_at", "desc").orderBy("id", "asc");

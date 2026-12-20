@@ -76,7 +76,7 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => {
     const [method] = args;
-    if (method === "cron.list") {
+    if (method === "cron.list" || method === "cron.listSuspended") {
       return Promise.resolve({ jobs: [], total: 0 } as T);
     }
     if (method === "cron.status") {
@@ -168,6 +168,7 @@ function usesPrimarySessionList(scope: SessionListOptions = {}) {
   return (
     (!scope.archivedFilter || scope.archivedFilter === "active") &&
     !scope.spawnedBy &&
+    !scope.excludeSubagentKeys &&
     scope.source !== "dashboard" &&
     !scope.ownerId &&
     !scope.involvingMe
@@ -335,6 +336,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setNavigationRosterVisible: (visible: boolean) =>
+      scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>
       scopedSessions!.subscribeList(...args),
     observeList: (...args: Parameters<SessionCapability["observeList"]>) =>

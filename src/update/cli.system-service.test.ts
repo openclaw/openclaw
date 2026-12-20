@@ -573,3 +573,31 @@ it("does not replace the package after the shared update deadline expires", asyn
   await expect(updateCommand({ yes: true, timeout: "1" })).rejects.toThrow("timed out");
   expect(native.install).not.toHaveBeenCalled();
 });
+
+it.each(["abort", "timeout"] as const)(
+  "continues polling when /startupz %s occurs after headers",
+  async (mode) => {
+    let attempts = 0;
+    gateway.removeAllListeners("request");
+    gateway.on("request", (_req, res) => {
+      attempts += 1;
+      if (attempts === 1) {
+        res.writeHead(200, { "content-length": "100" });
+        if (mode === "abort") {
+          res.write('{"status":');
+          res.flushHeaders();
+          setTimeout(() => res.socket?.destroy(), 20);
+        } else {
+          res.flushHeaders();
+        }
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, status: "started" }));
+    });
+    await updateCommand({ yes: true });
+    expect(attempts).toBe(2);
+    expect(process.exitCode).toBe(0);
+  },
+  10_000,
+);

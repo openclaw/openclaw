@@ -294,6 +294,7 @@ export async function handleInvoke(
       gatewayUrl: runtime.gatewayUrl,
       gatewayTlsFingerprint: runtime.gatewayTlsFingerprint,
       gatewayCloudflareAccess: runtime.gatewayCloudflareAccess,
+      io: runtime.pluginCommandIo,
       signal: runtime.signal,
     });
     const result = workerSupervisorResult.handled
@@ -592,6 +593,7 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
+          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,

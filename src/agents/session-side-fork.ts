@@ -69,9 +69,15 @@ type SessionSideForkResult = {
 
 const SIDE_FORK_EMPTY_ANSWER = "The side question produced no answer. Try asking again.";
 
-/** A /btw question this chat's runtime cannot answer; the message tells the user what to do. */
+/** A side question this chat cannot answer; the /btw message tells the user what to do. */
 export class SideQuestionUnavailableError extends Error {
   override name = "SideQuestionUnavailableError";
+  constructor(
+    readonly reason: "no-context" | "tool-policy" | "runtime-unsupported" | "empty-answer",
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 async function findUndeclaredCliBackend(
@@ -100,13 +106,13 @@ async function findUndeclaredCliBackend(
 const SIDE_QUESTION_NO_TASK =
   "Do not continue, resume, or complete any unfinished task from the conversation.";
 
-/** Appended to the refusal a /btw fork model reads when it calls a tool that changes state. */
-const SIDE_QUESTION_TOOL_REFUSAL_NOTE = `This is a read-only /btw side question. ${SIDE_QUESTION_NO_TASK}`;
+/** Appended to the refusal a side-question fork model reads when it calls a tool that changes state. */
+const SIDE_QUESTION_TOOL_REFUSAL_NOTE = `This is a read-only side question. ${SIDE_QUESTION_NO_TASK}`;
 
 function buildSideQuestionForkPrompt(question: string, inProgressPrompt?: string): string {
   const inProgress = inProgressPrompt?.trim();
   return [
-    "Side question (/btw) from the user about this conversation. Answer it directly and briefly.",
+    "Side question from the user about this conversation. Answer it directly and briefly.",
     `${SIDE_QUESTION_NO_TASK} Only read-only tools run here; tools that change files or state are refused.`,
     ...(inProgress
       ? [
@@ -188,6 +194,8 @@ export async function runSessionSideFork(
           }),
       optionalTools: params.optionalTools,
       concurrentOwner: params.concurrentOwner,
+      // Side chat answers about the selected session; its history tools read only that session.
+      ...(params.readOnly ? { readOnly: true, sourceReadsOnly: true } : {}),
       requester: params.requester,
       operatorAuthority: params.operatorAuthority,
       runId: params.authorityRunId,
@@ -204,7 +212,7 @@ export async function runSessionSideFork(
         }
         const text = outcome.text?.trim();
         if (!text) {
-          throw new SideQuestionUnavailableError(SIDE_FORK_EMPTY_ANSWER);
+          throw new SideQuestionUnavailableError("empty-answer", SIDE_FORK_EMPTY_ANSWER);
         }
         return {
           text,
@@ -215,12 +223,14 @@ export async function runSessionSideFork(
     }).catch((error: unknown) => {
       throw error instanceof SessionForkNoContextError
         ? new SideQuestionUnavailableError(
+            "no-context",
             "/btw can't answer yet: nothing in this chat is saved. Wait until your first message is saved, then ask again.",
           )
         : error;
     });
     if (forked.status !== "settled") {
       throw new SideQuestionUnavailableError(
+        "tool-policy",
         "/btw can't answer in this chat: its tool policy does not allow a session fork. Ask your question in the chat without /btw.",
       );
     }
@@ -272,6 +282,7 @@ export async function runSessionSideFork(
         : await findUndeclaredCliBackend({ ...params, agentId: sessionAgentId });
     if (undeclaredCliBackend) {
       throw new SideQuestionUnavailableError(
+        "runtime-unsupported",
         `/btw can't answer in this chat: its model runs on the ${undeclaredCliBackend} CLI backend, which doesn't declare support for forking a chat. Ask your question in the chat without /btw, or switch this chat to a model whose runtime supports /btw.`,
       );
     }
@@ -485,10 +496,12 @@ export async function runSessionSideFork(
           forkModel: _forkModel,
           concurrentOwner: _concurrentOwner,
           requester: _requester,
+          readOnly: _readOnly,
+          explicitModel: _explicitModel,
           ...hostAttempt
         } = params;
         const toolCalls =
-          params.tools.length === 0 && !params.optionalTools?.length
+          params.readOnly || (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)
             : undefined;
         const host = createAgentHarnessHostCapabilities({
@@ -600,7 +613,7 @@ export async function runSessionSideFork(
         }
         const text = result.text.trim();
         if (!text) {
-          throw new SideQuestionUnavailableError(SIDE_FORK_EMPTY_ANSWER);
+          throw new SideQuestionUnavailableError("empty-answer", SIDE_FORK_EMPTY_ANSWER);
         }
         return { text, ...(result.usage ? { usage: result.usage } : {}) };
       } finally {
@@ -615,6 +628,17 @@ export async function runSessionSideFork(
       harnessAuthBootstrap: harness.authBootstrap,
       preparedModelRuntime,
     });
+    const nativeModel = selection.nativeOwnership?.modelRef;
+    if (
+      params.explicitModel &&
+      nativeModel &&
+      (nativeModel.provider !== params.provider || nativeModel.model !== params.model)
+    ) {
+      throw new SideQuestionUnavailableError(
+        "runtime-unsupported",
+        "This chat's runtime keeps its own model, so a side question can't switch models. Choose Default in the model picker.",
+      );
+    }
     if (harness.runSideQuestion) {
       return await runHarnessSideFork(harness, selection);
     }

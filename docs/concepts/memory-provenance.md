@@ -58,34 +58,17 @@ The full flags, selector semantics, and report fields are in
 
 Two records serve different purposes:
 
-| Record           | Granularity   | Written by                                     | Used for                                        |
-| ---------------- | ------------- | ---------------------------------------------- | ----------------------------------------------- |
-| Chunk provenance | Index chunk   | Classification code at index time              | Trust gating and recall framing                 |
-| Entry origins    | Tracked entry | Session ingestion, backfill, and consolidation | Finding entries derived from a selected session |
+| Record           | Granularity   | Written by                            | Used for                                        |
+| ---------------- | ------------- | ------------------------------------- | ----------------------------------------------- |
+| Chunk provenance | Index chunk   | Classification code at index time     | Trust gating and recall framing                 |
+| Entry origins    | Tracked entry | Earlier memory imports and promotions | Finding entries derived from a selected session |
 
 [Chunk provenance](/concepts/memory-architecture#provenance-every-memory-knows-where-it-came-from)
 describes the origin class and session kind. Entry origins instead associate
 an entry key with an agent and source session in SQLite. Promotion markers in
 `MEMORY.md` connect the visible entry to those origin rows.
 
-When earlier consolidation runs merged or superseded tracked entries,
-reconciliation transfers the parents' origins to the surviving entry. It
-runs in code around the model call, including for participating agents that
-share a workspace; the model does not own the origin rows.
-
-A file replacement can succeed before a later file error is reported. In that
-case, or when publication is uncertain, consolidation keeps the replacement's
-origins so a later `memory forget` can still target it. It does not automatically
-retry an uncertain replacement as an append.
-
-Origins for replaced entries remain while retained rewrite preimages still
-reference their promotion markers. Backup rotation prunes those origins only
-when live entries, retained preimages, diary excerpts, and indexed snapshots no longer reference them.
-
-New consolidation-history excerpts retain the replacement entry's lineage,
-including its merged or superseded parents. Their origin rows remain while
-those excerpts remain, even after backup rotation. Diary history has no
-automatic expiry; long revision histories can retain growing origin sets.
+Upgrades preserve origins for earlier promotions that still appear in notes, diaries, or the search index.
 
 Explicit [session imports](/cli/memory#memory-session-backfill) store a source reference on each excerpt. Forgetting a source session removes its imported lines, not the whole day's file. Older unmarked diary text does not gain lineage retroactively.
 
@@ -118,7 +101,7 @@ reconstruction is not guaranteed.
 
 The cleanup covers matching promoted entries, session-corpus lines, memory
 index chunks and their full-text/vector rows, short-term state, ingestion
-deduplication state, and historical rewrite preimages. A nonempty session selection
+deduplication state, and any remaining legacy rewrite backups. A nonempty session selection
 also clears the selected agent's entire embedding cache, including results from
 unfinished rebuilds that are not yet linked to published chunks. Unrelated
 published index entries remain usable; later indexing may need to regenerate
@@ -154,6 +137,9 @@ or hook source.
   separate lifecycle operation and ordinarily retains a deleted-transcript
   archive. Do not treat either command as proof that all conversation copies
   have been erased.
+- **Reminders.** Forgetting a session does not change stored automations.
+  A reminder can contain excerpts copied from the chat. Review enabled and
+  disabled reminders in **Automations** and edit or delete them separately.
 - **Untracked older memories.** No origin row means no lineage-based deletion.
   Historical backfill does not retroactively supply
   lineage for candidates or rewrite backups whose origins were lost in older
@@ -201,12 +187,7 @@ preview.
 
 ## Upgrading from memory quarantine
 
-Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context, and
-daily memory files out of dreaming promotion, after an agent wrote them in a
-turn that read network content. That quarantine is gone: eligible root memory
-files return to session bootstrap with no action needed. Daily notes and
-session-memory hook captures are eligible for ordinary recall.
-`openclaw doctor` explains the change when it finds retained
+Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context after an agent read network content. Eligible files now return to session context automatically. Daily notes and session-memory captures are eligible for ordinary recall. `openclaw doctor` explains the change when it finds retained
 quarantine records. The old records stay in the database and remain available
 as historical write evidence for `memory forget`.
 
@@ -215,9 +196,7 @@ unchanged workspace memory files when retained quarantine history confirms the
 indexed bytes. This does not rebuild their embeddings. Session
 chunks and entries whose stored lineage is mixed or cannot be established keep
 their existing classification. Recalling an untrusted workspace search result
-still marks subsequent assistant output in that turn as untrusted. Short-term recall claims can combine several
-sources, so existing claims keep their provenance; new claims use the file's
-current classification.
+still marks subsequent assistant output in that turn as untrusted.
 
 ### Memory SDK migration
 

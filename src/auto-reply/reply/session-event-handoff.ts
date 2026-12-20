@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -16,10 +17,13 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import {
@@ -60,6 +64,7 @@ import {
   stageSessionEventInput,
 } from "./session-event-context.js";
 import type {
+  ScriptWakeOrigin,
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
@@ -76,11 +81,14 @@ import {
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetPermissionCeiling,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
+  reauthorizeSessionEventInteraction,
+  readSessionEventInteraction,
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
@@ -92,6 +100,10 @@ import {
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
 export type { SessionEventReceipt, SessionEventTarget } from "./session-event-contract.js";
+
+export type InteractionExecution = {
+  readInteractionSenderName?: () => string | undefined;
+};
 
 const log = createSubsystemLogger("session-events");
 
@@ -148,6 +160,9 @@ export function enqueueSessionEventForHost(
   options: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
+  const scriptWake =
+    options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
+  const recovery = options.recoverScriptWake;
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;
@@ -181,6 +196,14 @@ export function enqueueSessionEventForHost(
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
   let abandoned = false;
+  let checkInteraction: (() => Promise<void>) | undefined;
+  let senderPolicyChanged = false;
+  const admissionPolicy = {
+    get changed() {
+      return senderPolicyChanged || input.configPolicy.changed;
+    },
+    canReadmit: (attempt: number) => input.configPolicy.canReadmit(attempt),
+  };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
@@ -263,6 +286,11 @@ export function enqueueSessionEventForHost(
   });
   const assertEffectCurrent = composeSessionSourceAssertion([assertCurrent], (assertSource) => {
     assertSource();
+    if (senderPolicyChanged) {
+      throw new SessionWorkStartChangedError(
+        "The sender needs a fresh tool permission check. Try the interaction again.",
+      );
+    }
     input.configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [
       route?.channel,
       target?.deliveryContext?.channel,
@@ -362,6 +390,9 @@ export function enqueueSessionEventForHost(
     if (startedAtMs !== undefined) {
       return;
     }
+    if (checkInteraction) {
+      await checkInteraction();
+    }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
     const handoff = runId ? beforeNoticeExposure : undefined;
     const bootstrapStart =
@@ -431,7 +462,7 @@ export function enqueueSessionEventForHost(
         facts: () => ({
           source: options.source,
           failure,
-          configPolicy: input.configPolicy,
+          configPolicy: admissionPolicy,
           inputSettled,
           accepted,
           adopted,
@@ -549,6 +580,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
   signal.addEventListener("abort", onAbort, { once: true });
@@ -571,6 +603,8 @@ export function enqueueSessionEventForHost(
     generationLease = await prepareSessionEventTargetForHost(target, {
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
+      recoveringScriptWake: recovery ? true : undefined,
+      recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
     leaseTarget = target;
     const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
@@ -585,6 +619,40 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    const requester = scriptWake && readSessionEventTargetScheduledRequester(target);
+    const access = operatorAuthority ?? requester;
+    const recordableWake =
+      access?.gatewayAccessGrant !== undefined && (operatorAuthority || requester?.principal)
+        ? scriptWake
+        : undefined;
+    const scriptOrigin: ScriptWakeOrigin | undefined = recordableWake && {
+      kind: "script-wake",
+      jobId: recordableWake.jobId,
+      jobRevision: recordableWake.jobRevision,
+      ...(access?.gatewayAccessGrant ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
+      policy: sha256Base64Url(
+        stableStringify({
+          lifecycleRevision: target.lifecycleRevision,
+          route,
+          chatType: target.chatType,
+          deliver: options.deliver === false || target.deliver === false,
+          settings,
+          toolsAllow,
+          grant: access?.grant,
+          ...(access ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
+          ...(requester ? { requester: requester.principal } : {}),
+          scopes: operatorAuthority?.scopes.toSorted(),
+          rolePolicy: operatorAuthority?.rolePolicy,
+          hasCaller: hasSessionEventOriginatingCaller(target),
+          permissionCeiling: readSessionEventTargetPermissionCeiling(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
+          requesterOrigin: readSessionEventTargetRequesterOrigin(target),
+        }),
+      ),
+    };
+    if (recovery && (!scriptOrigin || scriptOrigin.policy !== recovery.origin.policy)) {
+      throw new Error("The automation follow-up's original conversation or permissions changed.");
+    }
     if (
       options.source === "plugin" &&
       options.sourceTurnId &&
@@ -642,6 +710,22 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
+    const interaction = readSessionEventInteraction(target);
+    if (interaction) {
+      checkInteraction = async () => {
+        const changed = await reauthorizeSessionEventInteraction(interaction, ctx);
+        senderPolicyChanged ||= changed;
+        assertEffectCurrent();
+      };
+      await checkInteraction();
+    }
+    const interactionExecution: InteractionExecution = interaction
+      ? { readInteractionSenderName: () => ctx.SenderName }
+      : {};
+    const review = options.internalPluginId ? options.workerReview : undefined;
+    if (review) {
+      ctx.BodyForAgent = `${promptText}\n\nTo request a revision of this result from ${review.assignment.target.sessionKey}, use sessions_send with mode="followup" and revisionOf="${review.resultId}". Omit revisionOf for other messages.`;
+    }
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -717,6 +801,9 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          ...interactionExecution,
+          handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
+          workerReview: review,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId
@@ -751,6 +838,9 @@ export function enqueueSessionEventForHost(
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
+                recovery
+                  ? { recoverQueuedInput: recovery.row }
+                  : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();
               inputRecorder = recorder;
@@ -867,6 +957,9 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            if (delivery.delivered) {
+              setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+            }
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {
@@ -916,7 +1009,7 @@ export function enqueueSessionEventForHost(
             accept();
           },
           onAbandoned: () => {
-            abandoned ||= !input.configPolicy.changed;
+            abandoned ||= !admissionPolicy.changed;
             genericFailure ??= "Session event was abandoned before execution";
           },
           onSettled: () => {

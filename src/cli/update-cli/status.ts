@@ -409,9 +409,10 @@ async function inspectUpdateStatus(
   const packageRoot = update.root ?? root;
   const packageNotWritable =
     packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
-  const automaticUpdateHint = packageNotWritable
-    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
-    : null;
+  const automaticUpdateHint =
+    packageNotWritable && !releaseStatus?.releaseOwner
+      ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+      : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
@@ -653,7 +654,7 @@ async function inspectUpdateStatus(
 
   const updateHint =
     automaticUpdateHint ??
-    (activeRun || progressUnavailable || releaseStatus?.notice
+    (activeRun || progressUnavailable || releaseStatus?.notice || releaseStatus?.releaseOwner
       ? null
       : formatUpdateAvailableHint(update));
   if (updateHint) {

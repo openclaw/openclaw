@@ -23,6 +23,8 @@ spend limits, and backend failover without changing OpenClaw config.
     `/v1/models` endpoint. Setup skips disabled and explicitly non-chat models, then selects the
     first remaining model in proxy order. You can also enter a model ID manually. If discovery
     fails or returns no eligible models, setup explains why and asks for a model ID.
+    Setup saves the selected deployment's advertised `max_input_tokens` and `max_output_tokens`
+    as the model's `contextWindow` and `maxTokens`, with `maxTokens` capped at `contextWindow`.
     If the configuration changes while credentials are being prepared, setup stops before
     sending the discovery request. Rerun onboarding with the updated configuration.
 
@@ -115,6 +117,9 @@ Interactive setup records the selected model in both merge and replace modes whi
 authored provider models. Non-interactive setup with an explicit proxy URL leaves the model list
 available for discovery in merge mode; replace mode keeps its documented default. Run
 `openclaw models list --provider litellm --refresh --json` to refresh the proxy's model list.
+Refresh reads `max_input_tokens` and `max_output_tokens` from each listing row or its
+`model_info` object and adopts them as `contextWindow` and `maxTokens`, even for the static
+starter `claude-opus-4-6` ID.
 
 Chat model choices include the models the proxy lists with `mode: "chat"`, which LiteLLM sets
 from its model map or from `model_info.mode` in the proxy config, and `claude-opus-4-6`. Models

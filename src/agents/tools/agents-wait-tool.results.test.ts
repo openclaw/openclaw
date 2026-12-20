@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -23,12 +24,7 @@ it("collects every full answer beyond the transcript worker queue capacity throu
       const records = new Map<string, SubagentRunRecord>();
       const ids = Array.from({ length: 129 }, (_, index) => `result-${index}`);
       for (const [index, runId] of ids.entries()) {
-        const target = {
-          agentId: "main",
-          sessionId: runId,
-          sessionKey: `agent:main:subagent:${runId}`,
-          storePath,
-        };
+        const target = mainSessionTarget(runId, `agent:main:subagent:${runId}`, storePath);
         const text = `${runId}:${"x".repeat(4_096)}!`;
         await upsertSessionEntryCore(target, { sessionId: runId, updatedAt: 100 });
         const manager = await SessionManager.openAsync(target, state.sessionsDir());

@@ -202,10 +202,7 @@ suite.define(() => {
     await gateway.waitForRequest("chat.history", { after: reads });
     const steering = page.locator(".chat-steer-now [role=status]");
     await expectCount(steering, 2);
-    expect(await steering.allTextContents()).toEqual([
-      "Waiting for the current step to finish",
-      "Waiting for the current step to finish",
-    ]);
+    expect(await steering.allTextContents()).toEqual(["Steering…", "Steering…"]);
     await expectCount(links, 0);
     await expectCount(banner, 0);
     await expectCount(user, 1);

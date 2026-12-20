@@ -2,6 +2,7 @@ import { agentTabIconShape } from "../../../packages/gateway-protocol/src/schema
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { registerAvatarGatewayReset } from "../lib/identity-avatar-context.ts";
 import { resolveAvatarImageUrl, retainAvatarImageUrl } from "../lib/identity-avatar-loader.ts";
+import { pendingReconnectReply } from "./connection-bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
 import { applyControlUiFaviconImage } from "./control-ui-environment-presentation.runtime.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
@@ -31,6 +32,7 @@ export function connectControlUiFaviconArtwork(context: {
   agentSelection: ChangeSource & Pick<ApplicationContext["agentSelection"], "state">;
 }): () => void {
   let disposed = false;
+  let waitingForReply: Promise<boolean> | undefined;
   let request = 0;
   let sourceKey = "";
   let avatarShape: ReturnType<typeof agentTabIconShape> = null;
@@ -65,7 +67,22 @@ export function connectControlUiFaviconArtwork(context: {
     const agentId = context.agentSelection.state.selectedId;
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     if (shape !== null && agentId && context.gateway.snapshot.phase === "connected") {
-      void context.agentIdentity.ensure([agentId]);
+      const client = context.gateway.snapshot.client;
+      const reply = client && pendingReconnectReply(client);
+      if (!reply) {
+        void context.agentIdentity.ensure([agentId]);
+      } else if (reply !== waitingForReply) {
+        waitingForReply = reply;
+        void reply.then((resume) => {
+          if (
+            resume &&
+            client === context.gateway.snapshot.client &&
+            scope === gatewayPresentationScope(context.gateway)
+          ) {
+            synchronize();
+          }
+        });
+      }
     }
     const source =
       shape !== null && agent

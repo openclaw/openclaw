@@ -3,7 +3,10 @@ import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import {
   areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContext,
@@ -101,4 +104,43 @@ test("subscribers can measure fast stages without enabling logs or exposing requ
   ]);
   expect(details).not.toHaveBeenCalled();
   expect(log.warn).not.toHaveBeenCalled();
+});
+
+test("emits diagnostic phase spans for stages and observed spans when a phase listener is subscribed", async () => {
+  setDiagnosticsEnabledForProcess(true);
+  log.isEnabled.mockReturnValue(false);
+  const phases: Array<{ name: string; durationMs: number | undefined }> = [];
+  const unsubscribe = onTrustedInternalDiagnosticEvent(
+    (event: DiagnosticEventPayload) => {
+      if (event.type === "diagnostic.phase.completed") {
+        phases.push({ name: event.name, durationMs: event.durationMs });
+      }
+    },
+    { include: ["diagnostic.phase.completed"] },
+  );
+  try {
+    using timing = startSlowRequestDiagnostics<"load" | "read">(
+      log,
+      "slow request",
+      "sessions.files.list",
+      "load",
+      undefined,
+      ["touchedFiles"],
+    );
+    expect(timing).toBeDefined();
+    const endTouched = timing?.observeSpan("touchedFiles");
+    clock = 40;
+    endTouched?.();
+    clock = 50;
+    timing?.mark("read");
+    clock = 120;
+  } finally {
+    await waitForDiagnosticEventsDrained();
+    unsubscribe();
+  }
+  expect(phases).toEqual([
+    { name: "sessions.files.list.detail.touchedFiles", durationMs: 40 },
+    { name: "sessions.files.list.load", durationMs: 50 },
+    { name: "sessions.files.list.read", durationMs: 70 },
+  ]);
 });

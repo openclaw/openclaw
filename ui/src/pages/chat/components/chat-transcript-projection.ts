@@ -132,6 +132,7 @@ export function projectChatTranscript(
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
+    liveContextHandoff: props.contextHandoff,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
@@ -738,7 +739,11 @@ export function projectChatTranscript(
         transcriptRows,
         renderRow,
         {
-          reply: latestTranscriptAnnouncement(collapsedItems, liveItem),
+          reply: latestTranscriptAnnouncement(
+            collapsedItems,
+            liveItem,
+            activeSession?.createdSurface === "side-chat",
+          ),
           fallback: transcriptChain.fallback,
           attempt:
             attempting && fallbackModel && props.runId
