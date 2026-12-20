@@ -61,6 +61,9 @@ function readFixture(format: Fixture["format"] = "synthetic-cold-navigation-v1")
 const rollback = new Error("synthetic measurement rollback");
 
 async function prepare() {
+  const search = values.action === "prepare-search";
+  const sessions = numberOption(values.sessions ?? (search ? "25" : "2048"), "sessions");
+  const count = numberOption(values.events ?? (search ? "800" : "1024"), "events");
   mkdirSync(root, { mode: 0o700 });
   for (const directory of ["home", "tmp", "workspace"]) {
     mkdirSync(path.join(root, directory));
@@ -75,9 +78,6 @@ async function prepare() {
       },
     }),
   );
-  const search = values.action === "prepare-search";
-  const sessions = numberOption(values.sessions ?? (search ? "25" : "2048"), "sessions");
-  const count = numberOption(values.events ?? (search ? "800" : "1024"), "events");
   const database = agent.openOpenClawAgentDatabase(options);
   const rows = Array.from({ length: count }, (_, seq) => {
     const text = `Synthetic result ${seq}. ${"Read file line: café 雪 🦞. ".repeat(seq % 4 === 2 ? 128 : 32)}`;
