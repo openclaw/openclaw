@@ -113,8 +113,8 @@ suite.define(() => {
       await expectPayload(page, recovered.attachmentPayload.key);
       const retried = await gateway.waitForRequest("chat.send");
       expect(retried.params).toEqual(sent.params);
-      await status.filter({ hasText: "Sending…" }).waitFor();
-      expect(await retainedTurn.locator(".chat-send-status button").count()).toBe(0);
+      await expect.poll(() => retainedTurn.locator(".chat-send-status").count()).toBe(0);
+      expect(await retainedTurn.locator("time").count()).toBe(1);
       await gateway.resolveDeferred("chat.send");
       await expect.poll(async () => (await readQueue(page)).length).toBe(0);
       await expect.poll(() => readPayloadBytes(page, recovered.attachmentPayload!.key)).toBeNull();
@@ -178,6 +178,58 @@ suite.define(() => {
       await gateway.setOnline(true);
       const sent = await gateway.waitForRequest("chat.send");
       expectAttachmentSend(sent.params, { message, idempotencyKey: queued.sendRunId });
+      await expectRequestCountStable(gateway, "chat.send", 1);
+    }));
+
+  it("retains an attachment when its recovery module cannot load without replacing the chat view", () =>
+    suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const recoveryModule = controlUiE2eBuiltModuleRequest(
+        "ui/src/pages/chat/outbox-payloads.runtime.ts",
+      );
+      const gateway = await installGateway(page);
+      await openChat(page);
+      await disconnect(page, gateway);
+      const message = "Mock Gateway: retain attachment through unavailable recovery";
+      const original = await queueAttachment(page, message);
+      assert(original.attachmentPayload);
+      await expectPayload(page, original.attachmentPayload.key);
+      await page.route(recoveryModule, (route) => route.abort("internetdisconnected"));
+      const failedModule = page.waitForEvent("requestfailed", (request) =>
+        recoveryModule.test(request.url()),
+      );
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await gateway.setOnline(true);
+      await failedModule;
+      await waitForControlUiGatewayReady(page);
+      await expect
+        .poll(async () => (await readQueue(page))[0]?.attachmentStorageError)
+        .toBe("unavailable");
+      const failed = (await readQueue(page))[0]!;
+      expect(failed).toMatchObject({
+        id: original.id,
+        sendRunId: original.sendRunId,
+        sendState: "failed",
+      });
+      const row = paneFor(page).locator(".chat-queue__item", { hasText: message });
+      await expect
+        .poll(() => row.locator(".chat-queue__error-text").textContent())
+        .toBe(
+          "Browser attachment storage is unavailable. Allow browser storage and close older OpenClaw tabs before reconnecting and retrying. No new message was sent.",
+        );
+      await expectRequestCountStable(gateway, "chat.send", 0);
+      expect(await page.getByText("This view could not load", { exact: true }).count()).toBe(0);
+      expect(await composerFor(page).isVisible()).toBe(true);
+      await expectPayload(page, original.attachmentPayload.key);
+      await page.unroute(recoveryModule);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await waitForControlUiGatewayReady(page);
+      await paneFor(page)
+        .locator(".chat-queue__item", { hasText: message })
+        .getByRole("button", { name: "Retry queued message", exact: true })
+        .click();
+      const sent = await gateway.waitForRequest("chat.send");
+      expectAttachmentSend(sent.params, { message, idempotencyKey: original.sendRunId });
+      await expect.poll(async () => (await readQueue(page)).length).toBe(0);
       await expectRequestCountStable(gateway, "chat.send", 1);
     }));
 

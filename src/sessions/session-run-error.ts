@@ -2,6 +2,7 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { temporaryAuthorizationFailureKind } from "../../packages/agent-core/src/errors.js";
 import {
+  appendProviderErrorDetail,
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
@@ -23,6 +24,7 @@ import {
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
 import {
+  ERROR_DETAILS_SEPARATOR,
   isProviderErrorDetailsEnabled,
   renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
@@ -115,6 +117,10 @@ export async function recordGatewaySessionRunFailure(
           { includeRawFormatDetails: false },
         ) ??
         RUN_FAILURE_FALLBACK_SUMMARY);
+  if (keepProviderDetails && !params.notice) {
+    const detail = formatErrorMessage(params.error).split(ERROR_DETAILS_SEPARATOR)[1];
+    content = appendProviderErrorDetail(content, detail, "timeout");
+  }
   if (!keepProviderDetails) {
     content = stripProviderErrorDetails(content);
   }

@@ -1,12 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { countSessionIdentityPins, main } from "../../scripts/check-session-identity-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 it("distinguishes ID presence and type checks from identity comparisons", () => {
   const cases: [string, number][] = [
@@ -237,7 +241,7 @@ it("funds transfers only from pins removed at verified rename destinations", () 
   write(caller, comparison.repeat(5));
   write(unchanged, comparison.repeat(3));
   write(owner, "export {};\n");
-  write(baseline, `${caller}\t10\n${unchanged}\t6\n`);
+  write(baseline, `${caller}\t10\n${unchanged}\t6\nsrc/feature/deleted.ts\t4\n`);
   git("init");
   git("add", ".");
   git("commit", "-m", "fixture");

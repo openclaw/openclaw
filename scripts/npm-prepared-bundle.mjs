@@ -18,12 +18,13 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gunzipSync } from "node:zlib";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
   readBoundedRegularFile,
 } from "./lib/actions-artifact-archive.mjs";
+import { BUNDLED_DEVELOPMENT_FILE_PATTERN } from "./lib/bundled-development-files.mjs";
 import {
   collectPublishableCorePackages,
   CORE_PACKAGE_POLICY,
@@ -834,11 +835,32 @@ function coreTarInventory(tar) {
 
 // pnpm packs files in name order with its default gzip. Placing identical files next to each
 // other lets gzip store the repeats almost for free. Entries move whole, so contents never change.
-function compressCoreTarball(path, tarballName) {
+function compressCoreTarball(path, tarballName, gzip) {
   const packed = readBoundedRegularFile(path, { label: tarballName, maxBytes: MAX_TARBALL_BYTES });
   const limits = { maxOutputLength: 512 * 1024 * 1024 };
   const tar = gunzipSync(packed, limits);
   const original = coreTarInventory(tar);
+  const inventoryPath = "package/dist/bundled-content-inventory.json";
+  const listed = new Set(
+    original.has(inventoryPath)
+      ? JSON.parse(
+          execFileSync("tar", ["-xOf", path, inventoryPath], {
+            encoding: "utf8",
+            maxBuffer: MAX_MANIFEST_BYTES,
+          }),
+        ).map((file) => `package/${file.path}`)
+      : [],
+  );
+  // Older release branches still list these files, and their package checks require them.
+  const expected = new Map(
+    [...original].filter(
+      ([name]) =>
+        !name.startsWith("package/node_modules/") ||
+        !BUNDLED_DEVELOPMENT_FILE_PATTERN.test(name) ||
+        listed.has(name),
+    ),
+  );
+  const names = original.keys();
   const groups = new Map();
   let start = 0;
   let offset = 0;
@@ -854,6 +876,10 @@ function compressCoreTarball(path, tarballName) {
       // Extended headers describe the entry after them and must stay in front of it.
       continue;
     }
+    if (!expected.has(names.next().value)) {
+      start = offset;
+      continue;
+    }
     const key = type === "0" ? hash(tar.subarray(body, body + size)) : `entry ${offset}`;
     const group = groups.get(key) ?? [];
     group.push(tar.subarray(start, offset));
@@ -861,11 +887,11 @@ function compressCoreTarball(path, tarballName) {
     start = offset;
   }
   const ordered = Buffer.concat([...[...groups.values()].flat(), tar.subarray(start)]);
-  const optimized = gzipSync(ordered, { level: 9 });
+  const optimized = gzip(ordered);
   if (optimized.length >= packed.length) {
     return;
   }
-  if (!isDeepStrictEqual(original, coreTarInventory(gunzipSync(optimized, limits)))) {
+  if (!isDeepStrictEqual(expected, coreTarInventory(gunzipSync(optimized, limits)))) {
     throw new Error(`Recompression changed core tarball entries in ${tarballName}`);
   }
   const { replaceFileAtomicSync } = createRequire(import.meta.url)("@openclaw/fs-safe/atomic");
@@ -956,6 +982,7 @@ export function prepareNpmPackageBundle({
       { cwd: sourceDir, stdio: "inherit" },
     );
   },
+  gzipCore = (tar) => createRequire(import.meta.url)("libdeflate").gzip(tar, 12),
   runPack = (directory, destination) => runPackagePack(directory, destination, releaseRef),
   runRootPack = (directory, destination) =>
     runPackagePack(directory, destination, releaseRef, () => {
@@ -991,7 +1018,7 @@ export function prepareNpmPackageBundle({
     const tarballName = fileName(added[0]);
     const path = join(outputDir, tarballName);
     if (packageName === "openclaw") {
-      compressCoreTarball(path, tarballName);
+      compressCoreTarball(path, tarballName, gzipCore);
     }
     const manifest = JSON.parse(
       execFileSync("tar", ["-xOf", path, "package/package.json"], {

@@ -128,7 +128,7 @@ jobs:
         if: inputs.capability_fidelity
         uses: ./.github/actions/setup-node-env
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           cache-mode: "off"
 
@@ -144,14 +144,14 @@ jobs:
         if: inputs.client_sha != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Prepare candidate Gateway toolchain
         if: inputs.client_sha != ''
         uses: ./.github/actions/setup-node-env
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           cache-mode: "off"
 

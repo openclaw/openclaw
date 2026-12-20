@@ -185,7 +185,7 @@ export function supportsOpenAIDecisionBatch(
   batch: DecisionBatchV2,
   reasoning: DecisionReasoning | undefined,
 ): batch is DecisionBatchV2 & {
-  state: Exclude<DecisionBatchV2["state"], { type: "list" }>;
+  state: Extract<DecisionBatchV2["state"], { type: "text" | "json" | "image" }>;
 } {
   if (!validateDecisionBatchV2(batch)) {
     return false;
@@ -206,7 +206,7 @@ export function supportsOpenAIDecisionBatch(
 
 export function encodeOpenAIDecisionRequest(
   batch: DecisionBatchV2 & {
-    state: Exclude<DecisionBatchV2["state"], { type: "list" }>;
+    state: Extract<DecisionBatchV2["state"], { type: "text" | "json" | "image" }>;
   },
   modelId: string,
 ) {

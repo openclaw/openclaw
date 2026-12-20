@@ -3,6 +3,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import {
@@ -11,7 +12,6 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { withWorkspaceHashMemo } from "./workspace-hash-memo.js";
 import { useAgedWorkspaceHashClock } from "./workspace-hash-memo.test-support.js";
 import { MAX_WORKSPACE_INVENTORY_ENTRIES } from "./workspace-inventory-limits.js";
@@ -184,8 +184,7 @@ it("releases decoded tree entries while their encoded worker operation is pendin
 
 it("settles private Git-input staging before a cancelled tree read returns", async () => {
   const root = tempDirs.make("workspace-tree-input-cancel-");
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const controller = new AbortController();
   const content = Buffer.from("snapshot");
   const payload = new TextEncoder().encode(
@@ -209,8 +208,7 @@ it("settles private Git-input staging before a cancelled tree read returns", asy
           const listing = args.includes("ls-tree");
           if (!listing) {
             expect(args[0]).toBe("cat-file");
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           return {
             stdout: listing ? Buffer.from(`100644 blob ${"b".repeat(40)}\tfile.txt\0`) : content,
@@ -229,18 +227,18 @@ it("settles private Git-input staging before a cancelled tree read returns", asy
   );
   try {
     await Promise.race([
-      entered.promise,
+      gate.entered,
       outcome.then(() => {
         throw new Error("Tree read ended before its blob request");
       }),
     ]);
     controller.abort(new Error("cancel tree input"));
-    release.resolve();
+    gate.release();
     expect(await outcome).toBeInstanceOf(Error);
     expect(await fs.readdir(root)).toEqual([]);
   } finally {
     controller.abort();
-    release.resolve();
+    gate.release();
     await outcome;
   }
 });

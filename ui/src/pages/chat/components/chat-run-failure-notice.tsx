@@ -28,6 +28,7 @@ function recoveryLabel(action: ChatRunFailureAction) {
 }
 
 export function ChatRunFailureNotice(props: {
+  copySubmittedText?: (event: MouseEvent) => void;
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
@@ -72,6 +73,17 @@ export function ChatRunFailureNotice(props: {
             <p class="chat-run-failure__details" dir="auto">
               {props.details}
             </p>
+          </Show>
+          <Show when={Boolean(props.description) && props.copySubmittedText}>
+            {(copy) => (
+              <button
+                type="button"
+                class="btn btn--sm chat-run-failure__action"
+                onClick={(event) => copy()(event)}
+              >
+                {t("chat.messages.copyMessageText")}
+              </button>
+            )}
           </Show>
           <Show when={props.description && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">

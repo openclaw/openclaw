@@ -3,6 +3,11 @@ import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isMissingPathError } from "../infra/errors.js";
 
+export function canonicalWorkspaceKey(canonical: string): string {
+  const normalized = canonical.replaceAll("\\", "/");
+  return sha256Hex(process.platform === "win32" ? normalized.toLowerCase() : normalized);
+}
+
 export function resourceWorkspaceKey(workspaceDir: string, resourceId: string | null): string {
   if (resourceId !== null) {
     return sha256Hex(JSON.stringify(["memory-resource-v1", resourceId]));
@@ -16,6 +21,5 @@ export function resourceWorkspaceKey(workspaceDir: string, resourceId: string | 
       throw error;
     }
   }
-  const normalized = canonical.replaceAll("\\", "/");
-  return sha256Hex(process.platform === "win32" ? normalized.toLowerCase() : normalized);
+  return canonicalWorkspaceKey(canonical);
 }

@@ -30,7 +30,7 @@ import {
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 
-async function runOutput(mode: string, code: string, targets: AnyAgentTool[] = []) {
+async function runOutput(mode: string, code: string, targets: AnyAgentTool[]) {
   if (mode === "headless") {
     return runCodeModeScriptHeadless({ ctx: createHeadlessCodeModeHarness(targets), code });
   }

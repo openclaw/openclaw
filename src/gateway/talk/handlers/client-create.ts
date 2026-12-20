@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -163,6 +160,13 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
+    const protocol = providerCapabilities?.browserSessionProtocol;
+    if (protocol && !client?.connect.caps?.includes(protocol)) {
+      return rejectRequest(
+        ErrorCodes.UNAVAILABLE,
+        `This client cannot use the configured realtime browser protocol "${protocol}". Update the client or select gateway-relay for audio.`,
+      );
+    }
     const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
       providerCapabilities,
       "browser-session",
@@ -486,10 +490,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         assertCommitAllowed();
         if (
           (session.transport === "webrtc" || session.transport === "provider-websocket") &&
-          !(
-            session.transport === "webrtc" &&
-            normalizeLowercaseStringOrEmpty(session.provider) === "google"
-          ) &&
+          (session.transport !== "webrtc" || session.protocol === protocol) &&
           (!transport || session.transport === transport)
         ) {
           const sessionEntryDeadlineAt =

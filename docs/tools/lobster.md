@@ -415,6 +415,9 @@ pointer to that state, not the full pipeline state.
   tool, not to Lobster. To keep an agent from running commands, leave `lobster`
   out of its tool allowlist.
 - **Hardened** - timeouts and output caps enforced by the embedded runner.
+- **Cancellable** - stopping the agent turn or reaching its time limit stops
+  active workflow commands and prevents later steps from starting, including
+  when resuming a checkpoint. The workflow timeout still applies independently.
 
 ## Troubleshooting
 

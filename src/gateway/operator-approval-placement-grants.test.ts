@@ -41,6 +41,7 @@ import {
   type PlacementStandingGrantMintSpec,
   type PlacementStandingGrantRuntime,
 } from "./operator-approval-placement-grants.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import { insertOperatorApproval, resolveOperatorApproval } from "./operator-approval-store.js";
 import { seedAttachedPlacementEnvironment } from "./worker-environments/placement-test-fixtures.js";
 
@@ -201,13 +202,9 @@ async function retainAllowedGrant(
     approval: approval(approvalId, binding.sessionId),
     databaseOptions,
   });
-  const resolution = await resolveOperatorApproval({
-    id: approvalId,
-    decision: "allow-always",
-    resolver: { kind: "device", id: "reviewer-1" },
-    nowMs: NOW_MS + 1_000,
-    databaseOptions,
-  });
+  const resolution = await resolveOperatorApproval(
+    deviceDecision(approvalId, "allow-always", "reviewer-1", NOW_MS + 1_000, databaseOptions),
+  );
   expect(resolution.outcome).toBe("resolved");
   expect(await runtime.retainAsync(grantInput(binding, approvalId))).toBe(true);
 }
@@ -325,13 +322,9 @@ describe("placement standing grants", () => {
     expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
     const otherApprovalId = "approval-2674";
     await insertOperatorApproval({ approval: approval(otherApprovalId), databaseOptions });
-    await resolveOperatorApproval({
-      id: otherApprovalId,
-      decision: "deny",
-      resolver: { kind: "device", id: "reviewer-1" },
-      nowMs: NOW_MS + 1_000,
-      databaseOptions,
-    });
+    await resolveOperatorApproval(
+      deviceDecision(otherApprovalId, "deny", "reviewer-1", NOW_MS + 1_000, databaseOptions),
+    );
     updatePlacement({ updated_at_ms: NOW_MS + 5, last_transcript_ack_cursor: 3 });
     updatePlacement({ state: "active", transition_generation: 4 });
     expect(runtime.consume(binding).outcome).toBe("consumed");

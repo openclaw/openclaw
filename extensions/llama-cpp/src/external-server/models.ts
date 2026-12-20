@@ -9,7 +9,11 @@ import {
 } from "openclaw/plugin-sdk/provider-setup";
 import { asPositiveSafeInteger } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
-import { normalizeLlamaServerProviderConfig, resolveLlamaServerEndpoint } from "./endpoint.js";
+import {
+  matchesLlamaServerModelEndpoint,
+  normalizeLlamaServerProviderConfig,
+  resolveLlamaServerEndpoint,
+} from "./endpoint.js";
 
 type LlamaServerModelStatus = "unloaded" | "loading" | "loaded" | "sleeping" | "unknown";
 
@@ -17,6 +21,8 @@ type LlamaServerModelWire = Record<string, unknown> & {
   id?: unknown;
   object?: unknown;
   context_length?: unknown;
+  context_window?: unknown;
+  context_size?: unknown;
   meta?: {
     n_ctx?: unknown;
     n_ctx_train?: unknown;
@@ -106,6 +112,36 @@ function buildCompat(
   };
 }
 
+// A template can read enable_thinking but then overwrite an explicit
+// choice. Only recognize assignments that keep both true and false.
+function preservesThinkingChoice(statement: string): boolean {
+  const tail = /^set\s+enable_thinking\s*=\s*enable_thinking\b(.*)$/su.exec(statement)?.[1]?.trim();
+  if (tail === undefined) {
+    return false;
+  }
+  if (
+    !tail ||
+    /^if\s+enable_thinking\s+is\s+defined\s+else\s+.+$/su.test(tail) ||
+    /^(?:is\s+true|and\s+[Tt]rue|or\s+[Ff]alse)$/u.test(tail)
+  ) {
+    return true;
+  }
+  const args = /^\|\s*(?:default|d)\s*\((.*)\)$/su.exec(tail)?.[1];
+  if (args === undefined) {
+    return false;
+  }
+  const [fallback, mode, extra] = args.split(",", 3).map((arg) => arg.trim());
+  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse)$/u.exec(fallback ?? "")?.[1];
+  if (!value || extra !== undefined) {
+    return false;
+  }
+  // With boolean=true, default() replaces even an explicit false.
+  if (mode === undefined || /^(?:boolean\s*=\s*)?[Ff]alse$/u.test(mode)) {
+    return true;
+  }
+  return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
+}
+
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -129,8 +165,7 @@ function hasThinkingSwitch(template: unknown): boolean {
       raw = statement === "raw";
     } else if (!raw) {
       if (
-        (/^set\s+enable_thinking\b/u.test(statement) &&
-          !/^set\s+enable_thinking\s*=\s*enable_thinking\b/u.test(statement)) ||
+        (/^set\s+enable_thinking\b/u.test(statement) && !preservesThinkingChoice(statement)) ||
         (/^(?:macro|for|with)\s/u.test(statement) && /\benable_thinking\b/u.test(statement))
       ) {
         return false;
@@ -149,10 +184,14 @@ function hasThinkingSwitch(template: unknown): boolean {
   return found;
 }
 
-function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+function hasLlamaServerRuntime(row: LlamaServerModelWire) {
   const status = normalizeStatus(row.status?.value);
   const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
-  return row.status?.failed !== true && hasRuntime
+  return row.status?.failed !== true && hasRuntime;
+}
+
+function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+  return hasLlamaServerRuntime(row)
     ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
     : undefined;
 }
@@ -167,6 +206,30 @@ export function isLlamaServerCatalogModel(
     row.status?.value !== "downloading" &&
     row.status?.value !== "incomplete"
   );
+}
+
+// A server can expose both per-slot capacity and a tighter compatible API limit.
+export function readLlamaServerServingLimit(
+  row: LlamaServerModelWire,
+  props?: LlamaServerPropsWire,
+  peers?: readonly LlamaServerModelWire[],
+) {
+  const slot =
+    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
+    asPositiveSafeInteger(props?.n_ctx);
+  let limit = Infinity;
+  // Props describe the active slot. Only use listing metadata for ready
+  // rows without props, taking the tighter cap across equivalent chat rows.
+  for (const peer of peers ?? [row]) {
+    if (hasLlamaServerRuntime(peer)) {
+      limit = Math.min(
+        limit,
+        asPositiveSafeInteger(peer.max_model_len) ?? Infinity,
+        slot ?? asPositiveSafeInteger(peer.meta?.n_ctx) ?? Infinity,
+      );
+    }
+  }
+  return Number.isFinite(limit) ? limit : undefined;
 }
 
 export function mapLlamaServerModel(
@@ -189,11 +252,11 @@ export function mapLlamaServerModel(
     ? undefined
     : count;
   const nativeContextWindow =
-    asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
-  const runtimeContextWindow =
-    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
-    asPositiveSafeInteger(props?.n_ctx) ??
-    asPositiveSafeInteger(row.meta?.n_ctx);
+    asPositiveSafeInteger(row.context_length) ??
+    asPositiveSafeInteger(row.meta?.n_ctx_train) ??
+    asPositiveSafeInteger(row.context_window) ??
+    asPositiveSafeInteger(row.context_size);
+  const runtimeContextWindow = readLlamaServerServingLimit(row, props, peers);
   const contextWindow =
     nativeContextWindow ??
     runtimeContextWindow ??
@@ -248,8 +311,7 @@ export function buildLlamaServerProviderConfig(params: {
     discoveredById.delete(configured.id);
     const matchesRoute =
       (!configured.api || configured.api === "openai-completions") &&
-      resolveLlamaServerEndpoint(configured.baseUrl?.trim() || baseUrl).inferenceBaseUrl ===
-        baseUrl;
+      matchesLlamaServerModelEndpoint(configured.baseUrl, baseUrl);
     return discovered && matchesRoute
       ? Object.assign({}, discovered, configured, {
           contextWindow: configured.contextWindow ?? discovered.contextWindow,

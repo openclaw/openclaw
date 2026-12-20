@@ -6,7 +6,7 @@ import Testing
 
 /// Minimal transport for the task-list header actions; unrelated protocol methods keep
 /// their defaults.
-private final class ProgressCardActionTestTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class ProgressCardActionTestTransport: @unchecked Sendable, ChatTransportStub {
     struct ClearCall: Equatable {
         let sessionKey: String
         let agentID: String?
@@ -94,16 +94,6 @@ private final class ProgressCardActionTestTransport: @unchecked Sendable, OpenCl
         attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         throw NSError(domain: "ProgressCardActionTestTransport", code: 1)
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { continuation in
-            continuation.finish()
-        }
     }
 
     func gatewayAdvertisesMethod(_ method: String) async -> Bool? {

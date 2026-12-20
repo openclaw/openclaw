@@ -170,13 +170,18 @@ export async function startOrResumeThread(
           : joinPresentSections(input.developerInstructions, turnContext);
       return context;
     };
-    const releaseRetainedThread = (
+    const releaseRetainedThread = async (
       threadId: string,
       ownerClientId = initialBoundClientId,
       assertCurrent?: () => void,
-      { afterThreadWrite = false, waitForBackgroundCleanup = false } = {},
-    ) =>
-      releaseCodexBoundLiveThread({
+      phase: "release" | "resume" | "after-write" = "release",
+    ) => {
+      const wait =
+        phase !== "after-write" && ownerClientId && ownerClientId !== clientId
+          ? params.onPrewriteHandoffWait
+          : undefined;
+      wait?.(true);
+      const released = await releaseCodexBoundLiveThread({
         client: params.client,
         clientId,
         ownerClientId,
@@ -186,9 +191,12 @@ export async function startOrResumeThread(
         assertCurrent,
         withCurrent: authority.withCurrent,
         signal: params.signal,
-        onExitWaitCancelled: afterThreadWrite ? undefined : params.onPrewriteHandoffCancelled,
-        waitForBackgroundCleanup,
+        onHandoffCancelled: phase === "after-write" ? undefined : params.onPrewriteHandoffCancelled,
+        resumeStart: phase === "resume" ? params.appServer.start : undefined,
       });
+      wait?.(false);
+      return released;
+    };
     if (binding?.pendingSupervisionBranch) {
       if (params.params.providerReviewAcknowledgment) {
         assertReplacementAllowed("branching the reviewed native thread");
@@ -308,7 +316,7 @@ export async function startOrResumeThread(
         binding,
         stageBindingReplacement,
         releaseRetainedThread: (threadId, assertCurrent) =>
-          releaseRetainedThread(threadId, initialBoundClientId, assertCurrent),
+          releaseRetainedThread(threadId, initialBoundClientId, assertCurrent, "resume"),
         transientRestriction:
           transientDelegationRestriction ||
           transientNativeToolRestriction ||
@@ -650,7 +658,7 @@ export async function startOrResumeThread(
                 resumeBinding.threadId,
                 resumeBinding.clientId,
                 assertCurrent,
-                { waitForBackgroundCleanup: true },
+                "resume",
               );
               return released && (!resumeBinding.clientId || resumeBinding.clientId === clientId);
             },
@@ -707,7 +715,7 @@ export async function startOrResumeThread(
         replacementPredecessor.threadId,
         replacementPredecessor.clientId,
         undefined,
-        { afterThreadWrite: true },
+        "after-write",
       );
     }
     return publishCodexThreadInferenceBinding(params, started);

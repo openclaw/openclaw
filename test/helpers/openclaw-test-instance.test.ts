@@ -361,7 +361,8 @@ if (kind === "late-refuse") {
   process.exit(1);
 }
 if (kind === "terminal-drain" || kind === "refusal-drain") {
-  const draining = spawn(process.execPath, ["-e", 'const fs = require("node:fs");const release = process.argv[1];const deadline = Date.now() + 5_000;const timer = setInterval(() => { if (fs.existsSync(release) || Date.now() >= deadline) clearInterval(timer); }, 10);', tracePath + ".draining-release"], { detached: true, stdio: ["ignore", "ignore", "inherit"] });
+  // Only Linux's subreaper adopts a setsid child. Other POSIX custody is the process group, so the reaped writer stays in it there.
+  const draining = spawn(process.execPath, ["-e", 'const fs = require("node:fs");const release = process.argv[1];const deadline = Date.now() + 5_000;const timer = setInterval(() => { if (fs.existsSync(release) || Date.now() >= deadline) clearInterval(timer); }, 10);', tracePath + ".draining-release"], { detached: kind === "refusal-drain" || process.platform === "linux", stdio: ["ignore", "ignore", "inherit"] });
   draining.unref();
   recordFixtureProcess(draining.pid);
   writeFileSync(tracePath + ".draining-pid", String(draining.pid));
@@ -1813,19 +1814,19 @@ describe("openclaw test instance", () => {
       const control = await createGatewayControl();
       const script = `
       import assert from "node:assert/strict";
-      import { testing } from ${JSON.stringify(new URL("./openclaw-test-instance.ts", import.meta.url).href)};
+      import { appendLogChunk, createBoundedStringLog, formatLogs } from ${JSON.stringify(new URL("./bounded-child-output.ts", import.meta.url).href)};
       ${CONTROL_REQUEST_SOURCE}
       process.stderr.write("loaded actual log helper; waiting to start UTF-8 cases\\n");
       await waitForControl(${JSON.stringify(`${control.url}/wait`)});
       for (const { chunks, limit, expected, truncated = true } of JSON.parse(process.argv[1])) {
-        const log = testing.createBoundedStringLog(limit);
+        const log = createBoundedStringLog(limit);
         for (const chunk of chunks) {
-          testing.appendLogChunk(log, chunk);
+          appendLogChunk(log, chunk);
           assert.ok(Buffer.byteLength(log.join("")) <= limit);
         }
         assert.equal(log.join(""), expected);
         assert.ok(!log.join("").includes("�"));
-        assert.equal(testing.formatLogs(log, []).includes("output truncated to last"), truncated);
+        assert.equal(formatLogs(log, []).includes("output truncated to last"), truncated);
       }
       process.stdout.write("UTF-8 cases completed");
     `;

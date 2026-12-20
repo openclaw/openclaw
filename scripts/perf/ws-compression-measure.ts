@@ -25,7 +25,7 @@ import {
   installGatewayDeflateCodec,
 } from "../../src/gateway/server/ws-compression.js";
 import { createGatewayWebSocketTransport } from "../../src/gateway/server/ws-transport.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
@@ -435,11 +435,7 @@ try {
     await inspector.post("Profiler.start");
   }
   if (values.allocations) {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   loop.reset();

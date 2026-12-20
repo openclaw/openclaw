@@ -30,6 +30,14 @@ function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument
     ...overrides,
   });
 }
+const preview = {
+  title: "Shared clip",
+  videoUrl: "https://example.test/share/session/clip.mp4?revision=a",
+  posterUrl: "https://example.test/share/session/poster.png?revision=a",
+  playerUrl: "https://example.test/share/session/player.html",
+  width: 1200,
+  height: 630,
+};
 const dispose: (() => void)[] = [];
 afterEach(() => {
   for (const close of dispose.splice(0)) {
@@ -41,11 +49,13 @@ afterEach(() => {
 function fixture(
   overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]> = {},
   initialRowHeight = 400,
+  playback = { reducedMotion: true, saveData: false },
 ) {
   vi.useFakeTimers();
   const dom = new JSDOM(render(overrides), { url: "https://example.test/chat/main/topic" });
   dispose.push(() => dom.window.close());
   const { document } = dom.window;
+  const play = vi.spyOn(dom.window.HTMLMediaElement.prototype, "play").mockResolvedValue();
   document.getElementById("session-login")?.remove();
   let hidden = false;
   Object.defineProperty(document, "hidden", { get: () => hidden });
@@ -56,7 +66,8 @@ function fixture(
       window.scrollY = top;
     }),
     addEventListener: dom.window.addEventListener.bind(dom.window),
-    matchMedia: () => ({ matches: true }),
+    matchMedia: () => ({ matches: playback.reducedMotion }),
+    navigator: { connection: { saveData: playback.saveData } },
   };
   let rowHeight = initialRowHeight;
   dom.window.Element.prototype.getBoundingClientRect = function () {
@@ -112,6 +123,7 @@ function fixture(
   return {
     document,
     window,
+    play,
     fetch,
     response,
     replaceWith,
@@ -130,6 +142,57 @@ function fixture(
     },
   };
 }
+
+it.each([
+  { reducedMotion: false, saveData: false, starts: 1 },
+  { reducedMotion: true, saveData: false, starts: 0 },
+  { reducedMotion: false, saveData: true, starts: 0 },
+])(
+  "keeps the native preview and respects playback preferences ($reducedMotion/$saveData)",
+  async (prefs) => {
+    const f = fixture({ messages: [], player: preview }, 400, prefs);
+    const video = f.document.querySelector("video")!;
+    expect([video.controls, video.defaultMuted, video.playsInline, video.preload]).toEqual([
+      true,
+      true,
+      true,
+      "none",
+    ]);
+    expect(f.play).toHaveBeenCalledTimes(prefs.starts);
+    video.currentTime = 2;
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.document.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(2);
+    expect(f.document.querySelector(".transcript")!.textContent).toContain("updated");
+    const next = {
+      ...preview,
+      videoUrl: "https://example.test/share/session/clip.mp4?revision=b",
+    };
+    f.fetch.mockResolvedValue(new Response(render({ player: next })));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = f.document.querySelector("video")!;
+    expect(replacement).not.toBe(video);
+    expect(replacement.src).toBe(next.videoUrl);
+    const republished = {
+      ...next,
+      videoUrl: next.videoUrl + "&token=new-publication",
+      posterUrl: next.posterUrl + "&token=new-publication",
+    };
+    f.fetch.mockResolvedValue(new Response(render({ player: republished })));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    const renewed = f.document.querySelector("video")!;
+    expect(renewed).not.toBe(replacement);
+    expect([renewed.src, renewed.poster]).toEqual([republished.videoUrl, republished.posterUrl]);
+    expect(f.play).toHaveBeenCalledTimes(prefs.starts);
+    f.fetch.mockResolvedValue(f.response(404, "revoked"));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.document.querySelector("video")).toBeNull();
+  },
+);
 
 it("keeps unchanged widget frames, their state, and measured height on the first refresh", async () => {
   const f = fixture({
