@@ -134,7 +134,7 @@ function serializeBoundedTrajectoryEvent(
   stringify: (event: TrajectoryEvent) => string | null | undefined,
   maxCaptureBytes: number | undefined,
   measuredBytes?: number,
-): Array<{ event: TrajectoryEvent; line: string }> | undefined {
+): Array<{ event: TrajectoryEvent; line: string; lineBytes?: number }> | undefined {
   const line = measuredBytes === undefined ? stringify(event) : undefined;
   if (measuredBytes === undefined && !line) {
     return undefined;
@@ -484,7 +484,7 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
       }
       seq = boundedLine.at(-1)!.event.seq;
       for (const record of boundedLine) {
-        sink.write(record.event, record.line);
+        sink.write(record.event, record.line, record.lineBytes);
       }
     },
     flush: sink.flush,
