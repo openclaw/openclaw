@@ -2,6 +2,7 @@ import { createHostChannelInboundEventContextBuilder } from "../channels/inbound
 import { createHostChannelIngressRuntime } from "../channels/message-access/runtime.js";
 import { assertSessionEntryPatchAuthority } from "../config/sessions/session-entry-patch-authority.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import { isPluginRecordActive, revokePluginRecord } from "./registry-lifecycle.js";
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord } from "./registry-types.js";
@@ -105,6 +106,36 @@ export function createRegisteredChannelRuntimeResolver(
 
   return {
     resolve: resolveRecordChannelRuntime,
+    resolveInteractionOwner(record: PluginRecord) {
+      if (
+        record.id !== "slack" ||
+        !registry.channels.some(
+          (entry) => entry.pluginId === record.id && entry.plugin.id === record.id,
+        )
+      ) {
+        return undefined;
+      }
+      const instance = getPluginInstance(record);
+      if (!instance) {
+        return undefined;
+      }
+      resolveRecordChannelRuntime(record);
+      const owner = registeredAdmissionOwnerByRecord.get(record);
+      if (!owner?.isLive()) {
+        return undefined;
+      }
+      return {
+        instance,
+        id: record.id,
+        origin: record.origin,
+        trustedOfficialInstall: record.trustedOfficialInstall,
+        assertCurrent() {
+          if (!owner.isLive()) {
+            throw new Error("The channel registration for this interaction has ended.");
+          }
+        },
+      };
+    },
     revoke: (pluginId: string, record: PluginRecord) => {
       revokePluginRecord(registry, record);
       registeredAdmissionOwnerByRecord.get(record)?.dispose();

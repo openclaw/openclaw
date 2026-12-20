@@ -10,6 +10,7 @@ type SlackInstallationStateEntry = {
 };
 
 type SlackInstallationStateRegistration = {
+  isCurrent: () => boolean;
   update: (kind: SlackInstallationKind, teamId?: string) => void;
   release: () => void;
 };
@@ -27,9 +28,11 @@ export function registerSlackInstallationState(
   const normalizedAccountId = normalizeAccountId(accountId);
   const owner = Symbol(`slack-installation:${normalizedAccountId}`);
   slackInstallationStates.set(normalizedAccountId, { kind, teamId, owner });
+  const isCurrent = () => slackInstallationStates.get(normalizedAccountId)?.owner === owner;
   return {
+    isCurrent,
     update: (nextKind, nextTeamId) => {
-      if (slackInstallationStates.get(normalizedAccountId)?.owner === owner) {
+      if (isCurrent()) {
         slackInstallationStates.set(normalizedAccountId, {
           kind: nextKind,
           teamId: nextTeamId,
@@ -38,7 +41,7 @@ export function registerSlackInstallationState(
       }
     },
     release: () => {
-      if (slackInstallationStates.get(normalizedAccountId)?.owner === owner) {
+      if (isCurrent()) {
         slackInstallationStates.delete(normalizedAccountId);
       }
     },

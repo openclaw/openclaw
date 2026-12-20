@@ -99,6 +99,9 @@ keep the existing synchronous fallback.
     ownership across admission and effects. A reset or revoked target cannot be
     replaced silently with a new conversation.
 
+    Plugins cannot supply a sender. [Slack interactions](/channels/slack#interaction-permissions)
+    require the host to bind the verified sender to that target.
+
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
     `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
