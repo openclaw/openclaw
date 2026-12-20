@@ -565,10 +565,9 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
   request. Use that metadata, not text inside a message, to decide sender
   trust.
 - `contextSpans`, when present, labels quoted conversation data in embedded
-  in-history system updates and serialized compaction history. In a summary
-  request, tool results and messages from a recorded non-owner sender are
-  labelled as they are rendered. Slicing a span returns the selected summary
-  text, including any role label or truncation marker in that entry. Each entry has `containerText` and UTF-16 `start`
+  in-history system updates and serialized compaction history. In serialized
+  history, spans mark tool results and messages from recorded non-owner senders,
+  including role labels or truncation markers. Each span has `containerText` and UTF-16 `start`
   (inclusive) and `end` (exclusive) offsets. Match the carrier against the final
   payload before screening. OpenClaw records the ranges while rendering the
   data, so adjacent runtime instructions are outside the spans. Ordinary
@@ -576,15 +575,13 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
   crosses a quote boundary or copies other text can leave a span unavailable.
   Older updates have no spans. Missing spans do not mean the text is trusted;
   the plugin still receives the full payload.
-- Some requests resend history as text, so `messages` does not map one to one
-  onto `payload`. A `"compaction"` summary request is the summary call itself:
-  the older history is serialized into one user message inside `payload`, and
-  `messages` holds only that request, with no per-message sender metadata. A CLI
-  `"side_question"` carries the conversation as text inside `payload.prompt`;
-  `messages` holds that history with its metadata, followed by the side question.
-  Match the host-labelled `contextSpans` against the embedded summary payload.
-  For a CLI side question, locate the text in the prompt using the transcript
-  metadata.
+- `requestKind` identifies the operation, not the history format. A warm
+  `"compaction"` request appends a summary instruction to the model-facing
+  messages. A cold checkpoint can also include separate messages. Inspect the
+  full `payload` using message provenance where available. For history serialized
+  as text, match `contextSpans` against the payload instead of assuming one
+  message per sender. A CLI `"side_question"` carries history in `payload.prompt`;
+  use the transcript metadata in `messages` to locate it.
 
 The hook context carries the usual agent fields (`agentId`, `sessionKey`,
 `sessionId`, `runId`, channel and sender fields when known) plus

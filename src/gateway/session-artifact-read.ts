@@ -377,13 +377,12 @@ function createArtifactListCollector(
     artifacts,
     attachments,
     visit,
+    isDone: () => !attachments && downloadArtifactIds?.size === 0,
     getState: () => ({ artifactCount: collection.count, metadataBytes }),
   };
 }
 
-// Keep the original 32 × 256 KiB total while allowing individual lists up to 512 KiB.
 const ARTIFACT_SUMMARY_CACHE_BYTES = 8 * 1024 * 1024;
-const MAX_CACHED_SUMMARY_BYTES = 512 * 1024;
 
 type ArtifactSummaryCacheEntry = {
   resultBytes: number;
@@ -513,7 +512,7 @@ export function readArtifactSummariesFromProjection(
     const message = asOptionalRecord(entry.event)?.message;
     if (message !== undefined) {
       visit(message, entry.seq, entry);
-      if (roles && artifacts.length > MAX_CACHED_SUMMARY_BYTES) {
+      if (roles && artifacts.length > ARTIFACT_SUMMARY_CACHE_BYTES) {
         roles = undefined;
       } else if (roles && roles.length < artifacts.length) {
         const role = asOptionalRecord(message)?.role === "assistant" ? 1 : 0;
@@ -526,10 +525,10 @@ export function readArtifactSummariesFromProjection(
   const result = { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) };
   if (cacheable && cache) {
     const resultBytes = Buffer.byteLength(JSON.stringify(result));
-    if (resultBytes <= MAX_CACHED_SUMMARY_BYTES) {
+    if (resultBytes <= ARTIFACT_SUMMARY_CACHE_BYTES) {
       const { artifactCount, metadataBytes } = getState();
       const assistantMask =
-        roles && resultBytes + roles.length <= MAX_CACHED_SUMMARY_BYTES
+        roles && resultBytes + roles.length <= ARTIFACT_SUMMARY_CACHE_BYTES
           ? Uint8Array.from(roles)
           : undefined;
       cache.set(key, {
@@ -558,8 +557,8 @@ async function readArtifactList(
   query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
   readers: ArtifactReaders,
 ): Promise<ArtifactRecord[]> {
-  const { artifacts, visit } = createArtifactListCollector(query);
-  await readers.visitSessionMessagesAsync(scope, visit);
+  const { artifacts, visit, isDone } = createArtifactListCollector(query);
+  await readers.visitSessionMessagesAsync(scope, visit, isDone);
   return artifacts;
 }
 
@@ -617,12 +616,12 @@ export async function selectSessionArtifacts(
     const projectAttachment = query.includeAttachments
       ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
       : undefined;
-    const { artifacts, attachments, visit } = createArtifactListCollector(
+    const { artifacts, attachments, visit, isDone } = createArtifactListCollector(
       query,
       scope.sessionId,
       projectAttachment,
     );
-    await readers.visitSessionMessagesAsync(scope, visit);
+    await readers.visitSessionMessagesAsync(scope, visit, isDone);
     return { kind: "list", artifacts, ...(attachments ? { attachments } : {}) };
   }
   if (query.kind === "image-page") {

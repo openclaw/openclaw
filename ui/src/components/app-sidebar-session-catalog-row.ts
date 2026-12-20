@@ -134,6 +134,9 @@ export function memoizedSidebarCatalogRows(
         }
       }
       const projected = new Map<string, SidebarRecentSession>();
+      if (adopted.size === 0) {
+        return projected;
+      }
       for (const row of sidebarCatalogLiveRows(host.sessionData)) {
         if (adopted.has(row.key) && !projected.has(row.key)) {
           projected.set(

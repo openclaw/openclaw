@@ -140,6 +140,7 @@ export function prepareApplicationStartup() {
     startup,
     settings,
     applicationLocation,
+    startupLocationChanged: !sameRouteLocation(startupLocation, applicationLocation),
     focusLocation,
     startsApplicationRouter,
     ownsWarmBoot,
