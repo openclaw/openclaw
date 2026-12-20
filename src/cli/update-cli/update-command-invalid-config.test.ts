@@ -10,6 +10,7 @@ import { UpdateRequesterRevokedError } from "../../infra/update-requester-author
 import * as updateRuns from "../../infra/update-run-reader.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { withUpdateAdmissionReporting } from "./update-command-admission-report.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import { installFreshUpdateFixture } from "./update-command-fresh.test-support.js";
@@ -36,18 +37,16 @@ it("preserves the ownership refusal through dry-run config loading without leaki
     code: 1,
   });
 
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      reason: "config-read-failed",
-      recovery: expect.objectContaining({
-        serviceRestartSafe: false,
-        dataAtRisk: "gateway-state-unverified",
-      }),
-      failedStep: expect.objectContaining({
-        failureFacts: [expect.objectContaining({ code: "gateway-ownership-unverified" })],
-      }),
+  expectPartialCall(defaultRuntime.writeJson, {
+    reason: "config-read-failed",
+    recovery: expect.objectContaining({
+      serviceRestartSafe: false,
+      dataAtRisk: "gateway-state-unverified",
     }),
-  );
+    failedStep: expect.objectContaining({
+      failureFacts: [expect.objectContaining({ code: "gateway-ownership-unverified" })],
+    }),
+  });
   const output = JSON.stringify([
     vi.mocked(defaultRuntime.writeJson).mock.calls,
     vi.mocked(defaultRuntime.error).mock.calls,
@@ -153,12 +152,10 @@ it.each([
     dryRun: true,
   });
 
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      dryRun: true,
-      notes: [expect.stringMatching(note)],
-    }),
-  );
+  expectPartialCall(defaultRuntime.writeJson, {
+    dryRun: true,
+    notes: [expect.stringMatching(note)],
+  });
   expect(fs.readFileSync(configPath, "utf8")).toBe(original);
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
   if (typeof config === "string") {
@@ -183,17 +180,15 @@ it("classifies an unreadable config preview without changing its source", async 
     }),
   ).rejects.toMatchObject({ exitCode: 1 });
 
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      status: "error",
-      reason: "config-read-failed",
-      steps: [
-        expect.objectContaining({
-          failureFacts: [expect.objectContaining({ check: "config", code: "EISDIR" })],
-        }),
-      ],
-    }),
-  );
+  expectPartialCall(defaultRuntime.writeJson, {
+    status: "error",
+    reason: "config-read-failed",
+    steps: [
+      expect.objectContaining({
+        failureFacts: [expect.objectContaining({ check: "config", code: "EISDIR" })],
+      }),
+    ],
+  });
   expect(fs.statSync(configPath).isDirectory()).toBe(true);
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
 });
