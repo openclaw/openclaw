@@ -53,9 +53,11 @@ import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
+import { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
+import * as subagentRegistry from "./subagent-registry.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByChildSessionKey as latestRun,
@@ -463,6 +465,7 @@ describe("killSubagentRunAdmin", () => {
       task: "finish while aborting",
       completed: false,
       retireDelivery: false,
+      failRetirement: false,
     },
     {
       name: "reports when completion wins while Stop prepares cancellation",
@@ -470,6 +473,7 @@ describe("killSubagentRunAdmin", () => {
       task: "finish while cancellation starts",
       completed: true,
       retireDelivery: false,
+      failRetirement: false,
     },
     {
       name: "retires completion delivery when a child finishes during Stop admission",
@@ -477,8 +481,23 @@ describe("killSubagentRunAdmin", () => {
       task: "finish before delivery cancellation",
       completed: true,
       retireDelivery: true,
+      failRetirement: false,
     },
-  ])("$name", async ({ suffix, task, completed, retireDelivery }) => {
+    {
+      name: "preserves completion when retiring delivery fails during Stop admission",
+      suffix: "completion-retirement-failure",
+      task: "finish before retirement fails",
+      completed: true,
+      retireDelivery: true,
+      failRetirement: true,
+    },
+  ])("$name", async ({ suffix, task, completed, retireDelivery, failRetirement }) => {
+    using retirement = failRetirement
+      ? vi
+          .spyOn(subagentRegistry, "retireSubagentObligations")
+          .mockRejectedValue(new Error("Retirement write failed"))
+      : undefined;
+
     const childSessionKey = `agent:main:subagent:${suffix}`;
     const { run, storePath } = await storedRun(suffix, {
       ...adminOwner,
@@ -569,11 +588,103 @@ describe("killSubagentRunAdmin", () => {
         execution: { outcome: { status: "ok" } },
       });
       if (retireDelivery) {
-        expect(result).toMatchObject({ continuationRetired: true });
+        if (failRetirement) {
+          expect(retirement).toHaveBeenCalled();
+          expect(result).toMatchObject({
+            error: expect.stringContaining("Retirement write failed"),
+          });
+          expect(result).not.toHaveProperty("continuationRetired");
+        } else {
+          expect(result).toMatchObject({ continuationRetired: true });
+        }
         expect(subagentRuns.get(run.runId)).toMatchObject({
           completion: { required: true, resultText: "done" },
-          delivery: { status: "not_required" },
+          delivery: { status: failRetirement ? "pending" : "not_required" },
         });
+      }
+    }
+  });
+
+  it("retires completion after Stop waits for terminal publication", async (ctx) => {
+    const { run, storePath, childSessionKey } = await storedRun("terminal-publication-race", {
+      ...adminOwner,
+      expectsCompletionMessage: true,
+    });
+    const current = loadSessionEntry({ storePath, sessionKey: childSessionKey })!;
+    startProducer(childSessionKey, current.sessionId, storePath);
+    const completionEntered = createDeferred();
+    const releaseCompletion = createDeferred();
+    const stopWaiting = createDeferred();
+    // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original controller with .call.
+    const acquire = SubagentLifecycleController.prototype.acquireTerminalCompletionLock;
+    let acquisitions = 0;
+    using lock = vi.spyOn(SubagentLifecycleController.prototype, "acquireTerminalCompletionLock");
+    lock.mockImplementation(async function (this: SubagentLifecycleController, runId) {
+      if (runId !== run.runId) {
+        return acquire.call(this, runId);
+      }
+      acquisitions++;
+      if (acquisitions === 1) {
+        const release = await acquire.call(this, runId);
+        completionEntered.resolve();
+        await releaseCompletion.promise;
+        return release;
+      }
+      stopWaiting.resolve();
+      return acquire.call(this, runId);
+    });
+    const completion = subagentRegistry.completeSubagentRunWithRecovery(
+      {
+        runId: run.runId,
+        expectedEntry: run,
+        endedAt: Date.now() - 1,
+        outcome: { status: "ok" },
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        triggerCleanup: false,
+        suppressSessionEffects: true,
+        terminalReply: { disposition: "visible", text: "completed before Stop" },
+      },
+      "terminal-publication-race",
+    );
+    const completionSettled = Promise.allSettled([completion]);
+    let stop: ReturnType<typeof adminKill> | undefined;
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          completionEntered.promise,
+          completion,
+          "Completion did not acquire its lock",
+        ),
+        ctx.signal,
+      );
+      stop = adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+      await withinTest(
+        awaitGateBeforeSettlement(
+          stopWaiting.promise,
+          stop,
+          "Stop did not wait for terminal publication",
+        ),
+        ctx.signal,
+      );
+      expect(subagentRuns.get(run.runId)?.killIntent).toBeDefined();
+      releaseCompletion.resolve();
+      await withinTest(completion, ctx.signal);
+      expect(await withinTest(stop, ctx.signal)).toMatchObject({
+        found: true,
+        killed: false,
+        continuationRetired: true,
+        targetState: { state: "terminal", task: { status: "succeeded" } },
+      });
+      expect(subagentRuns.get(run.runId)).toMatchObject({
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        completion: { resultText: "completed before Stop" },
+        delivery: { status: "not_required" },
+      });
+    } finally {
+      releaseCompletion.resolve();
+      await completionSettled;
+      if (stop) {
+        await Promise.allSettled([stop]);
       }
     }
   });

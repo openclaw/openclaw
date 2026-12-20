@@ -38,11 +38,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
-import {
-  claimSubagentRunKill,
-  releaseSubagentRunKillClaim,
-  retireSubagentObligations,
-} from "./subagent-registry.js";
+import { claimSubagentRunKill, releaseSubagentRunKillClaim } from "./subagent-registry.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 const subagentKillRuntimeLoader = createLazyImportLoader(
@@ -109,32 +105,28 @@ export async function mutateSubagentRunForKill(
         })
       : Promise.resolve(0);
   };
-  const retireCompletionDelivery = async (): Promise<boolean> => {
-    const selected = currentEntry();
-    if (!params.suppressTaskDelivery || !selected) {
-      return false;
-    }
-    const retired = await retireSubagentObligations(
-      selected,
-      () => {
-        params.cancellationControl.assertCurrent();
-        if (!isCurrent()) {
-          throw new Error("Subagent ownership changed during cancellation; retry.");
-        }
-      },
-      { requesterNotified: true },
-    );
-    if (retired) {
-      params.onCancelled?.(selected);
-    }
-    return retired;
-  };
+  const killSettlement = createSubagentKillSettlementOwner({
+    currentEntry,
+    isCurrent,
+    assertState,
+    assertCancellationCurrent: params.cancellationControl.assertCurrent,
+    targetState,
+    getClaim: () => killClaim,
+    session: params.session,
+    stateContext,
+    stopAcceptance,
+    suppressTaskDelivery: params.suppressTaskDelivery,
+    withdrawQueuedReservation: params.withdrawQueuedReservation,
+  });
   const initial = currentEntry();
   if (!initial || !isCurrent()) {
     return { killed: false, superseded: true };
   }
   if (resolveSubagentKillTargetState(initial)) {
-    const continuationRetired = await retireCompletionDelivery();
+    const retired = await killSettlement.retireObligations({
+      killed: false,
+      targetState: targetState(),
+    });
     if (
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
@@ -145,9 +137,8 @@ export async function mutateSubagentRunForKill(
       return { killed: false, superseded: true };
     }
     return {
-      killed: false,
+      ...retired,
       targetState: targetState(),
-      ...(continuationRetired ? { continuationRetired: true as const } : {}),
     };
   }
   const childSessionKey = params.entry.childSessionKey;
@@ -275,27 +266,6 @@ export async function mutateSubagentRunForKill(
       }
     }
     return { killed: false, error: reason };
-  };
-  const killSettlement = createSubagentKillSettlementOwner({
-    currentEntry,
-    isCurrent,
-    assertState,
-    targetState,
-    getClaim: () => killClaim,
-    session: params.session,
-    stateContext,
-    stopAcceptance,
-    suppressTaskDelivery: params.suppressTaskDelivery,
-    withdrawQueuedReservation: params.withdrawQueuedReservation,
-  });
-  const retireTerminalObligations = async (
-    result: SubagentRunKillResult,
-  ): Promise<SubagentRunKillResult> => {
-    const continuationRetired = await retireCompletionDelivery();
-    return killSettlement.retireObligations({
-      ...result,
-      ...(continuationRetired ? { continuationRetired: true as const } : {}),
-    });
   };
   const acceptance = createSubagentKillAcceptance({
     stopAcceptance,
@@ -506,7 +476,7 @@ export async function mutateSubagentRunForKill(
         }
         return await observeWait(
           "registry-retirement",
-          retireTerminalObligations({
+          killSettlement.retireObligations({
             killed: killedTarget && claimedCurrentKill,
             targetState: targetStateAfterAdmission,
             ...(readFailure ? { error: formatErrorMessage(readFailure.error) } : {}),
@@ -615,7 +585,7 @@ export async function mutateSubagentRunForKill(
           }
           return await observeWait(
             "registry-retirement",
-            retireTerminalObligations({
+            killSettlement.retireObligations({
               killed: killedTarget,
               targetState: settledTarget,
             }),
