@@ -513,6 +513,7 @@ function selectMemoryReport(
         (message) =>
           isRecord(message) &&
           message.role === "assistant" &&
+          message.stopReason !== "toolUse" &&
           !message.openclawAutomation &&
           !message.openclawStreamFallback &&
           message.phase !== "commentary" &&
