@@ -46,7 +46,7 @@ suite.define(() => {
   it("starts a new Settings page at its heading without losing the previous visit", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page);
-      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.goto(suite.server.baseUrl + "settings/appearance?section=__appearance__");
       const link = page.getByRole("link", { name: /^Lobsterdex/ });
       await link.waitFor();
       const pane = page.getByRole("main");

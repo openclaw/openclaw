@@ -106,7 +106,7 @@ export function SettingsTargetArrival(props: {
           !next.hash
         ) {
           targetId = "appearance.lobsterdex";
-        } else if (!next.hash && !next.search) {
+        } else if (!next.hash && (!next.search || positions.has(visit))) {
           pending.restore(pane, positions.get(visit) ?? 0);
         }
       }
