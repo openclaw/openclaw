@@ -69,7 +69,8 @@ export async function switchActiveRealtimeTalkCameras(
 export class RealtimeTalkSession {
   private transport: RealtimeTalkTransport | null = null;
   private selectedTransport: RealtimeTalkSessionResult["transport"] | undefined;
-  private pendingStartup: Pick<RealtimeTalkTransport, "stop"> | null = null;
+  private pendingStartup: Pick<RealtimeTalkTransport, "stop" | "drainsTranscriptsOnStop"> | null =
+    null;
   private closed = false;
   private closeCompletion: Promise<void> = Promise.resolve();
   private lifecycleGeneration = 0;
@@ -431,34 +432,31 @@ export class RealtimeTalkSession {
     this.videoOperation += 1;
     this.rememberVideoEnabled(false);
     const detached = this.detachVoiceSession();
-    const transport = this.transport;
+    // A peer may already have received speech before it acknowledges startup and is promoted.
+    const transport = this.transport ?? this.pendingStartup;
+    const stopOptions = this.transport ? options : { ...options, emitClosed: false };
     const drain = transport?.drainsTranscriptsOnStop && detached?.items;
     if (drain) {
       this.drainingTranscripts.add(drain);
     }
-    const pendingStartup = this.pendingStartup;
     const completions: Promise<void>[] = [];
     this.transport = null;
     this.selectedTransport = undefined;
     this.pendingStartup = null;
     try {
-      completions.push(Promise.resolve(pendingStartup?.stop({ ...options, emitClosed: false })));
+      const stopped = Promise.resolve(transport?.stop(stopOptions));
+      // Keep only this retiring writer open until its last provider event, including failed stops.
+      completions.push(
+        detached && drain
+          ? stopped.finally(() => this.closeLogicalVoiceSession(detached))
+          : stopped,
+      );
     } finally {
-      try {
-        const stopped = Promise.resolve(transport?.stop(options));
-        // Keep only this retiring writer open until its last provider event, including failed stops.
-        completions.push(
-          detached && drain
-            ? stopped.finally(() => this.closeLogicalVoiceSession(detached))
-            : stopped,
-        );
-      } finally {
-        if (detached && !drain) {
-          completions.push(this.closeLogicalVoiceSession(detached));
-        }
+      if (detached && !drain) {
+        completions.push(this.closeLogicalVoiceSession(detached));
       }
     }
-    if (detached || transport || pendingStartup) {
+    if (detached || transport) {
       this.closeCompletion = Promise.all(completions).then(() => undefined);
       void this.closeCompletion.catch(() => undefined);
     }

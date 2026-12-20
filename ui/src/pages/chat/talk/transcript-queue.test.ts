@@ -92,6 +92,40 @@ it("persists the retiring transport's final words before closing its logical voi
   ]);
 });
 
+it("persists speech from an attached peer that End Talk retires before its startup acknowledgement", async () => {
+  transportMock.drainsOnStop = true;
+  const attached = createDeferred();
+  const ready = createDeferred<"ready">();
+  const drained = createDeferred();
+  transportMock.start.mockImplementationOnce(() => {
+    attached.resolve();
+    return ready.promise;
+  });
+  const request = queueRequest("voice-startup-drain", async () => {});
+  const session = new RealtimeTalkSession({ request } as never, "agent:main:main", {});
+  const opened = session.start();
+  await attached.promise;
+  transportMock.stop.mockImplementationOnce(async () => {
+    await drained.promise;
+    transportMock.context?.callbacks.onTranscript?.({
+      role: "user",
+      text: "before ready",
+      final: true,
+    });
+  });
+  const stopped = session.stop();
+  expect(calls(request, "talk.client.close")).toHaveLength(0);
+  drained.resolve();
+  await stopped;
+  ready.resolve("ready");
+  await opened;
+  expect(calls(request, "talk.client.transcript")[0]?.[1]).toMatchObject({
+    text: "before ready",
+    voiceSessionId: "voice-startup-drain",
+  });
+  expect(calls(request, "talk.client.close")).toHaveLength(1);
+});
+
 it("settles a rejected provider stop only after the logical session is closed", async () => {
   transportMock.drainsOnStop = true;
   const closing = createDeferred();
