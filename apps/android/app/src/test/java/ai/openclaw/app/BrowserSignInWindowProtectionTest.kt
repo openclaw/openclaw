@@ -1,9 +1,9 @@
 package ai.openclaw.app
 
 import android.app.Activity
-import android.view.WindowManager
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import android.view.Window
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -13,37 +13,33 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class BrowserSignInWindowProtectionTest {
-  @Test fun ordinaryDebugBuildProtectsTheRealWindow() = verify(true, false, true)
+  @Test fun ordinaryDebugBuildProtectsTheRealWindow() = withWindow { verify(debuggable = true, optIn = false, expectedProtected = true) }
 
   @Test fun releaseProtectsTheRealWindowEvenWithOptInRequested() {
-    verify(false, false, true)
-    verify(false, true, true)
+    withWindow { verify(debuggable = false, optIn = false, expectedProtected = true) }
+    withWindow { verify(debuggable = false, optIn = true, expectedProtected = true) }
   }
 
-  @Test fun explicitDebugRecordingCanBeRestoredWithoutChangingData() {
-    val controller = Robolectric.buildActivity(Activity::class.java).setup()
-    try {
-      val window = controller.get().window
-      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      applyBrowserSignInWindowProtection(window, debuggable = true, recordingOptIn = true)
-      assertFalse(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-      applyBrowserSignInWindowProtection(window, debuggable = true, recordingOptIn = false)
-      assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-    } finally {
-      controller.pause().stop().destroy()
+  @Test fun explicitDebugRecordingCanBeRestoredWithoutChangingData() =
+    withWindow {
+      addFlags(FLAG_SECURE)
+      verify(debuggable = true, optIn = true, expectedProtected = false)
+      verify(debuggable = true, optIn = false, expectedProtected = true)
     }
-  }
 
-  private fun verify(
+  private fun Window.verify(
     debuggable: Boolean,
     optIn: Boolean,
     expectedProtected: Boolean,
   ) {
+    applyBrowserSignInWindowProtection(this, debuggable, optIn)
+    assertEquals(expectedProtected, attributes.flags and FLAG_SECURE != 0)
+  }
+
+  private fun withWindow(block: Window.() -> Unit) {
     val controller = Robolectric.buildActivity(Activity::class.java).setup()
     try {
-      val window = controller.get().window
-      applyBrowserSignInWindowProtection(window, debuggable, optIn)
-      org.junit.Assert.assertEquals(expectedProtected, window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+      block(controller.get().window)
     } finally {
       controller.pause().stop().destroy()
     }

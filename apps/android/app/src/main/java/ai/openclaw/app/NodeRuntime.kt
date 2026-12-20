@@ -2916,10 +2916,7 @@ class NodeRuntime internal constructor(
       // Purge only that gateway; ordinary switches retain every gateway's offline state.
       val cacheCleared =
         runCatching {
-          chat.clearGatewayCache(stableId) {
-            clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
-            externalTranscriptCache?.clearGateway(stableId)
-          }
+          clearGatewayChat(stableId)
         }.onFailure { err ->
           Log.e("OpenClawRuntime", "Failed to purge gateway chat data before auth reset", err)
           setStandaloneGatewayStatus("Failed: couldn't clear offline chat data. Retry sign out.")
@@ -3566,9 +3563,7 @@ class NodeRuntime internal constructor(
       val changingProxy = changeProxy || leavingBrowser || (!endpoint.tlsEnabled && browserSessions?.isPending(stableId) == true)
       if (changingProxy && (connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId)) {
         drainPrimaryGatewaySessions()
-        if (!intent()) return@connectGateway false
       }
-
       if (!intent()) return@connectGateway false
       if (changeProxy || leavingBrowser) {
         val saved = saveProxyChange(endpoint, proxyCredentials, leavingBrowser, replaceAuth, { clearComposer() }, operation)
@@ -5367,25 +5362,10 @@ class NodeRuntime internal constructor(
         if (retry) return@withLock
         withContext(Dispatchers.Main.immediate) { owner.signOut(target, pendingCleanup = true) }
       }
-      retireBrowserConnections(target.host, target.port, clearComposer = clearComposer)
+      drainBrowserConnections(target, operation = null)
+      clearBrowserAccount(target, null, clearComposer)
       withContext(Dispatchers.Main.immediate) { owner.finishSignOut(target) }
     }
-  }
-
-  internal suspend fun retireBrowserConnections(
-    host: String,
-    port: Int,
-    clearComposer: suspend (String) -> Unit = {},
-  ) {
-    val target =
-      okhttp3.HttpUrl
-        .Builder()
-        .scheme("https")
-        .host(host)
-        .port(port)
-        .build()
-    drainBrowserConnections(target, operation = null)
-    clearBrowserAccount(target, null, clearComposer)
   }
 
   internal suspend fun drainBrowserConnections(
@@ -5400,23 +5380,19 @@ class NodeRuntime internal constructor(
     val retiring =
       synchronized(gatewayLifecycleIntentLock) {
         if (operation != null && !operation()) return
-        val secondary = secondaryOperatorSessions.values.filter { matches(it.endpoint) }.map { it.session }
         val primary = matches(connectedEndpoint) || matches(connectingEndpoint)
         if (primary) {
           preferredGatewayReconnectSuppressed = true
           if (operation == null) advanceGatewayLifecycleIntent()
           disconnect(retireRunState = true)
         }
-        secondaryOperatorSessions.entries
-          .filter { matches(it.value.endpoint) }
-          .map { it.key }
-          .forEach(::disconnectSecondaryGatewayConnection)
-        secondary + if (primary) listOf(operatorSession, nodeSession) else emptyList()
+        val secondary = secondaryOperatorSessions.filterValues { matches(it.endpoint) }.keys.mapNotNull(::disconnectSecondaryGatewayConnection)
+        if (primary) secondary + listOf(operatorSession, nodeSession) else secondary
       }
     retiring.forEach { it.disconnectAndJoin() }
   }
 
-  private fun usesBrowserIdentity(stableId: String): Boolean = prefs.gatewayProxyPrincipal(stableId) == null && (!prefs.usesDirectGatewayLogin(stableId) || browserSessions?.isPending(stableId) == true)
+  private fun usesBrowserIdentity(stableId: String): Boolean = prefs.usesBrowserIdentity(stableId, browserSessions?.isPending(stableId) == true)
 
   internal suspend fun clearBrowserAccount(
     target: okhttp3.HttpUrl,
@@ -5437,11 +5413,15 @@ class NodeRuntime internal constructor(
     clearComposer: suspend (String) -> Unit,
   ) {
     clearComposer(stableId)
+    clearGatewayChat(stableId)
+    deviceAuthStore.clearGateway(stableId, keepScope)
+  }
+
+  private suspend fun clearGatewayChat(stableId: String) {
     chat.clearGatewayCache(stableId) {
       clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
       externalTranscriptCache?.clearGateway(stableId)
     }
-    deviceAuthStore.clearGateway(stableId, keepScope)
   }
 
   private fun hasBrowserAccount(
@@ -5584,7 +5564,6 @@ class NodeRuntime internal constructor(
       val active = connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId
       disconnectSecondaryGatewayConnection(stableId)?.disconnectAndJoin()
       if (active) drainPrimaryGatewaySessions()
-      if (!intent() || !matchesGatewayProxyEditDestination(endpoint)) return@withLock GatewayProxySaveResult.FAILED
       val saved =
         saveProxyChange(endpoint, credentials, hasBrowserAccount(stableId), false, clearComposer) {
           intent() && matchesGatewayProxyEditDestination(endpoint)
@@ -5654,10 +5633,7 @@ class NodeRuntime internal constructor(
       if (!authRetired) return false
       val cacheCleared =
         runCatching {
-          chat.clearGatewayCache(normalized) {
-            clientDatabases.commitGatewayRemoval(normalized, requireCacheRemoval = true)
-            externalTranscriptCache?.clearGateway(normalized)
-          }
+          clearGatewayChat(normalized)
           // The proxy account binding outlives a partial forget so leftover chat data stays bound to it.
           check(prefs.clearGatewayProxyCredentials(normalized)) { "Could not remove proxy account binding" }
         }.onFailure { err ->

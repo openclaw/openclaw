@@ -371,12 +371,12 @@ fun OnboardingFlow(
     val showStatus = targetMatches || (gatewayConnectionDisplay.targetStableId == null && !gatewayConnectionDisplay.isConnected)
     val statusText = if (showStatus) gatewayConnectionDisplay.statusText else "Connecting…"
     val gatewayConnectionProblem = gatewayConnectionDisplay.problem.takeIf { showStatus }
-    val isConnected = targetMatches && gatewayConnectionDisplay.isConnected
+    val ready = canFinishOnboarding(gatewayConnectionDisplay, onboardingTarget)
     val isNodeConnected by viewModel.isNodeConnected.collectAsState()
     val currentNodeCapabilityApproval by viewModel.nodeCapabilityApproval.collectAsState()
     val currentNodeApprovalAction by viewModel.nodeApprovalAction.collectAsState()
     val nodeCapabilityApproval = if (targetMatches) currentNodeCapabilityApproval else GatewayNodeCapabilityApproval.Loading
-    val nodeApprovalAction = if (targetMatches) currentNodeApprovalAction else ai.openclaw.app.GatewayNodeApprovalActionState()
+    val nodeApprovalAction = if (targetMatches) currentNodeApprovalAction else GatewayNodeApprovalActionState()
     val nodesDevicesRefreshing by viewModel.nodesDevicesRefreshing.collectAsState()
     val serverName by viewModel.serverName.collectAsState()
     val gateways by viewModel.gateways.collectAsState()
@@ -409,9 +409,8 @@ fun OnboardingFlow(
     var nodeApprovalCheckRefreshStarted by rememberSaveable { mutableStateOf(false) }
     var nodeApprovalAutoContinueEnabled by rememberSaveable { mutableStateOf(false) }
     var nativeNodeApprovalRequested by rememberSaveable { mutableStateOf(false) }
-    val ready = canFinishOnboarding(gatewayConnectionDisplay, onboardingTarget)
     val nodeApprovalReady =
-      canFinishNodeCapabilityApproval(isConnected, gatewayConnectionDisplay.nodeConnected, nodeCapabilityApproval) &&
+      canFinishNodeCapabilityApproval(ready, gatewayConnectionDisplay.nodeConnected, nodeCapabilityApproval) &&
         (
           accessStage != OnboardingAccessStage.PermissionReapproval ||
             nodeCapabilityApproval == GatewayNodeCapabilityApproval.Unsupported || nodeApprovalAction.verified
@@ -604,27 +603,13 @@ fun OnboardingFlow(
     }
 
     fun continueFromGatewayPairing() {
-      when (
-        gatewayPairingContinueDestination(
-          ready = ready,
-          nodeCapabilityApproval = nodeCapabilityApproval,
-        )
-      ) {
-        OnboardingStep.Permissions -> {
-          accessStage = OnboardingAccessStage.DirectPermissions
-          step = OnboardingStep.Permissions
-        }
-
-        OnboardingStep.NodeApproval -> {
-          resetNodeApprovalCheck(autoContinue = true)
-          accessStage = OnboardingAccessStage.InitialApproval
-          step = OnboardingStep.NodeApproval
-        }
-
-        else -> {
-          viewModel.refreshNodesDevices()
-          viewModel.refreshGatewayConnection()
-        }
+      if (nodeCapabilityApprovalNeedsUserAction(nodeCapabilityApproval)) {
+        resetNodeApprovalCheck(autoContinue = true)
+        accessStage = OnboardingAccessStage.InitialApproval
+        step = OnboardingStep.NodeApproval
+      } else {
+        accessStage = OnboardingAccessStage.DirectPermissions
+        step = OnboardingStep.Permissions
       }
     }
 
@@ -916,14 +901,8 @@ fun OnboardingFlow(
           statusText = statusText,
           serverName = serverName,
           attemptedGatewayName = attemptedGatewayName,
-          operatorConnected = isConnected,
+          operatorConnected = ready,
           nodeConnected = showStatus && isNodeConnected,
-          gatewayPairingCanContinue =
-            isConnected &&
-              gatewayPairingContinueDestination(
-                ready = ready,
-                nodeCapabilityApproval = nodeCapabilityApproval,
-              ) != null,
           gatewayConnectionProblem = gatewayConnectionProblem,
           onBack = ::goBack,
           onRetry = viewModel::refreshGatewayConnection,
@@ -1861,7 +1840,6 @@ private fun GatewayRecoveryScreen(
   attemptedGatewayName: String?,
   operatorConnected: Boolean,
   nodeConnected: Boolean,
-  gatewayPairingCanContinue: Boolean,
   gatewayConnectionProblem: GatewayConnectionProblem?,
   onBack: () -> Unit,
   onRetry: () -> Unit,
@@ -1873,7 +1851,7 @@ private fun GatewayRecoveryScreen(
 ) {
   val recoveryState =
     gatewayPairingUiState(
-      gatewayPairingCanContinue = gatewayPairingCanContinue,
+      gatewayPairingCanContinue = operatorConnected,
       statusText = statusText,
       gatewayConnectionProblem = gatewayConnectionProblem,
     )
@@ -1938,7 +1916,6 @@ private fun GatewayRecoveryScreen(
       attemptedGatewayName,
       operatorConnected,
       nodeConnected,
-      gatewayPairingCanContinue,
       gatewayConnectionProblem,
     ) {
       gatewayRecoveryDiagnosticText(
@@ -1946,7 +1923,7 @@ private fun GatewayRecoveryScreen(
         gatewayName = recoveryGatewayName(serverName = serverName, attemptedGatewayName = attemptedGatewayName),
         operatorConnected = operatorConnected,
         nodeConnected = nodeConnected,
-        gatewayPairingCanContinue = gatewayPairingCanContinue,
+        gatewayPairingCanContinue = operatorConnected,
         gatewayConnectionProblem = gatewayConnectionProblem,
       )
     }
@@ -2917,16 +2894,6 @@ internal fun nodeCapabilityApprovalNeedsUserAction(approval: GatewayNodeCapabili
   approval is GatewayNodeCapabilityApproval.PendingApproval ||
     approval is GatewayNodeCapabilityApproval.PendingReapproval ||
     approval == GatewayNodeCapabilityApproval.Unapproved
-
-internal fun gatewayPairingContinueDestination(
-  ready: Boolean,
-  nodeCapabilityApproval: GatewayNodeCapabilityApproval,
-): OnboardingStep? =
-  when {
-    nodeCapabilityApprovalNeedsUserAction(nodeCapabilityApproval) -> OnboardingStep.NodeApproval
-    ready -> OnboardingStep.Permissions
-    else -> null
-  }
 
 internal fun nodeApprovalCheckingInProgress(
   checkRequested: Boolean,

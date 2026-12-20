@@ -547,6 +547,11 @@ class SecurePrefs(
 
   internal fun usesDirectGatewayLogin(stableId: String): Boolean = plainPrefs.getString(directGatewayKey(stableId), null) == "direct"
 
+  internal fun usesBrowserIdentity(
+    stableId: String,
+    pending: Boolean = false,
+  ): Boolean = (pending || !usesDirectGatewayLogin(stableId)) && gatewayProxyPrincipal(stableId) == null
+
   private fun hasStagedProxyEdit(stableId: String): Boolean = plainPrefs.getString(directGatewayKey(stableId), null) == "pending"
 
   internal fun discardInterruptedProxyEdits() {

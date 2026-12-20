@@ -5,7 +5,10 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.browserSessionOrigin
+import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Intent
@@ -24,15 +27,34 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import ai.openclaw.app.gateway.gatewayProxyDestination as browserDestination
 
 internal typealias LaunchBrowserSignIn = (String) -> Unit
 
-private enum class BrowserConfirmation {
-  Enroll,
-  Replace,
-  SignOut,
-  Leave,
+private enum class BrowserConfirmation(
+  val title: NativeText,
+  val warning: NativeText,
+  val confirm: NativeText,
+) {
+  Enroll(
+    nativeText("Use browser sign-in?"),
+    nativeText("Signing in clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact."),
+    nativeText("Sign in"),
+  ),
+  Replace(
+    nativeText("Replace browser sign-in?"),
+    nativeText("This signs you out of the current browser session. Signing in again clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact."),
+    nativeText("Replace sign-in"),
+  ),
+  SignOut(
+    nativeText("Sign out of browser session?"),
+    nativeText("Signing out clears local chats, unsent drafts, and device access for all Gateways sharing this login. Server history stays intact."),
+    nativeText("Sign out"),
+  ),
+  Leave(
+    nativeText("Change proxy login?"),
+    nativeText("Changing login clears this Gateway’s local chats, unsent drafts, queued messages, and device access. Server history stays intact."),
+    nativeText("Change login"),
+  ),
 }
 
 @Composable
@@ -43,35 +65,11 @@ private fun BrowserConfirmationPrompt(
 ) {
   FoldAwarePrompt(
     onDismissRequest = onCancel,
-    title =
-      when (action) {
-        BrowserConfirmation.Enroll -> nativeString("Use browser sign-in?")
-        BrowserConfirmation.Replace -> nativeString("Replace browser sign-in?")
-        BrowserConfirmation.SignOut -> nativeString("Sign out of browser session?")
-        BrowserConfirmation.Leave -> nativeString("Change proxy login?")
-      },
-    text = {
-      Text(
-        when (action) {
-          BrowserConfirmation.Enroll -> nativeString("Signing in clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
-          BrowserConfirmation.Replace -> nativeString("This signs you out of the current browser session. Signing in again clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
-          BrowserConfirmation.Leave -> nativeString("Changing login clears this Gateway’s local chats, unsent drafts, queued messages, and device access. Server history stays intact.")
-          BrowserConfirmation.SignOut -> nativeString("Signing out clears local chats, unsent drafts, and device access for all Gateways sharing this login. Server history stays intact.")
-        },
-      )
-    },
+    title = action.title.resolveNativeText(),
+    text = { Text(action.warning.resolveNativeText()) },
     actions = {
       TextButton(onClick = onCancel) { Text(nativeString("Cancel")) }
-      TextButton(onClick = onConfirm) {
-        Text(
-          when (action) {
-            BrowserConfirmation.Enroll -> nativeString("Sign in")
-            BrowserConfirmation.Replace -> nativeString("Replace sign-in")
-            BrowserConfirmation.SignOut -> nativeString("Sign out")
-            BrowserConfirmation.Leave -> nativeString("Change login")
-          },
-        )
-      }
+      TextButton(onClick = onConfirm) { Text(action.confirm.resolveNativeText()) }
     },
   )
 }
@@ -100,10 +98,12 @@ internal fun BrowserSignInButton(
   signedIn: Boolean = false,
   onConnect: (LaunchBrowserSignIn) -> Unit,
 ) {
-  val target = remember(endpoint) { runCatching { browserDestination(endpoint) }.getOrNull() } ?: return
+  val target = rememberProxyDestination(endpoint) ?: return
   val activity = LocalActivity.current ?: return
   val app = activity.application as NodeApp
-  val pendingSignOuts by app.browserSessions.pendingSignOuts.collectAsState()
+  val sessions = app.browserSessions
+  val pendingSignOuts by sessions.pendingSignOuts.collectAsState()
+  val origin = target.browserSessionOrigin()
   var changing by remember(target) { mutableStateOf(false) }
   var error by remember(target) { mutableStateOf<String?>(null) }
   var confirmation by remember(target) { mutableStateOf<BrowserConfirmation?>(null) }
@@ -140,7 +140,7 @@ internal fun BrowserSignInButton(
   }
   Column {
     error?.let { Text(it, color = ClawTheme.colors.warning) }
-    if (target.browserSessionOrigin() in pendingSignOuts && !changing) {
+    if (origin in pendingSignOuts && !changing) {
       ClawSecondaryButton(
         text = nativeString("Finish signing out"),
         enabled = enabled,
@@ -154,8 +154,8 @@ internal fun BrowserSignInButton(
       text = nativeString("Sign in with browser"),
       onClick = {
         when {
-          app.browserSessions.hasSession(target) -> confirmation = BrowserConfirmation.Replace
-          app.browserSessions.ownsAccountData(target.browserSessionOrigin()) || viewModel.pairedGateways.value.any { it.stableId == endpoint.stableId } -> confirmation = BrowserConfirmation.Enroll
+          sessions.hasSession(target) -> confirmation = BrowserConfirmation.Replace
+          sessions.ownsAccountData(origin) || viewModel.pairedGateways.value.any { it.stableId == endpoint.stableId } -> confirmation = BrowserConfirmation.Enroll
           else -> launch()
         }
       },

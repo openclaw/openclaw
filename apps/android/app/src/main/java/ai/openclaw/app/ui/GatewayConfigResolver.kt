@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.gateway.normalizeGatewayContextPath
@@ -54,7 +55,9 @@ internal data class GatewayConnectConfig(
   val password: String,
   val contextPath: String = "",
   val tlsFingerprintSha256: String? = null,
-)
+) {
+  val endpoint: GatewayEndpoint get() = GatewayEndpoint.manual(host, port, tls, contextPath)
+}
 
 /** How a connection attempt may update credentials already owned by the runtime. */
 internal enum class GatewaySavedAuthAction {

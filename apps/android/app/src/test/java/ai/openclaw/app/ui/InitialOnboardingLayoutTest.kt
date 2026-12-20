@@ -629,11 +629,7 @@ class InitialOnboardingLayoutTest {
   fun operatorReadyDoesNotWaitForOptionalNodeList() =
     withApprovalGateway { runtime, _, gateway ->
       gateway.holdNodeLists()
-      composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performScrollTo().performTextReplacement("http://127.0.0.1:${gateway.port}")
-      composeRule.onNodeWithText("Test connection").performClick()
-      composeRule.onNodeWithText("Connect").performClick()
+      connectManually(gateway)
       drainWithMainLooper {
         withTimeout(10_000) {
           runtime.gatewayConnectionDisplay.first { it.isConnected }
@@ -652,11 +648,7 @@ class InitialOnboardingLayoutTest {
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun operatorCanContinueChatWithoutApprovingPendingPhoneSurface() =
     withApprovalGateway { runtime, viewModel, gateway ->
-      composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performScrollTo().performTextReplacement("http://127.0.0.1:${gateway.port}")
-      composeRule.onNodeWithText("Test connection").performClick()
-      composeRule.onNodeWithText("Connect").performClick()
+      connectManually(gateway)
       drainWithMainLooper {
         withTimeout(10_000) {
           runtime.gatewayConnectionDisplay.first { it.isConnected }
@@ -749,12 +741,7 @@ class InitialOnboardingLayoutTest {
   @Test
   fun nativeNodeApprovalWaitsForEffectiveCameraBeforeAdvancing() =
     withApprovalGateway(nativeApproval = true) { runtime, viewModel, gateway ->
-      composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performScrollTo().performTextReplacement("http://127.0.0.1:${gateway.port}")
-      composeRule.onNodeWithText("Test connection").performClick()
-      composeRule.onNode(hasText("http://127.0.0.1:${gateway.port}") and hasAnyAncestor(isDialog())).assertIsDisplayed()
-      composeRule.onNodeWithText("Connect").performClick()
+      connectManually(gateway)
       drainWithMainLooper { withTimeout(10_000) { gateway.nodeConnectReceived.await() } }
       runtime.refreshNodesDevices()
       drainWithMainLooper {
@@ -829,12 +816,7 @@ class InitialOnboardingLayoutTest {
         composeRule.waitForIdle()
       }
 
-      composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performScrollTo().performTextReplacement("http://127.0.0.1:${gateway.port}")
-      composeRule.onNodeWithText("Test connection").performClick()
-      composeRule.onNode(hasText("http://127.0.0.1:${gateway.port}") and hasAnyAncestor(isDialog())).assertIsDisplayed()
-      composeRule.onNodeWithText("Connect").performClick()
+      connectManually(gateway)
       awaitUnapprovedRefreshCompletion()
       composeRule.onNodeWithText("Continue").assertIsEnabled().performClick()
       // Socket I/O uses wall time; do not spend the UI observation timeout while waiting for it.
@@ -891,6 +873,16 @@ class InitialOnboardingLayoutTest {
       composeRule.mainClock.advanceTimeByFrame()
       composeRule.onNodeWithText("Still waiting for approval").assertDoesNotExist()
     }
+
+  private fun connectManually(gateway: OnboardingApprovalGateway) {
+    val url = "http://127.0.0.1:${gateway.port}"
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Set up manually").performClick()
+    composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performScrollTo().performTextReplacement(url)
+    composeRule.onNodeWithText("Test connection").performClick()
+    composeRule.onNode(hasText(url) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+    composeRule.onNodeWithText("Connect").performClick()
+  }
 
   private fun withApprovalGateway(
     nativeApproval: Boolean = false,

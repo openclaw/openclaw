@@ -2,7 +2,6 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.MainViewModel.GatewayAdditionRequest
-import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.hasPermission
@@ -287,7 +286,7 @@ internal fun GatewayAdditionDialog(
 
           is GatewayAdditionStep.Review -> {
             val config = current.config
-            val endpoint = GatewayEndpoint.manual(config.host, config.port, config.tls, config.contextPath)
+            val endpoint = config.endpoint
             var proxyAction by rememberGatewayProxyAction(viewModel, endpoint, config)
             GatewayProxyAuthentication(viewModel, endpoint, proxyAction, { proxyAction = it }, enabled = !handoff.pending)
             Text(nativeString("Connect to this gateway?"), style = ClawTheme.type.section)

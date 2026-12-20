@@ -140,8 +140,16 @@ class GatewaySessionCustomHeadersTest {
         val server = startCapturingGatewayServer(tls = served.first) {}
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val outcome = CompletableDeferred<Boolean>()
+        val captured = CompletableDeferred<OkHttpClient>()
+        val rotations = mutableListOf<String>()
         val endpoint = GatewayEndpoint.manual("127.0.0.1", server.port, true)
-        val grant = BrowserSessionAuthorization(gatewayProxyDestination(endpoint), { "session=synthetic" }, { true })
+        val grant =
+          BrowserSessionAuthorization(
+            origin = gatewayProxyDestination(endpoint),
+            cookies = { if (it.encodedPath == "/") "session=synthetic" else "path=" + it.encodedPath.removePrefix("/") },
+            isCurrent = { true },
+            receiveCookies = { _, cookies -> rotations.addAll(cookies) },
+          )
         val session =
           ingressSession(
             scope,
@@ -149,7 +157,10 @@ class GatewaySessionCustomHeadersTest {
             onFailure = { _, _ -> outcome.complete(false) },
             onConnected = { outcome.complete(true) },
             onDisconnected = { if (it.startsWith("Gateway error:")) outcome.complete(false) },
-            socketFactory = { client, request, listener -> client.newWebSocket(request, listener) },
+            socketFactory = { client, request, listener ->
+              captured.complete(client)
+              client.newWebSocket(request, listener)
+            },
           )
         try {
           val pin = if (scenario == "wrong-pin") "00".repeat(32) else served.second
@@ -157,6 +168,16 @@ class GatewaySessionCustomHeadersTest {
           assertEquals(scenario, scenario == "trusted", withTimeout(TEST_TIMEOUT_MS) { outcome.await() })
           if (scenario == "trusted") {
             assertEquals("session=synthetic", server.takeRequest().getHeader("Cookie"))
+            val client = captured.await()
+            val responses = QueueDispatcher()
+            server.dispatcher = responses
+            for (path in listOf("first", "second")) {
+              responses.enqueueResponse(MockResponse().setBody("ok").addHeader("Set-Cookie", "session=$path; Path=/; HttpOnly"))
+              val url = gatewayProxyDestination(endpoint).resolve("/$path")!!
+              client.newCall(Request.Builder().url(url).build()).execute().use { assertEquals(200, it.code) }
+              assertEquals("path=$path", server.takeRequest(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)?.getHeader("Cookie"))
+            }
+            assertEquals(listOf("session=first; Path=/; HttpOnly", "session=second; Path=/; HttpOnly"), rotations)
           } else {
             assertEquals(scenario, 0, server.requestCount)
           }
@@ -1804,52 +1825,6 @@ class GatewaySessionCustomHeadersTest {
           scope.cancel()
           server.shutdown()
         }
-      }
-    }
-
-  @Test
-  fun ingressHttpExchangesResolveCookiesPerPathAndRetainRotation() =
-    runBlocking {
-      val gateway = startCapturingGatewayServer {}
-      val media = MockWebServer().apply { start() }
-      val connected = CompletableDeferred<Unit>()
-      val captured = CompletableDeferred<OkHttpClient>()
-      val rotations = mutableListOf<String>()
-      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-      val authorization =
-        object : GatewayIngressAuthorization {
-          override suspend fun authorizeUpgrade(request: Request): Request = request.newBuilder().header("Cookie", "upgrade=only").build()
-
-          override fun authorizeHttp(request: Request): Request = request.newBuilder().header("Cookie", "path=" + request.url.encodedPath.removePrefix("/")).build()
-
-          override fun requireCurrent(request: Request) {}
-
-          override fun rejection(response: Response): GatewayExternalAuthorizationException? = null
-
-          override fun receiveResponse(response: Response) {
-            rotations.addAll(response.headers("Set-Cookie"))
-          }
-        }
-      val session =
-        ingressSession(scope, authorization, onConnected = { connected.complete(Unit) }) { client, request, listener ->
-          captured.complete(client)
-          client.newWebSocket(request.newBuilder().url(gateway.url("/upgrade")).build(), listener)
-        }
-      try {
-        connectIngressSession(session)
-        withTimeout(TEST_TIMEOUT_MS) { connected.await() }
-        val client = captured.await()
-        for (path in listOf("first", "second")) {
-          media.enqueue(MockResponse().setBody("ok").addHeader("Set-Cookie", "session=$path; Path=/; HttpOnly"))
-          client.newCall(Request.Builder().url(media.url("/$path")).build()).execute().use { assertEquals(200, it.code) }
-          assertEquals("path=$path", media.takeRequest(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)?.getHeader("Cookie"))
-        }
-        assertEquals(listOf("session=first; Path=/; HttpOnly", "session=second; Path=/; HttpOnly"), rotations)
-      } finally {
-        session.disconnectAndJoin()
-        scope.cancel()
-        gateway.shutdown()
-        media.shutdown()
       }
     }
 

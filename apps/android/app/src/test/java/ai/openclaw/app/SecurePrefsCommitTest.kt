@@ -7,7 +7,9 @@ import ai.openclaw.app.gateway.GatewayExternalAuthorizationException
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
+import ai.openclaw.app.gateway.admitBrowserOperator
 import ai.openclaw.app.gateway.gatewayProxyDestination
+import ai.openclaw.app.gateway.withBrowserRuntime
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.runBlocking
@@ -101,11 +103,17 @@ class SecurePrefsCommitTest {
     assertNull(prefs.getString("access-b"))
   }
 
+  private val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
+  private val target by lazy { gatewayProxyDestination(endpoint) }
+  private val backend = BrowserSessionLifecycleTest.Profiles()
+  private val original = GatewayCredentials(token = "synthetic-original")
+  private val replacement = GatewayCredentials(token = "synthetic-replacement")
+
+  private fun plainFixture() = fixture().also { (prefs, backing) -> ReflectionHelpers.setField(prefs, "plainPrefs", backing) }
+
   @Test
   fun failedDirectSelectionDoesNotOverrideBrowserLoginInMemory() {
-    val (prefs, backing) = fixture()
-    ReflectionHelpers.setField(prefs, "plainPrefs", backing)
-    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
+    val (prefs, backing) = plainFixture()
     backing.failNextCommit = true
     assertEquals(GatewayProxySaveResult.FAILED, prefs.saveGatewayProxyCredentials(endpoint, null))
     assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
@@ -113,8 +121,7 @@ class SecurePrefsCommitTest {
 
   @Test
   fun browserProfileWritePreservesTheSynchronousCommitResult() {
-    val (prefs, backing) = fixture()
-    ReflectionHelpers.setField(prefs, "plainPrefs", backing)
+    val (prefs, backing) = plainFixture()
     assertTrue(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "synthetic-profile", "synthetic-epoch"))
     backing.failNextCommit = true
     assertFalse(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "replacement-profile", "replacement-epoch"))
@@ -124,14 +131,9 @@ class SecurePrefsCommitTest {
 
   @Test
   fun failedBrowserCommitDoesNotRetireThePreviousAccountBeforeRetry() {
-    val (prefs, backing) = fixture()
-    ReflectionHelpers.setField(prefs, "plainPrefs", backing)
-    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
-    val target = gatewayProxyDestination(endpoint)
-    val previous = GatewayCredentials(token = "synthetic-original")
-    val replacement = GatewayCredentials(token = "synthetic-replacement")
-    prefs.saveGatewayCredentials(endpoint.stableId, previous)
-    val owner = ReverseProxyBrowserSessions(prefs, BrowserSessionLifecycleTest.Profiles())
+    val (prefs, backing) = plainFixture()
+    prefs.saveGatewayCredentials(endpoint.stableId, original)
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
     var retirements = 0
     val login = owner.begin(target, endpoint, replacement) { retirements++ }
     login.cookies.setCookie(target.toString(), "session=synthetic")
@@ -142,7 +144,7 @@ class SecurePrefsCommitTest {
       assertTrue(runCatching { grant.admitGatewayRole("operator") { true } }.exceptionOrNull() is IllegalStateException)
       assertFalse(owner.hasSession(target))
       assertEquals(0, retirements)
-      assertEquals(previous, prefs.loadGatewayCredentials(endpoint.stableId))
+      assertEquals(original, prefs.loadGatewayCredentials(endpoint.stableId))
       assertTrue(grant.admitGatewayRole("operator") { true })
       assertEquals(1, retirements)
       assertEquals(replacement, prefs.loadGatewayCredentials(endpoint.stableId))
@@ -155,21 +157,12 @@ class SecurePrefsCommitTest {
   @Test fun failedDirectStorageKeepsTheBrowserDraft() = verifyRejectedBrowserExit(null)
 
   private fun verifyRejectedBrowserExit(credentials: GatewayProxyCredentials?) {
-    val (prefs, backing) = fixture()
-    if (credentials == null) ReflectionHelpers.setField(prefs, "plainPrefs", backing)
-    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
-    val target = gatewayProxyDestination(endpoint)
-    val owner = ReverseProxyBrowserSessions(prefs, BrowserSessionLifecycleTest.Profiles())
-    val runtime = NodeRuntime(RuntimeEnvironment.getApplication(), prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = owner)
-    try {
+    val (prefs, backing) = if (credentials == null) plainFixture() else fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    withBrowserRuntime(prefs, owner) { runtime ->
       prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
       val login = owner.begin(target)
-      login.cookies.setCookie(target.toString(), "session=synthetic")
-      val grant = checkNotNull(owner.authorization(endpoint))
-      runBlocking {
-        grant.authorizeUpgrade(Request.Builder().url(target).build())
-        assertTrue(grant.admitGatewayRole("operator") { true })
-      }
+      runBlocking { owner.admitBrowserOperator(login, endpoint) }
       owner.cancel(login)
       var draft = "Unsent"
       backing.failNextCommit = true
@@ -181,21 +174,16 @@ class SecurePrefsCommitTest {
       assertTrue(owner.hasSession(target))
       assertFalse(prefs.hasGatewayProxyCredentials(endpoint.stableId))
       assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
-    } finally {
-      closeNodeRuntimeTestFixture(runtime)
     }
   }
 
   @Test
   fun interruptedProxyEditNeverPublishesBasicCredentials() {
     val (prefs, _) = fixture()
-    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
-    val target = gatewayProxyDestination(endpoint)
-    val backend = BrowserSessionLifecycleTest.Profiles()
     val owner = ReverseProxyBrowserSessions(prefs, backend)
     owner.signOut(target)
-    val replacement = GatewayProxyCredentials("synthetic", "synthetic")
-    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, replacement, stageBrowserExit = true))
+    val basic = GatewayProxyCredentials("synthetic", "synthetic")
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, basic, stageBrowserExit = true))
     assertFalse(prefs.hasGatewayProxyCredentials(endpoint.stableId))
     assertNull(prefs.gatewayProxyPrincipal(endpoint.stableId))
     assertNull(prefs.loadGatewayProxyCredentials(endpoint))
@@ -203,19 +191,15 @@ class SecurePrefsCommitTest {
     assertNotNull(restored.authorization(endpoint))
     assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
     assertNull(prefs.loadGatewayProxyCredentials(endpoint))
-    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, replacement))
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, basic))
   }
 
   @Test
   fun failedReplacementCredentialCommitCannotActivateBrowserOnRestart() {
     val (prefs, backing) = fixture()
-    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
-    val target = gatewayProxyDestination(endpoint)
-    val original = GatewayCredentials(token = "synthetic-original")
     prefs.saveGatewayCredentials(endpoint.stableId, original)
-    val backend = BrowserSessionLifecycleTest.Profiles()
     val owner = ReverseProxyBrowserSessions(prefs, backend)
-    val login = owner.begin(target, endpoint, GatewayCredentials(token = "synthetic-replacement"))
+    val login = owner.begin(target, endpoint, replacement)
     login.cookies.setCookie(target.toString(), "session=synthetic")
     val grant = checkNotNull(owner.authorization(endpoint))
     drainWithMainLooper {

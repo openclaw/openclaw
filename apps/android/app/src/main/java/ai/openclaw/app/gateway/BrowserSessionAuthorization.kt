@@ -45,16 +45,16 @@ internal class BrowserSessionAuthorization(
 
   override fun requireCurrent(request: Request) {
     val url = request.url
-    if (!isCurrent() || url.scheme != "https" || url.host != origin.host || url.port != origin.port) {
+    if (!isCurrent() || !matchesOrigin(url)) {
       throw GatewayExternalAuthorizationException()
     }
   }
 
+  private fun matchesOrigin(url: HttpUrl): Boolean = url.isHttps && url.host == origin.host && url.port == origin.port
+
   override fun rejection(response: Response): GatewayExternalAuthorizationException? {
     val redirect = response.header("Location")?.let(response.request.url::resolve)
-    val loginRedirect =
-      response.code in 300..399 && redirect != null &&
-        (redirect.scheme != "https" || redirect.host != origin.host || redirect.port != origin.port)
+    val loginRedirect = response.code in 300..399 && redirect != null && !matchesOrigin(redirect)
     val htmlFailure =
       response.code in listOf(401, 403) &&
         response
@@ -69,6 +69,8 @@ internal class BrowserSessionAuthorization(
 
 internal fun HttpUrl.browserSessionOrigin(): String =
   newBuilder()
+    .username("")
+    .password("")
     .encodedPath("/")
     .query(null)
     .fragment(null)

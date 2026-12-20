@@ -400,28 +400,6 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun gatewayPairingContinueOnlyRoutesToNodeApprovalWhenApprovalNeedsUserAction() {
-    listOf(
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = true, approval = GatewayNodeCapabilityApproval.PendingApproval(null)),
-      GatewayContinueCase(OnboardingStep.Permissions, ready = true, approval = GatewayNodeCapabilityApproval.Loading),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.PendingApproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.PendingReapproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.Unapproved),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Loading),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Approved),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Unsupported),
-    ).forEach { case ->
-      assertEquals(
-        case.expected,
-        gatewayPairingContinueDestination(
-          ready = case.ready,
-          nodeCapabilityApproval = case.approval,
-        ),
-      )
-    }
-  }
-
-  @Test
   fun permissionContinueReturnsToNodeApprovalWhenApprovalIsStillPending() {
     listOf(
       PermissionContinueCase(
@@ -833,12 +811,6 @@ class OnboardingFlowLogicTest {
     val requestedLocationMode: LocationMode = LocationMode.Off,
     val currentSmsGranted: Boolean = true,
     val requestedSmsGranted: Boolean = true,
-  )
-
-  private data class GatewayContinueCase(
-    val expected: OnboardingStep?,
-    val ready: Boolean,
-    val approval: GatewayNodeCapabilityApproval,
   )
 
   private data class PermissionContinueCase(

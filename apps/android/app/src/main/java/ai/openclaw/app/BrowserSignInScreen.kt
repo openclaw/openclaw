@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import android.view.View
@@ -16,19 +17,12 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -40,11 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-internal fun browserSecurityOrigin(url: String): String? {
-  val parsed = url.toHttpUrlOrNull()?.takeIf { it.scheme == "https" } ?: return null
-  val host = if (parsed.host.contains(':')) "[${parsed.host}]" else parsed.host
-  return "https://$host" + if (parsed.port == 443) "" else ":${parsed.port}"
-}
+internal fun browserSecurityOrigin(url: String): String? =
+  url
+    .toHttpUrlOrNull()
+    ?.takeIf { it.isHttps }
+    ?.browserSessionOrigin()
+    ?.removeSuffix("/")
 
 @Composable
 internal fun BrowserSignInScreen(

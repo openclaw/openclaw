@@ -1202,19 +1202,7 @@ class GatewayConfigResolverTest {
 
   @Test
   fun fullUrlConnectionIgnoresStalePortAndTlsControls() {
-    val config =
-      checkNotNull(
-        resolveGatewayConnectConfig(
-          useSetupCode = false,
-          setupCode = "",
-          manualHostInput = "https://gateway.example.test:8443/base/",
-          manualPortInput = "18789",
-          manualTlsInput = false,
-          bootstrapTokenInput = "",
-          tokenInput = "",
-          passwordInput = "",
-        ),
-      )
+    val config = checkNotNull(resolveConnectConfigFixture(manualHostInput = "https://gateway.example.test:8443/base/", manualPortInput = "18789", manualTlsInput = false))
     assertEquals("gateway.example.test", config.host)
     assertEquals(8443, config.port)
     assertTrue(config.tls)

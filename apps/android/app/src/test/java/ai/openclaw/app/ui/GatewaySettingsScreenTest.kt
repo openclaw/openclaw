@@ -20,7 +20,10 @@ import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
+import ai.openclaw.app.gateway.admitBrowserOperator
 import ai.openclaw.app.gateway.browserSessionOrigin
+import ai.openclaw.app.gateway.gatewayProxyDestination
+import ai.openclaw.app.gateway.withBrowserRuntime
 import ai.openclaw.app.gatewayRegistryEntry
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -60,6 +63,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -116,30 +120,48 @@ class GatewaySettingsScreenTest {
         },
       ).around(composeRule)
 
-  @Test
-  fun forgottenBrowserAccountIsNotOfferedWhenTheAddressIsAddedAgain() {
+  private val profiles = BrowserSessionLifecycleTest.Profiles()
+
+  private fun withBrowserGateway(
+    vararg signOut: HttpUrl,
+    test: (ReverseProxyBrowserSessions) -> Unit,
+  ) {
     showGateway()
     val owner = app.browserSessions
     val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    try {
+      composeRule.runOnIdle { ReflectionHelpers.setField(owner, "profiles", profiles) }
+      test(owner)
+    } finally {
+      composeRule.runOnIdle {
+        try {
+          signOut.forEach { owner.signOut(it) }
+        } finally {
+          ReflectionHelpers.setField(owner, "profiles", platform)
+        }
+      }
+    }
+  }
+
+  private fun admitOperator(
+    login: ReverseProxyBrowserSessions.Attempt,
+    endpoint: GatewayEndpoint,
+  ) {
+    runBlocking { app.browserSessions.admitBrowserOperator(login, endpoint) }
+    app.browserSessions.cancel(login)
+  }
+
+  @Test
+  fun forgottenBrowserAccountIsNotOfferedWhenTheAddressIsAddedAgain() {
     val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, tlsEnabled = true, contextPath = "/team")
     val target = "https://gateway.example.test/team".toHttpUrl()
-    val entry = GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Team Gateway", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath)
-    try {
+    val entry = gatewayRegistryEntry(endpoint, null).copy(name = "Team Gateway")
+    withBrowserGateway(target) { owner ->
       composeRule.runOnIdle {
-        ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
-        val original =
-          prefs.gatewayRegistry.entries.value
-            .single()
+        val original = model.pairedGateways.value.single()
         prefs.gatewayRegistry.remove(original.stableId)
         prefs.gatewayRegistry.upsert(entry)
-        val login = owner.begin(target)
-        login.cookies.setCookie(target.toString(), "session=synthetic")
-        val grant = checkNotNull(owner.authorization(endpoint))
-        runBlocking {
-          grant.authorizeUpgrade(Request.Builder().url(target).build())
-          assertTrue(grant.admitGatewayRole("operator") { true })
-        }
-        owner.cancel(login)
+        admitOperator(owner.begin(target), endpoint)
       }
       composeRule.onNodeWithText("Sign out of saved browser session").performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("Forget").performScrollTo().performClick()
@@ -152,37 +174,19 @@ class GatewaySettingsScreenTest {
       composeRule.onNodeWithText("Proxy authentication: None").assertIsDisplayed()
       composeRule.onNodeWithText("Sign out of saved browser session").assertDoesNotExist()
       assertFalse(owner.hasSession(target))
-    } finally {
-      composeRule.runOnIdle {
-        owner.signOut(target)
-        ReflectionHelpers.setField(owner, "profiles", platform)
-      }
     }
   }
 
   @Test
   fun savedBrowserSignoutIsReachableAfterAutomaticReturnAndRetiresOnlyThatGateway() {
-    showGateway()
-    val owner = app.browserSessions
-    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
     val target = "https://127.0.0.1:18789/".toHttpUrl()
     val other = "https://other.example.test/".toHttpUrl()
-    try {
+    withBrowserGateway(target, other) { owner ->
       composeRule.runOnIdle {
-        ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
-        val entry =
-          prefs.gatewayRegistry.entries.value
-            .single()
+        val entry = model.pairedGateways.value.single()
         prefs.gatewayRegistry.upsert(entry.copy(tls = true))
-        runBlocking {
-          for (url in listOf(target, other)) {
-            val attempt = owner.begin(url)
-            attempt.cookies.setCookie(url.toString(), "session=synthetic")
-            val grant = checkNotNull(owner.authorization(GatewayEndpoint.manual(url.host, url.port, tlsEnabled = true)))
-            grant.authorizeUpgrade(Request.Builder().url(url).build())
-            assertTrue(grant.admitGatewayRole("operator") { true })
-            owner.cancel(attempt)
-          }
+        for (url in listOf(target, other)) {
+          admitOperator(owner.begin(url), GatewayEndpoint.manual(url.host, url.port, true))
         }
       }
       val entries = prefs.gatewayRegistry.entries.value
@@ -205,8 +209,11 @@ class GatewaySettingsScreenTest {
       composeRule.onNodeWithText("Cancel").performClick()
       assertTrue(owner.hasSession(target))
       assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
-      composeRule.onNodeWithText("Sign out of saved browser session").performScrollTo().assertIsDisplayed()
-      composeRule.onNodeWithText("Sign out of saved browser session").performClick()
+      composeRule
+        .onNodeWithText("Sign out of saved browser session")
+        .performScrollTo()
+        .assertIsDisplayed()
+        .performClick()
       composeRule.onNodeWithText("Sign out of browser session?").assertIsDisplayed()
       composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
       capture("confirm-browser-signout", dialog = true)
@@ -252,40 +259,22 @@ class GatewaySettingsScreenTest {
       capture("confirm-browser-enrollment", dialog = true)
       composeRule.onNodeWithText("Cancel").performClick()
       assertFalse(owner.hasSession(target))
-    } finally {
-      composeRule.runOnIdle {
-        owner.signOut(target)
-        owner.signOut(other)
-        ReflectionHelpers.setField(owner, "profiles", platform)
-      }
     }
   }
 
   @Test
   fun restartFinishesInterruptedSignOutWithoutClearingAnotherGateway() {
-    showGateway()
-    val owner = app.browserSessions
-    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
-    val profiles = BrowserSessionLifecycleTest.Profiles()
     val target = "https://gateway.example.test/".toHttpUrl()
     val endpoint = GatewayEndpoint.manual(target.host, target.port, true)
     val other = GatewayEndpoint.manual("other.example.test", 443, true)
-    val tokens = DeviceAuthStore(prefs)
-    try {
+    withBrowserGateway { owner ->
+      val tokens = DeviceAuthStore(prefs)
       composeRule.runOnIdle {
-        ReflectionHelpers.setField(owner, "profiles", profiles)
         for (saved in listOf(endpoint, other)) {
           prefs.gatewayRegistry.upsert(gatewayRegistryEntry(saved, null))
           assertTrue(tokens.saveToken(saved.stableId, "device", "operator", "synthetic"))
         }
-        val login = owner.begin(target)
-        login.cookies.setCookie(target.toString(), "session=synthetic")
-        val grant = checkNotNull(owner.authorization(endpoint))
-        runBlocking {
-          grant.authorizeUpgrade(Request.Builder().url(target).build())
-          assertTrue(grant.admitGatewayRole("operator") { true })
-        }
-        owner.cancel(login)
+        admitOperator(owner.begin(target), endpoint)
       }
       drainWithMainLooper {
         val databases = ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases")
@@ -298,8 +287,7 @@ class GatewaySettingsScreenTest {
       capture("interrupted-browser-cleanup")
       val reopened = ReverseProxyBrowserSessions(prefs, profiles)
       assertFalse(reopened.hasSession(target))
-      val restored = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = reopened)
-      try {
+      withBrowserRuntime(prefs, reopened) {
         drainWithMainLooper {
           withTimeout(5_000) {
             while (tokens.loadToken(endpoint.stableId, "device", "operator") != null || prefs.hasPendingBrowserSignOut(target.browserSessionOrigin())) delay(10)
@@ -308,11 +296,7 @@ class GatewaySettingsScreenTest {
         assertNull(tokens.loadToken(endpoint.stableId, "device", "operator"))
         assertEquals("synthetic", tokens.loadToken(other.stableId, "device", "operator"))
         assertFalse(reopened.hasSession(target))
-      } finally {
-        closeNodeRuntimeTestFixture(restored)
       }
-    } finally {
-      composeRule.runOnIdle { ReflectionHelpers.setField(owner, "profiles", platform) }
     }
   }
 
@@ -454,39 +438,26 @@ class GatewaySettingsScreenTest {
   @Test fun choosingNoneWhenChangingToHttpRetiresThePreviousBrowserAccount() = switchBrowserGatewayToHttp(GatewayProxyAuthAction.Remove)
 
   private fun switchBrowserGatewayToHttp(action: GatewayProxyAuthAction) {
-    showGateway()
-    val owner = app.browserSessions
-    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
     ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
       val endpoint = GatewayEndpoint.manual("127.0.0.1", server.localPort, true, "/team")
-      val target = gatewayProxyDestination(endpoint).toHttpUrl()
+      val target = gatewayProxyDestination(endpoint)
       val draft = ChatComposerOwner(endpoint.stableId, "main", "main")
-      try {
-        composeRule.runOnIdle {
-          ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
-          prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
-          val login = owner.begin(target, endpoint)
-          login.cookies.setCookie(target.toString(), "session=synthetic")
-          val grant = checkNotNull(owner.authorization(endpoint))
-          runBlocking {
-            grant.authorizeUpgrade(Request.Builder().url(target).build())
-            assertTrue(grant.admitGatewayRole("operator") { true })
+      withBrowserGateway(target) { owner ->
+        try {
+          composeRule.runOnIdle {
+            prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(name = "Saved"))
+            admitOperator(owner.begin(target, endpoint), endpoint)
+            model.chatComposerState.textDrafts[draft] = "Browser account"
+            val config = GatewayConnectConfig(endpoint.host, endpoint.port, false, "", "", "", endpoint.contextPath)
+            model.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_ENDPOINT, action))
           }
-          owner.cancel(login)
-          model.chatComposerState.textDrafts[draft] = "Browser account"
-          val config = GatewayConnectConfig(endpoint.host, endpoint.port, false, "", "", "", endpoint.contextPath)
-          model.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_ENDPOINT, action))
-        }
-        drainWithMainLooper {
-          withTimeout(10_000) { prefs.gatewayRegistry.entries.first { entries -> entries.any { it.stableId == endpoint.stableId && !it.tls } } }
-        }
-        assertEquals("", model.chatComposerState.textDrafts[draft])
-        assertFalse(owner.hasSession(target))
-      } finally {
-        runtime.disconnect()
-        composeRule.runOnIdle {
-          owner.signOut(target)
-          ReflectionHelpers.setField(owner, "profiles", platform)
+          drainWithMainLooper {
+            withTimeout(10_000) { prefs.gatewayRegistry.entries.first { entries -> entries.any { it.stableId == endpoint.stableId && !it.tls } } }
+          }
+          assertEquals("", model.chatComposerState.textDrafts[draft])
+          assertFalse(owner.hasSession(target))
+        } finally {
+          runtime.disconnect()
         }
       }
     }
@@ -494,61 +465,34 @@ class GatewaySettingsScreenTest {
 
   @Test
   fun cancelledBrowserReplacementStillRetiresOldDraftsOnDirectLogin() {
-    showGateway()
-    val owner = app.browserSessions
-    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
     val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
     val target = "https://gateway.example.test/team".toHttpUrl()
     val draft = ChatComposerOwner(endpoint.stableId, "main", "main")
-    try {
+    withBrowserGateway(target) { owner ->
       composeRule.runOnIdle {
-        ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
-        prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Team", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
-        val login = owner.begin(target, endpoint)
-        login.cookies.setCookie(target.toString(), "session=synthetic")
-        val grant = checkNotNull(owner.authorization(endpoint))
-        runBlocking {
-          grant.authorizeUpgrade(Request.Builder().url(target).build())
-          assertTrue(grant.admitGatewayRole("operator") { true })
-        }
-        owner.cancel(login)
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null).copy(name = "Team"))
+        admitOperator(owner.begin(target, endpoint), endpoint)
         model.chatComposerState.textDrafts[draft] = "Previous account"
         owner.cancel(owner.begin(target, endpoint))
       }
       assertFalse(owner.hasSession(target))
       drainWithMainLooper { assertEquals(GatewayProxySaveResult.SAVED, model.saveGatewayProxyCredentials(endpoint, null)) }
       assertEquals("", model.chatComposerState.textDrafts[draft])
-    } finally {
-      composeRule.runOnIdle {
-        owner.signOut(target)
-        ReflectionHelpers.setField(owner, "profiles", platform)
-      }
     }
   }
 
   @Test
   fun leavingBrowserAuthenticationClearsOnlyTheChangedMountBeforeReconnect() {
-    showGateway()
-    val owner = app.browserSessions
-    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
     val first = GatewayEndpoint.manual("gateway.example.test", 443, true, "/one")
     val second = GatewayEndpoint.manual(first.host, first.port, true, "/two")
     val target = "https://gateway.example.test/one".toHttpUrl()
     val a = ChatComposerOwner(first.stableId, "main", "main")
     val b = ChatComposerOwner(second.stableId, "main", "main")
-    try {
-      ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+    withBrowserGateway(target) { owner ->
       for (item in listOf(first, second)) {
-        prefs.gatewayRegistry.upsert(GatewayRegistryEntry(item.stableId, GatewayRegistryEntryKind.MANUAL, "Shared", item.host, item.port, true, contextPath = item.contextPath))
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(item, null).copy(name = "Shared"))
       }
-      val login = owner.begin(target, first)
-      login.cookies.setCookie(target.toString(), "session=synthetic")
-      val grant = checkNotNull(owner.authorization(first))
-      runBlocking {
-        grant.authorizeUpgrade(Request.Builder().url(target).build())
-        assertTrue(grant.admitGatewayRole("operator") { true })
-      }
-      owner.cancel(login)
+      admitOperator(owner.begin(target, first), first)
       model.chatComposerState.textDrafts[a] = "First account"
       model.chatComposerState.textDrafts[b] = "Second account"
       drainWithMainLooper { assertEquals(GatewayProxySaveResult.SAVED, model.saveGatewayProxyCredentials(first, null)) }
@@ -559,9 +503,6 @@ class GatewaySettingsScreenTest {
       assertEquals("", model.chatComposerState.textDrafts[b])
       assertFalse(owner.hasSession(target))
       assertTrue(prefs.hasGatewayProxyCredentials(second.stableId))
-    } finally {
-      owner.signOut(target)
-      ReflectionHelpers.setField(owner, "profiles", platform)
     }
   }
 
@@ -574,7 +515,7 @@ class GatewaySettingsScreenTest {
       prefs.setManualPort(mounted.port)
       prefs.setManualTls(true)
       for (endpoint in listOf(GatewayEndpoint.manual(mounted.host, mounted.port, true, "/other"), mounted)) {
-        prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, endpoint.name, endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
       }
       prefs.gatewayRegistry.setActive(mounted.stableId)
     }

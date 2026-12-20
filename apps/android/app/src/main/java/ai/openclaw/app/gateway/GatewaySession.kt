@@ -1084,7 +1084,6 @@ class GatewaySession(
       }
     val hasBasicProxyAuthorization: Boolean get() = ingressAuthorization?.isProxyBasic == true
     val deviceCredentialScope = ingressAuthorization?.deviceCredentialScope(target.endpoint.stableId) ?: target.endpoint.stableId
-    private var ingressHeaders: Map<String, String> = emptyMap()
 
     @Volatile
     private var connectHandshakeJob: Job? = null
@@ -1191,10 +1190,7 @@ class GatewaySession(
             }
           check(request.url == original.url) { "Ingress authorization cannot change the Gateway route" }
           ingressAuthorization?.requireCurrent(request)
-          admissionRequest = request
-          if (ingressAuthorization != null) {
-            ingressHeaders = request.headers.names().associateWith { request.header(it).orEmpty() }
-          }
+          if (ingressAuthorization != null) admissionRequest = request
           // OkHttp can invoke onOpen before newWebSocket returns. Keep publication under the
           // send lock, and reject a retirement that won while this coroutine waited for it.
           var socketToCancel: WebSocket? = null
@@ -1417,25 +1413,12 @@ class GatewaySession(
     }
 
     private fun mediaTransportHeaders(): Map<String, String> {
-      ingressAuthorization?.let { authorization ->
-        if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
-        authorization.requireCurrent(
-          Request
-            .Builder()
-            .url(
-              buildGatewayWebSocketUrl(target.endpoint.host, target.endpoint.port, true, target.endpoint.contextPath),
-            ).build(),
-        )
-      }
-      return if (tlsConfig == null) {
-        emptyMap()
-      } else if (ingressAuthorization != null) {
-        // Media stays bound to the grant admitted for this physical socket. A
-        // later account must never supply credentials to an older capability.
-        ingressAuthorization.mediaHeaders(ingressHeaders)
-      } else {
-        GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
-      }
+      if (tlsConfig == null) return emptyMap()
+      val authorization = ingressAuthorization ?: return GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
+      if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
+      val request = admissionRequest ?: throw GatewayExternalAuthorizationException()
+      authorization.requireCurrent(request)
+      return authorization.mediaHeaders(request.headers.names().associateWith { request.header(it).orEmpty() })
     }
 
     suspend fun sendRequestFrame(
@@ -2197,15 +2180,14 @@ class GatewaySession(
         }
 
         "event" -> {
-          if (state.get() != ConnectionState.CLOSED) {
-            try {
-              admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
-            } catch (failure: GatewayExternalAuthorizationException) {
-              retire()?.cancel()
-              throw failure
-            }
-            handleEvent(frame)
+          if (state.get() == ConnectionState.CLOSED) return
+          try {
+            admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
+          } catch (failure: GatewayExternalAuthorizationException) {
+            closeQuietly()
+            throw failure
           }
+          handleEvent(frame)
         }
       }
     }

@@ -1640,7 +1640,6 @@ private fun GatewaySettingsScreen(
       ?.let { gatewayManualAddressForEditing(it.host, it.port.toString(), it.tlsEnabled) + it.contextPath }
       ?: gatewayManualAddressForEditing(manualHost.ifBlank { "127.0.0.1" }, manualPort.toString(), manualTls)
   var hostInput by remember(savedAddress) { mutableStateOf(savedAddress) }
-  var portInput by remember(manualPort) { mutableStateOf(manualPort.toString()) }
   var tlsInput by remember(manualTls) { mutableStateOf(manualTls) }
   var tokenInput by remember { mutableStateOf("") }
   var bootstrapTokenInput by remember { mutableStateOf("") }
@@ -1844,7 +1843,7 @@ private fun GatewaySettingsScreen(
         savedManualPort = manualPort.toString(),
         savedManualTls = manualTls,
         manualHostInput = hostInput,
-        manualPortInput = portInput,
+        manualPortInput = manualPort.toString(),
         manualTlsInput = transport.effectiveTls,
         tokenInput = if (useSetupCode) "" else tokenInput,
         bootstrapTokenInput = if (useSetupCode) "" else bootstrapTokenInput,

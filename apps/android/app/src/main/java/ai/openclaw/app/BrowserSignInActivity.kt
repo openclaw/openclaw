@@ -1,10 +1,8 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
-import ai.openclaw.app.gateway.isBrowserGatewayReturn
 import ai.openclaw.app.ui.OpenClawTheme
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.net.http.SslError
@@ -32,7 +30,6 @@ class BrowserSignInActivity : ComponentActivity() {
   private val app get() = application as NodeApp
   private var attempt: ReverseProxyBrowserSessions.Attempt? = null
   private var webView: WebView? = null
-  private var accepted = false
   private var currentUrl by mutableStateOf("")
   private var error by mutableStateOf<String?>(null)
   private var busy by mutableStateOf(false)
@@ -56,17 +53,13 @@ class BrowserSignInActivity : ComponentActivity() {
     attempt = login
     currentUrl = target.toString()
     if (app.browserSessions.isAdmitted(login)) {
-      accepted = true
-      setResult(Activity.RESULT_OK)
-      finish()
+      finishSignIn()
       return
     }
     webView = createBrowser(login)
     lifecycleScope.launch {
       if (login.admission.await() && attempt === login && app.browserSessions.isCurrent(login)) {
-        accepted = true
-        setResult(Activity.RESULT_OK)
-        finish()
+        finishSignIn()
       }
     }
     lifecycleScope.launch {
@@ -144,7 +137,7 @@ class BrowserSignInActivity : ComponentActivity() {
               if (!isCurrentBrowser(view, login)) return
               currentUrl = url
               loading = false
-              if (isBrowserGatewayReturn(login.target, url)) complete()
+              if (url.toHttpUrlOrNull()?.let(login::matches) == true) complete()
             }
 
             override fun onReceivedError(
@@ -153,8 +146,7 @@ class BrowserSignInActivity : ComponentActivity() {
               failure: WebResourceError,
             ) {
               if (isCurrentBrowser(view, login) && request.isForMainFrame) {
-                pageFailed = true
-                error = "Could not load the sign-in page. Check your connection and try again."
+                failPage("Could not load the sign-in page. Check your connection and try again.")
               }
             }
 
@@ -165,8 +157,7 @@ class BrowserSignInActivity : ComponentActivity() {
             ) {
               handler.cancel()
               if (!isCurrentBrowser(view, login)) return
-              pageFailed = true
-              error = "The sign-in site has an invalid TLS certificate. Contact your gateway administrator."
+              failPage("The sign-in site has an invalid TLS certificate. Contact your gateway administrator.")
             }
 
             override fun onReceivedHttpError(
@@ -175,8 +166,7 @@ class BrowserSignInActivity : ComponentActivity() {
               response: WebResourceResponse,
             ) {
               if (isCurrentBrowser(view, login) && request.isForMainFrame && response.statusCode >= 500) {
-                pageFailed = true
-                error = "The sign-in service is unavailable. Try again."
+                failPage("The sign-in service is unavailable. Try again.")
               }
             }
 
@@ -189,14 +179,11 @@ class BrowserSignInActivity : ComponentActivity() {
               admissionWait = null
               busy = false
               loading = false
-              pageFailed = true
               destroyBrowser(rendererGone = true)
               if (retireAttempt(restoreDirect = false)) {
-                accepted = true
-                setResult(Activity.RESULT_OK)
-                finish()
+                finishSignIn()
               } else {
-                error = "The sign-in browser stopped. Close sign-in and try again."
+                failPage("The sign-in browser stopped. Close sign-in and try again.")
               }
               return true
             }
@@ -206,19 +193,28 @@ class BrowserSignInActivity : ComponentActivity() {
     } else {
       retireAttempt()
       loading = false
-      pageFailed = true
-      error = "Update Android System WebView to use browser sign-in."
+      failPage("Update Android System WebView to use browser sign-in.")
       null
     }
+
+  private fun failPage(message: String) {
+    pageFailed = true
+    error = message
+  }
 
   private fun isCurrentBrowser(
     view: WebView,
     login: ReverseProxyBrowserSessions.Attempt,
   ): Boolean = webView === view && attempt === login && app.browserSessions.isCurrent(login)
 
+  private fun finishSignIn() {
+    setResult(RESULT_OK)
+    finish()
+  }
+
   private fun complete() {
     val login = attempt ?: return
-    if (accepted || pageFailed || webView == null || admissionWait?.isActive == true || !app.browserSessions.isCurrent(login)) return
+    if (isFinishing || pageFailed || webView == null || admissionWait?.isActive == true || !app.browserSessions.isCurrent(login)) return
     app.ensureRuntime().resumeBrowserConnection(login.endpoint) { app.browserSessions.isCurrent(login) }
     admissionWait =
       lifecycleScope.launch {
