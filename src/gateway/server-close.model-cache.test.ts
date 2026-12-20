@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { modelDefinition, providerConfig } from "../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { acquireReadOnlyPreparedModelRuntime } from "../agents/prepared-model-runtime.js";
@@ -86,7 +86,7 @@ it(
           ),
         };
       });
-    const gateEntered = createDeferredCore(),
+    const gateEntered = createTestCheckpoint(),
       releaseBuild = createDeferredCore();
     let warmA: PreparedModelRuntimeLease | undefined;
     const jobs: Promise<PreparedModelRuntimeLease>[] = [];
@@ -164,7 +164,7 @@ it(
           return prepareStatic(params);
         });
       restorers.push(() => held.mockRestore());
-      const modelCloseEntered = createDeferredCore<Error>();
+      const modelCloseEntered = createTestCheckpoint<Error>();
       restorers.push(
         registerPreparedModelRuntimeClose(async (error) => {
           modelCloseEntered.resolve(error);
@@ -173,11 +173,7 @@ it(
       const first = acquire(aMetadata, input(warmId, "blocked-a"));
       jobs.push(first);
       void first.catch(() => {});
-      await awaitGateBeforeSettlement(
-        gateEntered.promise,
-        first,
-        "Model build bypassed the real static catalog gate",
-      );
+      await gateEntered.waitBefore(first, "Model build bypassed the real static catalog gate");
       const queued = acquire(aMetadata, input(coldId, "queued-a"));
       jobs.push(queued);
       void queued.catch(() => {});
@@ -186,8 +182,7 @@ it(
       const aClose = aServer.close({ reason: "retire captured queued model metadata" });
       closing = aClose;
       void aClose.catch(() => {});
-      const shutdownError = await awaitGateBeforeSettlement(
-        modelCloseEntered.promise,
+      const shutdownError = await modelCloseEntered.waitBefore(
         aClose,
         "Gateway closed without joining model acquisition",
       );

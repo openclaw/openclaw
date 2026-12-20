@@ -3,12 +3,18 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { requestSessionEntryCurrentAdmission } from "../../config/sessions/session-entry-current-admission.worker.js";
-import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
+import {
+  operatorApprovalPublication,
+  operatorStandingGrantPublication,
+} from "../../gateway/operator-approval-store.publication.js";
 import { consumeOperatorApprovalAllowOnceInDatabase } from "../../gateway/operator-approval-store.transitions.worker.js";
 import { snapshotFromExecApprovalsDatabase } from "../../infra/exec-approvals-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
-import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
+import {
+  deferSqliteWorkerCommitReceipt,
+  requestSqliteWorkerOperationAdmission,
+} from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { withPluginStateWorkerReceipt } from "../../plugin-state/plugin-state-publication.js";
 import {
@@ -33,9 +39,10 @@ import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
-import { updateCronRuntimeRow } from "./row-codec.js";
+import { revokeCronJobStandingGrants, updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
+  activateCronRunReceiptInDatabase,
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
 } from "./run-receipt-store.js";
@@ -161,7 +168,7 @@ function applyCronReceiptMutation(
   }
 }
 
-function cancelChangedQueuedRuns(
+function reconcileChangedCronRuns(
   db: EngineConnection,
   input: MutationInput,
   changes: PreparedCronStoreChanges,
@@ -171,7 +178,11 @@ function cancelChangedQueuedRuns(
 ): void {
   const currentJobs = new Map(currentStore.jobs.map((job) => [job.id, job]));
   for (const previous of previousJobs) {
-    if (previous.state.queuedAtMs === undefined || !changes.changedIds.has(previous.id)) {
+    const resume = previous.state.restartResume;
+    if (
+      (!resume && previous.state.queuedAtMs === undefined) ||
+      !changes.changedIds.has(previous.id)
+    ) {
       continue;
     }
     const current = currentJobs.get(previous.id);
@@ -181,7 +192,11 @@ function cancelChangedQueuedRuns(
       !previous.enabled &&
       current.enabled &&
       cronSchedulingInputsEqual({ ...previous, enabled: true }, current);
-    if (current && (cronSchedulingInputsEqual(previous, current) || rearmedExit)) {
+    const keepsSchedule =
+      current &&
+      !current.openClawIdSuspension &&
+      (cronSchedulingInputsEqual(previous, current) || rearmedExit);
+    if (keepsSchedule && !resume) {
       continue;
     }
     const receipt = findActiveCronRunReceiptInDatabase({
@@ -189,11 +204,52 @@ function cancelChangedQueuedRuns(
       storePath: input.storeKey,
       jobId: previous.id,
     });
-    const error = current
-      ? current.enabled
-        ? CRON_QUEUED_JOB_RESCHEDULED
-        : "cron: queued job schedule changed or was disabled"
-      : CRON_QUEUED_JOB_REMOVED;
+    const ownsResume = resume && receipt?.receiptId === resume.receiptId;
+    if (
+      keepsSchedule &&
+      ownsResume &&
+      current.state.restartResume?.receiptId === receipt.receiptId
+    ) {
+      const revision = resolveCronJobConfigRevision(previous);
+      if (
+        receipt.configRevision === revision &&
+        revision ===
+          resolveCronJobConfigRevision({
+            ...current,
+            name: previous.name,
+            displayName: previous.displayName,
+            description: previous.description,
+          })
+      ) {
+        activateCronRunReceiptInDatabase({
+          database: db,
+          handle: { ...receipt, configRevision: resolveCronJobConfigRevision(current) },
+          startedAtMs: receipt.startedAtMs,
+        });
+        continue;
+      }
+    }
+    if (previous.state.queuedAtMs === undefined) {
+      if (
+        ownsResume &&
+        resume.phase === "pending" &&
+        current?.state.restartResume?.receiptId === receipt.receiptId
+      ) {
+        delete current.state.restartResume;
+        updateCronRuntimeRow(db, input.storeKey, current);
+      }
+      continue;
+    }
+    if (keepsSchedule && !ownsResume) {
+      continue;
+    }
+    const error = keepsSchedule
+      ? "cron: interrupted job is no longer eligible to resume"
+      : current
+        ? current.enabled
+          ? CRON_QUEUED_JOB_RESCHEDULED
+          : "cron: queued job schedule changed or was disabled"
+        : CRON_QUEUED_JOB_REMOVED;
     if (receipt && receipt.startedAtMs === previous.state.queuedAtMs) {
       finishCronRunReceiptInDatabase({
         database: db,
@@ -218,8 +274,14 @@ function cancelChangedQueuedRuns(
         nextRunAtMs: current?.state.nextRunAtMs,
       });
     }
-    if (current?.state.queuedAtMs === previous.state.queuedAtMs) {
-      delete current.state.queuedAtMs;
+    const cancelResume = receipt && current?.state.restartResume?.receiptId === receipt.receiptId;
+    if (current && (cancelResume || current.state.queuedAtMs === previous.state.queuedAtMs)) {
+      if (cancelResume) {
+        delete current.state.restartResume;
+      }
+      if (current.state.queuedAtMs === previous.state.queuedAtMs) {
+        delete current.state.queuedAtMs;
+      }
       updateCronRuntimeRow(db, input.storeKey, current);
     }
   }
@@ -244,9 +306,23 @@ export function mutateCronJobsInWorker(
     return runOpenClawStateWriteTransaction(
       ({ db }) => {
         try {
+          const requiresAdmission =
+            input.jobMutation.kind === "suspend-openclaw-id" ||
+            input.jobMutation.kind === "reauthorize-openclaw-id";
+          if (requiresAdmission) {
+            requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
+          }
           const receiptSchema = prepareCronRunReceiptWriteSchema(db);
           const inventory = loadCronStoreForChanges(db, input.storeKey);
           const previous = inventory.store;
+          if (
+            input.jobMutation.kind === "suspend-openclaw-id" &&
+            previous.jobs.length !== inventory.rows.length
+          ) {
+            throw new Error(
+              "Repair unreadable automation definitions before resetting OpenClaw ID.",
+            );
+          }
           if (input.agentId !== undefined && isAgentDeletionBlocked(input.agentId, {}, db)) {
             throw new CronAgentDeletionBlockedError(input.agentId);
           }
@@ -318,6 +394,20 @@ export function mutateCronJobsInWorker(
             hooks: {
               beforeWrite: () => {
                 applyCronReceiptMutation(db, input, changes);
+                if (input.jobMutation.kind === "suspend-openclaw-id") {
+                  for (const id of changes.changedIds) {
+                    const next = changes.nextById.get(id);
+                    if (next?.state.runningAtMs !== undefined) {
+                      next.state.runningScheduleChangeId = randomUUID();
+                      retireCronMutationTriggerState(
+                        db,
+                        input.storeKey,
+                        id,
+                        changes.previousById.get(id),
+                      );
+                    }
+                  }
+                }
               },
             },
           };
@@ -330,7 +420,19 @@ export function mutateCronJobsInWorker(
             undefined,
             hooks,
           );
-          cancelChangedQueuedRuns(db, input, changes, previous.jobs, store, receiptSchema);
+          reconcileChangedCronRuns(db, input, changes, previous.jobs, store, receiptSchema);
+          if (input.jobMutation.kind === "suspend-openclaw-id") {
+            const grants = operatorStandingGrantPublication.capture(db, () => {
+              for (const id of changes.changedIds) {
+                revokeCronJobStandingGrants(db, id, "openclaw-id-reset");
+              }
+            });
+            deferSqliteWorkerCommitReceipt(
+              db,
+              { standingGrantFacts: operatorStandingGrantPublication.bound(grants.receipt) },
+              "commit",
+            );
+          }
           const approval = streamSecurity
             ? operatorApprovalPublication.capture(db, () => {
                 if (
@@ -379,6 +481,9 @@ export function mutateCronJobsInWorker(
               facts: streamFacts,
             });
           }
+          if (requiresAdmission) {
+            requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
+          }
           return {
             outcome: {
               store,
@@ -390,6 +495,7 @@ export function mutateCronJobsInWorker(
               ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
               names: inventory.names,
               changed: changes.changedIds.size > 0 || recoveredEnd,
+              ...(plan.reauthorization ? { reauthorization: plan.reauthorization } : {}),
               notifications: plan.notifications,
               logs: plan.logs,
             },

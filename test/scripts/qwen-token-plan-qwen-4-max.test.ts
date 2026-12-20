@@ -40,6 +40,7 @@ function prepare(
     wireModelId: string;
     runtime: string;
   }> = {},
+  selection?: PreparedCandidateModelProfile["selection"],
 ): PreparedCandidateModelProfile {
   const common = authored.spec.common;
   const chat = common?.behavior?.chat;
@@ -71,14 +72,17 @@ function prepare(
     { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
   );
   return {
-    modelProfile: resolve({
-      providerId,
-      canonicalModelId: modelId,
-      wireModelId: modelId,
-      runtime: "embedded",
-      task: "chat",
-      ...context,
-    }),
+    modelProfile: resolve(
+      {
+        providerId,
+        canonicalModelId: modelId,
+        wireModelId: modelId,
+        runtime: "embedded",
+        task: "chat",
+        ...context,
+      },
+      selection,
+    ),
     policy: undefined,
   };
 }
@@ -137,6 +141,17 @@ describe("Qwen Token Plan Qwen4 Max profile", () => {
     expect(select(prepared)).toEqual({
       requestedLevel: "high",
       level: "high",
+      supported: true,
+      requestedProfileDefault: true,
+    });
+  });
+
+  it("honors a named prepared profile before the generated Token Plan default", () => {
+    const named = prepare("off", {}, { defaults: profileId });
+    expect(named.modelProfile.resolved.selection.source).toBe("defaults-explicit");
+    expect(select(named)).toEqual({
+      requestedLevel: "off",
+      level: "off",
       supported: true,
       requestedProfileDefault: true,
     });

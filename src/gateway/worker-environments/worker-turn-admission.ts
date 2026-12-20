@@ -25,21 +25,15 @@ import { resolveSessionStorePathForScope } from "../../config/sessions/session-s
 import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
-import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../sessions/session-controller.lifecycle.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
-import { workerInferencePlacement } from "./inference-placement.js";
-import { placementTurnOwner, projectWorkerSessionTurnClaim } from "./placement-record.js";
+import { assertMigratedPlacement } from "./placement-migration-guard.js";
+import { placementTurnOwner } from "./placement-record.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
 } from "./placement-store.js";
-import {
-  isCurrentActiveWorkerEnvironment,
-  isExactAttachedEnvironment,
-  matchesWorkerPlacementTarget,
-} from "./placement-target.js";
-import { ActiveTurnClaimError } from "./placement-turn-claims.js";
+import { isExactAttachedEnvironment, matchesWorkerPlacementTarget } from "./placement-target.js";
 import type { WorkerRuntimeRefreshInFlight } from "./provider-runtime-refresh.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
@@ -109,24 +103,6 @@ export async function admitWorkerTurn(
 
 export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOptions) {
   return {
-    usesWorkerInference: async (identity: Omit<LocalTurnPlacementClaim, "runId">) => {
-      const projection = await options.placements.readProjection([identity.sessionId], {
-        current: true,
-      });
-      const placement = projection.placements.get(identity.sessionId);
-      const environment = placement?.environmentId
-        ? options.environments.get(placement.environmentId)
-        : undefined;
-      return Boolean(
-        placement?.state === "active" &&
-        placement.executionMode === "worker-turn" &&
-        placement.agentId === identity.agentId &&
-        placement.sessionKey === identity.sessionKey &&
-        environment &&
-        isCurrentActiveWorkerEnvironment(placement, environment) &&
-        workerInferencePlacement(environment) === "worker",
-      );
-    },
     assertLocalAllowed() {
       assertRequiredWorkerLocalExecution(getRuntimeConfig());
     },
@@ -139,7 +115,7 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
         if (
           !live ||
           live.state === "local" ||
-          live.executionMode !== "worker-turn" ||
+          live.executionMode !== "remote-exec" ||
           (environment && environment.profileId !== required)
         ) {
           throw new Error(
@@ -380,21 +356,6 @@ export function resolvePlacementIdentity(
   };
 }
 
-export async function resolveWorkerPlacementRuntimeOverride(
-  placements: Pick<WorkerSessionPlacementStore, "readProjection">,
-  identity: Omit<LocalTurnPlacementClaim, "runId">,
-): Promise<string | undefined> {
-  const projection = await placements.readProjection([identity.sessionId], { current: true });
-  const placement = projection.placements.get(identity.sessionId);
-  return placement &&
-    placement.state !== "local" &&
-    placement.executionMode === "worker-turn" &&
-    (identity.agentId === undefined || placement.agentId === identity.agentId) &&
-    (identity.sessionKey === undefined || placement.sessionKey === identity.sessionKey)
-    ? "openclaw"
-    : undefined;
-}
-
 export function requireActivePlacement(
   placement: WorkerSessionPlacementRecord,
 ): ActiveWorkerPlacement {
@@ -521,10 +482,10 @@ export async function claimWorkerTurn(params: {
   identity: ReturnType<typeof resolvePlacementIdentity>;
   placement: ActiveWorkerPlacement;
   runId: string;
-  isCancellationRequested: (claim: WorkerSessionTurnClaim) => boolean;
   signal?: AbortSignal;
   assertCurrent?: () => void;
-}): Promise<{ placement: ActiveWorkerPlacement; turnClaim: WorkerSessionTurnClaim } | null> {
+}): Promise<{ placement: ActiveWorkerPlacement; turnClaim: WorkerSessionTurnClaim }> {
+  assertMigratedPlacement(params.placement);
   const claim = async () => {
     const environment = params.environments.get(params.placement.environmentId);
     const leaseId = isExactAttachedEnvironment(environment, params.placement)
@@ -561,54 +522,5 @@ export async function claimWorkerTurn(params: {
       assertCurrent,
     );
   };
-  try {
-    return { placement: params.placement, turnClaim: await claim() };
-  } catch (error) {
-    if (
-      params.placement.executionMode === "remote-exec" ||
-      !(error instanceof ActiveTurnClaimError)
-    ) {
-      throw error;
-    }
-    const facts = await params.placements.readProjection([params.identity.sessionId], {
-      current: true,
-    });
-    params.signal?.throwIfAborted();
-    params.assertCurrent?.();
-    const activePlacement = facts.placements.get(params.identity.sessionId);
-    const activeClaim = activePlacement?.turnClaim;
-    if (activeClaim?.runId === params.runId) {
-      throw error;
-    }
-    const resultIsReconciling = [...facts.pendingResults.values()].some(
-      (pending) =>
-        activeClaim?.owner === "worker" &&
-        pending.sessionId === params.identity.sessionId &&
-        pending.claimId === activeClaim.claimId &&
-        pending.runId === activeClaim.runId,
-    );
-    const cancelledClaim = activePlacement && projectWorkerSessionTurnClaim(activePlacement);
-    if (resultIsReconciling) {
-      await waitForPendingWorkerResult({
-        placements: params.placements,
-        sessionId: params.identity.sessionId,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      return null;
-    }
-    if (!(cancelledClaim && params.isCancellationRequested(cancelledClaim))) {
-      throw error;
-    }
-  }
-  await params.placements.waitForTurnClaimRelease(params.identity.sessionId, {
-    timeoutMs: SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  const refreshed = await params.placements.getAsync(params.identity.sessionId);
-  params.signal?.throwIfAborted();
-  params.assertCurrent?.();
-  if (refreshed?.state !== "active" || !matchesWorkerPlacementTarget(refreshed, params.placement)) {
-    throw new Error("Cloud worker placement changed while waiting for the previous turn");
-  }
-  return { placement: refreshed, turnClaim: await claim() };
+  return { placement: params.placement, turnClaim: await claim() };
 }

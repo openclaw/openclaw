@@ -90,7 +90,7 @@ export async function autoRemovalProtectionReason(
       reason,
       elapsedMs: 0,
       now: context.now,
-      previousAttempts: record.gcRetry?.attempts ?? 0,
+      previousRetry: record.gcRetry,
       observed: record,
       assertCurrent: () => context.beforeRun?.(),
     });

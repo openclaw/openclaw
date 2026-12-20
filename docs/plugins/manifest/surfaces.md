@@ -747,9 +747,13 @@ account config under `channels.<id>.accounts`.
 
 `canonicalAliasesRequireOwnField` is the name of a string field in the account
 entry. An alias that matches only after account-id normalization is eligible when
-that entry has a nonempty value for this field. Root values do not satisfy it.
-Exact stored keys win; existing case-insensitive matches keep their behavior.
-Readers and writers use the same selected stored key.
+that entry has a nonempty value for this field. Root values do not satisfy it. Exact and
+case-only keys take precedence over aliases that require this field.
+
+A channel can declare `{ "canonicalAliases": "always" }` for configured accounts,
+including those that inherit credentials or have only group settings. Shared lookups
+try the exact requested key first. For an alias they then try the canonical
+key, followed by the first stored key that normalizes to that id. An explicit caller normalizer keeps its own matching rule with this policy.
 
 For Signal, `Work Phone` resolves as `work-phone` when it has its own `account`
 number. Its settings then apply even if the channel root also has a number.
@@ -758,10 +762,10 @@ keeps its inherited settings. Doctor preserves that key and reports the required
 manual change. Doctor also reports normalized-key collisions and preserves both
 entries; an exact `work-phone` key wins at runtime.
 
-Rules for undeclared channels are ignored. Runtime reads use the selected plugin
-metadata snapshot; they do not load plugin code to find the rule. See
-[account lookup arguments](/plugins/sdk-channel-plugins/setup-and-config#stored-account-key-selection)
-for the SDK contract.
+Runtime reads use the selected channel owner's declaration. A scoped view retains an
+enabled owner's unconditional alias policy when that view omits the channel.
+A replacement owner supplies its own rules. Before a snapshot is available,
+the bundled channel manifest supplies the unconditional alias policy.
 
 ## channelConfigs reference
 

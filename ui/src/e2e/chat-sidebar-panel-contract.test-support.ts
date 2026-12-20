@@ -1,10 +1,10 @@
 import type { Page } from "playwright";
 import { controlUiBundledSettingsStorageKey } from "../test-helpers/control-ui-e2e.ts";
 
-export async function seedMainCompanionLayout(
+export async function seedUnavailableMainPanelLayout(
   page: Page,
   baseUrl: string,
-  mainCompanionKey: string,
+  targetSessionKey: string,
 ): Promise<void> {
   await page.addInitScript(
     ({ key, sessionKey }) => {
@@ -17,7 +17,7 @@ export async function seedMainCompanionLayout(
                 {
                   id: "side-panel-column",
                   side: "right",
-                  panels: ["companion", "workspace", "conversation"].map((slot) => ({
+                  panels: ["unavailable", "workspace", "conversation"].map((slot) => ({
                     id: slot,
                     slot,
                   })),
@@ -26,7 +26,7 @@ export async function seedMainCompanionLayout(
                   height: 360,
                 },
               ],
-              mainPanelId: "companion",
+              mainPanelId: "unavailable",
               open: true,
             },
           },
@@ -35,7 +35,7 @@ export async function seedMainCompanionLayout(
     },
     {
       key: controlUiBundledSettingsStorageKey(baseUrl),
-      sessionKey: mainCompanionKey,
+      sessionKey: targetSessionKey,
     },
   );
 }

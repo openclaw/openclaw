@@ -7,7 +7,7 @@ import type { ModelCatalogResult, SessionsListResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
 import {
-  connectChatGateway,
+  createChatGatewayFixture,
   createChatGatewayInstance,
   gatewayChatUrl,
 } from "./chat-real-gateway.test-support.ts";
@@ -22,9 +22,9 @@ const pageOptions = {
   viewport: { width: 1280, height: 900 },
 };
 
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 const call = <T = Record<string, unknown>>(method: string, params: Record<string, unknown>) =>
-  client.request<T>(method, params);
+  getClient().request<T>(method, params);
 
 async function enterChat(page: Page, url: URL) {
   await page.goto(url.href);
@@ -105,14 +105,7 @@ let instance: OpenClawTestInstance;
 const suite = createControlUiE2eSuite({
   name: "Model picker public thinking metadata",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     instance = await createChatGatewayInstance({
       name: "thinking-metadata",

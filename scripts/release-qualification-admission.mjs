@@ -574,7 +574,13 @@ function validateQualificationExemptionEvidence(exemption, runGh, downloadArchiv
         job.run_attempt === evidence.runAttempt &&
         job.head_sha === evidence.targetSha &&
         (["success", "skipped", "neutral"].includes(job.conclusion) ||
-          (job.name === "Kova mock provider performance" && job.conclusion === "failure")),
+          (job.conclusion === "failure" &&
+            receipt.jobs.some(
+              (recorded) =>
+                recorded.name === job.name &&
+                recorded.conclusion === job.conclusion &&
+                recorded.url === job.html_url,
+            ))),
     ) &&
       receipt.jobs.every(
         (recorded) =>

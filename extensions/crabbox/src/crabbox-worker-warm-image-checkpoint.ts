@@ -160,7 +160,39 @@ export type CheckpointContext = {
 };
 export type MaintenanceContext = Omit<CheckpointContext, "binary"> & {
   binaries: readonly string[];
+  periodic?: true;
 };
+
+export class CrabboxCheckpointDeletePendingError extends Error {}
+
+function checkpointDeletionInProgress(
+  result: SpawnResult,
+  checkpointId: string | undefined,
+): boolean {
+  if (
+    !checkpointId ||
+    result.termination !== "exit" ||
+    result.code !== 1 ||
+    result.killed ||
+    result.signal !== null ||
+    result.outputLimitExceeded ||
+    result.stderrTruncatedBytes ||
+    result.stdout.trim()
+  ) {
+    return false;
+  }
+  const prefix = `coordinator DELETE /v1/checkpoints/${checkpointId}: http 409: `;
+  const diagnostic = result.stderr.trim();
+  if (!diagnostic.startsWith(prefix)) {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(diagnostic.slice(prefix.length));
+    return isRecord(response) && response.error === "checkpoint_delete_in_progress";
+  } catch {
+    return false;
+  }
+}
 
 function assertCurrent(context: CheckpointContext | MaintenanceContext) {
   context.assertCurrent?.();
@@ -186,6 +218,14 @@ export async function checkpointCommand(
   });
   if (action === "create" && (result.termination !== "exit" || result.code !== 0)) {
     throw new CrabboxCheckpointCreateError(result);
+  }
+  if (
+    action === "delete" &&
+    (result.termination === "timeout" || checkpointDeletionInProgress(result, args[2]))
+  ) {
+    throw new CrabboxCheckpointDeletePendingError(
+      crabboxCommandError(commandAction, result).message,
+    );
   }
   return crabboxCommandOutput(commandAction, result);
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import type { PreparedModelRuntimeSnapshot } from "../../src/agents/prepared-model-runtime.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { PluginRegistry } from "../../src/plugins/registry-types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -159,9 +159,6 @@ const { loadSubagentRegistryPluginRuntimeHandle } =
 const { drainGlobalSingletonLifecycleState } = await import("../../src/shared/global-singleton.js");
 const inspector = new Session();
 let owner: ReturnType<typeof createPluginRegistryOwner> | undefined;
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-}
 try {
   setRuntimeConfigSnapshot(config);
   const metadataContext = { config, env: process.env, workspaceDir };
@@ -289,7 +286,9 @@ try {
     elapsedMs,
     mainThreadCpuUsPerAcquisition: (threadCpu.user + threadCpu.system) / iterations,
     processCpuUsPerAcquisition: (processCpu.user + processCpu.system) / iterations,
-    allocatedBytesPerAcquisition: profile ? allocated(profile.head) / iterations : undefined,
+    allocatedBytesPerAcquisition: profile
+      ? sumSampledHeapBytes(profile.head) / iterations
+      : undefined,
     registrationsBefore,
     registrationsDuringMeasurement: registrations - registrationsBefore,
     ...(values.operation === "reply-runtime" ? { uniqueRuntimeSnapshots } : {}),

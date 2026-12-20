@@ -5,9 +5,8 @@ import {
   readMemoryCoreWorkspaceEntries,
   SESSION_EVIDENCE_NAMESPACE,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 
-export { SESSION_EVIDENCE_NAMESPACE };
 export type SessionEvidence = {
   source: string;
   origin?: { agentId: string; sessionId: string; kind: "sqlite" | "file" };

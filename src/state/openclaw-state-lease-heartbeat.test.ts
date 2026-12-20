@@ -24,6 +24,7 @@ import {
   readSqliteDatabaseWriteRevision,
   trackSqliteDatabaseAdmissionWorker,
 } from "../infra/sqlite-database-admission.js";
+import { transactionLog } from "../infra/sqlite-transaction-diagnostics.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { createSqliteDatabaseAdmissionRelay } from "../infra/sqlite-worker-operation-admission.js";
 import { createUpdateErrorFact } from "../infra/update-failure-facts.js";
@@ -45,6 +46,7 @@ import {
 } from "./openclaw-state-db.postgres-fixture.test-support.js";
 import {
   leaseHeartbeatState,
+  type LeaseHeartbeatReply,
   type LeaseHeartbeatWorkerData,
 } from "./openclaw-state-lease-heartbeat-shared.js";
 import { startOpenClawStateLeaseHeartbeat } from "./openclaw-state-lease-heartbeat.js";
@@ -368,6 +370,30 @@ describe("maintenance lease heartbeat", () => {
         }
       }),
     );
+  });
+
+  it("reports slow worker transactions without changing lease ownership", async ({ state }) => {
+    const spawned = nextHeartbeatWorker();
+    await withOpenClawStateLease({ ...options(state.env), leaseMs: 10_000 }, async (lease) => {
+      const worker = await spawned;
+      const slowHold = {
+        database: "shared-state",
+        operation: "state.lease.renew",
+        threadId: worker.threadId,
+        elapsedMs: 1_500,
+        phases: { sqlMs: 125, commitMs: 1_375 },
+      };
+      using warn = vi.spyOn(transactionLog, "warn").mockImplementation(() => {});
+      const send = () => worker.emit("message", { slowHold } satisfies LeaseHeartbeatReply);
+      send();
+      expect(warn).toHaveBeenCalledWith("slow SQLite transaction hold", slowHold);
+      warn.mockImplementationOnce(() => {
+        throw new Error("diagnostics unavailable");
+      });
+      send();
+      lease.assertOwned();
+    });
+    expect(readLease(state.env)).toBeUndefined();
   });
 
   it("rejects a terminated heartbeat worker", async ({ state }) => {

@@ -69,11 +69,19 @@ suite.define(() => {
             await page
               .locator(".new-session-page")
               .evaluate((element) => element.style.getPropertyValue("--chat-thread-max-width")),
-          ).toBe("480px");
+          ).toBe("600px");
           expect
             .soft(await alignment(), "active 480px drag placement alignment")
             .toBeLessThanOrEqual(1);
           await page.mouse.up();
+
+          await expect
+            .poll(() =>
+              page
+                .locator(".new-session-page")
+                .evaluate((element) => element.style.getPropertyValue("--chat-thread-max-width")),
+            )
+            .toBe("480px");
 
           await page.setViewportSize({ width: 390, height: 844 });
           await page.locator(".shell--mobile-nav").waitFor();

@@ -47,6 +47,13 @@ describe("fallback-skip-cache", () => {
     expect(getFallbackCandidateSkipReason({ ...candidate, now: 11_001 })).toBeUndefined();
   });
 
+  it("isolates literal sibling IDs in the same session and auth scope", () => {
+    const ref = { provider: "lab", model: "vision", authScope: "lab:one" };
+    mark({ ...ref, ttlMs: 1200 });
+    expect(skipped(1100, ref)).toBe(true);
+    expect(skipped(1100, { ...ref, model: "lab/vision" })).toBe(false);
+  });
+
   it("isolates entries across explicit and automatic auth scopes", () => {
     mark({ authScope: "anthropic:profile-a", ttlMs: 60_000 });
     expect(skipped(30_000, { authScope: "anthropic:profile-a" })).toBe(true);

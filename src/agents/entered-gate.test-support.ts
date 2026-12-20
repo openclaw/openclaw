@@ -1,14 +1,49 @@
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 
-export function createEnteredGate() {
-  const entered = createDeferred();
-  const release = createDeferred();
+export function createTestCheckpoint<T = void>() {
+  const { promise, resolve } = createDeferred<T>();
   return {
-    entered: entered.promise,
-    release: release.resolve,
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
+    promise,
+    resolve,
+    waitBefore: (
+      operation: PromiseLike<unknown>,
+      message: string,
+      ...bound: [] | [signal: AbortSignal]
+    ) => {
+      return bound.length === 1
+        ? waitForGate(promise, operation, message, bound[0])
+        : awaitGateBeforeSettlement(promise, operation, message);
     },
   };
+}
+
+export function createEnteredGate() {
+  const entered = createTestCheckpoint();
+  const release = createDeferred();
+  function hold() {
+    entered.resolve();
+    return release.promise;
+  }
+  return {
+    entered: entered.promise,
+    hold,
+    wait: async () => {
+      await hold();
+    },
+    release: release.resolve,
+    waitForEntry: entered.waitBefore,
+  };
+}
+
+export function waitForGate<T>(
+  gate: PromiseLike<T>,
+  operation: PromiseLike<unknown>,
+  message: string,
+  signal: AbortSignal,
+) {
+  return withinTest(awaitGateBeforeSettlement(gate, operation, message), signal);
 }

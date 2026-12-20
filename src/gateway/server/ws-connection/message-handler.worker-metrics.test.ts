@@ -12,6 +12,7 @@ import {
   type DiagnosticEventPayload,
 } from "../../../infra/diagnostic-events.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { expectRpcFailure } from "../../rpc-frame.test-support.js";
 import { createRequestGate } from "./authenticated-request-dispatch.fixtures.test-support.js";
 import {
   admit,
@@ -91,10 +92,7 @@ describe("dedicated worker RPC", () => {
         });
       } else {
         expect(harness.service.executeComputer).not.toHaveBeenCalled();
-        expect(harness.responses[1]).toMatchObject({
-          ok: false,
-          error: { details: { reason: "method-not-allowed" } },
-        });
+        expectRpcFailure(harness.responses[1], { details: { reason: "method-not-allowed" } });
       }
     },
   );

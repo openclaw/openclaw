@@ -1,8 +1,10 @@
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarnessV2 } from "../../agents/harness/types.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import * as modelSelection from "../../agents/model-selection-shared.js";
@@ -139,6 +141,56 @@ function preparePicker(
   return { params, loadGatewayModelCatalogSnapshot };
 }
 
+it("isolates configured picker metadata for literal provider-prefixed IDs", async () => {
+  await withModelsListState(
+    async (state) => {
+      const ids = ["lab/vision", "vision"];
+      const entries = ids.map((id) => modelEntry("lab", { id }));
+      const lab = {
+        baseUrl: "https://lab.example/v1",
+        api: "openai-completions" as const,
+        models: ids.map((id) => modelDefinition(id)),
+      };
+      const cfg: OpenClawConfig = {
+        models: { providers: { lab } },
+        agents: {
+          defaults: {
+            workspace: state.workspaceDir,
+            model: { primary: "lab/vision", fallbacks: ["lab/lab/vision"] },
+            modelPolicy: { allow: ["lab/vision"] },
+            models: {
+              "lab/vision": { alias: "Base", pickerRuntimes: ["base-alt"] },
+              "lab/lab/vision": { alias: "Nested", pickerRuntimes: ["nested-alt"] },
+            },
+          },
+        },
+      };
+      const { params } = preparePicker(
+        cfg,
+        { entries, routeVariants: entries },
+        { pluginRegistry: createEmptyPluginRegistry() },
+        "lab",
+      );
+      const prepared = await prepareModelsListResult({ ...params, includeManualSelection: true });
+      const rows = prepared.read().models;
+      expect(rows).toHaveLength(2);
+      expect(rows.find((row) => row.id === "vision")).toMatchObject({
+        alias: "Base",
+        tags: ["default", "configured"],
+        manualSelectionAllowed: true,
+        runtimeChoices: [{ agentRuntime: { id: "base-alt" }, available: false }],
+      });
+      expect(rows.find((row) => row.id === "lab/vision")).toMatchObject({
+        alias: "Nested",
+        tags: ["fallback#1", "configured"],
+        manualSelectionAllowed: false,
+        runtimeChoices: [{ agentRuntime: { id: "nested-alt" }, available: false }],
+      });
+    },
+    { agentEnv: "main" },
+  );
+});
+
 it.each([false, true, "revoked"] as const)(
   "indexes configured rows once while projecting several logical models (auth rejects: %s)",
   async (rejectAuth) => {
@@ -202,7 +254,7 @@ it.each([false, true, "revoked"] as const)(
         const projector = projectorFor(cfg, { entries, routeVariants: entries }, {}, provider);
         const visitsAfterConstruction = new Map(configuredRowVisits);
         if (rejectAuth === "revoked") {
-          const entered = createDeferred();
+          const entered = createTestCheckpoint();
           const release = createDeferred();
           const revoked = new Error("Session changed before private auth evaluation");
           let current = true;
@@ -219,11 +271,7 @@ it.each([false, true, "revoked"] as const)(
           });
           void preparation.catch(() => {});
           try {
-            await awaitGateBeforeSettlement(
-              entered.promise,
-              preparation,
-              "Catalog bypassed authority",
-            );
+            await entered.waitBefore(preparation, "Catalog bypassed authority");
             current = false;
             release.resolve();
             await expect(preparation).rejects.toBe(revoked);

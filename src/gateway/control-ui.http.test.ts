@@ -376,7 +376,7 @@ it("sets security headers for Control UI responses", async () => {
     `script-src 'self' 'sha256-${createHash("sha256").update(script).digest("base64")}' 'wasm-unsafe-eval'`,
   );
   expect(String(csp)).toContain(
-    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://tweakcn.com",
+    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://generativelanguage.googleapis.com/v1beta/interactions/ https://tweakcn.com",
   );
   expect(String(csp)).not.toContain("https://*.tweakcn.com");
   expect(String(csp)).not.toContain("script-src 'self' 'unsafe-inline'");
@@ -402,6 +402,25 @@ it("uses effective terminal availability instead of raw restart-pending config",
     terminalEnabled: true,
   });
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
+});
+
+it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
+  const tmp = await createControlUiRoot();
+  const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>
+    parseBootstrapPayload(
+      (
+        await runControlUiRequest(tmp, CONTROL_UI_BOOTSTRAP_CONFIG_PATH, {
+          config: { diagnostics: { otel } },
+        })
+      ).end,
+    ).browserTelemetry;
+
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25 })).toBeUndefined();
+  expect(await readTelemetry({ enabled: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, traces: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25, controlUi: true })).toEqual({
+    sampleRate: 0.25,
+  });
 });
 
 it.each([

@@ -25,6 +25,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "archiveReason",
   "pinnedAt",
   "sidebarRoot",
+  "$sidebarParentKey",
   "snoozedUntil",
   "snoozedAt",
   "lastReadAt",

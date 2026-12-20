@@ -175,18 +175,15 @@ async function waitForCdpNavigationResult(
   return undefined;
 }
 
-export async function prepareCdpPageSession(
-  send: CdpProtocolSend,
-  sessionId?: string,
-): Promise<void> {
+export async function prepareCdpPageSession(send: CdpProtocolSend): Promise<void> {
   await Promise.all([
-    send("Page.enable", undefined, sessionId).catch(() => {}),
-    send("Runtime.enable", undefined, sessionId).catch(() => {}),
-    send("Network.enable", undefined, sessionId).catch(() => {}),
-    send("DOM.enable", undefined, sessionId).catch(() => {}),
-    send("Accessibility.enable", undefined, sessionId).catch(() => {}),
+    send("Page.enable").catch(() => {}),
+    send("Runtime.enable").catch(() => {}),
+    send("Network.enable").catch(() => {}),
+    send("DOM.enable").catch(() => {}),
+    send("Accessibility.enable").catch(() => {}),
   ]);
-  await send("Runtime.runIfWaitingForDebugger", undefined, sessionId).catch(() => {});
+  await send("Runtime.runIfWaitingForDebugger").catch(() => {});
 }
 
 export async function prepareCdpTargetSession(
@@ -204,7 +201,7 @@ export async function prepareCdpTargetSession(
     return undefined;
   }
   try {
-    await prepareCdpPageSession(send, sessionId);
+    await prepareCdpPageSession((method, params) => send(method, params, sessionId));
     return navigationUrl === undefined
       ? undefined
       : await waitForCdpNavigationResult(send, sessionId, navigationUrl, signal);

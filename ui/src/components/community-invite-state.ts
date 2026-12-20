@@ -1,7 +1,7 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { getSafeLocalStorage, getSafeSessionStorage } from "../local-storage.ts";
 
-export const COMMUNITY_INVITE_KEY = "openclaw:control-ui:community-invite:v2";
+export const COMMUNITY_INVITE_KEY = "openclaw:control-ui:community-invite:v3";
 
 let unpersistedDismissal = false;
 

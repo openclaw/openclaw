@@ -22,7 +22,13 @@ async function readPendingInputSource<T>(
   pendingOnly: boolean,
   includeCompletion: boolean,
   consume: (snapshot: PendingInputSourceSnapshot) => T,
-  registeredRun?: RegisteredRunOccurrence,
+  {
+    registeredRun,
+    requesterSettleOnly,
+  }: {
+    registeredRun?: RegisteredRunOccurrence;
+    requesterSettleOnly?: true;
+  } = {},
 ) {
   const sessionId = scope.sessionId;
   const sessionKey = scope.sessionKey;
@@ -48,6 +54,7 @@ async function readPendingInputSource<T>(
               idempotencyKey,
               pendingOnly,
               includeCompletion,
+              requesterSettleOnly,
             },
           },
           binding.authority,
@@ -83,6 +90,7 @@ async function readPendingInputSource<T>(
           kind: "source",
           sessionKey: resolveSqliteSessionKey(sessionKey, resolved.agentId),
           registeredRun,
+          requesterSettleOnly,
           sessionId,
           idempotencyKey,
           pendingOnly,
@@ -116,7 +124,28 @@ export function hasRegisteredRunInput(
     false,
     ({ committed }) =>
       committed?.idempotencyKey === wireKey && committed["__openclaw"]?.steerTargetRunId == null,
-    registeredRun,
+    { registeredRun },
+  );
+}
+
+export async function hasCommittedRequesterSettleInput(
+  scope: PendingInputScope,
+  idempotencyKey: string,
+): Promise<boolean> {
+  return (
+    (await readPendingInputSource(
+      scope,
+      idempotencyKey,
+      false,
+      false,
+      ({ current, pending, committed, committedRequesterSettle }) =>
+        current &&
+        !pending &&
+        (committedRequesterSettle === true ||
+          (committed?.provenance?.sourceTool === "subagent_settle" &&
+            readMessageIdempotencyKey(committed) === idempotencyKey)),
+      { requesterSettleOnly: true },
+    )) ?? false
   );
 }
 

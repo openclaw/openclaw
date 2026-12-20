@@ -13,10 +13,6 @@ type TranscriptMessage = {
   owner?: boolean;
 };
 
-export function makeMessage(role: "user" | "assistant", timestamp: string, content: unknown) {
-  return { role, timestamp, content };
-}
-
 function transcriptMessage({ role, content, timestamp, owner }: TranscriptMessage) {
   return { role, content, timestamp, ...(owner ? { __openclaw: { senderIsOwner: true } } : {}) };
 }

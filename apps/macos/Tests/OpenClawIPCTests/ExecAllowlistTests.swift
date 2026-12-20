@@ -99,6 +99,32 @@ struct ExecAllowlistTests {
         #expect(match?.pattern == entry.pattern)
     }
 
+    @Test func `match keeps POSIX backslash filename distinct from slash path`() {
+        let trusted = "/home/user/bin/tool"
+        let backslashFile = #"/home/user/bin\\tool"#
+        let slashResolution = ExecCommandResolution(
+            rawExecutable: trusted,
+            resolvedPath: trusted,
+            resolvedRealPath: trusted,
+            executableName: "tool",
+            cwd: nil)
+        let backslashResolution = ExecCommandResolution(
+            rawExecutable: backslashFile,
+            resolvedPath: backslashFile,
+            resolvedRealPath: backslashFile,
+            executableName: #"bin\\tool"#,
+            cwd: nil)
+        let slashEntry = ExecAllowlistEntry(pattern: trusted)
+        let backslashEntry = ExecAllowlistEntry(pattern: backslashFile)
+        let wildcardEntry = ExecAllowlistEntry(pattern: "/home/user/bin/**")
+
+        #expect(ExecAllowlistMatcher.match(entries: [slashEntry], resolution: slashResolution) != nil)
+        #expect(ExecAllowlistMatcher.match(entries: [slashEntry], resolution: backslashResolution) == nil)
+        #expect(ExecAllowlistMatcher.match(entries: [backslashEntry], resolution: backslashResolution) != nil)
+        #expect(ExecAllowlistMatcher.match(entries: [backslashEntry], resolution: slashResolution) == nil)
+        #expect(ExecAllowlistMatcher.match(entries: [wildcardEntry], resolution: backslashResolution) == nil)
+    }
+
     @Test func `match accepts basename pattern for PATH resolved executable`() {
         let entry = ExecAllowlistEntry(pattern: "rg")
         let resolution = Self.homebrewRGResolution()
