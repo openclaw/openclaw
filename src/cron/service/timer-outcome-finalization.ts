@@ -31,7 +31,7 @@ import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
   discardWhenStopped?: boolean;
-  onReceiptSettlement?: (settlement: Promise<void>) => void;
+  onReceiptSettlement?: (settlement: Promise<void>, terminal?: Promise<void>) => void;
 };
 
 async function retryContendedFinalization<T>(
@@ -98,7 +98,7 @@ export async function finalizeCompletedCronRunOutcomes(
       outcomes.push(outcome);
       continue;
     }
-    const { executionSettlement, restartEffect, ...result } = outcome;
+    const { executionSettlement, effectReported, ...result } = outcome;
     if (outcome.request && outcome.isolatedAgentSetupTimeout && canPublish(outcome)) {
       maybeNotifyManualIsolatedSetupTimeout(state, {
         jobId: outcome.jobId,
@@ -106,12 +106,12 @@ export async function finalizeCompletedCronRunOutcomes(
         isolatedAgentSetupTimeout: outcome.isolatedAgentSetupTimeout,
       });
     }
-    const settlement = trackAsyncWork(async () => {
+    let receipt: Promise<void> | undefined;
+    const terminal = trackAsyncWork(async () => {
       const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
-      const settled = restartEffect
-        ? await Promise.race([cleanup, restartEffect.then(() => "effect" as const)])
+      const settled = effectReported
+        ? await Promise.race([cleanup, effectReported.then(() => "effect" as const)])
         : await cleanup;
-      let receipt: Promise<void> | undefined;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
@@ -133,15 +133,19 @@ export async function finalizeCompletedCronRunOutcomes(
           },
         },
       );
-      await receipt;
-      wakeCronRunQueues(state);
+      if (!receipt) {
+        wakeCronRunQueues(state);
+      }
     }).catch((error: unknown) => {
       state.deps.log.warn(
         { jobId: outcome.jobId, err: String(error) },
         "cron: execution settlement failed",
       );
     });
-    opts?.onReceiptSettlement?.(settlement);
+    opts?.onReceiptSettlement?.(
+      terminal.then(() => receipt),
+      terminal,
+    );
   }
   if (!outcomes.length) {
     return [];
@@ -173,6 +177,7 @@ export async function finalizeCompletedCronRunOutcomes(
               activeJobMarker,
               runReceiptContext: _context,
               executionSettlement,
+              effectReported: _effectReported,
               request,
               ...completed
             }) => ({
