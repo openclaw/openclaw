@@ -109,27 +109,32 @@ export async function mutateSubagentRunForKill(
         })
       : Promise.resolve(0);
   };
+  const retireCompletionDelivery = async (): Promise<boolean> => {
+    const selected = currentEntry();
+    if (!params.suppressTaskDelivery || !selected) {
+      return false;
+    }
+    const retired = await retireSubagentObligations(
+      selected,
+      () => {
+        params.cancellationControl.assertCurrent();
+        if (!isCurrent()) {
+          throw new Error("Subagent ownership changed during cancellation; retry.");
+        }
+      },
+      { requesterNotified: true },
+    );
+    if (retired) {
+      params.onCancelled?.(selected);
+    }
+    return retired;
+  };
   const initial = currentEntry();
   if (!initial || !isCurrent()) {
     return { killed: false, superseded: true };
   }
   if (resolveSubagentKillTargetState(initial)) {
-    let continuationRetired = false;
-    if (params.suppressTaskDelivery) {
-      continuationRetired = await retireSubagentObligations(
-        initial,
-        () => {
-          params.cancellationControl.assertCurrent();
-          if (!isCurrent()) {
-            throw new Error("Subagent ownership changed during cancellation; retry.");
-          }
-        },
-        { requesterNotified: params.suppressTaskDelivery },
-      );
-      if (continuationRetired) {
-        params.onCancelled?.(initial);
-      }
-    }
+    const continuationRetired = await retireCompletionDelivery();
     if (
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
@@ -283,6 +288,15 @@ export async function mutateSubagentRunForKill(
     suppressTaskDelivery: params.suppressTaskDelivery,
     withdrawQueuedReservation: params.withdrawQueuedReservation,
   });
+  const retireTerminalObligations = async (
+    result: SubagentRunKillResult,
+  ): Promise<SubagentRunKillResult> => {
+    const continuationRetired = await retireCompletionDelivery();
+    return killSettlement.retireObligations({
+      ...result,
+      ...(continuationRetired ? { continuationRetired: true as const } : {}),
+    });
+  };
   const acceptance = createSubagentKillAcceptance({
     stopAcceptance,
     assertNativeCurrent: assertSelectedNativeRun,
@@ -492,7 +506,7 @@ export async function mutateSubagentRunForKill(
         }
         return await observeWait(
           "registry-retirement",
-          killSettlement.retireObligations({
+          retireTerminalObligations({
             killed: killedTarget && claimedCurrentKill,
             targetState: targetStateAfterAdmission,
             ...(readFailure ? { error: formatErrorMessage(readFailure.error) } : {}),
@@ -601,7 +615,7 @@ export async function mutateSubagentRunForKill(
           }
           return await observeWait(
             "registry-retirement",
-            killSettlement.retireObligations({
+            retireTerminalObligations({
               killed: killedTarget,
               targetState: settledTarget,
             }),

@@ -1026,7 +1026,6 @@ describe("subagent registry lifecycle hardening", () => {
         expect(readLifecycleRun(entry).delivery?.status).toBe("not_required");
         expect(readLifecycleRun(entry).completion).toEqual(completion);
         expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
-        expect(readLifecycleRun(entry).suppressCompletionDelivery).toBe(true);
         expect(
           await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
             requesterNotified: true,

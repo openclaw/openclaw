@@ -85,10 +85,7 @@ function finalizeSkippedRequesterDelivery(
       delivery.status = "not_required";
       delivery.disposition = undefined;
     }
-    // Requester settlement still needs retirement while its receipt remains bound.
-    if (draft.expectsCompletionMessage !== true || draft.requesterTurnRunId === undefined) {
-      draft.suppressCompletionDelivery = undefined;
-    }
+    draft.suppressCompletionDelivery = undefined;
   }
   draft.wakeOnDescendantSettle = undefined;
 }

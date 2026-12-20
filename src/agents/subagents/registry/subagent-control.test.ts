@@ -462,16 +462,29 @@ describe("killSubagentRunAdmin", () => {
       suffix: "abort-lifecycle-race",
       task: "finish while aborting",
       completed: false,
+      retireDelivery: false,
     },
     {
       name: "reports when completion wins while Stop prepares cancellation",
       suffix: "completion-race",
       task: "finish while cancellation starts",
       completed: true,
+      retireDelivery: false,
     },
-  ])("$name", async ({ suffix, task, completed }) => {
+    {
+      name: "retires completion delivery when a child finishes during Stop admission",
+      suffix: "completion-delivery-race",
+      task: "finish before delivery cancellation",
+      completed: true,
+      retireDelivery: true,
+    },
+  ])("$name", async ({ suffix, task, completed, retireDelivery }) => {
     const childSessionKey = `agent:main:subagent:${suffix}`;
-    const { run, storePath } = await storedRun(suffix, { ...adminOwner, task });
+    const { run, storePath } = await storedRun(suffix, {
+      ...adminOwner,
+      task,
+      ...(retireDelivery ? { expectsCompletionMessage: true } : {}),
+    });
     const current = loadSessionEntry({ storePath, sessionKey: childSessionKey })!;
     if (completed) {
       await addRun({
@@ -491,7 +504,8 @@ describe("killSubagentRunAdmin", () => {
         ...(completed
           ? {
               endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-              completion: { required: false, resultText: "done", capturedAt: endedAt },
+              completion: { required: retireDelivery, resultText: "done", capturedAt: endedAt },
+              ...(retireDelivery ? { delivery: { status: "pending" as const } } : {}),
             }
           : {
               endedReason: SUBAGENT_ENDED_REASON_KILLED,
@@ -526,6 +540,7 @@ describe("killSubagentRunAdmin", () => {
       {
         cfg: cfgWithSessionStore(storePath),
         sessionKey: childSessionKey,
+        suppressTaskDelivery: retireDelivery,
       },
       completed
         ? {
@@ -547,12 +562,19 @@ describe("killSubagentRunAdmin", () => {
           state: "terminal",
           task: { status: "succeeded", endedAt: expect.any(Number) },
         },
-        runId: "run-completion-race",
+        runId: run.runId,
       });
       expect(subagentRuns.get(run.runId)).toMatchObject({
         endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
         execution: { outcome: { status: "ok" } },
       });
+      if (retireDelivery) {
+        expect(result).toMatchObject({ continuationRetired: true });
+        expect(subagentRuns.get(run.runId)).toMatchObject({
+          completion: { required: true, resultText: "done" },
+          delivery: { status: "not_required" },
+        });
+      }
     }
   });
 
