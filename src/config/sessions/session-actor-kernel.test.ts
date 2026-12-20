@@ -754,6 +754,33 @@ it("preserves historical replay and branch ancestry outside the actor's retained
     expect(events.at(-1)).toMatchObject({ id: "next", parentId: "answer" });
   }));
 
+it("validates prepared assistants from the retained window without rescanning newer messages", () =>
+  withKernel((f) => {
+    const { transcriptScope: scope } = f;
+    f.seedWindow([
+      { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" },
+      messageEvent("first", null, user("first")),
+      ...sideEvents("first"),
+      messageEvent("tail-user", "side-519", user("tail")),
+    ]);
+    const state = f.hydrate();
+    expect(state.transcript.complete).toBe(false);
+    expect(state.transcript.identities.has("tail-user")).toBe(true);
+    const newer = trackSqliteStatementExecutions(f.database.db, ["newer"], (query) =>
+      query.includes('"serialized_bytes"') && query.includes('"identity"."seq" >') ? "newer" : null,
+    );
+    try {
+      f.inState(state, () => {
+        expect(f.canRebase("tail-user")).toBe(true);
+        expect(newer.counts.newer).toBe(0);
+        expect(f.canRebase("side-500")).toBe(false);
+        expect(newer.counts.newer).toBe(1);
+      });
+    } finally {
+      newer.restore();
+    }
+  }));
+
 it("keeps partial actor appends after a reset when a leaf targets older history", () =>
   withKernel((f) => {
     f.seedWindow([
