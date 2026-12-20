@@ -759,7 +759,7 @@ internal class WearRealtimeTalkController(
 
   private fun finishTranscript(role: WearRealtimeTalkRole) {
     val current = transcripts.remove(role) ?: return
-    conversation = conversation.map { if (it.id == current.entryId) it.copy(streaming = false) else it }
+    conversation = conversation.map { if (it.id == current.entryId) it.copy(streaming = false, finalized = false) else it }
   }
 
   private fun upsertConversation(
