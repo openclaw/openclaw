@@ -55,7 +55,7 @@ export function createEditorSubmitHandler(params: {
   onStartupQueueSubmit?: (
     value: string,
     admission: TuiChatSubmitBlock,
-  ) => "queued" | "already-queued" | "decline";
+  ) => "queued" | "already-queued" | "handled" | "decline";
 }) {
   const clearEditorIfEmpty = () => {
     if (!params.editor.getText?.()) {
@@ -105,7 +105,7 @@ export function createEditorSubmitHandler(params: {
     if (admission.status === "blocked") {
       if (admission.reason === "disconnected" || admission.reason === "session-loading") {
         const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
-        if (queued === "queued") {
+        if (queued === "queued" || queued === "handled") {
           clearEditorIfEmpty();
           if (!trimChangesAction) {
             params.editor.addToHistory(value);

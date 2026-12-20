@@ -856,6 +856,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   };
 
   const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+    if (isAbortRequestText(text) && context.cancelQueuedStartupSubmit?.()) {
+      tui.requestRender();
+      return;
+    }
     const admission = resolveMessageAdmission(text, input?.snapshot);
     if (admission.status === "blocked") {
       input?.restoreDraft();

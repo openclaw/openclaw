@@ -583,6 +583,126 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
+  it("cancels a startup-queued prompt on /stop and restores it without sending when history loads", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:work",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("hello");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("queued — will send once connected");
+    });
+
+    const writesBeforeStop = term.writes.length;
+    term.emitInput("/stop");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      const renderedAfterStop = stripVTControlCharacters(
+        term.writes.slice(writesBeforeStop).join(""),
+      );
+      expect(renderedAfterStop).toContain("canceled queued message");
+      expect(renderedAfterStop).toContain("hello");
+    });
+
+    ctrl.backend.onConnected?.();
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+    });
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    await vi.waitFor(() => {
+      expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
+    });
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-work",
+      sessionInfo: { key: "agent:main:work", sessionId: "sess-work" },
+    });
+
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local ready");
+    });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("cancels a startup-queued prompt on multiline /stop and restores it without sending", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:work",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("queued before multiline stop");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("queued — will send once connected");
+    });
+
+    const writesBeforeStop = term.writes.length;
+    term.emitInput("\u001b[200~/stop\nplease stop\u001b[201~");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      const renderedAfterStop = stripVTControlCharacters(
+        term.writes.slice(writesBeforeStop).join(""),
+      );
+      expect(renderedAfterStop).toContain("canceled queued message");
+      expect(renderedAfterStop).toContain("queued before multiline stop");
+    });
+
+    ctrl.backend.onConnected?.();
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+    });
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    await vi.waitFor(() => {
+      expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
+    });
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-work",
+      sessionInfo: { key: "agent:main:work", sessionId: "sess-work" },
+    });
+
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local ready");
+    });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
   it("preserves canonical multiline /stop admission while a send is pending", () => {
     expect(isAbortRequestText("/stop\nplease stop")).toBe(true);
     expect(
