@@ -273,13 +273,23 @@ suite.define(() => {
     await sendMessage(page, prompt);
 
     const runId = await runIdFrom(gateway);
-    await gateway.resolveDeferred("chat.send", { runId, status: "started" });
     const userRow = page.locator(".chat-group.user", { hasText: prompt });
-    await userRow.waitFor({ timeout: 10_000 });
-    const submitted = userRow.locator('.chat-bubble[aria-busy="true"]');
-    await expectCount(submitted, 1);
+    const submitted = userRow.locator(".chat-bubble");
+    await submitted.waitFor();
     const original = await submitted.elementHandle();
-    await expect.poll(() => live?.textContent()).toBe("Waiting to send");
+    const opacities = await submitted.evaluate(async (bubble) => {
+      const samples: string[] = [];
+      const start = performance.now();
+      do {
+        samples.push(getComputedStyle(bubble).opacity);
+        await new Promise(requestAnimationFrame);
+      } while (performance.now() - start < 500);
+      return [...new Set(samples)];
+    });
+    expect(opacities).toEqual(["1"]);
+    expect(await live?.textContent()).toBe("");
+    await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+    expect(await submitted.getAttribute("aria-busy")).toBeNull();
 
     await emitSession(
       gateway,
@@ -291,7 +301,7 @@ suite.define(() => {
     );
 
     await expectCount(userRow, 1);
-    await expectCount(submitted, 0);
+    await expectCount(submitted, 1);
     await expect.poll(() => live?.textContent()).toBe("");
     expect(await live?.evaluate((node) => node.isConnected)).toBe(true);
     expect(await original?.evaluate((node) => node.isConnected)).toBe(true);

@@ -183,7 +183,15 @@ export function projectChatTranscript(
     searchFiltering,
   );
   const chatItems = snapshot.items;
-  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
+  const activeInputRunId =
+    props.runActive && !props.runFinishing
+      ? (props.runId ?? chatItemsInput.soleActiveRunId)
+      : undefined;
+  const pendingSteerForMessage = createPendingSteerLookup(
+    props.pendingInputs,
+    props.messages,
+    activeInputRunId,
+  );
   const {
     workingIndicator,
     activityRunId,
@@ -376,6 +384,7 @@ export function projectChatTranscript(
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
+      activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
       messageReactions: props.messageReactions,
@@ -477,6 +486,7 @@ export function projectChatTranscript(
     activityGroupKey,
     Boolean(props.runWorking),
     Boolean(props.runFinalizing),
+    activeInputRunId,
     startupLabel,
     props.retryAt,
     Boolean(props.waitingApproval),
@@ -721,7 +731,9 @@ export function projectChatTranscript(
   return {
     isDirectThread,
     pendingDeliveryKeys: unpersistedUsers.flatMap(({ message, key }) =>
-      userMessageDelivery(message, pendingSteerForMessage).pendingDelivery ? [key] : [],
+      userMessageDelivery(message, pendingSteerForMessage, activeInputRunId).pendingDelivery
+        ? [key]
+        : [],
     ),
     positionIndex: showLoadingSkeleton
       ? { markers: [], markerIdsByMessageId: new Map() }

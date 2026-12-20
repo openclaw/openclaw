@@ -146,11 +146,50 @@ describe("chat transcript entry lifecycle", () => {
     },
   );
 
+  it("keeps the next turn bright as a previous run finishes and the send gets its own run", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("previous", "Finishing up.");
+    const next = { ...pendingSend("Next turn"), queueMode: "steer" as const };
+    view.set({ stream: null, runActive: false, runWorking: true, runId: null, queue: [next] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+    view.set({ runId: next.sendRunId, runActive: true });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+  });
+
+  it("dims an inherited steer only while a different run is active", async () => {
+    const view = await setupEntryTranscript();
+    const correction = pendingSend("Correction");
+    view.startReply("working", "One moment.");
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    view.set({ runFinalizing: true, runFinishing: true });
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("dims a correction from the first frame while streamed text replaces the working indicator", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "The update includes changes to ");
+    const correction = { ...pendingSend("Focus on search."), queueMode: "steer" as const };
+    view.set({ runWorking: false, runFinalizing: true, queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(1);
+    view.set({ stream: "The update includes changes to search." });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+  });
+
   it("keeps consecutive pending steers in place through their history handoff", async () => {
     const view = await setupEntryTranscript();
     const first = { ...pendingSend("First input"), createdAt: 10, queueMode: "steer" as const };
     const second = { ...pendingSend("Second input"), createdAt: 20, queueMode: "steer" as const };
-    view.set({ queue: [first] });
+    view.set({ queue: [first], runId: "working", runActive: true, runWorking: true });
     await flushDeferredRowPrune();
     const thread = required(view.container, ".chat-thread");
     thread.dispatchEvent(new Event("scroll"));

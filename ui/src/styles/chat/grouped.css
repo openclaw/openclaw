@@ -1390,16 +1390,9 @@ button.chat-reply-attribution__target:disabled {
     border-color var(--duration-fast) ease-out,
     opacity 160ms ease-out;
 
-  &[data-pending-delivery] {
+  &[aria-busy="true"] {
     opacity: var(--chat-pending-opacity, 0.69);
     transition-duration: 0s;
-  }
-
-  &[data-pending-delivery="send"] {
-    transition-delay: 0s, 200ms;
-    @starting-style {
-      opacity: 1;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {

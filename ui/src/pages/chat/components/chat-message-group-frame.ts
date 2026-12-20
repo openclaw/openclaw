@@ -1,6 +1,7 @@
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
+import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { extractThinkingCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
@@ -13,10 +14,8 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "../chat-assistant-reply.ts";
-import { isSubmittedSendMessage } from "../chat-thread-item-identity.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
 import { hasForwardedSource } from "../chat-turn-boundary.ts";
-import { steerTargetRunId } from "../stream-causal-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import {
   resolveFileLinkOwnerOptions,
@@ -42,16 +41,14 @@ export type GroupMessage = MessageGroupData["messages"][number];
 export function userMessageDelivery(
   message: unknown,
   lookup: NativeMessageGroupOptions["pendingSteer"],
+  activeRunId?: string,
 ) {
   const pendingSteer = lookup?.(message);
   const pendingSend = readPendingSendStatus(message);
   const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
-  const pendingDelivery: "steer" | "send" | undefined =
-    pendingSteer || (sending && steerTargetRunId(message))
-      ? "steer"
-      : sending || isSubmittedSendMessage(message)
-        ? "send"
-        : undefined;
+  const sendId =
+    sending && activeRunId ? readChatThreadMessageIdentity(message)?.sendId : undefined;
+  const pendingDelivery = Boolean(pendingSteer || (sendId && sendId !== activeRunId));
   return { pendingSteer, pendingSend, pendingDelivery };
 }
 
@@ -83,7 +80,9 @@ export function prepareGroupMessage(
     }
   }
   const delivery =
-    role === "user" ? userMessageDelivery(item.message, opts.pendingSteer) : undefined;
+    role === "user"
+      ? userMessageDelivery(item.message, opts.pendingSteer, opts.activeInputRunId)
+      : undefined;
   return { item, source, actions: details, ownsActions, ...delivery };
 }
 

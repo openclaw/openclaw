@@ -38,7 +38,7 @@ export type ActivityOperationProps = {
 };
 
 export type MessageRenderOptions = {
-  pendingDelivery?: "send" | "steer";
+  pendingDelivery?: boolean;
   skillCommands?: readonly SlashCommandDef[];
   handoffSessionLinks?: import("../chat-subagent-wait.ts").HandoffSessionLinks;
   onOpenReply?: (replyToId: string) => void;

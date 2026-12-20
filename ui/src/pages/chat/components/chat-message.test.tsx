@@ -128,6 +128,25 @@ describe("grouped chat rendering", () => {
     expectPresent(".chat-group-footer .chat-steer-now button");
     expectAbsent(".chat-steer-now [role=status]");
   });
+  it("keeps a recovered turn opener bright and dims only the input waiting behind it", () => {
+    const input = (id: string) => ({
+      id,
+      runId: id,
+      state: "queued" as const,
+      acceptedAt: 1,
+      message: createUserMessage(id, {
+        __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}` },
+      }),
+    });
+    const first = input("current");
+    const next = input("next");
+    const inputs = [first, next];
+    const lookup = createPendingSteerLookup(inputs, [], first.runId);
+    expect(lookup?.(first.message)).toBeUndefined();
+    expect(lookup?.(next.message)).toBe(next);
+    expect(createPendingSteerLookup([next], [], next.runId)?.(next.message)).toBeUndefined();
+    expect(createPendingSteerLookup([first])?.(first.message)).toBeUndefined();
+  });
   it("keeps the delivered user footer", () => {
     const delivered = createUserMessage("Use the shorter approach.", {
       __openclaw: { idempotencyKey: "send:user", seq: 3, steerTargetRunId: "active-run" },
@@ -211,7 +230,7 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Notice details");
   });
 
-  it("keeps the ordinary footer while a send awaits acknowledgment", () => {
+  it("keeps a turn-opening message optimistic while acknowledgment is delayed", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -223,11 +242,15 @@ describe("grouped chat rendering", () => {
       }),
       "user",
     );
-    expectPresent('.chat-bubble[aria-busy="true"]');
-    expect(elementText(".chat-pending-description.sr-only")).toBe("Waiting to send");
+    expectPresent(".chat-bubble");
+    expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
     vi.advanceTimersByTime(5_000);
     flush();
-    expectAbsent(".chat-send-status");
+    expectAbsent(
+      ".chat-send-status",
+      '.chat-bubble[aria-busy="true"]',
+      ".chat-pending-description",
+    );
     expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
       new Date(1_000).toISOString(),
     );
