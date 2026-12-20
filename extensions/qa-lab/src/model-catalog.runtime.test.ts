@@ -9,7 +9,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { isProcessAlive } from "../../test-support/process.test-support.js";
 import { loadQaRunnerModelOptions } from "./model-catalog.runtime.js";
-import { waitForDead } from "./process-wait.test-helper.js";
+import { waitForDead } from "./process-wait.test-helpers.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
 const { cleanup, makeTempDir } = createTempDirHarness();
