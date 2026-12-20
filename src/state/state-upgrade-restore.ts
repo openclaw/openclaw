@@ -32,7 +32,7 @@ export type StateUpgradeRecoveryCleanup = (signal: AbortSignal) => Promise<void>
 const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
 const RECOVERY_IMAGE =
   /^(.+)\.pre-((\d{4}\.\d+\.\d+(?:-(?:alpha|beta)\.\d+|-\d+)?)(?:-release)?(?:-[0-9a-f]{12})?(?:-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d(?:\.\d{3})?Z)?(?:\.convergence)?(?:\.tmp-\d+)?)(-wal|-shm|-journal|\.seal)?$/u;
-export function parseRecoveryImage(name: string) {
+function parseRecoveryImage(name: string) {
   const match = RECOVERY_IMAGE.exec(name);
   return match && parseOpenClawReleaseVersion(match[3]!) ? match : undefined;
 }
