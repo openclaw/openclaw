@@ -1,8 +1,5 @@
 import { hasPendingOrdinaryExecResult } from "../../agents/bash-process-registry.js";
-import {
-  hasCommittedSourceReplyDeliveryEvidence,
-  hasCompletedSourceReplyDeliveryEvidence,
-} from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
@@ -250,8 +247,7 @@ function hasSettledInTurnVisibleDelivery(
   return (
     hasDirectlySentBlockReply === true ||
     params.blockReplyPipeline?.didStream() === true ||
-    hasCompletedSourceReplyDeliveryEvidence(runResult) ||
-    hasCommittedSourceReplyDeliveryEvidence(runResult)
+    hasCompletedSourceReplyDeliveryEvidence(runResult)
   );
 }
 

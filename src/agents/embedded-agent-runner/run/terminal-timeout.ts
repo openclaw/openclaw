@@ -48,7 +48,6 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       return (
         !isHostNoticePayload(payload) &&
         isReplyPayloadTerminalContent(payload) &&
-        metadata?.sourceReplyFinal !== false &&
         metadata?.precedingInputAnswer !== true
       );
     }) &&
