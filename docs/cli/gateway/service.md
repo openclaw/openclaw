@@ -350,19 +350,20 @@ openclaw gateway restart
 
 ### Install inside distrobox or Toolbx
 
-distrobox boxes without `--init` and Toolbx containers share the host's systemd user manager, so installs there need a wrapper; `--json` refusals report `result: "container-wrapper-required"`. This wrapper passes the service's environment on standard input, keeping credentials off command lines:
+Inside a distrobox or Toolbx container sharing the host's systemd user manager, installs need a wrapper; `--json` refusals report `result: "container-wrapper-required"`. This wrapper passes the environment on standard input, keeping credentials off command lines:
 
 ```bash
 #!/bin/sh
+settings=$(export -p) || exit 1
 exec env -i HOME="$HOME" USER="$USER" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
   /usr/bin/distrobox-enter -n mybox -- \
-  sh -ec 'eval "$(cat)"; test "$handoff" = complete; exec /usr/bin/openclaw "$@"' sh "$@" <<EOF
-$(export -p)
+  sh -ec 'settings=$(cat); eval "$settings"; test "$handoff" = complete; exec /usr/bin/openclaw "$@"' sh "$@" <<EOF
+$settings
 handoff=complete
 EOF
 ```
 
-Replace `/usr/bin/openclaw` with the CLI's in-container path. For Toolbx, `/usr/bin/toolbox run --container mybox` also works, but stops may leave OpenClaw running.
+Replace `/usr/bin/openclaw` with the CLI's in-container path. For Toolbx, substitute `/usr/bin/toolbox run --container mybox` (untested); stops may leave OpenClaw running.
 
 <AccordionGroup>
   <Accordion title="Command options">
