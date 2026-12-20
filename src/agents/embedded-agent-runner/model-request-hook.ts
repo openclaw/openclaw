@@ -20,6 +20,7 @@ import {
 } from "./provider-prompt-state.js";
 import { buildEmbeddedAgentHookContext } from "./run/agent-hook-context.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
+import { replayData } from "./session-fork-data.js";
 
 const PROTECTED_FIELDS = [
   "tools",
@@ -139,7 +140,7 @@ export function createCompletionModelRequestOptions(params: {
       if (modelRequestBodyState(gatedOptions).enabled) {
         return prepared;
       }
-      const screened = await transform(prepared, payloadModel, context);
+      const screened = await transform(replayData(prepared, prepared), payloadModel, context);
       options.signal?.throwIfAborted();
       return screened;
     },
@@ -147,7 +148,7 @@ export function createCompletionModelRequestOptions(params: {
   const bodyState = modelRequestBodyState(gatedOptions);
   bodyState.hasFinalPolicy = true;
   bodyState.encode = async (payload, finalizePayload) => {
-    const screened = await transform(payload, model, context);
+    const screened = await transform(replayData(payload, payload), model, context);
     options.signal?.throwIfAborted();
     const final = finalizePayload ? finalizePayload(screened) : screened;
     options.signal?.throwIfAborted();
