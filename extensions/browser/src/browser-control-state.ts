@@ -1,4 +1,5 @@
 import type { Server } from "node:http";
+import { setBrowserControlOwner } from "./browser/control-owner.js";
 import { BrowserProfileUnavailableError } from "./browser/errors.js";
 import { getExtensionRelayModule } from "./browser/extension-relay.runtime.js";
 import { createBrowserRuntimeState, stopBrowserRuntime } from "./browser/runtime-lifecycle.js";
@@ -74,6 +75,7 @@ export async function ensureBrowserControlRuntime(params: {
       port: params.port,
       resolved: params.resolved,
     });
+    setBrowserControlOwner(state);
   }
   await relay?.startConfiguredExtensionRelays(state);
   return state;
@@ -97,6 +99,7 @@ export function stopBrowserControlRuntime(params: {
       current,
       clearState: () => {
         state = null;
+        setBrowserControlOwner(null);
       },
       closeServer: params.closeServer,
       onWarn: params.onWarn,

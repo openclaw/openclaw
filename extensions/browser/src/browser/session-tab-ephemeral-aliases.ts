@@ -4,6 +4,7 @@ import {
   getOptionalBrowserStateRuntime,
   type BrowserStateRuntime,
 } from "../browser-runtime-state.js";
+import { getBrowserControlOwner } from "./control-owner.js";
 import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";
 
 type AliasIdentity = {
@@ -95,7 +96,11 @@ const durableAliases = createTabAliasIndex(
   (storageKey: string) => storageKey,
 );
 
-type StableTabIdRecord = { tabId: string; runtime: BrowserStateRuntime | null };
+type StableTabIdRecord = {
+  tabId: string;
+  runtime: BrowserStateRuntime | null;
+  controlOwner: object | null;
+};
 
 const stableTabIds = () =>
   resolveGlobalMap<string, StableTabIdRecord>(
@@ -104,7 +109,11 @@ const stableTabIds = () =>
 
 export function rememberStableTabId(targetKey: string, tabId: string | undefined): void {
   if (tabId) {
-    stableTabIds().set(targetKey, { tabId, runtime: getOptionalBrowserStateRuntime() });
+    stableTabIds().set(targetKey, {
+      tabId,
+      runtime: getOptionalBrowserStateRuntime(),
+      controlOwner: getBrowserControlOwner(),
+    });
   } else {
     stableTabIds().delete(targetKey);
   }
@@ -112,7 +121,11 @@ export function rememberStableTabId(targetKey: string, tabId: string | undefined
 
 export function readStableTabId(targetKey: string): string | undefined {
   const record = stableTabIds().get(targetKey);
-  return record && record.runtime === getOptionalBrowserStateRuntime() ? record.tabId : undefined;
+  return record &&
+    record.runtime === getOptionalBrowserStateRuntime() &&
+    record.controlOwner === getBrowserControlOwner()
+    ? record.tabId
+    : undefined;
 }
 
 export function clearDurableTabAliases(storageKey: string): void {

@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  ensureBrowserControlRuntime,
+  stopBrowserControlRuntime,
+  withBrowserControlStart,
+} from "../browser-control-state.js";
 import { getBrowserStateRuntime, setBrowserStateRuntime } from "../browser-runtime-state.js";
 import {
   adoptSessionBrowserTabReplacement,
@@ -198,6 +203,46 @@ describe("latestSessionBrowserTab", () => {
       ).resolves.toEqual({ targetId: "A-TAB" });
     } finally {
       setBrowserStateRuntime(original);
+    }
+  });
+
+  it("drops the registered stable tab id once the browser-control service restarted with the tab store retained", async () => {
+    const startControl = () =>
+      withBrowserControlStart(() =>
+        ensureBrowserControlRuntime({
+          server: null,
+          port: 18_791,
+          resolved: { profiles: {}, controlPort: 18_791 } as never,
+        }),
+      );
+    const stopControl = () =>
+      stopBrowserControlRuntime({ requestedBy: "service", onWarn: () => {} });
+    await startControl();
+    try {
+      await track(sessionA, "A-TAB", 1_000);
+      await trackSessionBrowserTab({
+        sessionKey: sessionA,
+        targetId: "A-TAB",
+        route,
+        profile,
+        stableTabId: "t1",
+        now: 1_000,
+      });
+      const retained = getBrowserStateRuntime();
+      await expect(
+        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+      ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
+
+      await stopControl();
+      await startControl();
+
+      expect(getBrowserStateRuntime()).toBe(retained);
+      await expect(
+        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+      ).resolves.toEqual({ targetId: "A-TAB" });
+      await expect(latest(sessionB)).resolves.toBeUndefined();
+    } finally {
+      await stopControl();
     }
   });
 
