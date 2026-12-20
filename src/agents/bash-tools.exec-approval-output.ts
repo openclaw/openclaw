@@ -40,6 +40,7 @@ export function buildExecApprovalDeniedToolResult(
       status: "failed",
       exitCode: null,
       failureKind,
+      code: "SYSTEM_RUN_DENIED",
       durationMs: 0,
       aggregated: text,
       timedOut: false,
@@ -79,7 +80,6 @@ export function recordExecAutoReview(
           riskLevel: decision.risk,
           rationale: decision.rationale,
         };
-  // Preserve terminal evidence before synchronous listeners can change reviewed operands.
   params.onApprovalReview?.(review);
   if (decision !== "aborted" && !params.approvalTransport) {
     publishExecReview(params, params.toolCallId, review.id, trigger, decision.decision);
@@ -87,7 +87,6 @@ export function recordExecAutoReview(
   return review;
 }
 
-/** Renders automatic denials consistently for gateway and node tool transports. */
 export function buildExecAutoReviewDeniedToolResult(params: {
   command: string;
   cwd?: string;
@@ -179,8 +178,6 @@ function capContinuationOutput(text: string, maxUtf16Units: number): string {
   const headBudget = Math.floor(cutBudget * HEAD_SHARE);
   let head = alignHeadToLineBreak(truncateUtf16Safe(text, headBudget));
   const tail = alignTailToLineBreak(sliceUtf16Safe(text, text.length - (cutBudget - headBudget)));
-  // Recapping can omit a stream header while retaining its contents; restore its
-  // label from the omitted span so stderr/error never masquerades as stdout.
   const omittedHeaders = /^\[(?:stdout|stderr|error)\]\n/m.test(head)
     ? text.slice(head.length, text.length - tail.length).match(/^\[(?:stdout|stderr|error)\]\n/gm)
     : null;
@@ -192,16 +189,16 @@ function capContinuationOutput(text: string, maxUtf16Units: number): string {
   return `${head}\n${TRUNCATION_MARKER}\n${tail}`;
 }
 
-function escapeExecOutputDelimiters(text: string): string {
+export function escapeExecOutputDelimiters(text: string): string {
   return text
     .replaceAll(UNTRUSTED_OUTPUT_BEGIN, "[escaped untrusted exec output begin marker]")
     .replaceAll(UNTRUSTED_OUTPUT_END, "[escaped untrusted exec output end marker]");
 }
 
-/**
- * Renders host-owned streams without applying a model-specific cap. The resumed
- * attempt owns the final context budget after its actual model is selected.
- */
+export function frameUntrustedExecOutput(text: string): string {
+  return `${UNTRUSTED_OUTPUT_BEGIN}\n${escapeExecOutputDelimiters(text)}\n${UNTRUSTED_OUTPUT_END}`;
+}
+
 export function formatExecApprovalContinuationSourceOutput(
   streams: readonly ExecApprovalOutputStream[],
 ): string {
@@ -217,7 +214,6 @@ export function formatExecApprovalContinuationSourceOutput(
   return capContinuationOutput(rendered, MAX_SOURCE_UTF16_UNITS);
 }
 
-/** Builds a data-only continuation prompt and records the exact output span. */
 export function buildExecApprovalContinuationPrompt(
   resultText: string,
   parsed: ReturnType<typeof parseExecApprovalResultText> = parseExecApprovalResultText(resultText),
@@ -249,11 +245,6 @@ export function buildExecApprovalContinuationPrompt(
   };
 }
 
-/**
- * Builds the self-contained request fallback retained across admission delays
- * and gateway restarts. A live authenticated handoff may replace this with the
- * resumed model's larger or smaller context-specific allowance.
- */
 export function buildExecApprovalContinuationFallbackPrompt(
   resultText: string,
   parsed: ReturnType<typeof parseExecApprovalResultText> = parseExecApprovalResultText(resultText),
@@ -266,7 +257,6 @@ export function buildExecApprovalContinuationFallbackPrompt(
   });
 }
 
-/** Applies the resolved attempt's allowance to only the authenticated output span. */
 export function resizeExecApprovalContinuationPrompt(params: {
   prompt: string;
   range: ExecApprovalContinuationPromptRange;

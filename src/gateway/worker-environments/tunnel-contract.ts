@@ -1,22 +1,27 @@
-import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE } from "../../infra/node-commands.js";
 import type { SpawnResult } from "../../process/exec.js";
-import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import type {
   NodeWorkerWorkspaceSeedInput,
   NodeWorkerWorkspaceQuiescenceInput,
   NodeWorkerWorkspaceProcessInput,
 } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerWorkspaceTransferInput } from "../../worker/node-workspace-transfer-protocol.js";
-import type { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
-import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type {
   WorkerWorkspaceApplyResult,
   WorkerWorkspaceReconciliationJournalAdapter,
 } from "./workspace-reconcile.js";
 export type { WorkerTunnelStatus } from "@openclaw/gateway-protocol";
 
-/** A disconnected node cannot hide an unfinished or failed local sibling cleanup. */
+export const RETRYABLE_NODE_WORKER_TRANSPORT_CODES: ReadonlySet<string> = new Set([
+  "DISCONNECTED",
+  "NOT_CONNECTED",
+  "PAIRING_CHANGED",
+  "PRIVATE_DIALECT_UNAVAILABLE",
+  "ROUTE_CHANGED",
+  "TIMEOUT",
+  "UNAVAILABLE",
+]);
+
 export async function joinWorkerTunnelStops(operations: readonly (Promise<void> | undefined)[]) {
   const outcomes = await Promise.allSettled(
     operations.filter((operation) => operation !== undefined),
@@ -45,6 +50,7 @@ export class WorkerTunnelOwnerDisconnectedError extends Error {
 
 export class WorkerRunnerUnavailableError extends Error {
   readonly code = "runner-offline";
+  providerDispatchStarted?: false;
 
   constructor() {
     super(
@@ -66,17 +72,14 @@ export class WorkerRunnerCapacityError extends Error {
 export type WorkerTunnelRequest = {
   environmentId: string;
   ownerEpoch: number;
-  /** Initiating-operation authority; established tunnel custody is independent. */
   authorize?: () => void;
 };
 
-/** Provider teardown fences local work first; only its confirmed result releases physical ownership. */
 export type WorkerTunnelStopReason = "provider-destroying" | "provider-destroyed";
 
 export type WorkerWorkspaceCommand = {
   argv: readonly string[];
   transportRetry: "idempotent" | "never";
-  /** Local owner guard revalidated after transport awaits, immediately before dispatch. */
   assertCurrent?: () => void;
   onDispatchReady?: () => void;
   input?: string;
@@ -86,7 +89,6 @@ export type WorkerWorkspaceCommand = {
   seed?: NodeWorkerWorkspaceSeedInput;
   process?: NodeWorkerWorkspaceProcessInput;
   quiescence?: NodeWorkerWorkspaceQuiescenceInput;
-  /** Legacy scripts own their detached lease helper, not the foreground command scope. */
   legacyQuiescence?: true;
 };
 
@@ -95,9 +97,7 @@ export type WorkerLocalWorkspaceSyncRequest = {
   sessionId: string;
   generation: number;
   gitAuthor?: { name?: string; email?: string };
-  /** Immutable project identity from the owning environment's provisioning snapshot. */
   projectKey?: string;
-  /** Initiating-operation authority, never retained by the connected tunnel. */
   authorize?: () => void;
 };
 
@@ -120,7 +120,6 @@ type WorkerRepositoryCheckpointPreparation = {
   discard(): Promise<void>;
 };
 
-/** Attested by the dedicated node's one-use workspace binding. */
 export type PreparedRepositoryWorkspace = {
   initialCheckpoint?: {
     environmentId: string;
@@ -134,7 +133,6 @@ export type PreparedRepositoryWorkspace = {
 
 type WorkerRepositoryWorkspaceSource = {
   kind: "repository";
-  /** Owner-held result of binding this exact dedicated prepared workspace. */
   prepared?: PreparedRepositoryWorkspace;
   url: string;
   ref?: string;
@@ -156,7 +154,6 @@ type WorkerRepositoryWorkspaceSource = {
 };
 
 export type WorkerWorkspaceSyncRequest = {
-  /** Live initiating operation; retained workspace custody uses its independent owner. */
   authorize?: () => void;
   sessionId: string;
   sessionKey?: string;
@@ -210,7 +207,6 @@ export type WorkerWorkspaceReconcileRequest = {
         authorize?: () => void;
         markPhase?: (phase: string) => void;
         referenceManifestRef: string;
-        /** Last durably accepted checkpoint, independent of placement/startup captures. */
         acceptedManifestRef?: string;
         prepareCheckpoint(
           payload: WorkerRepositoryCheckpointPayload,
@@ -221,82 +217,38 @@ export type WorkerWorkspaceReconcileRequest = {
 export type WorkerWorkspaceReconcileResult = {
   manifestRef: string;
   changed: boolean;
-  /** Re-read the remote workspace after local acceptance, immediately before teardown. */
   verifyStable(): Promise<void>;
-  /** Re-read the accepted local result after the remote stability fence. */
   verifyLocalStable(): Promise<void>;
-  /** Apply the prepared candidate locally without making it restart-authoritative. */
   applyPreparedStagedResult?(): Promise<void>;
-  /** Reverify and accept an exact local/base match without mutating either workspace. */
   acceptUnchangedStagedResult?: () => Promise<void>;
-  /** Return the accepted local manifest and any keep-local conflicts after apply. */
   getAppliedWorkspaceResult?(): WorkerWorkspaceApplyResult | undefined;
-  /** Publish the verified candidate for restart recovery. */
   publishStagedResult(): Promise<void>;
   discardPreparedStagedResult(): Promise<void>;
 };
 
 export type WorkerWorkspaceQuiescence = {
-  /** Prove the watchdog lease still owns stopped processes and extend it through teardown. */
   assertActive(): Promise<void>;
-  /** Resume only the remote processes stopped by this quiescence owner. */
   resume(): Promise<void>;
 };
 
-type WorkerTurnLaunchRequest = {
-  assertCurrent?: SessionSourceAssertion;
-  plan: WorkerLaunchPlan;
-  turnClaim: WorkerSessionTurnClaim;
-  timeoutMs?: number;
-  // Expiry of the minted admission credential; launch adapters cap admission
-  // re-arms so no advertised retry can outlive it.
-  credentialExpiresAtMs?: number;
-  signal?: AbortSignal;
-  onDispatchReady?: () => void;
-};
-
 export type WorkerWorkspaceTunnelHandle = {
-  integratePublication?: (
-    input: import("../repository-publication-integration.js").RepositoryPublicationIntegrationInput,
-  ) => ReturnType<
-    import("../repository-publication-integration.js").PrepareRepositoryPublicationIntegration
-  >;
   environmentId: string;
   ownerEpoch: number;
-  launchTurn?: never;
-  measureLaunchTurn?: never;
-  readLaunchToolNames?: never;
-  runWorkspaceCommand(command: WorkerWorkspaceCommand): Promise<SpawnResult>;
-  stageAttachments?(request: {
+  runWorkspaceCommand: (command: WorkerWorkspaceCommand) => Promise<SpawnResult>;
+  stageAttachments?: (request: {
     localPath: string;
     isAuthorized: () => boolean;
     signal: AbortSignal;
-  }): Promise<void>;
-  quiesceWorkspace(
+  }) => Promise<void>;
+  quiesceWorkspace: (
     remoteWorkspaceDir: string,
     authorize?: () => void,
-  ): Promise<WorkerWorkspaceQuiescence>;
-  syncWorkspace(request: WorkerWorkspaceSyncRequest): Promise<WorkerWorkspaceSyncResult>;
-  reconcileWorkspace(
+  ) => Promise<WorkerWorkspaceQuiescence>;
+  syncWorkspace: (request: WorkerWorkspaceSyncRequest) => Promise<WorkerWorkspaceSyncResult>;
+  reconcileWorkspace: (
     request: WorkerWorkspaceReconcileRequest,
-  ): Promise<WorkerWorkspaceReconcileResult>;
-  stop(): Promise<void>;
+  ) => Promise<WorkerWorkspaceReconcileResult>;
+  stop: () => Promise<void>;
 };
 
-export type WorkerTurnProcessResult = SpawnResult & { nodeLoss?: WorkerNodeLostError };
-
-export type WorkerTurnTunnelHandle = Omit<
-  WorkerWorkspaceTunnelHandle,
-  "launchTurn" | "measureLaunchTurn" | "readLaunchToolNames"
-> & {
-  measureLaunchTurn(plan: WorkerLaunchPlan, claim: WorkerSessionTurnClaim): number;
-  /** Placement tool implementations available in the destination's installed supervisor. */
-  readLaunchToolNames(): Promise<readonly string[]>;
-  /** The currently paired node has approved MCP execution on its local worker transport. */
-  supportsLocalMcp?(): Promise<boolean>;
-  /** Actual connected supervisor support; the installed bundle is checked separately. */
-  supportsRequesterProcessStop?(): Promise<boolean>;
-  launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
-};
-
-export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle | WorkerTurnTunnelHandle;
+export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle;

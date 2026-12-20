@@ -6,6 +6,7 @@ import type {
   ReplyOperation,
   ReplyOperationRunState,
 } from "../../sessions/session-controller.contracts.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import {
   createDispatcher,
   diagnosticMocks,
@@ -67,12 +68,10 @@ describe("dispatchReplyFromConfig", () => {
       outcome: "skipped",
       reasonCode: "reply_operation_aborted",
     });
-    expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
-      expect.objectContaining({
-        outcome: "skipped",
-        reason: "reply_operation_aborted",
-      }),
-    );
+    expectPartialCall(diagnosticMocks.logMessageProcessed, {
+      outcome: "skipped",
+      reason: "reply_operation_aborted",
+    });
     const preparedSignal = preparedLookup.mock.calls[0]?.[0].abortSignal;
     expect(preparedSignal).toBeInstanceOf(AbortSignal);
     expect(preparedSignal?.aborted).toBe(true);
@@ -110,26 +109,20 @@ describe("dispatchReplyFromConfig message session identity", () => {
   };
 
   it("stamps the admitted agent turn session id on the processed message event", async () => {
-    // A /new continuation admits a fresh session mid-turn; the pre-admission
-    // capture on the lifecycle would group the message with the prior conversation.
     await dispatchWithAdmittedOwner(admittedOwnerFor("agent:main:main", "admitted-session-id"));
-    expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: "admitted-session-id",
-        sessionKey: "agent:main:main",
-        outcome: "completed",
-      }),
-    );
+    expectPartialCall(diagnosticMocks.logMessageProcessed, {
+      sessionId: "admitted-session-id",
+      sessionKey: "agent:main:main",
+      outcome: "completed",
+    });
   });
 
   it("keeps the captured id when the admitted owner targets another session key", async () => {
     await dispatchWithAdmittedOwner(admittedOwnerFor("agent:other:main", "admitted-other"));
-    expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionKey: "agent:main:main",
-        sessionId: undefined,
-        outcome: "completed",
-      }),
-    );
+    expectPartialCall(diagnosticMocks.logMessageProcessed, {
+      sessionKey: "agent:main:main",
+      sessionId: undefined,
+      outcome: "completed",
+    });
   });
 });

@@ -128,7 +128,6 @@ it.each(
   const dispatch = () => resolveBoundAcpDispatchSessionKey({ ctx, cfg: {} });
   await expect(dispatch()).resolves.toBe(binding.targetSessionKey);
 
-  // Capture the real native owner before its first awaited admission check resumes.
   const pending = dispatch().catch((error: unknown) => error);
   if (change === "database-closed") {
     await closeOpenClawStateDatabaseAsync();

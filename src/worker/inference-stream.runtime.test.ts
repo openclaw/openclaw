@@ -19,6 +19,7 @@ import {
   type WorkerInferenceStartParams,
   type WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import type { Usage } from "../llm/types.js";
 import { createWorkerInferenceStreamAdapter } from "./inference-stream.runtime.js";
@@ -32,6 +33,50 @@ import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 
 const modelRef: WorkerInferenceModelRef = { provider: "test", model: "test-model" };
 const usage: Usage = createUsageFixture(1, 2, 3);
+
+it.each(["local", "remote"] as const)(
+  "reports only remote cancellation to the turn (%s)",
+  async (source) => {
+    const client = createClient();
+    const terminal = createDeferred<WorkerInferenceTerminalOutcome>();
+    vi.spyOn(client, "start").mockReturnValue(terminal.promise);
+    const outcome = { type: "error", reason: "cancelled", message: "Inference cancelled" } as const;
+    const cancel = vi.spyOn(client, "cancel").mockImplementation(async () => {
+      terminal.resolve(outcome);
+      return { status: "cancelled" };
+    });
+    const onCancelled = vi.fn();
+    const controller = new AbortController();
+    const cause = new Error("input commit failed");
+    const stream = createWorkerInferenceStreamAdapter({
+      client,
+      sessionId: "session-1",
+      runEpoch: 1,
+      runId: "run-1",
+      turnId: "turn-1",
+      modelRef,
+      onCancelled,
+    })({ modelRef, context: { messages: [] }, options: {}, signal: controller.signal });
+    try {
+      if (source === "local") {
+        controller.abort(cause);
+      } else {
+        terminal.resolve(outcome);
+      }
+      expect(await stream.result()).toMatchObject({ stopReason: "aborted" });
+      if (source === "local") {
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(onCancelled).not.toHaveBeenCalled();
+        expect(controller.signal.reason).toBe(cause);
+      } else {
+        expect(onCancelled).toHaveBeenCalledExactlyOnceWith(new Error("Inference cancelled"));
+        expect(cancel).not.toHaveBeenCalled();
+      }
+    } finally {
+      client.dispose();
+    }
+  },
+);
 
 function createClient() {
   return new WorkerInferenceProxyClient(
@@ -351,7 +396,6 @@ it.each([false, true])(
       WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
     );
     if (oversized) {
-      // Several removals must not re-encode all stable screenshots for every candidate.
       expect(serializedBytes).toBeLessThan(originalBytes * 2);
     } else {
       expect(frameMessageCounts).toEqual([messages.length]);
@@ -359,59 +403,55 @@ it.each([false, true])(
   },
 );
 
-it.each([true])(
-  "fits observed screenshot history without changing durable messages (user image: %s)",
-  async (userImage) => {
-    const messages = createWorkerImageHistory(userImage);
-    const originalContents = messages.map((message) => message.content);
-    const current = messages.find(
-      (message) => message.role === "toolResult" && message.toolCallId === "image-0",
+it("fits observed screenshot history without changing durable messages (user image: true)", async () => {
+  const messages = createWorkerImageHistory(true);
+  const originalContents = messages.map((message) => message.content);
+  const current = messages.find(
+    (message) => message.role === "toolResult" && message.toolCallId === "image-0",
+  );
+  const image = current?.content.find((part) => part.type === "image");
+  if (image?.type !== "image") {
+    throw new Error("Missing current computer image");
+  }
+  const computerContextEpoch = {
+    value: 0,
+    frameToolCallId: "image-0",
+    frameImageIdentity: createHash("sha256")
+      .update(JSON.stringify([image.mimeType, image.data]))
+      .digest("hex"),
+  };
+  const fixture = createAdapterFixture(computerContextEpoch);
+  try {
+    await fixture.stream({ modelRef, context: { messages }, options: {} }).result();
+    const request = fixture.start.mock.calls[0]?.[0];
+    const bytes = Buffer.byteLength(
+      JSON.stringify({
+        type: "req",
+        id: "00000000-0000-4000-8000-000000000000",
+        method: "worker.inference.start",
+        params: request,
+      }),
+      "utf8",
     );
-    const image = current?.content.find((part) => part.type === "image");
-    if (image?.type !== "image") {
-      throw new Error("Missing current computer image");
-    }
-    const computerContextEpoch = {
-      value: 0,
-      frameToolCallId: "image-0",
-      frameImageIdentity: createHash("sha256")
-        .update(JSON.stringify([image.mimeType, image.data]))
-        .digest("hex"),
-    };
-    const fixture = createAdapterFixture(computerContextEpoch);
-    try {
-      await fixture.stream({ modelRef, context: { messages }, options: {} }).result();
-      const request = fixture.start.mock.calls[0]?.[0];
-      expect(request).toBeDefined();
-      const bytes = Buffer.byteLength(
-        JSON.stringify({
-          type: "req",
-          id: "00000000-0000-4000-8000-000000000000",
-          method: "worker.inference.start",
-          params: request,
-        }),
-        "utf8",
-      );
-      expect(bytes).toBeLessThanOrEqual(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES);
-      expect(request?.context.messages).toHaveLength(messages.length);
-      expect(request?.context.messages[2]).toEqual(current);
-      expect(request?.context.messages.at(-1)).toEqual(messages.at(-1));
-      for (const [index, message] of messages.entries()) {
-        expect(message.content).toBe(originalContents[index]);
-        if (message.role === "assistant") {
-          expect(request?.context.messages[index]).toEqual(message);
-        } else {
-          for (const part of message.content.filter((block) => block.type === "text")) {
-            expect(request?.context.messages[index]?.content).toContainEqual(part);
-          }
+    expect(bytes).toBeLessThanOrEqual(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES);
+    expect(request?.context.messages).toHaveLength(messages.length);
+    expect(request?.context.messages[2]).toEqual(current);
+    expect(request?.context.messages.at(-1)).toEqual(messages.at(-1));
+    for (const [index, message] of messages.entries()) {
+      expect(message.content).toBe(originalContents[index]);
+      if (message.role === "assistant") {
+        expect(request?.context.messages[index]).toEqual(message);
+      } else {
+        for (const part of message.content.filter((block) => block.type === "text")) {
+          expect(request?.context.messages[index]?.content).toContainEqual(part);
         }
       }
-      expect(computerContextEpoch.value).toBe(0);
-    } finally {
-      fixture.client.dispose();
     }
-  },
-);
+    expect(computerContextEpoch.value).toBe(0);
+  } finally {
+    fixture.client.dispose();
+  }
+});
 
 it("invalidates computer coordinates when the final model context lacks their screenshot", async () => {
   const computerContextEpoch = {

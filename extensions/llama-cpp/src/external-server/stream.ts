@@ -9,7 +9,6 @@ import { createProviderWaitObserver } from "openclaw/plugin-sdk/provider-transpo
 import { asRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 
-/** Maps shared structured-output requests to the shape accepted by older llama-server builds. */
 function normalizeLlamaServerResponseFormat(
   payload: Record<string, unknown>,
   requestedResponseFormat: Record<string, unknown> | undefined,
@@ -36,7 +35,6 @@ function normalizeLlamaServerResponseFormat(
   }
 }
 
-/** Keeps the shared OpenAI transport and adjusts llama-server request compatibility. */
 export function wrapLlamaServerStream(
   ctx: ProviderWrapStreamFnContext,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -47,7 +45,6 @@ export function wrapLlamaServerStream(
       return underlying(model, context, options);
     }
     const onPayload = options?.onPayload;
-    // /slots exposes running tasks, not request-correlated queue state.
     const wait = createProviderWaitObserver(options);
     try {
       const source = underlying(model, context, {

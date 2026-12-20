@@ -130,7 +130,6 @@ it.each([" \n", "bad\0text", Buffer.from([0xff]), "a".repeat(16385)])(
   "rejects invalid file content without disclosing text or paths (%#)",
   (content) => {
     write("instructions.md", content);
-    // Allowlisted error text excludes both path separators and the payload's NUL.
     expect(() => guidance()).toThrow(
       /^agent-guidance: instruction file 1 could not be loaded; [\w ,;-]+$/,
     );

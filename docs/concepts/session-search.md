@@ -58,6 +58,9 @@ from the current session, that does not rule out earlier work. Retry with a few
 distinctive topic words, or use `sessions_list` to find a likely session and
 `sessions_history` to read it.
 
+If OpenClaw can't confirm that the index is up to date quickly, the tool returns
+the matches it has with a completeness warning. Retry shortly to check again.
+
 Each transcript search request allows up to 90 seconds, leaving dispatch and
 authorization headroom around the reader's 60-second budget, including worker admission.
 If it times out, retry `sessions_search` with a `sessionKey` to search one session
@@ -75,6 +78,11 @@ Title searches treat punctuation and repeated whitespace as word separators, so
 `per session communi` finds a conversation titled **Per-session communication
 controls**. The command palette uses the same matching rule when grouping results
 under Sessions or Messages. Identifier searches retain their literal matching.
+
+When you keep typing while a session list search is in progress, the command
+palette sends only your latest query after that search finishes. Live sessions
+and archived titles have separate requests, so a slow archive lookup doesn't
+delay live results.
 
 Control UI message searches match the final word as a prefix while requiring the
 preceding words in full. For example, `session communi` finds **session
@@ -114,7 +122,7 @@ SQLite search uses its Unicode word tokenizer with diacritic removal. PostgreSQL
 search uses the `simple` text configuration with `unaccent`, retaining literal
 word, phrase, and prefix matching. Its native ranking is engine-local, so scores
 and result order can differ from SQLite. See
-[PostgreSQL search](/reference/database-engines#search-on-postgresql) for extension
+[PostgreSQL search](/gateway/postgresql#search-on-postgresql) for extension
 requirements and supported modes.
 
 If a durable transcript search returns no word matches, Chinese, Japanese, and

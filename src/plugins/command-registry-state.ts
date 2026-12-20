@@ -1,4 +1,3 @@
-// Stores plugin command registry state for the current process lifecycle.
 import { normalizeAgentPromptSurfaceKind } from "./agent-prompt-surface-kind.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
 import { requireActivePluginRegistry } from "./runtime.js";
@@ -35,8 +34,6 @@ export function listRegisteredPluginAgentPromptGuidance(params?: {
   includeLegacyGlobalGuidance?: boolean;
 }): string[] {
   const lines = new Set<string>();
-  // Plugin discovery can complete in a different order on the next run; only
-  // canonical command ownership may decide bytes in the cached prompt prefix.
   const commands = listRegisteredPluginCommands(requireActivePluginRegistry()).toSorted(
     (left, right) => {
       if (left.pluginId !== right.pluginId) {

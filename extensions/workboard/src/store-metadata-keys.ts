@@ -21,7 +21,6 @@ const SUPPORTED_METADATA_KEYS: Record<keyof WorkboardMetadata, true> = {
   workerProtocol: true,
 };
 
-/** Validate client writes without changing normalization of persisted or server-owned metadata. */
 export function assertSupportedMetadataKeys(value: unknown): void {
   if (!isRecord(value)) {
     return;

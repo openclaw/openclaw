@@ -314,7 +314,10 @@ it("inherits profile capabilities from hidden foundations", async () => {
     maxTokens: 4096,
     params: { canonicalModelId: "claude-sonnet-4-6" },
   });
-  expect(models.find((model) => model.id === `us.${sonnetId}`)?.thinkingLevelMap).toBeUndefined();
+  expect(models.find((model) => model.id === `us.${sonnetId}`)?.thinkingLevelMap).toEqual({
+    xhigh: null,
+    max: "max",
+  });
   expectModel(models, `global.${sonnetId}`, { input: ["text", "image"] });
   expect(models.find((m) => m.id === `ap.${sonnetId}`)).toBeUndefined();
 });
@@ -414,15 +417,10 @@ it("uses the plugin default when both region env overrides are blank", async () 
   expectModel(provider?.models ?? [], "xai.grok-4.6", { contextWindow: 500_000, maxTokens: 4096 });
 });
 
-// The original regional-prefix test by @alickgithub2 now covers `apac.` too.
 it("resolves au. and apac. prefixes for regional inference profiles", async () => {
   const models = await discoverFixture(
     [sonnetSummary()],
-    [
-      // Empty model ARNs intentionally force the regional prefix fallback.
-      sonnetProfile("au", []),
-      sonnetProfile("apac", []),
-    ],
+    [sonnetProfile("au", []), sonnetProfile("apac", [])],
     { region: "ap-southeast-2" },
   );
   expect(models).toHaveLength(3);

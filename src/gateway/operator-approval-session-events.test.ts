@@ -4,7 +4,8 @@ import path from "node:path";
 import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -357,13 +358,11 @@ describe("operator approval session events", () => {
     await insertPendingApproval({ databaseOptions, id: "committed-before-writer" });
     const reviewer = createClient({ connId: "reviewer", scopes: ["operator.admin"] });
     const { runtime } = createRuntime({ clients: [reviewer], now: () => 5_000 });
-    // Warm read admission before holding a real transaction on the same physical database.
     (await runtime.replay(SOURCE_SESSION_KEY, reviewer)).release();
-    const held = createDeferredCore();
+    const held = createTestCheckpoint();
     let releaseWriter: (() => void) | undefined;
     // oxlint-disable-next-line typescript/unbound-method -- call below preserves the intercepted port receiver.
     const onMessage = MessagePort.prototype.on;
-    // Hold delivery, not the grant callback: admission deliberately refuses an ungranted request.
     const probe = vi.spyOn(MessagePort.prototype, "on").mockImplementation(function (
       this: MessagePort,
       event,
@@ -387,7 +386,6 @@ describe("operator approval session events", () => {
       });
     });
     const writerContext = captureOpenClawStateWorkerContext(databaseOptions);
-    // Use the physical writer independently of the approval API's logical FIFO.
     const writing = stateWorkerStore.runOpenClawStateWorkerOperation(
       writerContext,
       (scope) =>
@@ -400,10 +398,7 @@ describe("operator approval session events", () => {
     );
     let replay: ReturnType<typeof runtime.replay> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(held.promise, writing, "Writer did not reach its transaction"),
-        signal,
-      );
+      await held.waitBefore(writing, "Writer did not reach its transaction", signal);
       replay = runtime.replay(SOURCE_SESSION_KEY, reviewer);
       const prepared = await withinTest(replay, signal);
       expect(prepared.replay.approvals.map(({ id }) => id)).toEqual(["committed-before-writer"]);
@@ -505,7 +500,6 @@ describe("operator approval session events", () => {
       retainedReplay.release();
       retainedReplay.release();
       expect(retainedReplay.isCurrent()).toBe(false);
-      // Store currency fences completed work even without a runtime lifecycle publication.
       const decision = resolveOperatorApproval({
         id: "shared-replay",
         decision: "deny",
@@ -696,8 +690,6 @@ describe("operator approval session events", () => {
     installTestApprovalClock();
     vi.setSystemTime(1_000);
     const databaseOptions = createDatabaseOptions();
-    // Replay reconciliation runs only after the manager exists; route it
-    // through a holder so both sides can stay const.
     const managerHolder: { current?: ExecApprovalManager } = {};
     const executionEvents: AgentEventPayload[] = [];
     subscriptions.push(

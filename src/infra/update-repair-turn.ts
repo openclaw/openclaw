@@ -20,9 +20,7 @@ export function repairSummary(text: string, target: UpdateRepairTarget): string 
       if (parsed.success) {
         summary = parsed.data.summary;
       }
-    } catch {
-      // Missing/garbled declarations are not fixed; only the oracle proves success.
-    }
+    } catch {}
   }
   const redacted = redactSupportString(
     summary,

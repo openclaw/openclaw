@@ -6,14 +6,15 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { listLiveGenerationModels } from "../../media-generation/live-models.js";
 import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
+import { listProfilesForProvider } from "../auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import type { AnyAgentTool } from "./common.js";
 import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
 import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
 
-/** Tool-description clause shared by image, video and music generation. */
 export const MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE =
-  "action=list shows each provider's live model list when the provider publishes one, otherwise examples: any model id the provider serves works as provider/model. Use the provider and model the user named; if that fails, report the provider's error and ask before switching model or provider.";
+  "action=list shows live models or examples. Never infer the newest model from a default or example. Use the requested provider/model even if unlisted. If unavailable, explain the credential requirement or provider error and ask before switching models or providers. Use a website for generation only on explicit request.";
 
 export type MediaGenerateActionResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -108,16 +109,36 @@ export function createMediaGenerateProviderListAction<T extends MediaGeneratePro
     });
 }
 
-/**
- * Snapshots provider metadata into plain JSON values so list results stay
- * serializable after plugin provider resources are released. Plugin-bound
- * proxies reject later reads once their consumer closes, and structuredClone
- * cannot materialize them; the JSON round-trip also drops non-JSON values that
- * would otherwise break later serialization.
- */
 function snapshotProviderMetadata<T>(value: T): T {
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- Plugin-bound proxies cannot be materialized by structuredClone; the JSON round-trip is the serialization contract.
   return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T); // SAFETY: JSON round-trip preserves the JSON-serializable subset of T's shape.
+}
+
+function generationSignInRestriction(
+  store: AuthProfileStore,
+  provider: string,
+  kind: MediaGenerationCatalogKind,
+): string | undefined {
+  for (const id of listProfilesForProvider(store, provider)) {
+    const credential = store.profiles[id];
+    if (credential?.type !== "oauth") {
+      continue;
+    }
+    const policy = resolveProviderModelAuthPolicy({
+      provider,
+      mode: credential.type,
+      authFlow: credential.authFlow,
+      capability: kind.replace("_", "-"),
+    });
+    if (
+      !policy.compatible &&
+      policy.authRequirement === "api-key" &&
+      policy.incompatibilityReason
+    ) {
+      return policy.incompatibilityReason.slice(0, 512);
+    }
+  }
+  return undefined;
 }
 
 export async function createMediaGenerateProviderListActionResult<
@@ -162,7 +183,6 @@ export async function createMediaGenerateProviderListActionResult<
         models: live
           ? [...new Set(live.map((row) => row.model))]
           : listMediaGenerationProviderModels(provider),
-        // complete: the provider's own live list; otherwise the ids are examples.
         complete: Boolean(live),
         modes,
         configured: await isCapabilityProviderConfiguredAsync({
@@ -184,10 +204,9 @@ export async function createMediaGenerateProviderListActionResult<
             kind: params.kind,
             provider,
             modes,
-            modesFromCapabilities:
-              params.kind === "video_generation"
-                ? (capabilities) => params.listModes({ ...provider, capabilities })
-                : undefined,
+            // Provider modes can include edits supported only by a sibling model.
+            modesFromCapabilities: (capabilities) =>
+              params.listModes({ ...provider, capabilities, capabilitiesByModel: undefined }),
           }),
       };
     }),
@@ -197,9 +216,14 @@ export async function createMediaGenerateProviderListActionResult<
     const provider = params.providers[index]!;
     const authHints = details.authEnvVars;
     const capabilities = params.summarizeCapabilities(provider);
+    const restriction =
+      !details.configured && params.authStore
+        ? generationSignInRestriction(params.authStore, details.id, params.kind)
+        : undefined;
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
+    const providerModes = new Set(details.modes);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
       const hasCatalogOverride = Boolean(
         provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
@@ -208,7 +232,26 @@ export async function createMediaGenerateProviderListActionResult<
         provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
       );
       if (!hasCatalogOverride && !hasCapabilitiesOverride) {
-        return [];
+        if (entry.modes === undefined && !entry.capabilities) {
+          return [];
+        }
+        const modes =
+          entry.modes ??
+          params.listModes({
+            ...provider,
+            capabilities: entry.capabilities,
+            capabilitiesByModel: undefined,
+          });
+        const modelModes = [...new Set(modes)];
+        if (
+          modelModes.length === providerModes.size &&
+          modelModes.every((mode) => providerModes.has(mode))
+        ) {
+          return [];
+        }
+        return [
+          `  model ${entry.model}: modes=${modelModes.length > 0 ? modelModes.join("/") : "none"}`,
+        ];
       }
       const modelProvider = {
         ...provider,
@@ -232,6 +275,7 @@ export async function createMediaGenerateProviderListActionResult<
             `  not a full list: any model id ${details.id} serves is accepted as ${details.id}/<model id>`,
           ]),
       `  configured: ${details.configured ? "yes" : "no"}`,
+      ...(restriction ? [`  ${details.label ?? details.id} ${restriction}.`] : []),
       ...(authHint ? [`  auth: ${authHint}`] : []),
       ...(capabilities ? [`  capabilities: ${capabilities}`] : []),
       ...modelCapabilityLines,

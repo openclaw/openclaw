@@ -1,5 +1,3 @@
-// Covers policy selection layered on the strict normalized release evidence
-// produced by release-ci-summary.mjs. Topology validation belongs there.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -9,8 +7,6 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 
 const SCRIPT_PATH = join(process.cwd(), "scripts/github/find-reusable-release-validation.sh");
-// Homebrew Bash 5.3 can deadlock in nested command substitutions under Node's
-// synchronous child runner on macOS; CI executes this script with system Bash.
 const BASH_PATH = process.platform === "darwin" ? "/bin/bash" : "bash";
 const tempDirs = createTempDirTracker();
 const sharedTempDirs = createTempDirTracker();
@@ -199,7 +195,6 @@ let sharedRepo: { clone: string; priorSha: string } | undefined;
 
 function getSharedRepo(): { clone: string; priorSha: string } {
   if (!sharedRepo) {
-    // The resolver only reads its target checkout, so policy cases can share one immutable clone.
     const { origin, priorSha } = createRepo({}, sharedTempDirs);
     sharedRepo = { clone: cloneHead(origin, sharedTempDirs), priorSha };
   }
@@ -543,6 +538,7 @@ function runResolver(args: {
   compareStatus?: string;
   fixtures: string;
   inputs?: unknown;
+  preview?: boolean;
   qualificationAdmission?: Record<string, unknown>;
   qualificationInputs?: Record<string, string>;
   releaseProfile?: string;
@@ -634,6 +630,7 @@ function runResolver(args: {
     BASH_PATH,
     [
       SCRIPT_PATH,
+      ...(args.preview ? ["--preview"] : []),
       "--target-sha",
       args.targetSha,
       "--workflow-sha",
@@ -727,6 +724,19 @@ function parseOutput(output: string): Record<string, string> {
 }
 
 describe("scripts/github/find-reusable-release-validation.sh", () => {
+  it("forecasts reuse of a verified root without emitting workflow outputs", () => {
+    const { priorSha } = getSharedRepo();
+    const record = normalizedEvidence({ targetSha: priorSha, producerSha: priorSha });
+    const result = resolveEvidence(record, {
+      workflowSha: priorSha,
+      preview: true,
+      qualificationAdmission: undefined,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      "Evidence reuse preview: reuse run 111 (exact-target-full-validation-v1), pending authenticated admission",
+    );
+  });
   it.each([
     { trustedWorkflowRef: "main", independent: true },
     { trustedWorkflowRef: `release-publish/${VERIFIER_SHA.slice(0, 12)}-456`, independent: false },

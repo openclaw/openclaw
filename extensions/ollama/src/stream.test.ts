@@ -588,7 +588,6 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
-  // Real HTTP idle-deadline integration: fake timers cannot advance native socket delivery.
   it.each([true, false])(
     "enforces the real native idle deadline with progress=%s",
     async (progress) => {
@@ -817,13 +816,12 @@ describe("native Ollama reasoning", () => {
   });
 });
 
-it("sends a request for a separate endpoint without the chat server's credentials", async () => {
-  const baseUrl = "http://127.0.0.1:11435";
+it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", async (baseUrl) => {
   const model = { ...STREAM_MODEL, headers: { "x-chat-key": "chat-only" } };
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
-    requestEndpoint: { baseUrl, headers: { Authorization: "Bearer vision-only" } },
+    requestEndpoint: { baseUrl, headers: { authorization: "Bearer vision-only" } },
   };
   await successfulRequest(
     model,
@@ -834,13 +832,14 @@ it("sends a request for a separate endpoint without the chat server's credential
   const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
   expect(request.url).toBe(baseUrl + "/api/chat");
   expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
-  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(false);
+  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(baseUrl === model.baseUrl);
 });
 
 async function sentThinking(
   overrides: Partial<ProviderRuntimeModel>,
   level?: ThinkLevel,
   providerBaseUrl?: string,
+  reasoning?: ThinkLevel,
 ) {
   const model: ProviderRuntimeModel = {
     ...STREAM_MODEL,
@@ -869,10 +868,27 @@ async function sentThinking(
           }),
           "wrapped stream",
         );
-  const body = await successfulRequest(model, {}, realContext, streamFn);
+  const body = await successfulRequest(model, { reasoning }, realContext, streamFn);
   expect(body.options).not.toHaveProperty("think");
   return { url: fetchWithSsrFGuardMock.mock.calls[0]?.[0].url, think: body.think };
 }
+
+it.each([
+  ["off", "high", true],
+  ["high", "off", false],
+  ["high", undefined, true],
+] as const)(
+  "uses native request reasoning over %s when the call specifies %s",
+  async (level, reasoning, expected) => {
+    const model = {
+      ...local,
+      id: "qwen3:4b",
+      thinkingLevelMap: { off: "false", high: "true" },
+    };
+    const result = await sentThinking(model, level, undefined, reasoning);
+    expect(result.think).toBe(expected);
+  },
+);
 
 describe.each(["runtime", "configured"] as const)("%s maximum thinking", (source) => {
   const cloud = "https://ollama.com";

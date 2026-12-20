@@ -62,7 +62,6 @@ export type AgentAttemptParams = Pick<
     }) => void | Promise<void>;
     onAttemptStart?: RunEmbeddedAgentInternalParams["onAttemptStart"];
     onAttemptTerminalReplaced?: RunEmbeddedAgentInternalParams["onAttemptTerminalReplaced"];
-    /** Publishes the command lifecycle's start once a CLI run executes. */
     emitLifecycleStart?: () => void;
     deferTerminalLifecycle?: boolean;
     deferredLifecycle?: DeferredEmbeddedRunLifecycleManager;
@@ -78,7 +77,11 @@ export type AgentAttemptParams = Pick<
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
-    onSuccessfulAuthProfile?: (
-      selection: Pick<RunEmbeddedAgentInternalParams, "authProfileId" | "authProfileIdSource">,
-    ) => void;
+    onSuccessfulAuthProfile?: (selection: CommandMaintenanceProfiles) => void;
+    beforeRecoveryCompaction?: RunEmbeddedAgentInternalParams["beforeRecoveryCompaction"];
   };
+
+export type CommandMaintenanceProfiles = Pick<
+  RunEmbeddedAgentInternalParams,
+  "authProfileId" | "authProfileIdSource" | "sessionUserProfileId"
+>;

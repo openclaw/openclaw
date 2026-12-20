@@ -3,7 +3,6 @@ import { ExpectedHash } from "./hash-fence.js";
 import { BODY_INPUT_MAX_CHARS } from "./limits.js";
 import { id } from "./model.js";
 import { requestId } from "./mutation-contract.js";
-/** One exact body range, using UTF-16 offsets from knowledge_record content reads. */
 export const EditBodyInput = Type.Object(
   {
     requestId,

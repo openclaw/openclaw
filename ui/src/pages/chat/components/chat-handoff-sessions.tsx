@@ -7,7 +7,6 @@ import type { HandoffDisplay } from "../chat-sessions-yield.ts";
 import type { ChatHandoffSession, HandoffSessionLinks } from "../chat-subagent-wait.ts";
 import type { ProjectedContinuationSource } from "../chat-turn-boundary.ts";
 
-/** A child's name: a link to its session when this viewer can open it, else text. */
 function HandoffSessionName(props: { session: ChatHandoffSession; links?: HandoffSessionLinks }) {
   const link = createMemo(() => props.links?.(props.session.key));
   return (
@@ -24,7 +23,6 @@ function HandoffSessionName(props: { session: ChatHandoffSession; links?: Handof
   );
 }
 
-/** Each child with its status in words. */
 function HandoffSessionList(props: {
   id: string;
   sessions: readonly ChatHandoffSession[];
@@ -85,9 +83,6 @@ export function ChatContinuationActivity(props: {
   );
 }
 
-/**
- * An explicit handoff keeps its wait time and access-scoped child list.
- */
 export function ChatHandoffResume(props: {
   handoff: HandoffDisplay & { resumedAt: number };
   sessions: readonly ChatHandoffSession[];

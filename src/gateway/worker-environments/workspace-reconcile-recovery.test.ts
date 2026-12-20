@@ -315,7 +315,6 @@ describe("worker workspace reconciliation recovery", () => {
     const journal = await applyForRecovery(base);
     expect(journal).toBeDefined();
     expect(journal?.baseTree).toMatch(/^[a-f0-9]{40}$/u);
-    // Simulate interruption after the addition but before the modification.
     await fs.writeFile(path.join(local, "file.txt"), "base");
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
     await expect(fs.readFile(path.join(local, "file.txt"), "utf8")).resolves.toBe("base");
@@ -490,7 +489,7 @@ describe("worker workspace manifest validation and transfer", () => {
   it("bounds individual files and changed payload bytes including UTF-8 symlink targets", () => {
     const oversized = fileEntry("large", "e", MAX_RECONCILIATION_FILE_BYTES + 1);
     expect(() => workerWorkspaceTransferPaths(makeManifest([oversized]), makeManifest([]))).toThrow(
-      /^Cloud workspace result is too large: large$/,
+      /^Cloud workspace result is too large: large\n.*64 MiB.*Move.*outside the workspace.*retry/u,
     );
     const entries = Array.from({ length: 12 }, (_, index) =>
       fileEntry(`file-${index}`, "a", MAX_RECONCILIATION_FILE_BYTES),

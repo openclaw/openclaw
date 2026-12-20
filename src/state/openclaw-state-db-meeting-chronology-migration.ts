@@ -5,7 +5,6 @@ import { MEETING_TRANSCRIPT_START_TIME_SCHEMA_VERSION } from "./openclaw-state-d
 import { ensureColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
-/** The caller owns the schema transaction; legacy local dates freeze its timezone once. */
 export function migrateMeetingTranscriptStartTime(
   db: DatabaseSync,
   previousVersion: number,

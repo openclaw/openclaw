@@ -10,6 +10,7 @@ import {
   createStreamingDirectiveAccumulator,
   createStreamingDirectiveSnapshotAccumulator,
   splitTrailingDirective,
+  streamingMediaPrefix,
 } from "../auto-reply/reply/streaming-directives.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
@@ -162,9 +163,6 @@ export function scopeAssistantMessageToStreamBlock<T extends AssistantHistoryMes
   if (!block) {
     return message;
   }
-  // Provider partials are cumulative across content blocks. Once a content
-  // index becomes a logical reply boundary, downstream snapshots must be
-  // cumulative only within that block or earlier text is replayed.
   return { ...message, content: [block] };
 }
 
@@ -177,6 +175,7 @@ function createCommentaryStream(projectDirectives = true): CommentaryStream {
   let prefixSettled = false;
   let source = "";
   let previousIndex: number | undefined;
+  let previousResult: ReturnType<CommentaryStream> | undefined;
   return (parts, index, append, breaks = []) => {
     const last = parts.length - 1;
     const raw = parts[last]!.text;
@@ -203,8 +202,6 @@ function createCommentaryStream(projectDirectives = true): CommentaryStream {
         }
       }
     }
-    // A provider checkpoint may revise earlier bytes. Partial-free deltas already
-    // have an append owner, so their growing prefix does not need to be compared.
     let delta: string | null = null;
     if (!layoutChanged) {
       delta =
@@ -221,29 +218,29 @@ function createCommentaryStream(projectDirectives = true): CommentaryStream {
     }
     source = raw;
     previousIndex = index;
+    if (delta === "" && previousResult) {
+      return previousResult;
+    }
     const update = (projection: typeof rawProjection, text: string, suffix: string | null) =>
       (suffix === null ? projection.replace(text) : projection.append(suffix, text)).text;
     const visible = update(rawProjection, raw, delta);
-    if (!projectDirectives || last > 0) {
-      // Once earlier blocks settle the protocol, every byte in the last part is
-      // literal source. An unresolved head can still move across part boundaries.
-      return {
-        visible,
-        text:
-          !projectDirectives || prefixSettled
-            ? preparedProjection
-              ? update(preparedProjection, raw, delta)
-              : visible
-            : undefined,
-      };
+    let text: string | undefined = visible;
+    if (projectDirectives && last > 0) {
+      if (!prefixSettled) {
+        text = undefined;
+      } else if (preparedProjection) {
+        text = update(preparedProjection, raw, delta);
+      }
+    } else if (projectDirectives) {
+      const preparedDelta = protocol.consumeSnapshot(raw, { append: delta ?? undefined });
+      if (protocol.sourceText === raw) {
+        preparedProjection = undefined;
+      } else {
+        preparedProjection ??= createAssistantCommentaryProjection();
+        text = update(preparedProjection, protocol.sourceText, preparedDelta);
+      }
     }
-    const preparedDelta = protocol.consumeSnapshot(raw, { append: delta ?? undefined });
-    if (protocol.sourceText === raw) {
-      preparedProjection = undefined;
-      return { visible, text: visible };
-    }
-    preparedProjection ??= createAssistantCommentaryProjection();
-    return { visible, text: update(preparedProjection, protocol.sourceText, preparedDelta) };
+    return (previousResult = { visible, text });
   };
 }
 
@@ -270,6 +267,15 @@ export function emitAssistantCommentaryStreamData(
     ? scopeAssistantMessageToStreamBlock(message, streamIndex, itemId)
     : message;
   const blocks = readAssistantTextBlocksForPhase(scoped, "commentary");
+  const content: readonly unknown[] | undefined = Array.isArray(message.content)
+    ? message.content
+    : undefined;
+  const streams: NonNullable<EmbeddedAgentSubscribeState["commentaryStreams"]> = ctx.state
+    .commentaryStreams ?? { groups: new Map() };
+  const canProject = Boolean(content) && !finalMessage && message.stopReason !== "error";
+  if (canProject) {
+    ctx.state.commentaryStreams = streams;
+  }
   const extract = (source: Parameters<typeof extractAssistantCommentaryText>[0]) => {
     const accumulator = createStreamingDirectiveAccumulator();
     return extractAssistantCommentaryText(source, (part, final) => {
@@ -278,28 +284,49 @@ export function emitAssistantCommentaryStreamData(
       return accumulator.sourceText.slice(preparedStart);
     });
   };
-  const reportVisible = (readText: () => string) => {
+  const reportVisible = (block?: (typeof blocks)[number], projected?: string) => {
     if (!onVisible) {
       return true;
     }
-    const text = readText();
+    let text: string;
+    if (!canProject || !content) {
+      text = extractAssistantCommentaryText(message);
+    } else {
+      const parts =
+        scoped === message ? blocks : readAssistantTextBlocksForPhase(message, "commentary");
+      if (!parts.length) {
+        return false;
+      }
+      if (parts.length === 1 && parts[0] === block && projected !== undefined) {
+        text = projected;
+      } else {
+        const breaks: number[] = [];
+        let index = -1;
+        for (const [at, part] of parts.entries()) {
+          const next = content.indexOf(part, index + 1);
+          if (at > 0 && next !== index + 1) {
+            breaks.push(at);
+          }
+          index = next;
+        }
+        text = (streams.raw ??= createCommentaryStream(false))(
+          parts,
+          index,
+          append,
+          breaks,
+        ).visible;
+      }
+    }
     if (text) {
       onVisible(text);
     }
     return Boolean(text);
   };
-  if (!Array.isArray(message.content) || (isResponsesCommentary && blocks.length !== 1)) {
-    if (reportVisible(() => extractAssistantCommentaryText(message))) {
+  if (!content || (isResponsesCommentary && blocks.length !== 1)) {
+    if (reportVisible()) {
       emit(extract(scoped), isResponsesCommentary ? itemId : undefined);
     }
     return;
-  }
-  const content: readonly unknown[] = message.content;
-  const streams: NonNullable<EmbeddedAgentSubscribeState["commentaryStreams"]> = ctx.state
-    .commentaryStreams ?? { groups: new Map() };
-  const canProject = !finalMessage && message.stopReason !== "error";
-  if (canProject) {
-    ctx.state.commentaryStreams = streams;
   }
   const project = (id: string | undefined, parts: typeof blocks, index: number) => {
     const stream = streams.groups.get(id) ?? createCommentaryStream();
@@ -317,11 +344,7 @@ export function emitAssistantCommentaryStreamData(
       }
     }
     const { visible, text } = project(id, blocks, content.indexOf(only));
-    if (
-      reportVisible(() =>
-        isResponsesCommentary ? extractAssistantCommentaryText(message) : visible,
-      )
-    ) {
+    if (reportVisible(only, visible)) {
       emit(text ?? "", isResponsesCommentary ? itemId : id || undefined);
     }
     return;
@@ -331,13 +354,9 @@ export function emitAssistantCommentaryStreamData(
     return;
   }
   const byId = new Map<string | undefined, { parts: typeof blocks; index: number }>();
-  const breaks: number[] = [];
   let lastIndex = -1;
-  for (const [at, block] of blocks.entries()) {
+  for (const block of blocks) {
     const index = content.indexOf(block, lastIndex + 1);
-    if (at > 0 && index !== lastIndex + 1) {
-      breaks.push(at);
-    }
     lastIndex = index;
     const id = parseAssistantTextSignature(block)?.id;
     let group = byId.get(id);
@@ -350,18 +369,11 @@ export function emitAssistantCommentaryStreamData(
       group.index = index;
     }
   }
-  if (onVisible) {
-    if (blocks.length === 0) {
-      return;
-    }
-    const visible = canProject
-      ? (streams.raw ??= createCommentaryStream(false))(blocks, lastIndex, append, breaks).visible
-      : extractAssistantCommentaryText(message);
-    if (!visible) {
+  if (!reportVisible()) {
+    if (blocks.length) {
       streams.groups.clear();
-      return;
     }
-    onVisible(visible);
+    return;
   }
   for (const [id, { parts, index }] of byId) {
     if (parts.length) {
@@ -408,7 +420,6 @@ export function emitPersistentReasoning(ctx: EmbeddedAgentSubscribeContext, text
   const pending =
     previous && text.startsWith(previous) ? text.slice(previous.length).trimStart() : text;
   ctx.state.lastReasoningSent = text;
-  // Keep reasoning separate from answer/tool payloads, in provider order.
   if (pending) {
     ctx.emitBlockReply({ text: pending, isReasoning: true });
   }
@@ -419,7 +430,7 @@ export function emitAssistantMessageStart(ctx: EmbeddedAgentSubscribeContext) {
   runBestEffortCallback({
     label: "assistant message start",
     log: ctx.log,
-    callback: () => ctx.params.onAssistantMessageStart?.(),
+    callback: () => ctx.params.onAssistantMessageStart?.(ctx.state.assistantMessageIndex),
   });
 }
 
@@ -444,7 +455,6 @@ export function shouldSuppressSourceReplyOutput(
   assistant = ctx.state.lastAssistant,
 ): boolean {
   return (
-    // Scheduled text remains provisional until cron publishes the settled result.
     (readAutomationDisplayState(ctx.params.runId) !== "ordinary" &&
       assistant?.stopReason !== "error" &&
       assistant?.stopReason !== "aborted") ||
@@ -469,8 +479,6 @@ export function resolveAssistantTextChunk(params: {
   if (!content) {
     return "";
   }
-  // KNOWN: Some providers resend full content on `text_end`.
-  // We only append a suffix (or nothing) to keep output monotonic.
   if (content.startsWith(accumulatedText)) {
     return content.slice(accumulatedText.length);
   }
@@ -485,35 +493,23 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
   let directiveCodePrefix: StreamDirectiveCodePrefix | undefined;
   let hasDirectiveMarker = false;
   let previousChar = "";
-  // A stripped directive (media line, audio/reply tag) leaves the raw visible prefix longer than
-  // the cleaned text, so the append paths below cannot prove an append and every delta re-parses
-  // the whole reply. Track the exact source the canonical parse consumed so a byte-exact,
-  // directive-free append can reuse its result instead.
   let settledDirectiveSource: string | undefined;
   let settledDirectiveText = "";
   let settledDirectiveTail = false;
-  // A removed inline directive can retroactively own surrounding whitespace, so a prefix that
-  // removed a marker stays on the canonical parse.
   let settledDirectiveMarked = false;
-  // An invalid media reference rewrites its notice in place as the line grows, so those replies
-  // keep the canonical parse.
   let settledDirectiveNotice = false;
-  // Canonical identity can extend only while Markdown ownership remains unchanged.
   let literalMarkerSource: string | undefined;
   let literalMarkerOwnership: Parameters<typeof canReuseMarkdownOwnershipForAppend>[2];
   return (params) => {
     let preparedRawText = params.next;
     let ownershipDelta = params.appendDelta;
     if (params.rawDirectiveSource !== undefined) {
-      // Directive parsing needs pre-trim coordinates, independently of the visible projection.
       const projected =
         params.rawDirectiveDelta === undefined
           ? rawProjection.replace(params.rawDirectiveSource)
           : rawProjection.append(params.rawDirectiveDelta, params.rawDirectiveSource);
       preparedRawText = projected.text;
       ownershipDelta = projected.delta;
-      // Untrimmed sources answer to their own trim owner, so the settled clean prefix does not
-      // apply to them.
       settledDirectiveSource = undefined;
     }
     if (ownershipDelta === null) {
@@ -523,7 +519,6 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
     const appended = ownershipDelta ?? preparedRawText;
     if ((previousChar + appended).includes("[[")) {
       hasDirectiveMarker = true;
-      // A fresh marker is unproven until the canonical parse covers it.
       literalMarkerSource = undefined;
       directiveCodePrefix = undefined;
     }
@@ -570,13 +565,12 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       params.evtType !== "text_end" &&
       params.parsedStreamDirectives &&
       !hasReplyDirectiveMetadata(params.parsedStreamDirectives) &&
-      !/(?:^|\n)[^\S\n]*MEDIA:\s*\S[^\n]*(?:\n|$)/i.test(params.visibleDelta) &&
+      !/MEDIA:/i.test(params.visibleDelta) &&
       params.parsedStreamDirectives.text === params.visibleDelta &&
       params.appendDelta !== null &&
       params.previousText === params.previousCleaned &&
       (directiveCodePrefix || !hasDirectiveMarker || literalMarkerSource !== undefined)
     ) {
-      // Visibility and trim owners already prepared this exact append.
       text = params.next;
       delta = params.appendDelta;
       isAppend = true;
@@ -596,14 +590,12 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       params.appendDelta !== null &&
       params.previousCleaned &&
       params.previousText.length > params.previousCleaned.length &&
-      !/(?:^|\n)[^\S\n]*MEDIA:\s*\S[^\n]*(?:\n|$)/i.test(params.visibleDelta)
+      !/MEDIA:/i.test(params.visibleDelta)
     ) {
       const marker = params.previousText.lastIndexOf("[[");
       const tailStart = params.previousText.indexOf("]]", marker + 2) + 2;
       const tail = params.previousText.slice(tailStart);
       const source = params.rawDirectiveSource ?? params.next;
-      // Settled directives before any code opener cannot enter code on append.
-      // New markers and reference definitions still require the complete Markdown context.
       if (
         marker >= 0 &&
         tailStart > marker + 2 &&
@@ -634,15 +626,8 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       params.next.endsWith(params.appendDelta) &&
       !params.appendDelta.includes("[[") &&
       !params.appendDelta.endsWith("[") &&
-      !/(?:^|[\r\n])[^\S\r\n]*MEDIA:/iu.test(
-        settledDirectiveSource.slice(-1) + params.appendDelta,
-      ) &&
-      !/(?:^|[\r\n])[\t ]*(?:M|ME|MED|MEDI|MEDIA)$/iu.test(
-        settledDirectiveSource.slice(-1) + params.appendDelta,
-      )
+      !streamingMediaPrefix.test(settledDirectiveSource.slice(-1) + params.appendDelta)
     ) {
-      // The visible text grew by exactly the reported delta and the new bytes cannot start or
-      // complete a directive, so every directive the cleaned prefix already removed stays removed.
       text = settledDirectiveText + params.appendDelta;
       delta = params.appendDelta;
       isAppend = true;
@@ -666,8 +651,6 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       });
       text =
         params.rawDirectiveSource === undefined ? parsed.text : trimTextPreservingCode(parsed.text);
-      // Record the settled prefix this parse produced: the exact source it consumed, its cleaned
-      // text, and whether an incomplete directive tail was held back from both.
       settledDirectiveSource =
         params.rawDirectiveSource === undefined && params.evtType !== "text_end"
           ? preparedRawText
@@ -677,9 +660,6 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       settledDirectiveMarked =
         settledDirectiveSource !== undefined && preparedRawText.includes("[[");
       settledDirectiveNotice = Boolean(parsed.mediaFailures?.length);
-      // Identity proves every `[[...]]` in this prefix is literal prose, so later appends that the
-      // directive owner reports as plain text can extend it. A held tail, a stripped directive, a
-      // media notice, or reply metadata all mean the marker changed the text and the proof fails.
       literalMarkerOwnership = undefined;
       literalMarkerSource =
         source.includes("[[") &&
@@ -700,13 +680,10 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       ) {
         const prefix = findDirectiveCodePrefix(source, params.visibleDelta);
         if (prefix && params.next.startsWith(source.slice(0, prefix.end))) {
-          // Both raw and projected appends retain this canonical code prefix.
           directiveCodePrefix = prefix;
         }
       }
       if (replyDirectives) {
-        // Metadata comes from complete code context. Only newly accepted audio
-        // occurrences create a streaming edge; prior voice tags are not replayed.
         replyDirectives = {
           ...replyDirectives,
           replyToId: parsed.replyToId,
@@ -716,7 +693,6 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
         };
       }
     } else if (params.rawDirectiveSource === undefined && params.evtType !== "text_end") {
-      // The appended text above is byte-exact, so it can seed the same settled prefix.
       settledDirectiveSource = params.next;
       settledDirectiveText = text;
       settledDirectiveTail = false;

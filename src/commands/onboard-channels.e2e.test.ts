@@ -1,4 +1,3 @@
-// Onboard channels e2e tests cover setup wizard adapters, plugin install hooks, and channel picker behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createExitThrowingRuntime, createWizardPrompter } from "../../test/helpers/auth-wizard.js";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
@@ -183,7 +182,6 @@ vi.mock("../commands/channel-setup/plugin-install.js", async () => {
       cfg,
       installed: true,
     })),
-    // Allow tests to simulate an empty plugin registry during setup.
     loadChannelSetupPluginRegistrySnapshotForChannel: vi.fn(async () =>
       createEmptyPluginRegistry(),
     ),

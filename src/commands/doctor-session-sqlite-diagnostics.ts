@@ -100,7 +100,7 @@ export function appendSqliteDbStats(
   target: SessionStoreTarget,
   report: DoctorSessionSqliteTargetReport,
 ): void {
-  const result = readOnlySqliteDbStats(target);
+  const result = readOnlySqliteDbStats(target, "quick");
   if (!result.ok) {
     report.issues.push({
       code: "sqlite_corrupt",

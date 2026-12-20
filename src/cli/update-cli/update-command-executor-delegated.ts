@@ -24,8 +24,6 @@ import { createUpdateIdentityWarningReporter } from "./update-command-identity-w
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import { createUpdateOperationDeadline } from "./update-operation-deadline.js";
 
-/** A delegated executor retains both its original root and immediate spawner.
- * Neither the transported grant nor a lease row without live identity grants effects. */
 export async function withDelegatedUpdateCommandExecutor<T>(
   grant: unknown,
   runId: string,
@@ -70,9 +68,6 @@ export async function withDelegatedUpdateCommandExecutor<T>(
         ...(slotChild ? [slotChild] : []),
         ...(retainedChild ? [retainedChild] : []),
       ];
-      // Windows launcher ancestry can differ from the recorded spawner. The live
-      // lease must still bind this PID and start identity; only an immediate
-      // parent may supply the existing fallback for an unreadable self identity.
       if (
         !receivers.every(
           (lease) =>
@@ -159,8 +154,6 @@ export async function withDelegatedUpdateCommandExecutor<T>(
           ),
         ),
       );
-      // A stalled await cannot recheck its fence. End orphaned maintenance through
-      // the normal bounded shutdown; peers still wait for this process to exit.
       const parentWatch = setInterval(() => {
         for (const identity of processes.values()) {
           const state = store.inspectProcessIdentity(identity);

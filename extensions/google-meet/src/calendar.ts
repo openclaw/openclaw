@@ -1,6 +1,6 @@
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { requestGoogleApi } from "./google-api.js";
+import { forEachGooglePage, requestGoogleApi } from "./google-api.js";
 import { normalizeMeetUrl } from "./meet-url.js";
 
 const GOOGLE_CALENDAR_API_BASE_URL = "https://www.googleapis.com/calendar/v3";
@@ -60,8 +60,6 @@ function normalizeGoogleMeetCalendarUri(value: string | undefined): string | und
     ) {
       return undefined;
     }
-    // Calendar entry points may use HTTP. Upgrade before passing the URL to the
-    // stricter runtime boundary so browser and node-host navigation stay HTTPS-only.
     url.protocol = "https:";
     return normalizeMeetUrl(url.toString());
   } catch {
@@ -131,14 +129,12 @@ function createCalendarTimestampParser(timeZone?: string) {
     if (ms === undefined || value?.dateTime !== undefined || !timeZone || timeZone === "UTC") {
       return ms;
     }
-    // Start with the earlier offset so a repeated midnight uses its first occurrence.
     const first = ms - offsetAt(ms - 86_400_000);
     const offset = offsetAt(first);
     const midnight = ms - offset;
     if (midnight === first || offsetAt(midnight) === offset) {
       return midnight;
     }
-    // A forward jump skipped midnight. The date begins at the transition itself.
     let low = midnight;
     let high = first;
     while (high - low > 1) {
@@ -184,9 +180,8 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
   defaultTimeMax.setDate(defaultTimeMax.getDate() + 7);
   const events: GoogleMeetCalendarEvent[] = [];
   let timeZone: string | undefined;
-  let pageToken: string | undefined;
-  do {
-    pageToken = await requestGoogleApi(
+  await forEachGooglePage("Google Calendar events.list", (pageToken) =>
+    requestGoogleApi(
       {
         url: `${GOOGLE_CALENDAR_API_BASE_URL}/calendars/${encodeURIComponent(calendarId)}/events`,
         query: {
@@ -208,7 +203,7 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
       async (response) => {
         const payload = await readProviderJsonResponse<{
           items?: unknown;
-          nextPageToken?: string;
+          nextPageToken?: unknown;
           timeZone?: string;
         }>(response, "Google Calendar events.list");
         if (payload.items !== undefined && !Array.isArray(payload.items)) {
@@ -218,8 +213,8 @@ async function fetchGoogleCalendarEvents(params: GoogleMeetCalendarQuery) {
         timeZone ??= payload.timeZone;
         return payload.nextPageToken;
       },
-    );
-  } while (pageToken);
+    ),
+  );
   return { calendarId, events, now, timeZone };
 }
 

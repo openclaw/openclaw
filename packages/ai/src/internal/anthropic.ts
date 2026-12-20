@@ -1,6 +1,7 @@
 export * from "../providers/anthropic.js";
 export * from "../providers/anthropic-auth-headers.js";
 export * from "../providers/anthropic-model-contract.js";
+export { withoutAnthropicProgressUpdateSignature } from "../providers/anthropic-progress-update.js";
 export * from "../providers/anthropic-refusal.js";
 export * from "../providers/anthropic-server-fallback.js";
 export * from "../providers/anthropic-thinking-replay.js";

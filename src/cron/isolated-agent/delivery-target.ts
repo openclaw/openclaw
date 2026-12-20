@@ -1,4 +1,3 @@
-/** Resolves isolated cron delivery requests into concrete outbound targets. */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveChannelAllowFrom } from "../../channels/account-resolution.js";
 import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
@@ -9,6 +8,7 @@ import {
   stripOutboundTargetKindPrefix,
   stripTargetProviderPrefix,
 } from "../../infra/outbound/channel-target-prefix.js";
+import { MessageActionDeniedError } from "../../infra/outbound/message-action-denial.js";
 import type { OutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import { isReservedTargetLiteralError } from "../../infra/outbound/target-errors.js";
 import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
@@ -28,7 +28,6 @@ import {
   type CronDeliveryTargetContext,
 } from "./delivery-target-context.js";
 
-/** Result of resolving a cron job delivery request into a sendable outbound channel target. */
 export type DeliveryTargetResolution =
   | {
       ok: true;
@@ -51,8 +50,6 @@ export type DeliveryTargetResolution =
       deliverySuppressionReason?: "channel_transform";
     };
 
-// Explicit destinations remain owed when channel selection fails; remembered
-// external routes remain owed when their plugin is unavailable.
 export function requiresExternalCronDelivery(
   plan: CronDeliveryPlan,
   resolution: DeliveryTargetResolution,
@@ -101,7 +98,6 @@ export type CronDeliverySourceGeneration = Awaited<
   >
 >[number];
 
-/** Prepare preview source leases together; callers release every successful preparation. */
 export async function prepareCronDeliverySourceGenerations(
   cfg: OpenClawConfig,
   requests: readonly {
@@ -113,7 +109,6 @@ export async function prepareCronDeliverySourceGenerations(
     return [];
   }
   const { prepareChatLeaseBatch } = await sessionGenerationRuntimeLoader.load();
-  // The creating conversation is linked by key; edits, resets and compaction keep it.
   return prepareChatLeaseBatch(
     requests.map(({ agentId, sourceConversation }) =>
       chatRef({
@@ -125,7 +120,6 @@ export async function prepareCronDeliverySourceGenerations(
   );
 }
 
-/** Read one preview batch after runtime loading, then release all source read ownership. */
 export async function prepareCronDeliveryTargetContexts(
   cfg: OpenClawConfig,
   requests: readonly CronDeliveryContextRequest[],
@@ -160,7 +154,6 @@ function stripSelectedProviderPrefix(params: { channel: string; to?: string }): 
   return stripped || undefined;
 }
 
-/** Resolves cron delivery config into a concrete channel target and optional thread/account. */
 export async function resolveDeliveryTarget(
   cfg: OpenClawConfig,
   agentId: string,
@@ -171,7 +164,6 @@ export async function resolveDeliveryTarget(
     Partial<Pick<CronStoredJob, "sessionKey" | "sessionTarget" | "sourceConversation">>,
   options?: {
     dryRun?: boolean;
-    /** Keep an implicit notice in its bound conversation when it has no native route. */
     boundConversationKey?: string;
     inheritSessionThread?: boolean;
     sessionContext?: CronDeliveryTargetContext;
@@ -239,7 +231,6 @@ export async function resolveDeliveryTarget(
     options?.boundConversationKey ||
     jobPayload.sessionTarget === "current" ||
     jobPayload.sourceConversation !== undefined;
-  // A missing creating conversation cannot inherit another conversation's shared route.
   const main =
     hasConversationCompletion && usedSharedMainFallback ? undefined : sessionContext.main;
 
@@ -289,17 +280,18 @@ export async function resolveDeliveryTarget(
   });
 
   let fallbackChannel: string | undefined;
+  let channelInferred: true | undefined =
+    requestedChannel === "last" && preliminary.mode === "implicit" ? true : undefined;
   let channelResolutionError: Error | undefined;
   if (!preliminary.channel) {
     if (preliminary.lastChannel) {
       fallbackChannel = preliminary.lastChannel;
     } else if (!hasConversationCompletion || hasExplicitCronDeliveryTarget(jobPayload)) {
-      // Bound jobs without an external source route complete in their creating
-      // conversation; an unrelated configured channel cannot create a delivery obligation.
       try {
         const { resolveMessageChannelSelection } = await channelSelectionRuntimeLoader.load();
         const selection = await resolveMessageChannelSelection({ cfg });
         fallbackChannel = selection.channel;
+        channelInferred = selection.channelInferred;
       } catch (err) {
         const detail = formatErrorMessage(err);
         channelResolutionError = new Error(
@@ -325,9 +317,6 @@ export async function resolveDeliveryTarget(
   const mode = resolved.mode as "explicit" | "implicit";
   let toCandidate = resolved.to;
 
-  // Prefer an explicit accountId from the job's delivery config (set via
-  // --account on cron add/edit). Fall back to the session's lastAccountId,
-  // then to the agent's bound account and the channel's default account.
   const explicitAccountId =
     typeof jobPayload.accountId === "string" ? jobPayload.accountId.trim() || undefined : undefined;
   let accountId = explicitAccountId ?? resolved.accountId;
@@ -379,8 +368,6 @@ export async function resolveDeliveryTarget(
     effectiveAllowFrom = allowFromOverride;
 
     if (!options?.boundConversationKey && toCandidate && allowFromOverride.length > 0) {
-      // Implicit delivery must stay within channel allow-from policy; if the
-      // remembered target is outside that set, fall back to the first allowed peer.
       const currentTargetResolution = await resolveOutboundTargetWithRuntime({
         channel,
         to: toCandidate,
@@ -388,15 +375,20 @@ export async function resolveDeliveryTarget(
         accountId,
         mode,
         allowFrom: effectiveAllowFrom,
+        channelInferred,
       });
       if (!currentTargetResolution.ok) {
+        if (
+          currentTargetResolution.error instanceof MessageActionDeniedError &&
+          currentTargetResolution.error.policyRef === "message-target:destination-required"
+        ) {
+          return failTarget(currentTargetResolution.error);
+        }
         toCandidate = allowFromOverride[0];
       }
     }
   }
 
-  // An isolated job's shared main owner identifies a transcript, not the peer
-  // who created it. The last native recipient in that row can belong to anyone.
   const boundKey = options?.boundConversationKey;
   const isolatedSharedMain =
     jobPayload.sessionTarget === "isolated" &&
@@ -430,9 +422,9 @@ export async function resolveDeliveryTarget(
     accountId,
     mode,
     allowFrom: effectiveAllowFrom,
+    channelInferred,
   });
   if (options?.boundConversationKey && mode === "implicit") {
-    // An allowed alternate peer cannot acknowledge delivery to this conversation.
     if (!docked.ok) {
       return failTarget(docked.error);
     }
@@ -513,8 +505,6 @@ export async function resolveDeliveryTarget(
   };
   const boundThread = sessionContext.boundThreadRoute;
   const conversation = boundThread ? resolveSessionConversationRef(threadSessionKey) : null;
-  // Some channels encode the topic family in the address. Let its owner encode
-  // the child only when its base id is the already qualified recipient.
   const boundTarget =
     conversation?.channel === channel &&
     conversation.id === stripOutboundTargetKindPrefix(toCandidate)
@@ -528,8 +518,6 @@ export async function resolveDeliveryTarget(
     resolvedTarget,
     threadId: explicitThreadId ?? boundThread?.id,
   });
-  // A shared parent can remember a different peer. Only the channel can prove
-  // that this recipient and topic resolve back to the recorded child.
   if (
     (boundThread?.fromParent || (boundTarget && boundTarget !== routeTargetCandidate)) &&
     (route?.recipientSessionExact !== true ||
@@ -546,8 +534,6 @@ export async function resolveDeliveryTarget(
   const routeShouldCanonicalizeTarget =
     route && (route.threadId !== undefined || route.to !== routeTargetCandidate);
   if (route && routeCanCanonicalizeTarget && routeShouldCanonicalizeTarget) {
-    // Prefer channel-canonical targets when the plugin can prove the route; this
-    // keeps stored session keys and delivery targets aligned for threaded sends.
     const routeTo = stripSelectedProviderPrefix({
       channel,
       to: route.to,
@@ -560,7 +546,6 @@ export async function resolveDeliveryTarget(
   let canUseSessionThread = false;
   if (options?.inheritSessionThread !== false && isNonEmptyThreadId(resolved.threadId)) {
     if (explicitTo) {
-      // Only explicit targets need the previous route to prove same-peer thread inheritance.
       const lastTo = resolved.lastTo;
       const lastRoute =
         lastTo && resolved.lastChannel === channel
@@ -576,7 +561,6 @@ export async function resolveDeliveryTarget(
         resolved.channel === resolved.lastChannel && resolved.to === resolved.lastTo;
     }
   }
-  // Thread precedence is explicit config, route canonicalization, then same-peer session history.
   const threadId =
     explicitThreadId ??
     route?.threadId ??

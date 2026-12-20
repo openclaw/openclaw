@@ -14,7 +14,6 @@ function hasConfiguredSmsAccount(account: SmsChannelConfig | undefined, env: Nod
   return hasAccount && hasToken && hasSender;
 }
 
-/** Require a complete Twilio identity and sender, scoped to each enabled account. */
 export function hasConfiguredSmsChannelState(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

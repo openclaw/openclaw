@@ -32,12 +32,10 @@ export function isSecretEgressProxyActive(): boolean {
   return getSecretEgressProxyRegistry().activeProxy !== undefined;
 }
 
-/** Reads current certificate health without reloading trust files or starting a proxy. */
 export function getSecretEgressCertificateStatus() {
   return getSecretEgressProxyRegistry().activeProxy?.getCertificateStatus();
 }
 
-/** The exec supervisor owns this grant until cancellation or process exit. */
 export function registerSecretEgressProxyProcess(bindings: readonly SecretEgressSentinelBinding[]) {
   const proxy = getSecretEgressProxyRegistry().activeProxy;
   if (!proxy) {

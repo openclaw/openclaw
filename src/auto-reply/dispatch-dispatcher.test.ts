@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   registerReplyDispatcherSettledTask,
   settleReplyDispatcher as settleSourceDispatcher,
@@ -12,16 +13,12 @@ import {
 } from "./reply/reply-dispatcher.js";
 
 it("joins delivery and source-owned cleanup across SDK graphs without running it from the waiter", async () => {
-  const deliveryEntered = createDeferred();
-  const delivered = createDeferred();
+  const deliveryEnteredGate = createEnteredGate();
   const entered = createDeferred();
   const release = createDeferred();
   const failure = new Error("recording failed");
   const dispatcher = createReplyDispatcher({
-    deliver: async () => {
-      deliveryEntered.resolve();
-      await delivered.promise;
-    },
+    deliver: deliveryEnteredGate.wait,
   });
   const calls: string[] = [];
   registerReplyDispatcherSettledTask(dispatcher, async () => {
@@ -39,13 +36,13 @@ it("joins delivery and source-owned cleanup across SDK graphs without running it
   });
   try {
     expect(dispatcher.sendFinalReply({ text: "Public result" })).toBe(true);
-    await deliveryEntered.promise;
+    await deliveryEnteredGate.entered;
     vi.resetModules();
     const { settleReplyDispatcher } = await import("../plugin-sdk/reply-runtime.js");
     const rejected = expect(settleSourceDispatcher({ dispatcher })).rejects.toBe(failure);
     const concurrent = expect(settleReplyDispatcher({ dispatcher })).rejects.toBe(failure);
     expect(calls).toEqual([]);
-    delivered.resolve();
+    deliveryEnteredGate.release();
     await entered.promise;
     expect(ownerSettled).toBe(false);
     release.resolve();
@@ -53,7 +50,7 @@ it("joins delivery and source-owned cleanup across SDK graphs without running it
     await settleReplyDispatcher({ dispatcher });
     expect(calls).toEqual(["recording", "cleanup"]);
   } finally {
-    delivered.resolve();
+    deliveryEnteredGate.release();
     release.resolve();
     await settleSourceDispatcher({ dispatcher });
   }

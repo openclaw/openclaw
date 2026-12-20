@@ -2,17 +2,11 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Context } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
-import {
-  installRuntimeContextMessageForPrompt,
-  normalizeMessagesForLlmBoundary,
-} from "../../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { normalizeMessagesForLlmBoundary } from "../../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
 import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
 import { guardSessionManager } from "../../agents/session-tool-result-guard-wrapper.js";
 import {
@@ -23,6 +17,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
+import { agentSessionQueuePromptContext } from "../../agents/sessions/agent-session-prompting.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resolveCommandAuthorization } from "../../auto-reply/command-auth.js";
@@ -178,7 +173,6 @@ describe("steering input custody", () => {
             : `agent:main:${subagent ? "subagent" : "dashboard"}:steering-collaboration`,
         preserveContent: true,
         active: !startOwnerTurn,
-        // Both callers may write here; their caps still differ for other sessions.
         ...(withRoles
           ? { createdActor: { type: "human", source: "profile", id: incomingProfile.id } as const }
           : {}),
@@ -391,7 +385,6 @@ describe("steering input custody", () => {
           run.operatorAuthority = undefined;
           run.originatingChannel = undefined;
           run.run.messageProvider = "internal";
-          // Child launches carry their session lineage, not inter-session report provenance.
           run.run.spawnedBy = subagent ? "agent:main:dashboard:steering-parent" : undefined;
           run.run.inputProvenance = subagent
             ? undefined
@@ -406,8 +399,6 @@ describe("steering input custody", () => {
         const toolAuthority = continuation
           ? prepareReplyRunToolAuthority(run, loadSessionEntry(fixture.scope))
           : prepareReplyToolAuthority(run);
-        // The active run prepares its tools inside its admitted caller context.
-        // A later chat.send arrives outside that context, even for the same person.
         const activeOperation = operation;
         const fingerprint = await withGatewayToolCallerIdentity(
           {
@@ -472,11 +463,13 @@ describe("steering input custody", () => {
             );
           });
         releaseProvider = provider.release;
-        cleanupOwnerContext = installRuntimeContextMessageForPrompt({
-          session,
-          message: buildRuntimeContextCustomMessage(ownerContext?.text, ownerContext?.fragments),
-          persistedUserIdempotencyKey: startOwnerTurn ? "owner-input:user" : undefined,
-        });
+        const ownerCarrier = buildRuntimeContextCustomMessage(
+          ownerContext?.text,
+          ownerContext?.fragments,
+        );
+        if (ownerCarrier) {
+          cleanupOwnerContext = session[agentSessionQueuePromptContext](ownerCarrier);
+        }
         backingRun = session.prompt("Continue the original work", {
           persistedUserIdempotencyKey: startOwnerTurn ? "owner-input:user" : undefined,
         });
@@ -493,7 +486,7 @@ describe("steering input custody", () => {
           expect(ownerUserContext).not.toContain(incomingProfile.id);
         }
         fixture.beforeApprove.mockClear();
-        const steeringAccepted = createDeferred();
+        const steeringAccepted = createTestCheckpoint();
         const queueMessage = vi.fn<
           NonNullable<ReplyBackendMessageInjectionV2["queueMessageAsync"]>
         >(async (text, options, preparation, authorityKind) =>
@@ -549,7 +542,6 @@ describe("steering input custody", () => {
         if (!dispatchInput) {
           throw new Error("Expected the fixture to own input dispatch");
         }
-        // The owner turn may already have resolved the fixture's first-dispatch signal.
         dispatchInboundMessageMock.mockImplementationOnce(async (params) => {
           followupDispatched.resolve();
           return await dispatchInput(params);
@@ -563,12 +555,9 @@ describe("steering input custody", () => {
         );
         expect(dispatch.send).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
         if (accepted) {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              steeringAccepted.promise,
-              followupDispatched.promise,
-              "Compatible requester input was dispatched as a separate turn",
-            ),
+          await steeringAccepted.waitBefore(
+            followupDispatched.promise,
+            "Compatible requester input was dispatched as a separate turn",
             signal,
           );
           expect(
@@ -593,8 +582,6 @@ describe("steering input custody", () => {
               operatorAuthority: { profileId: incomingProfile.id },
             },
           });
-          // The execution stub holds staged custody; the real dispatch refusal test
-          // separately verifies durable cancellation and duplicate/recovery refusal.
           expect(await listSessionPendingInputs(fixture.scope)).toMatchObject({
             total: 1,
             items: [
@@ -621,8 +608,6 @@ describe("steering input custody", () => {
           expect(queueMessage.mock.calls[0]?.[1]?.isInboundUserMessage).toBe(false);
         }
         if (revokeAfterAcceptance) {
-          // Native custody is already accepted, but the held provider has not
-          // completed and the next user input has not reached model I/O.
           incomingGrant.abort(new Error("Access grant ended after steering acceptance"));
         }
         releaseProvider();

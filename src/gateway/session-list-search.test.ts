@@ -55,7 +55,7 @@ type ModelSearchRow =
     : never;
 function searchFixture(
   rows: [string, SessionEntry][],
-  overrides: Partial<SessionListFilterParams> = {},
+  overrides: Partial<SessionListFilterParams>,
   extraFacts?: (key: string) => Partial<ModelSearchRow>,
 ) {
   const rowContext = overrides.getRowContext?.() ?? buildSessionListRowMetadataContext({ now });
@@ -94,6 +94,46 @@ function searchFixture(
   return { params, rowContext, targets };
 }
 
+test("rejects metadata misses before checking access once model fields cannot match", () => {
+  const visible = "agent:main:visible";
+  const hidden = "agent:main:hidden";
+  const { params } = searchFixture(
+    [
+      ["agent:main:first", { sessionId: "first", updatedAt: now, label: "first" }],
+      ["agent:main:second", { sessionId: "second", updatedAt: now, label: "second" }],
+      [visible, { sessionId: "visible", updatedAt: now, label: "one needle" }],
+      [hidden, { sessionId: "hidden", updatedAt: now, label: "two needles" }],
+    ],
+    { opts: { search: "needle" } },
+  );
+  const disclosed: string[] = [];
+  params.entryFilter = (key) => {
+    disclosed.push(key);
+    return key !== hidden;
+  };
+  expect(searchKeys(params)).toEqual([visible]);
+  expect(disclosed).toEqual(["agent:main:first", visible, hidden]);
+});
+
+test("a tool page scans through one lookahead match and leaves full roster reads exhaustive", () => {
+  const rows: [string, SessionEntry][] = Array.from({ length: 32 }, (_, index) => [
+    `agent:main:inventory-${index}`,
+    { sessionId: String(index), updatedAt: now - index, label: "matching inventory" },
+  ]);
+  const { params } = searchFixture(rows, { opts: { search: "matching" } });
+  let checks = 0;
+  params.entryFilter = () => ++checks % 2 === 0;
+  const window = { offset: 3, limit: 4, ownerLimit: 0 };
+  const tool = filterSessionEntries({ ...params, pageOnly: true }, window);
+  expect(checks).toBe(16);
+  expect(tool.totalCount).toBe(8);
+  checks = 0;
+  const roster = filterSessionEntries(params, window);
+  expect(checks).toBe(32);
+  expect(roster.totalCount).toBe(16);
+  expect(tool.entries).toEqual(roster.entries);
+});
+
 test("unchanged goal searches normalize only the query and refresh with the entry revision", () => {
   const rows: [string, SessionEntry][] = Array.from({ length: 40 }, (_, index) => [
     `agent:main:goal-${index}`,
@@ -105,6 +145,7 @@ test("unchanged goal searches normalize only the query and refresh with the entr
       totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       goal: createSessionGoalFixture(`goal-${index}`, "Investigate 日本語 🦞 MiXeD", {
         tokenBudget: 2000,
+        tokensUsed: 1200,
       }),
     },
   ]);
@@ -119,7 +160,10 @@ test("unchanged goal searches normalize only the query and refresh with the entr
     expect(lower.mock.calls).toEqual([[search]]);
   }
   const [key, previous] = rows[0]!;
-  rows[0] = [key, { ...previous, totalTokens: 2500 }];
+  rows[0] = [
+    key,
+    { ...previous, goal: { ...previous.goal!, status: "budget_limited", tokensUsed: 2500 } },
+  ];
   targets.set(key, searchTargets([rows[0]]).get(key)!);
   params.opts = { search: "Goal unmet (2.5k/2k)" };
   expect(searchKeys(params)).toEqual([key]);
@@ -210,7 +254,7 @@ test("sigma searches reach literal goals and prepared model identities", () => {
   }
 });
 
-test("reuses model search vocabulary until the row facts owner publishes a change", () => {
+test("keeps model search vocabulary across display-only row updates", () => {
   const key = "agent:main:search";
   const entry = {
     sessionId: "search",
@@ -223,6 +267,10 @@ test("reuses model search vocabulary until the row facts owner publishes a chang
   const { params } = searchFixture([[key, entry]], { cfg });
   onTestFinished(() => reader.dispose());
   using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
+  expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+  expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
+  expect(preparations).toHaveBeenCalledOnce();
+  reader.setEntry(key, { ...entry, label: "new title", updatedAt: 2 });
   expect(reader.modelSearchMayMatch("first-model")).toBe(true);
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
@@ -336,7 +384,6 @@ test("native models and prepared runtime labels outside the catalog retain their
   expect(policies).not.toHaveBeenCalled();
 });
 
-// The original eager predicate is the oracle for query gates and per-call memo keys.
 function eagerSearchFields(params: SessionListFilterParams, key: string, entry: SessionEntry) {
   const target = params.getTarget(key)!;
   const rowContext = params.getRowContext();
@@ -552,7 +599,6 @@ test("search preserves the eager predicate's rows and order across vocabulary su
     "agent:main",
   ];
   const searches = [...vocabulary];
-  // Every field the model matcher can emit must survive its vocabulary gate.
   const modelFields = rows.flatMap(([key, entry]) => eagerSearchFields(params, key, entry).models);
   for (const field of new Set(modelFields.map(normalizeLowercaseStringOrEmpty))) {
     for (const query of [field, field.slice(1), field.slice(0, -1)]) {
@@ -643,4 +689,83 @@ test("matches Unicode within a field without matching across field boundaries", 
       expect(searchKeys(params), search).toEqual(matched ? [key] : []);
     }
   }
+});
+
+test("searched activity windows stop at expired rows without normalizing them", () => {
+  const rows: [string, SessionEntry][] = [
+    ["agent:main:new", { sessionId: "new", updatedAt: now, label: "needle" }],
+    [
+      "agent:main:expired",
+      { sessionId: "expired", updatedAt: now - 60_001, label: "expired needle" },
+    ],
+  ];
+  const { params } = searchFixture(rows, {
+    opts: { search: "needle", activeMinutes: 1, sortBy: "activity" },
+    entriesSorted: true,
+  });
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  const result = filterSessionEntries(params, { offset: 0, limit: 10, ownerLimit: 0 });
+  expect(result.entries).toEqual([rows[0]]);
+  expect(result.totalCount).toBe(1);
+  expect(result.activityExpiresAt).toBe(now + 60_000);
+  expect(lower.mock.calls.map(([text]) => text)).not.toContain("expired needle");
+});
+
+test("search reuses title text across presentation updates to the same selection revision", () => {
+  const key = "agent:main:search";
+  const initial = { sessionId: "search", updatedAt: now, label: "First title" };
+  const rows: [string, SessionEntry][] = [[key, initial]];
+  const { params, targets } = searchFixture(rows, { opts: { search: "first title" } });
+  const revision = {};
+  let target = { ...targets.get(key)!, selectionFactsRevision: revision };
+  params.getTarget = () => target;
+  expect(searchKeys(params)).toEqual([key]);
+
+  const updated = { ...initial, outputTokens: 12 };
+  rows[0] = [key, updated];
+  target = { ...target, entry: updated };
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  expect(searchKeys(params)).toEqual([key]);
+  expect(lower.mock.calls).toEqual([["first title"]]);
+
+  const renamed = { ...updated, label: "Second title" };
+  rows[0] = [key, renamed];
+  target = { ...target, entry: renamed, selectionFactsRevision: {} };
+  expect(searchKeys(params)).toEqual([]);
+  params.opts = { search: "second title" };
+  expect(searchKeys(params)).toEqual([key]);
+});
+
+test("exact stored model references match without preparing row text", () => {
+  const key = "agent:main:model";
+  const { params } = searchFixture(
+    [
+      [
+        key,
+        { sessionId: "model", updatedAt: now, modelProvider: "fixture", model: "nested/model" },
+      ],
+    ],
+    { opts: { search: "FIXTURE/NESTED/MODEL" }, modelSearchMayMatch: () => false },
+  );
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  expect(searchKeys(params)).toEqual([key]);
+  expect(lower.mock.calls).toEqual([["FIXTURE/NESTED/MODEL"]]);
+
+  params.opts = { search: "fixture/nested/model", searchTitlesOnly: true };
+  expect(searchKeys(params)).toEqual([]);
+});
+
+test("idle search uses live activity without reading historical run state", () => {
+  const key = "agent:main:work";
+  const { params, rowContext } = searchFixture(
+    [[key, { sessionId: "work", updatedAt: now, status: "failed" }]],
+    { opts: { search: "idle" }, projectActiveRun: () => ({ active: false }) },
+  );
+  using readRun = vi.spyOn(rowContext.subagentRuns, "getSessionDisplayFacts");
+  expect(searchKeys(params)).toEqual([key]);
+  expect(readRun).not.toHaveBeenCalled();
+
+  params.opts = { search: "failed" };
+  expect(searchKeys(params)).toEqual([key]);
+  expect(readRun).toHaveBeenCalledOnce();
 });

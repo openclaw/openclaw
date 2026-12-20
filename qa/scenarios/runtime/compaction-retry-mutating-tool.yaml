@@ -16,7 +16,7 @@ scenario:
     - OpenClaw proves session-memory.pruning by retaining a nonempty contiguous suffix of complete tail blocks ending at block 15 while pruning the body of marker block 10; bounded summary excerpts are allowed.
     - The Codex runtime-pair cell reports a known harness gap before gateway, session, or provider work and makes no compaction coverage claim.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/overflow-context-recovery.ts

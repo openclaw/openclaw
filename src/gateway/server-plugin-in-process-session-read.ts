@@ -3,11 +3,6 @@ import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { requireSessionRowProjection } from "./session-row-projection-access.js";
 
-/**
- * Holds the `sessions.get` target identity for in-process plugin reads through later inference.
- * Loaded lazily by the dispatch owner: session-row modules reach the subagent registry,
- * which itself imports in-process dispatch.
- */
 export async function prepareInProcessSessionRead(
   resolved: ResolvedInProcessGatewayDispatch,
   key: string,
@@ -26,7 +21,7 @@ export async function prepareInProcessSessionRead(
       assertCurrent();
       const selected = read.describe(query);
       if (!selected?.entry.sessionId) {
-        throw new Error(`Session "${key}" was not found.`);
+        return null;
       }
       const assertReadCurrent = () => {
         assertCurrent();

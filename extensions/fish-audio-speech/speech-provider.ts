@@ -20,6 +20,7 @@ import {
   normalizeTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { FISH_AUDIO_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const FISH_AUDIO_BASE_URL = "https://api.fish.audio";
 const FISH_AUDIO_VOICES_MAX_BYTES = 2 * 1024 * 1024;
@@ -51,6 +52,7 @@ type FishAudioTtsRequest = {
   topP?: number;
   normalize?: boolean;
   timeoutMs: number;
+  signal?: AbortSignal;
   maxBytes: number;
 };
 
@@ -87,6 +89,7 @@ async function requestFishAudioTts(params: FishAudioTtsRequest): Promise<{
       }),
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(params.baseUrl),
     auditContext: "fish-audio.tts",
   });
@@ -269,7 +272,8 @@ function resolveFormat(target: SpeechSynthesisTarget): {
   if (target === "telephony") {
     return { format: "pcm", sampleRate: 8_000, fileExtension: ".pcm", voiceCompatible: false };
   }
-  return { format: "mp3", sampleRate: 44_100, fileExtension: ".mp3", voiceCompatible: false };
+  const { outputFormat: format } = FISH_AUDIO_SPEECH_DEFAULTS;
+  return { format, sampleRate: 44_100, fileExtension: `.${format}`, voiceCompatible: false };
 }
 
 async function resolveSynthesisRequest(
@@ -307,6 +311,7 @@ async function resolveSynthesisRequest(
     topP: overrides.topP ?? config.topP,
     normalize: overrides.normalize ?? config.normalize,
     timeoutMs: req.timeoutMs,
+    signal: req.signal,
     maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
     ...output,
   };
@@ -429,9 +434,7 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         publicVoices = (Array.isArray(payload.items) ? payload.items : []).flatMap(
           (item) => parseVoiceItem(item) ?? [],
         );
-      } catch {
-        // Own voices remain useful when the public catalog is temporarily unavailable.
-      }
+      } catch {}
 
       const seen = new Set<string>();
       return [...own, ...publicVoices].filter((voice) => {
@@ -442,7 +445,6 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         return true;
       });
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

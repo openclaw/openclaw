@@ -12,9 +12,6 @@ export function buildProgram(
 ) {
   const program = new OpenClawCommand();
   program.enablePositionalOptions();
-  // Preserve Commander-computed exit codes while still aborting parse flow.
-  // Without this, unknown nested commands can print an error
-  // but still report success when exits are intercepted.
   program.exitOverride((err) => {
     process.exitCode = err.exitCode;
     throw err;

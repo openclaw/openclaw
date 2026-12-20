@@ -1,3 +1,5 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { For, Loading, createMemo, createSignal, isPending, latest, onSettled } from "solid-js";
 import {
   validateApprovalHistoryResult,
@@ -30,6 +32,7 @@ import { createCompactMsFormatter, createMsFormatter } from "../../lib/format.ts
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { ApprovalErrorNotice } from "./approval-error-notice.tsx";
 import { HistoryRow } from "./approval-history-row.tsx";
 import { GrantRow } from "./standing-grant-row.tsx";
@@ -59,13 +62,11 @@ export function ApprovalsPage() {
   let disposed = false;
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const publish = () => setRevision((value) => value + 1);
-  // Request admission stays synchronous; Solid observes these view-owned facts.
   const state: {
     items: TerminalApprovalSnapshot[] | null;
     grants: ExecApprovalStandingGrant[];
     grantsLoaded: boolean;
     grantsError: string | null;
-    // One entry per request target: null while pending, or its last failure.
     revocations: Map<string, string | null>;
     nextCursor: string | null;
     loadKind: "reset" | "more" | null;
@@ -105,10 +106,8 @@ export function ApprovalsPage() {
   const historyItems = createMemo(() => view().items);
   const formatResolvedAt = createMemo(
     () => {
-      // Refresh the system timezone with history, not unrelated grants or loading notices.
       historyItems();
       getLocale();
-      // History is a rolling 30-day window: the row drops the year, and today's date.
       return {
         short: createCompactMsFormatter({
           month: "short",
@@ -126,7 +125,6 @@ export function ApprovalsPage() {
   const [grantsReceipt, setGrantsReceipt] = createSignal<ReadReceipt | null>(null);
   const requestGeneration = createMemo(() => view().requestGeneration);
   let presentationLifetime = Promise.withResolvers<void>();
-  // Observe admitted work, leaving rows and request authority with the plain owner.
   const historyRead = createMemo(() => {
     const generation = requestGeneration();
     const receipt = historyReceipt();
@@ -139,7 +137,6 @@ export function ApprovalsPage() {
   });
   const historyLoadingKey = createMemo(() => (view().items === null ? historyReceipt() : null));
   const readHistory = () => {
-    // An accepted empty history is as complete as a page of rows.
     if (view().items === null) {
       historyRead();
     }
@@ -190,7 +187,6 @@ export function ApprovalsPage() {
   });
 
   function resetHistory(clearData: boolean) {
-    // Retire pending presentation before replacing its request scope.
     presentationLifetime.resolve();
     presentationLifetime = Promise.withResolvers<void>();
     state.requestGeneration += 1;
@@ -267,7 +263,6 @@ export function ApprovalsPage() {
     state.error = null;
     publish();
     const isCurrent = () => isCurrentRequest(client, gateway, generation);
-    // Standing grants remain revocable even when the history read stalls or fails.
     if (reset) {
       void loadGrants(client, isCurrent);
     }
@@ -389,7 +384,19 @@ export function ApprovalsPage() {
       if (!isCurrentRequest(client, gateway, generation)) {
         return;
       }
-      state.revocations.set(grantId, formatUiError(error));
+      const message = formatUiError(error);
+      if (
+        isGatewayProtocolResponseError(error) &&
+        error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+        error.retryable &&
+        isRecord(error.details) &&
+        error.details.reason === "request-start-timeout"
+      ) {
+        state.revocations.delete(grantId);
+        showToast({ severity: "error", message });
+      } else {
+        state.revocations.set(grantId, message);
+      }
     }
     publish();
   }
@@ -485,10 +492,9 @@ export function ApprovalsPage() {
                       </For>
                     </ul>
                   )}
-                  <div class="data-table-pagination">
-                    <div class="data-table-pagination__info">{t("approvalHistory.retention")}</div>
-                    <div class="data-table-pagination__controls">
-                      {view().nextCursor ? (
+                  {view().nextCursor ? (
+                    <div class="data-table-pagination">
+                      <div class="data-table-pagination__controls">
                         <button
                           disabled={!view().connected || loadingMore()}
                           onClick={() => void loadPage(false)}
@@ -499,9 +505,9 @@ export function ApprovalsPage() {
                               : "approvalHistory.loadMore",
                           )}
                         </button>
-                      ) : null}
+                      </div>
                     </div>
-                  </div>
+                  ) : null}
                 </Loading>
               </SettingsSection>
             </>

@@ -400,6 +400,7 @@ describe("web_fetch", () => {
 
   it.each([
     ["download", "application/pdf", "%PDF-1.6"],
+    ["legacy.xls", "application/x-cfb", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],
     ["report.csv", "application/vnd.ms-excel", "\x09\x04\x06\x00"],
     ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
     [
@@ -419,31 +420,34 @@ describe("web_fetch", () => {
     });
   });
 
-  it("reads a document whose redirect drops the filename", async () => {
-    const server = createServer((request, response) => {
-      if (request.url === "/report.pdf") {
-        response.writeHead(302, { location: "/download/42" });
-        response.end();
-        return;
-      }
-      response.writeHead(200, { "content-type": "application/octet-stream" });
-      response.end("%PDF-1.6");
-    });
-    try {
-      const url = `${await listenLoopback(server)}/report.pdf`;
-      const tool = fallbackTool({
-        cacheTtlMinutes: 0,
-        ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
-      })!;
-      await expect(tool.execute("missing-provider", { url })).rejects.toThrow(/document/i);
-      setProvider(async () => ({ text: "Quarterly revenue: 42" }));
-      expect((await tool.execute("read-document", { url })).details).toMatchObject({
-        text: expect.stringContaining("Quarterly revenue: 42"),
+  it.each(["/download/42", "/download.php?id=42"])(
+    "reads a document redirected to %s",
+    async (location) => {
+      const server = createServer((request, response) => {
+        if (request.url === "/report.pdf") {
+          response.writeHead(302, { location });
+          response.end();
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end("%PDF-1.6");
       });
-    } finally {
-      await closeHttpServer(server);
-    }
-  });
+      try {
+        const url = `${await listenLoopback(server)}/report.pdf`;
+        const tool = fallbackTool({
+          cacheTtlMinutes: 0,
+          ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        })!;
+        await expect(tool.execute("missing-provider", { url })).rejects.toThrow(/document/i);
+        setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+        expect((await tool.execute("read-document", { url })).details).toMatchObject({
+          text: expect.stringContaining("Quarterly revenue: 42"),
+        });
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
 
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();
@@ -527,7 +531,6 @@ describe("web_fetch", () => {
   });
 
   it("closes a real guarded HTTP response when provider fallback succeeds", async () => {
-    // Allow loopback only inside this proof; production SSRF policy remains unchanged.
     const fetchWithRealGuard = webGuardedFetch.fetchWithWebToolsNetworkGuard;
     vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation((params) =>
       fetchWithRealGuard({
@@ -592,7 +595,6 @@ describe("web_fetch", () => {
       });
       try {
         const url = `${await listenLoopback(server)}/extraction-${stop}`;
-        // Fake only the deadline clock; real HTTP and dispatcher cleanup still run.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const tool = fallbackTool({
           cacheTtlMinutes: 1,
@@ -659,7 +661,6 @@ describe("web_fetch", () => {
       }
       expect(networkCalls).toBe(3);
 
-      // Disabled requests neither replace another caller's entry nor insert their own.
       setTtl(15);
       body = "after re-enable";
       const enabled = await tool.execute("re-enabled", args);
@@ -708,7 +709,6 @@ describe("web_fetch", () => {
       const copies = 3;
       let providerCalls = 0;
       const tool = createContractTool({ cacheTtlMinutes: 1 });
-      // Warm the real fallback, payload, serialization, and cache paths before measuring.
       mockProvider(async () => ({ text }));
       await tool?.execute("warm-retention", { url: "https://example.com/metadata-retention-warm" });
       async function heapUsed() {
@@ -719,18 +719,14 @@ describe("web_fetch", () => {
       const before = await heapUsed();
       for (const [field, limit] of fields) {
         for (const oversized of modes) {
-          // Do not spy on execute: settled promises would retain the raw payloads.
           mockProvider(async () => {
             providerCalls += 1;
             const bytes = Buffer.alloc(2 * 1024 * 1024, Buffer.from("x", "utf16le"));
-            // Oversized inputs split a surrogate pair at the limit; short inputs
-            // already share backing storage with a much larger discarded response.
             bytes.write(oversized ? `${prefix.padEnd(limit - 1, "x")}🦞` : prefix, 0, "utf16le");
             const donor = bytes.toString("utf16le");
             return { text, [field]: oversized ? donor : donor.slice(0, prefix.length) };
           });
           for (let index = 0; index < copies; index++) {
-            // Discard the returned result: the process cache must be the surviving owner.
             await tool?.execute("retain-metadata", {
               url: `https://example.com/metadata-retention-${field}-${oversized}-${index}`,
             });
@@ -738,9 +734,7 @@ describe("web_fetch", () => {
         }
       }
       const retainedBytes = (await heapUsed()) - before;
-      // Even one uncopied field/mode retains 6 MiB. Allow 2 MiB of runtime noise.
       expect(retainedBytes, "cache retained backing strings").toBeLessThan(2 * 1024 * 1024);
-      // Inspect only after collection so comparisons cannot flatten the cached strings.
       for (const [field, limit] of fields) {
         for (const oversized of modes) {
           for (let index = 0; index < copies; index++) {

@@ -4,9 +4,22 @@ import { typeCheckSources } from "../../test/helpers/typescript.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
 import { defineToolOutputSchema } from "./schema/tool-output-schema.js";
 
+it("shows input constraints without erasing formatted output fields", async () => {
+  const file = await createCodeModeToolApiFile("findRecord", {
+    source: "openclaw",
+    parameters: Type.Object({ query: Type.String({ minLength: 1 }) }),
+    outputSchema: Type.Object(
+      { id: Type.String({ format: "uuid" }) },
+      { additionalProperties: false },
+    ),
+  });
+  expect(file.content).toContain("query: string /* minLength 1 */");
+  expect(file.content).toContain("Promise<{ id: string }>");
+});
+
 it("preserves extended action results within the shared declaration allowance", async () => {
   const fields = {
-    id: Type.String(),
+    id: Type.String({ format: "uuid" }),
     ...Object.fromEntries(
       Array.from({ length: 120 }, (_, index) => [
         `field_${index}_${"x".repeat(85)}`,
@@ -20,7 +33,15 @@ it("preserves extended action results within the shared declaration allowance", 
     outputSchema: defineToolOutputSchema({
       inputProperty: "action",
       variants: {
-        get: Type.Object(fields, { additionalProperties: false }),
+        get: Type.Object(
+          {
+            ...fields,
+            canAcceptTransfer: Type.Optional(Type.Boolean()),
+            transferBlockedBySuspension: Type.Optional(Type.Literal(true)),
+            'read"only': Type.Optional(Type.String()),
+          },
+          { additionalProperties: false },
+        ),
         update: Type.Object(
           { ...structuredClone(fields), warning: Type.Optional(Type.String()) },
           { additionalProperties: false },
@@ -33,13 +54,23 @@ it("preserves extended action results within the shared declaration allowance", 
   expect(
     typeCheckSources({
       "/records-consumer.ts": `${file.content}
-async function consume() {
+async function consume(action: string) {
   const result = await records({ action: "get" });
   const id: string = result.id;
+  const eligible: boolean | undefined = result.canAcceptTransfer;
+  const blocked: true | undefined = result.transferBlockedBySuspension;
+  // @ts-expect-error A read can omit transfer eligibility.
+  const definite: boolean = result.canAcceptTransfer;
   // @ts-expect-error The ordinary result has no warning.
   result.warning;
   const updated = await records({ action: "update" });
   const optionalWarning: string | undefined = updated.warning;
+  // @ts-expect-error Writes have no transfer eligibility.
+  updated.canAcceptTransfer;
+  // @ts-expect-error Writes have no suspension flag.
+  updated.transferBlockedBySuspension;
+  // @ts-expect-error Quoted read-only keys must also be absent.
+  updated['read"only'];
   // @ts-expect-error A write may succeed without a warning.
   updated.warning.toUpperCase();
   const warned = await records({ action: "warn" });
@@ -48,6 +79,10 @@ async function consume() {
   const numericId: number = numeric.id;
   // @ts-expect-error The alternate result changes the inherited field type.
   const stringId: string = numeric.id;
+  const dynamic = await records({ action });
+  const dynamicId: string | number = dynamic.id;
+  // @ts-expect-error A dynamic action might return a numeric id.
+  const onlyString: string = dynamic.id;
 }`,
     }),
   ).toEqual([]);

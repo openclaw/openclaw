@@ -167,6 +167,7 @@ final class ChatModelSignInModel {
     var confirmation = false
     private let context: OpenClawChatModelSignInContext
     private let onAuthChanged: @MainActor () async -> Void
+    var onSignedIn: ((String) -> Void)?
     private var closed = false
     private var cancelRequested = false
 
@@ -394,6 +395,7 @@ final class ChatModelSignInModel {
             let provider: String
             let profileId: String
             let warning: String?
+            let billingRouteWarnings: [String]?
         }
         guard self.canSetAPIKey, !self.busy, self.sessionID == nil, let key = key.trimmedNonEmpty,
               authStatus?.providerCapabilities?.contains(where: {
@@ -410,12 +412,15 @@ final class ChatModelSignInModel {
             let receipt = try JSONDecoder().decode(Receipt.self, from: data)
             do { try await self.readStatus() } catch { self.outcome = .loadFailed }
             if await self.context.isCurrent(), !self.closed {
+                self.onSignedIn?(provider)
                 await self.onAuthChanged()
             }
-            if receipt.warning?.trimmedNonEmpty != nil {
-                return String(localized: "API key saved, but some provider settings couldn’t be updated.")
-            }
-            return String(localized: "API key saved.")
+            let saved = receipt.warning?.trimmedNonEmpty != nil
+                ? String(localized: "API key saved, but some provider settings couldn’t be updated.")
+                : String(localized: "API key saved.")
+            // Billing-route notices come from the Gateway and describe a successful save.
+            let notices = (receipt.billingRouteWarnings ?? []).compactMap(\.trimmedNonEmpty)
+            return ([saved] + notices).joined(separator: "\n")
         } catch {
             return String(localized: "Couldn’t confirm whether the API key was saved. Refresh before trying again.")
         }
@@ -496,7 +501,13 @@ final class ChatModelSignInModel {
         } catch {
             self.outcome = .endedStatusUnknown
         }
-        if await self.context.isCurrent(), !self.closed { await self.onAuthChanged() }
+        if await self.context.isCurrent(), !self.closed {
+            if case .finished = self.outcome, let option = self.attempt,
+               let provider = self.authStatus?.providerCapabilities?.first(where: {
+                   $0.loginOptions?.contains(where: { $0.id == option.id }) == true
+               })?.provider { self.onSignedIn?(provider) }
+            await self.onAuthChanged()
+        }
     }
 
     private func readStatus() async throws {

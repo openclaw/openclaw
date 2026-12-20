@@ -13,7 +13,7 @@ test.skipIf(process.platform === "win32").for([
 ])("PTY EOF completes a canonical reader after $label", async ({ chunks, bytes }, { signal }) => {
   const adapter = await createPtyAdapter({
     shell: "/bin/sh",
-    args: ["-c", "stty icanon -echo icrnl eof '^D' && printf 'READY\\n' && exec wc -c"],
+    args: ["-c", "stty icanon -echo icrnl eof '^D' && printf 'READY\\n' && wc -c; exit $?"],
   });
   let exited = false;
   const done = adapter.wait().then((outcome) => {

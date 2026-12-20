@@ -52,6 +52,7 @@ suite.define(() => {
       const key = "agent:main:dashboard:synthetic-garden-planning";
       const name = "Garden planning";
       const job = gardenJob({ sessionTarget: `session:${key}` });
+      const notes = "Review the spring planting checklist.";
       const held = createControlUiSessionRow(key, name, Date.now());
       const other = createControlUiSessionRow(
         "agent:main:dashboard:synthetic-garden-notes",
@@ -63,7 +64,14 @@ suite.define(() => {
         sessions: [held, other],
         methodResponses: {
           ...cronResponses([job], "garden-target"),
-          "cron.update": job,
+          "cron.update": { ...job, name: "Garden handoff" },
+          "cron.scratch.get": { scratch: null, currentRevision: 0, maxBytes: 262144 },
+          "cron.scratch.set": {
+            ok: true,
+            scratch: { content: notes, revision: 1, updatedAtMs: 1 },
+            currentRevision: 1,
+            maxBytes: 262144,
+          },
           "sessions.list": {
             cases: [
               { match: { limit: 50, includeDerivedTitles: true }, response: { sessions: [other] } },
@@ -94,6 +102,20 @@ suite.define(() => {
       await captureUiProof(suite, page, "automation-editor.png");
       await expect.poll(() => option.textContent(), { timeout: 3_000 }).toBe(name);
       await option.click();
+      expect(await page.locator(".cron-detail-title").textContent()).toBe("Edit automation");
+      expect(await page.locator("#cron-name").inputValue()).toBe(job.name);
+      const scratch = page.locator("openclaw-cron-scratch-editor");
+      await scratch.getByText("Automation scratch", { exact: true }).click();
+      await scratch.getByRole("button", { name: "Load scratch" }).click();
+      expect((await gateway.waitForRequest("cron.scratch.get")).params).toEqual({ id: job.id });
+      await scratch.getByRole("textbox", { name: "Scratch content" }).fill(notes);
+      await scratch.getByRole("button", { name: "Save scratch" }).click();
+      expect((await gateway.waitForRequest("cron.scratch.set")).params).toEqual({
+        id: job.id,
+        content: notes,
+        expectedRevision: 0,
+      });
+      await scratch.getByText("Scratch saved.", { exact: true }).waitFor();
       await page.locator("#cron-name").fill("Garden handoff");
       await page.locator('[data-test-id="cron-submit"]').click();
       const request = await gateway.waitForRequest("cron.update");
@@ -191,7 +213,7 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}cron`);
         await editAutomation(page, job.id);
         await page.locator("#cron-name").fill("Renamed garden summary");
-        const recovery = "Choose an option before saving.";
+        const recovery = "Choose where to send results, or select “Don’t send”.";
         await page
           .locator(".cron-form-status")
           .getByRole("button", { name: `Send results: ${recovery}`, exact: true })
@@ -271,7 +293,6 @@ suite.define(() => {
       await sort.click();
       await sortMenu.locator('[data-value="asc"]').click();
       await page.getByRole("button", { name: "Sort Oldest first", exact: true }).waitFor();
-      // Leaving Activity and returning recreates the dropdown with the persisted non-first value.
       const newAutomation = page.locator(".sidebar-automations__new");
       await newAutomation.click();
       await page.locator("#cron-payload-text").waitFor({ state: "visible" });
@@ -284,12 +305,9 @@ suite.define(() => {
 
       const pickerValue = (selector: string) =>
         readPickerValue(page.locator(`openclaw-select-picker:has(${selector})`));
-      // Action leads the task settings under Advanced.
       await page.locator("details.cron-advanced > summary").click();
       const action = page.locator("#cron-payload-kind");
       await action.waitFor({ state: "visible" });
-      // Form defaults are agentTurn / isolated / minutes — none of which is
-      // the first option of its select; the rendered selection must agree.
       expect(await pickerValue("#cron-payload-kind")).toBe("agentTurn");
       expect(await pickerValue("#cron-session-target")).toBe("isolated");
       const unit = page.locator("openclaw-select-picker").filter({

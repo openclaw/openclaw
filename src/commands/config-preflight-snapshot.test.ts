@@ -5,11 +5,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import * as retry from "@openclaw/retry";
 import { expect, it, vi } from "vitest";
 import { expectBytesEqual, expectFilesEqual } from "../../test/helpers/file-snapshots.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { resolveDeferredPluginMigrationConfigPaths } from "../config/deferred-plugin-migration-config.js";
 import { createConfigIO } from "../config/io.factory.js";
@@ -22,6 +19,7 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { createSqliteReadOnlyWorkerError } from "../infra/sqlite-readonly-worker-protocol.js";
+import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { readBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import {
   createInstalledPluginIndex,
@@ -127,6 +125,25 @@ it("reports plugin metadata work and state upgrade timing in startup admission t
         stderr.mockRestore();
       }
     });
+  });
+});
+
+it("plans a new build's automations without staging a copy of the current state database", async () => {
+  await withDoctorConfigPreflightHome(async (home) => {
+    writeConfig(home, { gateway: { mode: "local" }, plugins: { enabled: false } });
+    await retiredDatabase(true);
+    const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
+    try {
+      await using snapshots = createConfigPreflightSnapshotReader();
+      const result = await readAdmittedConfigSnapshot({
+        env: process.env,
+        readSnapshot: () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      });
+      expect(result.snapshot.valid).toBe(true);
+      expect(stage).not.toHaveBeenCalled();
+    } finally {
+      stage.mockRestore();
+    }
   });
 });
 
@@ -389,7 +406,7 @@ it.for(["config", "schema"] as const)(
         beforeStatePreparation: guard,
       });
       const waitFor = (gate: Promise<void>, message: string) =>
-        withinTest(awaitGateBeforeSettlement(gate, admission, message), signal);
+        waitForGate(gate, admission, message, signal);
       try {
         await waitFor(configEntered.promise, "Config discovery never began");
         expect(inspect).not.toHaveBeenCalled();
@@ -560,7 +577,6 @@ it.each([
     expect(fs.readFileSync(configPath, "utf8")).toBe(activeRaw);
     expect(fs.readFileSync(`${configPath}.bak`, "utf8")).toBe(backupRaw);
     if (legacyIdentity) {
-      // No schema step ran for this current store, so refusal needs no recovery image.
       using database = new DatabaseSync(databasePath, { readOnly: true });
       expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
         OPENCLAW_STATE_SCHEMA_VERSION,

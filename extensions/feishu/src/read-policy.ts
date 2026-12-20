@@ -7,8 +7,8 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeFeishuChatType, resolveFeishuChatType } from "./chat-type.js";
@@ -82,7 +82,7 @@ function isCurrentChat(params: {
 }
 
 function resolveFeishuReadGroupPolicy(cfg: OpenClawConfig, account: ResolvedFeishuAccount) {
-  return resolveOpenProviderRuntimeGroupPolicy({
+  return resolveAllowlistProviderRuntimeGroupPolicy({
     providerConfigPresent: cfg.channels?.feishu !== undefined,
     groupPolicy: account.config.groupPolicy,
     defaultGroupPolicy: resolveDefaultGroupPolicy(cfg),
@@ -129,9 +129,6 @@ export function isFeishuGroupReadEnabled(
 }
 
 export function canEnumerateAllFeishuPeers(account: ResolvedFeishuAccount): boolean {
-  // Feishu's canonical schema has no disabled DM mode; channel/account enabled owns shutdown.
-  // Account overrides merge field-by-field, so only an allowFrom wildcard proves
-  // universal non-current access under every supported ingress policy.
   return compileAllowlist(normalizeFeishuAllowlist(account.config.allowFrom)).wildcard;
 }
 
@@ -198,7 +195,6 @@ export async function readFeishuChatInfoWithAuthorization<
 ): Promise<T> {
   let chat: T;
   try {
-    // Hide lookup failures only when type is needed, avoiding an existence oracle.
     chat = await readChatInfo(params.preliminary.chatId);
   } catch (error) {
     if (params.preliminary.decision === "needs-metadata") {

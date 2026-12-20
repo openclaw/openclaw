@@ -1,7 +1,5 @@
-// The owner Inbox's OpenClaw ID rows as the Gateway sees them, raised once each as a
-// notification when it first appears. Rows already present when this Gateway loaded its
-// record are not raised again: an earlier run raised them, or they predate notifications.
 import type { StoredClaw } from "./claw-store.js";
+import { isEnrollmentApprover } from "./client-recovery.js";
 import { isPendingExpired } from "./invite-expiry.js";
 import type { PublishOutcome } from "./publisher.js";
 import type { OpenClawIdStatus } from "./service-status.js";
@@ -9,14 +7,13 @@ import type { BoundKeyRefusal } from "./tunnel-child/keyfile.js";
 
 type MemberDisplay = { displayName: string | null; email: string | null };
 
-/** One owner Inbox row; `id` is stable for the row's whole life. */
 export type OwnerAttention =
+  | { kind: "kit-used"; id: string }
   | {
       kind: "browser-request";
       id: string;
       accountId: string;
       browser: string;
-      /** Filled from the member's current profile right before alerting. */
       name?: string | null;
       email?: string | null;
     }
@@ -32,42 +29,71 @@ export type OwnerAttention =
     }
   | { kind: "keys"; id: string; reason: BoundKeyRefusal | "binding_superseded" };
 
-/** The request and recovery rows of a linked claw's record as of `now` (unix seconds). */
-function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
+export function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
   const state = record?.authority;
-  if (!record || !state) {
+  if (!record) {
     return [];
   }
   const items: OwnerAttention[] = [];
-  for (const [accountId, entry] of Object.entries(record.member_browser_requests ?? {})) {
-    const notice = entry.notice;
-    if (notice && notice.expiresAt > now && Object.hasOwn(state.members, accountId)) {
-      items.push({
-        kind: "browser-request",
-        id: `browser:${accountId}:${notice.requestId}`,
-        accountId,
-        browser: notice.label,
-      });
+  if (record.client_trust) {
+    for (const i of record.client_trust.invites ?? []) {
+      if (!i.pending || i.expiresAtMs <= now * 1000) {
+        continue;
+      }
+      const id = `${i.kind}:${i.inviteId}:${Math.floor(i.pending.requestedAtMs / 1000)}`;
+      items.push(
+        i.kind === "member"
+          ? { kind: "member-join", id, name: i.label, email: i.pending.email }
+          : { kind: "node-join", id, name: i.label },
+      );
+    }
+    for (const s of record.client_trust.subjects) {
+      if (
+        s.member &&
+        s.pending &&
+        isEnrollmentApprover(s.pending) &&
+        s.pending.expiresAtMs > now * 1000
+      ) {
+        items.push({
+          kind: "browser-request",
+          id: `browser:${s.registration.accountId}:${s.pending.operationId}`,
+          accountId: s.registration.accountId,
+          browser: "Device",
+        });
+      }
     }
   }
-  for (const [inviteId, invite] of Object.entries(state.invites)) {
-    if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
-      const report = record.invite_reports?.[inviteId];
-      items.push({
-        kind: "member-join",
-        id: `member:${inviteId}:${invite.pending.requested_at}`,
-        name: report?.display_name || report?.email || invite.cap.label,
-        email: report?.email ?? null,
-      });
+  if (state) {
+    for (const [accountId, entry] of Object.entries(record.member_browser_requests ?? {})) {
+      const notice = entry.notice;
+      if (notice && notice.expiresAt > now && Object.hasOwn(state.members, accountId)) {
+        items.push({
+          kind: "browser-request",
+          id: `browser:${accountId}:${notice.requestId}`,
+          accountId,
+          browser: notice.label,
+        });
+      }
     }
-  }
-  for (const [inviteId, invite] of Object.entries(state.node_invites ?? {})) {
-    if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
-      items.push({
-        kind: "node-join",
-        id: `node:${inviteId}:${invite.pending.requested_at}`,
-        name: invite.cap.label,
-      });
+    for (const [inviteId, invite] of Object.entries(state.invites)) {
+      if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
+        const report = record.invite_reports?.[inviteId];
+        items.push({
+          kind: "member-join",
+          id: `member:${inviteId}:${invite.pending.requested_at}`,
+          name: report?.display_name || report?.email || invite.cap.label,
+          email: report?.email ?? null,
+        });
+      }
+    }
+    for (const [inviteId, invite] of Object.entries(state.node_invites ?? {})) {
+      if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
+        items.push({
+          kind: "node-join",
+          id: `node:${inviteId}:${invite.pending.requested_at}`,
+          name: invite.cap.label,
+        });
+      }
     }
   }
   for (const use of record.member_recovery_uses ?? []) {
@@ -85,11 +111,6 @@ function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerA
 
 type OwnerAttentionAlert = (item: OwnerAttention, isCurrent: () => boolean) => void;
 
-/**
- * Raises each owner Inbox row once per Gateway lifetime. Request and recovery rows are
- * listed from the loaded record; key rows are raised as status and publication find them.
- * `isCurrent` turns false once OpenClaw ID is off or the row is no longer listed.
- */
 export function createOwnerAttentionAlerts(params: {
   onAttention: OwnerAttentionAlert | undefined;
   enabled: () => boolean;
@@ -114,7 +135,6 @@ export function createOwnerAttentionAlerts(params: {
       notify?.(item, isCurrent);
       return;
     }
-    // The member's current profile names the request; the mailbox sender's claim does not.
     void params.memberProfiles([item.accountId]).then(
       (profiles) => {
         const profile = profiles[item.accountId];
@@ -133,14 +153,12 @@ export function createOwnerAttentionAlerts(params: {
     }
   };
   return {
-    /** Records the rows present when the record first loads, without raising them. */
     baseline(): void {
       if (!baselined) {
         baselined = true;
         listOwnerAttention(params.record(), now()).forEach((item) => raised.add(item.id));
       }
     },
-    /** Raises rows that appeared since the last look. An unloaded record changes nothing. */
     observe(): void {
       if (baselined) {
         listOwnerAttention(params.record(), now()).forEach(raise);

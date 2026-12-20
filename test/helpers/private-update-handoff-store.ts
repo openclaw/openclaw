@@ -8,7 +8,6 @@ import * as managedHandoff from "../../src/infra/update-managed-service-handoff-
 import * as handoffWorker from "../../src/infra/update-managed-service-handoff-worker.js";
 export { writePrivateUpdateHandoffChildGuard } from "./private-update-handoff-child-guard.js";
 
-/** Worker isolates do not inherit Vitest's temporary-directory module mocks. */
 export function installPrivateUpdateHandoffWorker(directory: string) {
   const prepareStore = handoffWorker.prepareManagedHandoffParentStore;
   return vi.spyOn(handoffWorker, "prepareManagedHandoffParentStore").mockImplementation((options) =>

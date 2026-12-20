@@ -16,6 +16,7 @@ import {
   hostApi,
   operatorContext,
   toolContext,
+  withUserMessage,
   afterTest,
   useTestTempDirs,
   defaultOrder,
@@ -28,7 +29,6 @@ vi.mock("openclaw/plugin-sdk/resource-profile", async (importOriginal) => ({
 
 const tempDirs = useTestTempDirs();
 
-/** Host-like service scheduler with a manual clock. */
 function fakeScheduler(start: any) {
   const jobs = new Map(),
     scheduler = {
@@ -57,7 +57,6 @@ function fakeScheduler(start: any) {
   return scheduler;
 }
 
-// Stores: main's own, a named team store for ops, and an unprovisioned idle agent.
 async function fixture(maintenance: object = {}, writesEnabled = true) {
   const base = tempDirs.make("knowledge-maintenance-");
   const host = hostApi(base, {
@@ -94,7 +93,7 @@ const remember = (service: any, context: any, text: any) =>
       excerpt: `User: ${text}`,
       items: [{ text, kind: "fact", infer_subject: false }],
     },
-    context,
+    withUserMessage(context, `User: ${text}`),
   );
 const page = (service: any, context: any, title: any, type = "company") =>
   service.save_page({ requestId: randomUUID(), title, type, body: "Page.\n" }, context);
@@ -117,7 +116,6 @@ it("stopping the service ends maintenance: a pass in flight neither re-arms nor 
 });
 
 it("stopping while a pass is paused settles maintenance before closing the registry", async () => {
-  // Passthrough spies record each call's receiver, result and global call order.
   const callSpy = vi.spyOn(RegistryClient.prototype, "call"),
     closeSpy = vi.spyOn(RegistryClient.prototype, "close"),
     storesStopSpy = vi.spyOn(Stores.prototype, "stop"),
@@ -137,12 +135,10 @@ it("stopping while a pass is paused settles maintenance before closing the regis
     paused = new Promise<void>((resolve) => {
       release = resolve;
     });
-  // A failed assertion must not leave the pass, and so its service stop, paused.
   afterTest(() => release());
   const pauseSettled = vi.fn();
   const service = await f.boot(scheduler);
   await remember(service, toolContext(f.host.api, "main"), "I prefer short replies.");
-  // The pass pauses after relink, before it records its state.
   releaseSpy.mockImplementationOnce(async () => {
     entered();
     await paused;
@@ -196,7 +192,6 @@ it("a scheduled pass links across every store and partition, skips unprovisioned
   const c = (await remember(service, group, "Atlas Labs joined the group call.")).items[0].id;
   const atlas = await page(service, main, "Atlas Labs"),
     nimbus = await page(service, ops, "Nimbus Works");
-  // A page in another store or partition is never a target.
   await page(service, ops, "Atlas Labs");
   const groupAtlas = await page(service, group, "Atlas Labs");
 
@@ -241,7 +236,6 @@ it("a scheduled pass links across every store and partition, skips unprovisioned
   expect(again.lastRun!.linked, "A repeat pass links nothing new").toBe(0);
   expect(again.lastRun!.slot).toBe("2026-10-20T12:00:00.000Z");
 
-  // The Gateway is down across the 13:00 slot; the next start catches up once.
   await f.lifecycles[0].stop();
   const later = fakeScheduler(Date.parse("2026-10-20T13:40:00Z")),
     restarted = await f.boot(later);
@@ -410,7 +404,6 @@ it.each(["load", "save"] as const)(
     const f = await fixture(),
       scheduler = fakeScheduler(Date.parse("2026-10-20T10:20:00Z")),
       service = await f.boot(scheduler);
-    // The real registry has replied, but the owning initialization is unsettled.
     await service.status({}, operatorContext(f.host.api));
     await entered.promise;
     const settled = vi.fn(),

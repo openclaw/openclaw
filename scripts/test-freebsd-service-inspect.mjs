@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Native proof runs in a disposable FreeBSD VM; all cases use a private chroot.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -14,8 +13,6 @@ if (process.platform !== "freebsd" || process.geteuid() !== 0) {
 }
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-rc-inspect-"));
-// The inner root must be traversable after chroot drops to nobody. Its outer
-// directory stays private, especially while testing a writable helper file.
 fs.chmodSync(work, 0o700);
 const root = path.join(work, "root");
 fs.mkdirSync(root, { mode: 0o755 });
@@ -55,7 +52,6 @@ function runNode(args, { user, env = {} } = {}) {
   return spawnSync("/usr/sbin/chroot", nodeArguments(args, user), {
     encoding: "utf8",
     timeout: 20_000,
-    // The fixture deadline must stop its own child even if it handles SIGTERM.
     killSignal: "SIGKILL",
     env: { PATH: "/sbin:/bin:/usr/sbin:/usr/bin", ...env },
   });
@@ -193,8 +189,6 @@ async function checkSignalCancellation(signal, caller) {
     }
     assert.ok(await waitFor(() => !queryIsLive()), "owned configuration query remains live");
   } finally {
-    // Stop only this child and the recorded unique fixture, never an argv census.
-    // Retain the chroot if either identity or completion cannot be established.
     if (!closed) {
       child.kill("SIGKILL");
     }
@@ -213,7 +207,6 @@ async function checkSignalCancellation(signal, caller) {
 }
 
 try {
-  // Real base utilities and loader, not fake rc.subr or production test hooks.
   for (const directory of [
     "/bin",
     "/sbin",
@@ -226,7 +219,6 @@ try {
     "/usr/local/lib",
   ]) {
     fs.mkdirSync(path.dirname(fixturePath(directory)), { recursive: true });
-    // Preserve native modes and ownership, but not immutable flags on disposable copies.
     execFileSync("/bin/cp", ["-RpN", directory, fixturePath(directory)]);
   }
   fs.mkdirSync(fixturePath("/usr/local/bin"), { recursive: true });
@@ -243,7 +235,6 @@ try {
   for (const filename of ["/etc/rc.subr", "/etc/defaults/rc.conf", "/etc/passwd", "/etc/group"]) {
     write(filename, fs.readFileSync(filename));
   }
-  // Packaged Node dependencies live outside rtld's built-in /lib and /usr/lib paths.
   fs.mkdirSync(fixturePath("/var/run"), { recursive: true });
   execFileSync("/usr/sbin/chroot", [root, "/sbin/ldconfig", "/lib", "/usr/lib", "/usr/local/lib"], {
     timeout: 20_000,
@@ -515,7 +506,6 @@ fs.writeFileSync("/query-continued", "unexpected");
     assert.equal(signalFixtureActive, false, "signal fixture cleanup is uncertain");
     cleanupStage = "escaped-pipe-holder";
     if (escapedLaunched) {
-      // This fixture owns the recorded PID and its unique script, not an argv census.
       const pid = fs.readFileSync(fixturePath("/pipe-holder.pid"), "utf8").trim();
       assert.match(pid, /^[1-9][0-9]*$/);
       assert.equal(

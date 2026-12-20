@@ -54,11 +54,13 @@ export async function resolveDiscordProviderCommandSpecs(params: {
   const mergePluginCommandSpecs = (
     primary: readonly NativeCommandSpec[],
     collisionHandler: (normalizedName: string) => void,
+    reservedSecondaryNames?: ReadonlySet<string>,
   ) =>
     mergeNativeCommandSpecs({
       primary,
       secondary: pluginCommandSpecs,
       onCollision: collisionHandler,
+      reservedSecondaryNames,
     });
   const listPrimaryCommandSpecs = (
     skillCommands: Awaited<ReturnType<typeof prepareSkillCommandsForAgents>>,
@@ -70,24 +72,23 @@ export async function resolveDiscordProviderCommandSpecs(params: {
     if (!params.voiceEnabled) {
       return standardSpecs;
     }
-    // The specialized voice handler owns /vc before plugin merging and cap planning;
-    // remove generic specs so the deployed catalog cannot contain a shadow duplicate.
     const voiceName = DISCORD_VOICE_COMMAND_SPEC.name;
     return [
       ...standardSpecs.filter((spec) => normalizeLowercaseStringOrEmpty(spec.name) !== voiceName),
       DISCORD_VOICE_COMMAND_SPEC,
     ];
   };
-  // Defer first-pass diagnostics until the skill-limit decision. A collision can disappear
-  // when fallback removes skills, so only the final retained command set should report it.
   const provisionalCollisions: string[] = [];
+  const skillNames = new Set<string>();
   const skillCommands =
     params.nativeEnabled && params.nativeSkillsEnabled
-      ? await prepareSkillCommandsForAgents({ cfg: params.cfg })
+      ? await prepareSkillCommandsForAgents({ cfg: params.cfg, collectReservedNames: skillNames })
       : [];
   let commandSpecs: DiscordProviderCommandSpec[] = params.nativeEnabled
-    ? mergePluginCommandSpecs(listPrimaryCommandSpecs(skillCommands), (normalizedName) =>
-        provisionalCollisions.push(normalizedName),
+    ? mergePluginCommandSpecs(
+        listPrimaryCommandSpecs(skillCommands),
+        (normalizedName) => provisionalCollisions.push(normalizedName),
+        skillNames,
       )
     : [];
   const initialCommandCount = commandSpecs.length;

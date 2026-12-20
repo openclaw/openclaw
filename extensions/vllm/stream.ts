@@ -45,10 +45,9 @@ export function normalizeVllmResolvedModel({
   if (!profile) {
     return undefined;
   }
-  // Session setup clamps before stream wrappers run; prepare the same declared choices there.
   const thinkingLevelMap = { ...model.thinkingLevelMap };
   for (const { id } of profile.levels) {
-    if (id === "off" || id === "adaptive" || id === "ultra") {
+    if (id === "off" || id === "adaptive" || id === "ultra" || id === "persistent") {
       continue;
     }
     const { effort } = resolveOpenAIRequestReasoning(model, id);
@@ -138,8 +137,6 @@ export function wrapVllmProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           const reasoning = resolveOpenAIRequestReasoning(model, level);
           const enabled = reasoning.thinkingEnabled ?? true;
           const effort = reasoning.effort;
-          // vLLM enables DeepSeek if either template flag is true. The template takes an
-          // integer 1-100 or a named tier, while effort maps carry strings.
           setChatTemplateDefaults(payload, {
             thinking: enabled,
             enable_thinking: enabled,

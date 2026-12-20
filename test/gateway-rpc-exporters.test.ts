@@ -1,4 +1,3 @@
-// Root-owned integration combines the real Gateway with public telemetry plugin surfaces.
 import { once } from "node:events";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
@@ -94,7 +93,6 @@ async function assertGatewayExporters() {
         };
       },
     });
-    // Registry descriptors are normalized inputs; plugin-owned methods default to a required profile.
     registry.gatewayMethodDescriptors = createGatewayMethodDescriptorsFromHandlers({
       handlers: registry.gatewayHandlers,
       owner: { kind: "plugin", pluginId: "synthetic-rpc-proof" },
@@ -144,7 +142,6 @@ async function assertGatewayExporters() {
       config: { diagnostics: { otel: { enabled: true, endpoint, flushIntervalMs: 1000 } } },
       stateDir,
       logger: { info() {}, warn() {}, error() {}, debug() {} },
-      // Source-harness capability: package installation and official provenance are separate proof.
       internalDiagnostics: {
         emit: emitTrustedDiagnosticEventWithPrivateData,
         onEvent: onTrustedInternalDiagnosticEvent,
@@ -219,8 +216,6 @@ async function assertGatewayExporters() {
       expect(rpcSpans(firstTraceId).map((span) => span.name)).toEqual([`${rpcSpanPrefix}response`]),
     );
 
-    // The real readiness reader completes the existing monitor's window while
-    // the acknowledged RPC remains held; no synthetic diagnostic event is injected.
     await delay(1_100);
     const readiness = await fetchGateway("/readyz");
     expect(readiness.status).toBe(200);
@@ -287,8 +282,6 @@ async function assertGatewayExporters() {
       expect(handler.admissionMs + handler.durationMs).toBeGreaterThanOrEqual(response.durationMs);
     }
 
-    // Arbitrary method names share one bucket; this exercises retention through real ingress.
-    // The exporter unit test separately saturates the hard 2048-series cap and verifies drops.
     expect(await rpcReq(ws, "private-rpc-proof-0", {})).toMatchObject({ ok: false });
     await waitFor(() => expect(unknownDispatches()).toHaveLength(1));
     await waitForDiagnosticEventsDrained();
@@ -326,9 +319,18 @@ async function assertGatewayExporters() {
         ["dispatch", "handler", "response"].map((phase) => `${rpcSpanPrefix}${phase}`),
       );
       expect(spans.every((span) => span.parentSpanId === parentSpanId)).toBe(true);
+      const received = tracePhase(traceId, "received");
+      if (!received) {
+        throw new Error("missing real request receipt");
+      }
       for (const span of spans) {
         const event = tracePhase(traceId, span.name.slice(rpcSpanPrefix.length));
-        expect(span.endTimeMs).toBe(event?.ts);
+        if (!event) {
+          throw new Error("missing real request span event");
+        }
+        const endTimeMs =
+          event.phase === "dispatch" ? Math.floor(received.ts + event.durationMs) : event.ts;
+        expect(span.endTimeMs).toBe(endTimeMs);
       }
     }
     expect(receiver.capturedMetrics.map((metric) => metric.name)).toEqual(
@@ -350,8 +352,6 @@ async function assertGatewayExporters() {
   } finally {
     releaseFamily.resolve();
     releaseHandler.resolve();
-    // Drain real requests before flushing exporters, and leave the receiver alive for that flush.
-    // Attempt every owner cleanup even if an earlier close fails during a failed assertion.
     for (const cleanup of [
       () => ws?.terminate(),
       () => server?.close(),
@@ -371,7 +371,6 @@ async function assertGatewayExporters() {
       }
     }
   }
-  // An assertion failure propagates unchanged after every cleanup has been attempted.
   if (cleanupFailures.length > 0) {
     throw new AggregateError(cleanupFailures, "RPC exporter proof cleanup failed");
   }
@@ -382,7 +381,6 @@ it(
   () =>
     withEnvAsync(
       {
-        // Restore inherited SDK/proxy options only after all owned resources close.
         ...Object.fromEntries(
           Object.keys(process.env)
             .filter(

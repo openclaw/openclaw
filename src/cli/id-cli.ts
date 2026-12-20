@@ -1,6 +1,3 @@
-// `openclaw id`: OpenClaw ID remote access of the Gateway on this machine. `rebind`
-// moves the claw to new machine keys with its recovery kit and `unlink` ends its link for
-// good; the Gateway accepts both only from a direct-loopback client, never over the tunnel.
 import { setTimeout as sleep } from "node:timers/promises";
 import { password } from "@clack/prompts";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
@@ -18,6 +15,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { describeRebind, displayKey } from "./id-cli-rebind.js";
+import { runReset } from "./id-cli-reset.js";
 import { describePendingUnlinks, runUnlink } from "./id-cli-unlink.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 import { promptYesNo } from "./prompt.js";
@@ -32,7 +30,6 @@ type RebindOpts = IdCliOpts & {
 };
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-// How long `rebind` waits to see Discovery accept the new keys before it reports progress.
 const PUBLICATION_WAIT_MS = 30_000;
 const KIT_MAX_BYTES = 1024;
 
@@ -48,7 +45,12 @@ const authority = (opts: IdCliOpts, params: Record<string, unknown>) =>
   callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
 
 type KeysStatus = {
-  status?: { state?: string; key?: string; reason?: string };
+  status?: {
+    state?: string;
+    key?: string;
+    reason?: string;
+    tunnel?: { relayOnline?: boolean; relayError?: string | null };
+  };
   link?: {
     linked?: boolean;
     hostname?: string;
@@ -89,8 +91,22 @@ async function readPeopleLink(
   return result.link;
 }
 
-/** One line for the remote-access state, with the fix for refused keys. */
 export function describeKeysState(status: KeysStatus["status"]): string {
+  if (status?.state === "on" && status.tunnel?.relayOnline === false && status.tunnel.relayError) {
+    return `Remote access: relay offline. ${sanitizeTerminalText(status.tunnel.relayError)}`;
+  }
+  if (status?.state === "standby" && status.reason === "stale") {
+    return "Remote access is off: this copy of the claw is out of date. Another copy has made changes this one doesn't have, usually because this one was restored from an older backup. Stop this Gateway and keep using the current copy; running both makes chats, schedules and settings drift apart.";
+  }
+  if (status?.state === "standby" && status.reason === "unreachable") {
+    return "Remote access is paused: this Gateway can't reach OpenClaw ID to confirm it is the only running copy of this claw. It retries automatically. Check this computer's internet connection.";
+  }
+  if (status?.state === "standby" && status.reason === "checking") {
+    return "Remote access: starting (confirming this is the running copy of this claw)";
+  }
+  if (status?.state === "standby") {
+    return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.";
+  }
   if (status?.state !== "keys_refused") {
     return `Remote access: ${status?.state ?? "unknown"}`;
   }
@@ -110,7 +126,6 @@ function parseBindingSeq(value: string | undefined): number | undefined {
   return seq;
 }
 
-// The owner account's one-time link code: it reads Discovery's binding and publishes the move.
 async function readLinkCode(opts: RebindOpts): Promise<string> {
   if (opts.code?.trim()) {
     return opts.code.trim();
@@ -128,7 +143,6 @@ async function readLinkCode(opts: RebindOpts): Promise<string> {
   return code.trim();
 }
 
-/** Why nothing was signed, and what to do. */
 export function describeSignRefusal(refusal: RebindSignRefusal, hostname: string): string {
   switch (refusal.code) {
     case "wrong_kit":
@@ -319,6 +333,17 @@ export function registerIdCli(program: Command) {
 
   addIdGatewayOptions(
     id
+      .command("reset")
+      .description(
+        "Reset all OpenClaw ID remote access on this Gateway with separate owner approval",
+      )
+      .option("--yes", "Skip typing the hostname, not owner approval")
+      .option("--status", "Show the reset status once")
+      .option("--cancel", "Cancel a reset before it is applied"),
+  ).action(runReset);
+
+  addIdGatewayOptions(
+    id
       .command("rebind")
       .description("Move this claw to new keys with its recovery kit (on this machine only)")
       .option("--kit-stdin", "Read the recovery kit from stdin instead of a hidden prompt", false)
@@ -350,7 +375,7 @@ export function registerIdCli(program: Command) {
       .description(
         "Unlink this claw from OpenClaw ID for good: members are removed and the name is retired (on this machine only)",
       )
-      .option("--yes", "Skip the confirmation", false),
+      .option("--yes", "Skip the local v1 prompt, not v2 account confirmation", false),
   ).action(
     async (opts: IdCliOpts & { yes?: boolean }) =>
       await runUnlink(opts, (json, text) => write(opts, json, text)),

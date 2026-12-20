@@ -31,7 +31,6 @@ function unexpectedGeminiEmbeddingDimensions(expected: number, actual: number): 
   return new Error(`gemini embeddings failed: expected ${expected} dimensions, received ${actual}`);
 }
 
-/** Direct and downloaded vectors share one invariant before normalization. */
 export function isValidGeminiEmbeddingValues(value: unknown): value is number[] {
   return (
     Array.isArray(value) &&
@@ -106,7 +105,6 @@ export function buildGeminiEmbeddingRequest(params: {
   return request;
 }
 
-/** Returns true for Gemini Embedding 2 variants with multimodal and extended task support. */
 export function isGeminiEmbedding2Model(model: string): boolean {
   return GEMINI_EMBEDDING_2_MODELS.has(normalizeGeminiModel(model));
 }

@@ -32,12 +32,14 @@ project…** operator action or undo a move that already happened.
 ## What a move does
 
 - The conversation keeps its key, transcript, model and permissions.
+- If OpenClaw can't continue the turn automatically, the chat reports that
+  separately from whether the move completed.
 - For sandboxed conversations, project moves require Docker or Podman.
 - The move prepares the same [managed worktree](/concepts/managed-worktrees)
   as a new project session. When the move succeeds, Files can open the checkout
-  immediately, including after a Gateway restart. Carried edits arrive before
-  repository setup. Host setup requires the moving operator's administrator
-  scope and follows the same worker and sandbox rules as session creation.
+  immediately, including after a Gateway restart. The move preserves any
+  carried edits and skips repository setup on the Gateway host, even for
+  administrators.
 - Files from before the move stay in the original workspace. Links in earlier
   messages still open them there.
 - Without `checkout`, the new branch starts from the project's default branch.

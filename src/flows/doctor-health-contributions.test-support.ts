@@ -49,7 +49,6 @@ export const runDoctorHealthContributionList: RunContributions = async (...args)
   await getTestApi().runDoctorHealthContributionList(...args);
 };
 
-/** Keep the token candidate and service-repair writer on the same persistence path. */
 export function createGatewayWriterFixture(token: string) {
   const config: OpenClawConfig = { gateway: { auth: { mode: "token", token } } };
   const repair: typeof maybeRepairGatewayServiceConfig = async (...args) =>

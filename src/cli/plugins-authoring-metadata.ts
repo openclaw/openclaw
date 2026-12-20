@@ -28,7 +28,6 @@ export function buildToolPluginManifest(params: {
       return [tool.name, existing] as const;
     })
     .filter(([, value]) => Object.keys(value).length > 0);
-  const toolMetadata = nextEntries.length > 0 ? Object.fromEntries(nextEntries) : undefined;
   const existingContracts = isRecord(params.existingManifest?.contracts)
     ? params.existingManifest.contracts
     : {};
@@ -37,11 +36,21 @@ export function buildToolPluginManifest(params: {
     toolMetadata: _existingToolMetadata,
     ...existingManifestFields
   } = params.existingManifest ?? {};
-  // Authors may order contracts.tools; it sets the order their always-loaded tools take the budget.
   const toolNames = params.metadata.tools.map((tool) => tool.name);
-  const authoredToolNames = filterStringEntries(existingContracts.tools).filter((name) =>
-    toolNames.includes(name),
-  );
+  const previousToolNames = filterStringEntries(existingContracts.tools);
+  const authoredToolNames = previousToolNames.filter((name) => toolNames.includes(name));
+  const { mcpServers } = existingManifestFields;
+  if (isRecord(mcpServers) && Object.keys(mcpServers).length > 0) {
+    for (const [name, value] of Object.entries(existingToolMetadata)) {
+      if (previousToolNames.includes(name) || toolNames.includes(name) || !isRecord(value)) {
+        continue;
+      }
+      if (value.loading === "always" || value.loading === "deferred") {
+        nextEntries.push([name, { loading: value.loading }]);
+      }
+    }
+  }
+  const toolMetadata = nextEntries.length > 0 ? Object.fromEntries(nextEntries) : undefined;
   const manifest: JsonObject = {
     ...existingManifestFields,
     id: params.metadata.id,
@@ -60,7 +69,6 @@ export function buildToolPluginManifest(params: {
     },
     ...(toolMetadata ? { toolMetadata } : {}),
   };
-  // Runtime schema options can contain undefined fields that the manifest writer drops.
   const serialized = JSON.stringify(manifest);
   // SAFETY: Serializing this assembled manifest preserves its outer JSON object shape.
   return JSON.parse(serialized) as JsonObject;
@@ -84,7 +92,6 @@ export function buildToolPluginPackageManifest(params: {
     );
   }
   if (index < 0) {
-    // Reverse selection follows runtime candidate precedence, not declaration order.
     for (const candidate of listBuiltRuntimeEntryCandidates(params.entry)) {
       index = extensions.findIndex(
         (entry) => path.posix.normalize(entry) === path.posix.normalize(candidate),
@@ -95,7 +102,6 @@ export function buildToolPluginPackageManifest(params: {
     }
   }
   if (index < 0) {
-    // Explicit positional mappings override inferred output paths for source entries.
     index = extensions.findIndex(
       (entry, entryIndex) =>
         !runtimeExtensions[entryIndex] &&
@@ -155,17 +161,21 @@ export function validateToolPluginProject(params: {
       )}`,
     );
   }
-  const extensionResolution = resolvePackageExtensionEntries(params.packageManifest);
+  return [...errors, ...validatePackageEntry(params.packageManifest, params.entry)];
+}
+
+export function validatePackageEntry(packageManifest: JsonObject, entry: string): string[] {
+  const extensionResolution = resolvePackageExtensionEntries(packageManifest);
   if (extensionResolution.status !== "ok") {
-    errors.push(
+    return [
       extensionResolution.status === "missing" || extensionResolution.status === "empty"
         ? "package.json must include openclaw.extensions"
         : extensionResolution.error,
-    );
-  } else if (!extensionResolution.entries.includes(params.entry)) {
-    errors.push(`package.json openclaw.extensions must include ${params.entry}`);
+    ];
   }
-  return errors;
+  return extensionResolution.entries.includes(entry)
+    ? []
+    : [`package.json openclaw.extensions must include ${entry}`];
 }
 
 export function createConfigSchema() {

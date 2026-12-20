@@ -3,15 +3,20 @@ import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import type { CheckReleaseResult } from "../update/check-release.js";
 import { inheritOptionFromParent } from "./command-options.js";
-import { ExpectedCliError } from "./expected-cli-error.js";
+import { CliArgumentError, ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
+import { parseUpdateTimeoutMs } from "./parse-timeout.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
 import { getProgramContext } from "./program/program-context.js";
 import { hasCliProcessScope } from "./runtime-cleanup-scope.js";
+import { registerSignalExitGate } from "./signal-exit-barrier.js";
 import type { UpdateCommandOptions } from "./update-cli/shared.js";
 import { UPDATE_FULL_INTEGRITY_HELP, UPDATE_OPTION_SPECS } from "./update-option-specs.js";
 export type {
@@ -33,7 +38,12 @@ function handleUpdateCommandError(error: unknown): void {
   ) {
     throw error;
   }
-  defaultRuntime.error(formatErrorMessage(error));
+  const report = () => defaultRuntime.error(formatErrorMessage(error));
+  if (error instanceof CliArgumentError) {
+    withoutFileLogging(report);
+  } else {
+    report();
+  }
   defaultRuntime.exit(1);
 }
 
@@ -59,7 +69,6 @@ function requiredUpdateLeafString(opts: Record<string, unknown>, key: string): s
   return value;
 }
 
-// Leaves opt into dry-run explicitly; unsupported leaves reject it before owner work.
 function createUpdateLeafAction(
   action: (opts: Record<string, unknown>, command: Command) => Promise<void>,
   options: { supportsDryRun?: boolean } = {},
@@ -103,12 +112,10 @@ function registerPluginMaintenanceCommand(update: Command, boot = false) {
     .option("--accept-capabilities", "Accept widened plugin capabilities", false)
     .option("--json", "Output result as JSON", false)
     .action(async (opts: { channel: string; timeout: string; acceptCapabilities: boolean }) => {
-      const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
-        await Promise.all([
-          import("../update/plugins.js"),
-          import("../infra/update-channels.js"),
-          import("./update-cli/shared.js"),
-        ]);
+      const [{ maintainPlugins }, { normalizeUpdateChannel }] = await Promise.all([
+        import("../update/plugins.js"),
+        import("../infra/update-channels.js"),
+      ]);
       const channel = normalizeUpdateChannel(opts.channel);
       if (!channel) {
         throw new Error(`Unknown update channel: ${opts.channel}`);
@@ -191,7 +198,7 @@ export function registerUpdateCli(program: Command) {
   update
     .addHelpText("after", () => {
       const examples = [
-        ["openclaw update", "Update a source checkout (git)"],
+        ["openclaw update", "Update OpenClaw on the current channel"],
         [
           "openclaw update --channel extended-stable",
           "Switch to the monthly supported npm channel",
@@ -211,8 +218,9 @@ export function registerUpdateCli(program: Command) {
       const fmtExamples = formatHelpExamples(examples, true);
       return `
 ${theme.heading("What this does:")}
-  - Git checkouts: fetches, rebases, installs deps, builds, and runs doctor
-  - npm installs: updates via detected package manager
+  - Git checkouts and npm/pnpm/Bun global installs: builds and checks the new release beside the current one
+  - Then restarts the Gateway into it (--no-restart waits for the next start); a release that cannot start rolls back
+  - Node-only package installs without a local Gateway update through their package manager
   - Adopted immutable installs: prepares sealed generations and activates only when adoption enables it
 
 ${theme.heading("Switch channels:")}
@@ -232,9 +240,9 @@ ${fmtExamples}
 
 ${theme.heading("Notes:")}
   - Switch channels with --channel stable|extended-stable|beta|dev
-  - For global installs: auto-updates via detected package manager when possible (see docs/install/updating.md)
+  - Git updates leave your checkout's uncommitted changes and HEAD untouched
+  - Plugin problems are warnings and never roll back the core update
   - Downgrades require confirmation (can break configuration)
-  - Skips update if the working directory has uncommitted changes
 
 ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/update")}`;
     })
@@ -245,7 +253,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
           opts.admission !== "auto" &&
           opts.admission !== "installed"
         ) {
-          throw new Error('--admission must be "auto" or "installed".');
+          throw new CliArgumentError('--admission must be "auto" or "installed".');
         }
         const { updateCommand } = await import("./update-cli/update-command.js");
         await updateCommand({
@@ -274,21 +282,47 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .description("Check a staged release without changing configuration or state")
     .option("--json", "Output result as JSON", false)
     .action(async (opts: { timeout?: string }, command: Command) => {
-      const { parseUpdateTimeoutMs } = await import("./update-cli/shared.js");
       const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
-      const deadline = setTimeout(() => {
-        defaultRuntime.writeJson({ ok: false, reason: "check-release-timeout", surfaces: [] }, 0);
-        defaultRuntime.exit(1);
-      }, timeoutMs);
+      const controller = new AbortController();
+      const expired = new Error("check-release-timeout");
+      const finished = createDeferredCore();
+      const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
+      const timeoutResult: CheckReleaseResult = {
+        ok: false,
+        reason: expired.message,
+        surfaces: [],
+      };
+      const deadline = setTimeout(() => controller.abort(expired), timeoutMs);
+      let result = timeoutResult;
       try {
-        const { checkRelease } = await import("../update/check-release.js");
-        const result = await checkRelease({ timeoutMs });
-        defaultRuntime.writeJson(result, 0);
-        if (!result.ok) {
-          process.exitCode = 1;
+        const { withSqliteReadOnlyWorkerScope } =
+          await import("../infra/sqlite-readonly-worker.js");
+        result = await withSqliteReadOnlyWorkerScope(
+          async () => {
+            controller.signal.throwIfAborted();
+            const { checkRelease } = await import("../update/check-release.js");
+            controller.signal.throwIfAborted();
+            return checkRelease();
+          },
+          { signal: controller.signal, deadlineOwnedByCaller: false },
+        );
+      } catch (error) {
+        if (error !== expired) {
+          throw error;
         }
       } finally {
         clearTimeout(deadline);
+        releaseExitGate();
+        finished.resolve();
+      }
+      if (controller.signal.reason === expired) {
+        result = timeoutResult;
+      } else {
+        controller.signal.throwIfAborted();
+      }
+      defaultRuntime.writeJson(result, 0);
+      if (!result.ok) {
+        process.exitCode = 1;
       }
     });
 
@@ -430,15 +464,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
       .description(`Internal externally supervised update ${action}`)
       .requiredOption("--backup-root <path>", "Absolute recovery artifact prefix")
       .action(
-        createUpdateLeafAction(async (opts, command) => {
+        createUpdateLeafAction(async (opts) => {
           const { updateMigrateCommand, updateRestoreCommand, updateFinishCommand } =
             await import("./update-cli/update-command-migrate.js");
           if (action === "migrate") {
-            await updateMigrateCommand(requiredUpdateLeafString(opts, "backupRoot"), {
-              fullIntegrityCheck: Boolean(
-                inheritOptionFromParent<boolean>(command, "fullIntegrityCheck"),
-              ),
-            });
+            await updateMigrateCommand(requiredUpdateLeafString(opts, "backupRoot"));
             return;
           }
           const execute = {

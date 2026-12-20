@@ -114,7 +114,6 @@ suite.define(() => {
         agents: { defaults: { fastModeDefault: true } },
       });
       const priorReads = (await gateway.getRequests("config.get")).length;
-      // The applied-config refresh must see the same snapshot as the save acknowledgment.
       await gateway.setMethodResponse("config.get", snapshot(true, "speed-2"));
       await gateway.resolveDeferred("config.patch");
       await gateway.waitForRequest("config.get", { after: priorReads });

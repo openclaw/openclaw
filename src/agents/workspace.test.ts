@@ -14,6 +14,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../test/helpers/workspace-filesystem-block.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -22,6 +23,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { resolveBootstrapFilesForRun } from "./bootstrap-files.js";
 import { registerWorkspaceBootstrapTests } from "./workspace-bootstrap.test-utils.js";
 import * as workspaceFilesystem from "./workspace-filesystem.js";
 import { LEGACY_WORKSPACE_ATTESTATION_HEADER } from "./workspace-legacy-state.js";
@@ -33,6 +35,7 @@ import {
   readWorkspaceStateSnapshot,
   replaceWorkspaceAttestation,
 } from "./workspace-state-store.js";
+import { fileDiffersFromTemplate } from "./workspace-template-load.js";
 import {
   DEFAULT_AGENTS_FILENAME as AGENTS,
   DEFAULT_BOOTSTRAP_FILENAME as BOOTSTRAP,
@@ -188,6 +191,47 @@ it("keeps warm workspace setup off synchronous filesystem existence checks", asy
   expect(stat).not.toHaveBeenCalled();
 });
 
+it.skipIf(Boolean(process.versions.bun)).each([
+  [16 * 1024, 16 * 1024],
+  [1024 * 1024, 256 * 1024],
+])(
+  "bounds and attributes workspace evidence allocations for a %i-byte file",
+  async (fileBytes, maxReadBuffer) => {
+    await ensureWorkspace();
+    await writeWorkspaceFile(AGENTS, "a".repeat(fileBytes));
+    const allocate = Buffer.allocUnsafeSlow.bind(Buffer);
+    const allocations: number[] = [];
+    const monitor = createMainThreadStallMonitor();
+    const spy = vi.spyOn(Buffer, "allocUnsafeSlow").mockImplementation((size) => {
+      if (getMainThreadTaskName() === "workspace:bootstrap:read-evidence") {
+        allocations.push(size);
+      }
+      return allocate(size);
+    });
+    try {
+      await ensureWorkspace();
+      expect(allocations.length).toBeGreaterThan(0);
+      expect(Math.max(...allocations)).toBeLessThanOrEqual(maxReadBuffer);
+    } finally {
+      spy.mockRestore();
+      monitor.stop();
+    }
+  },
+);
+
+it("preserves generated evidence hashes when decoded characters cross read boundaries", async () => {
+  await ensureWorkspace();
+  const filename = workspacePath(AGENTS);
+  const bytes = Buffer.concat([
+    Buffer.alloc(256 * 1024 - 1, 65),
+    Buffer.from("🚀"),
+    Buffer.from([0xff]),
+  ]);
+  await fs.writeFile(filename, bytes);
+  const hash = createHash("sha256").update(bytes.toString("utf8")).digest("hex");
+  await expect(fileDiffersFromTemplate(path.dirname(filename), AGENTS, hash)).resolves.toBe(false);
+});
+
 it("refuses to re-seed a future-attested workspace after only generated remnants survive", async () => {
   await ensureWorkspace();
   const snapshot = await readWorkspaceStateSnapshot(tempDir);
@@ -196,6 +240,34 @@ it("refuses to re-seed a future-attested workspace after only generated remnants
   await replaceWorkspace({ [AGENTS]: generatedAgents });
   await expectWorkspaceVanished(ensureWorkspace());
   await expectPathMissing(workspacePath(BOOTSTRAP));
+});
+
+it.each([
+  [AGENTS, /## Memory\n[\s\S]*?(?=## Tools\n)/u],
+  [USER, /, and keep history in `memory\/`/u],
+] as const)("preserves edits to %s after moving file guidance", async (name, rule) => {
+  await ensureWorkspace();
+  const current = await readWorkspaceFile(name);
+  const stock = await fs.readFile(
+    new URL(`../../test/fixtures/workspace-v2026.12.11/stock-${name}`, import.meta.url),
+    "utf8",
+  );
+  const promptFile = async () =>
+    (await resolveBootstrapFilesForRun({ workspaceDir: tempDir })).find((f) => f.name === name);
+  await writeWorkspaceFile(name, stock);
+  await fs.unlink(workspacePath(BOOTSTRAP));
+  const hashes = new Map((await readWorkspaceStateSnapshot(tempDir)).attestation!.generatedHashes);
+  hashes.set(name, createHash("sha256").update(stock).digest("hex"));
+  await attest(hashes);
+  expect(await fileDiffersFromTemplate(tempDir, name)).toBe(false);
+  expect((await promptFile())?.content).toBe(current);
+  expect(await readWorkspaceFile(name)).toBe(stock);
+  const edited = stock.replace(rule, "");
+  await writeWorkspaceFile(name, edited);
+  await ensureWorkspace();
+  expect(await fileDiffersFromTemplate(tempDir, name)).toBe(true);
+  expect((await promptFile())?.content).toBe(edited);
+  expect(current).not.toMatch(/memory\/|MEMORY\.md/u);
 });
 
 it("accepts attested historical AGENTS.md while ignoring retired generated hashes", async () => {
@@ -281,7 +353,6 @@ it("requires Doctor when SQLite setup state coexists with a legacy attestation",
 
 it.each([
   ["no attestation", undefined],
-  // A one-shot run attests project content without initializing the workspace.
   ["an expired content-only attestation", Date.now() - 25 * 60 * 60 * 1000],
 ])(
   "treats git-backed workspaces as existing even when template files are missing: %s",
@@ -395,15 +466,18 @@ it("does not read setup state for an absent bootstrap file and refreshes after a
 it("propagates a transient profile read after the retry budget is exhausted", async () => {
   await ensureWorkspace();
   const identityPath = workspacePath(IDENTITY);
-  const originalReadFile = fs.readFile.bind(fs);
-  vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (filePath, flags, mode) => {
+    const file = await open(filePath, flags, mode);
     if (filePath === identityPath) {
-      throw Object.assign(new Error("Unknown system error -11, read"), {
-        code: "EAGAIN",
-        errno: -11,
-      });
+      vi.spyOn(file, "read").mockRejectedValue(
+        Object.assign(new Error("Unknown system error -11, read"), {
+          code: "EAGAIN",
+          errno: -11,
+        }),
+      );
     }
-    return await originalReadFile(filePath, options);
+    return file;
   });
   await expect(ensureWorkspace()).rejects.toMatchObject({ code: "EAGAIN" });
 });
@@ -600,7 +674,6 @@ it.for(["success", "failure", "retired", "retired-before-spawn"] as const)(
     const baseEnv = gitTestEnvironment();
     const realGit = resolveExecutablePath("git", { env: baseEnv });
     expect(realGit).toBeDefined();
-    // Retained workers must not carry another test's executable environment.
     await drainGlobalSingletonLifecycleState("restart", { retainSharedState: true });
     let attempts = 0;
     let childPid: number | undefined;
@@ -735,6 +808,17 @@ describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   () => {
     afterEach(async () => {
       await fs.chmod(tempDir, 0o700);
+    });
+
+    it("reports unreadable instructions when the workspace can be listed but not searched", async () => {
+      await fs.chmod(tempDir, 0o444);
+      await expect(fs.readdir(tempDir)).resolves.toEqual([]);
+      await expect(readWorkspaceFile(AGENTS)).rejects.toMatchObject({ code: "EACCES" });
+
+      const files = await loadWorkspaceBootstrapFiles(tempDir, [AGENTS, USER]);
+      expect(files).toMatchObject([
+        { name: AGENTS, missing: false, content: expect.stringContaining("[UNREADABLE:") },
+      ]);
     });
 
     it.each([

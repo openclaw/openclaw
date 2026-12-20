@@ -462,6 +462,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
     compareOpenClawReleaseVersions,
     resolveOpenClawStateSqlitePath,
     watchNodeHostParentStdin,
+    holdPackageReleaseLease,
   } = await import(
     pathToFileURL(path.join(packageRoot, "dist", "node-host-launcher-bootstrap.js")).href
   );
@@ -480,6 +481,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
     }
     return compared;
   };
+  // The supervisor respawns from this release, so it keeps it until exit.
+  holdPackageReleaseLease(packageRoot);
   const runtimeDirectory = path.join(stateDir, "node-runtime");
   const currentPath = path.join(runtimeDirectory, "current");
   let active = { entryPath, packageRoot, manifest: readPackage(packageRoot) };

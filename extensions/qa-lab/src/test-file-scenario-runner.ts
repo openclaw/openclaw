@@ -137,7 +137,6 @@ async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
     params.scenario.execution.kind === "script" && !isDockerE2eScenario(params.scenario);
   if (requiresProducerEvidence) {
     const scenarioOutputDir = path.join(params.outputDir, params.scenario.id);
-    // The enclosing attempt root is exclusive, so old runs remain untouched.
     await fs.mkdir(scenarioOutputDir);
   }
   const steps = buildQaScenarioCommandSteps(params.scenario, {
@@ -176,8 +175,6 @@ async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
             : `${path.basename(step.command)} exited with ${result.exitCode}`);
         break;
       }
-      // Chromium installation and script producers do not execute Vitest tests.
-      // Only the final native test command can prove an assertion actually ran.
       if (isNativeVitestStep) {
         failureMessage = await readNativeVitestExecutionFailure(params);
         if (failureMessage) {
@@ -255,7 +252,6 @@ function resolveScenarioTimeoutMs(scenario: QaTestFileScenario, commandTimeoutMs
 }
 
 export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams) {
-  // Each scheduled instance owns its own object identity, even for repeated ids.
   const scenarios = params.scenarios
     .filter(isQaTestFileScenario)
     .map((scenario) => structuredClone(scenario));
@@ -313,7 +309,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
         ] as const;
       }),
     );
-    // Scheduling order stays stable even when longest-budget-first execution differs.
     summary.entries.sort(
       (a, b) =>
         (entryOrder.get(a.binding.occurrenceId) ?? 0) -
@@ -359,8 +354,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     ];
     const producer = result.producerEvidence && structuredClone(result.producerEvidence);
     if (producer?.schemaVersion === 2) {
-      // The v2 adapter returned repo-relative paths. Declare that known base
-      // when these newly captured rows enter this v3 invocation.
       for (const entry of producer.entries) {
         for (const item of entry.execution?.artifacts ?? []) {
           item.path = toRepoArtifactPath(params.repoRoot, path.resolve(params.repoRoot, item.path));
@@ -404,8 +397,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       if (producer.schemaVersion === 3) {
         childEvidence = producer;
       } else {
-        // A v2 reporter has no recorded schedule. Bind its rows only to this
-        // actual read, retaining a distinct producer observation without inventing history.
         const producerId = randomUUID();
         childEvidence = buildQaOccurrenceEvidenceSummary({
           generatedAt: producer.generatedAt,
@@ -451,8 +442,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
               entries: producer?.entries ?? [],
             }).status
           : result.status,
-        // Legacy reporters bind only to this observed invocation, never inferred
-        // assertion ids or target receipts. Their rows stay immutable and ordered.
         entries: hasProducerEntries
           ? producer!.entries.map((entry) => withScenarioCoverage(entry, result.scenario))
           : commandRows(),
@@ -464,8 +453,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       const selected = invocation.selectedObservation(index)!;
       const first = selected.entries[0];
       result.status = selected.occurrence.terminalStatus ?? "fail";
-      // Reuse producer precedence and fallback text: its first row may pass
-      // while a later check owns the retained attempt's failure.
       result.failureMessage = statusFromProducerEntries({
         allowBlockedEvidence:
           result.scenario.execution.kind === "script" &&
@@ -515,8 +502,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       })),
   ];
   if (params.failFast !== true && scenarios[0]?.execution.kind === "script") {
-    // Native producers stay serial because they may rebuild shared dist output.
-    // Longest declared budgets run first so one late producer cannot starve at the suite deadline.
     executionUnits.sort(
       (left, right) => right.timeoutMs - left.timeoutMs || left.order - right.order,
     );

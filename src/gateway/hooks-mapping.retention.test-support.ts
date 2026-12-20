@@ -41,7 +41,6 @@ async function invokeMappings() {
 }
 const inspector = allocation ? new Session() : undefined;
 try {
-  // Warm the real import and mapping path before measuring reload-only growth.
   await invokeMappings();
   await collectForRetentionCheck("hook-transform-warm");
   const baselineHeap = process.memoryUsage().heapUsed;
@@ -87,7 +86,6 @@ try {
   }
   if (!measure) {
     await expectLiveObjects(references, modules);
-    // Reloads must still observe source edits, including equal-length replacements.
     const changed = mappings[0]!.transform.modulePath;
     fs.writeFileSync(changed, fs.readFileSync(changed, "utf8").replace("original", "modified"));
     commitHookTransformMappingReload();

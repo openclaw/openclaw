@@ -117,7 +117,6 @@ describe("Matrix encrypted startup ownership", () => {
   });
   afterEach(async () => {
     await Promise.all(stops.map((stop) => stop()));
-    // Failed SDK initialization/stop retain custody until process exit; retire test-owned locks.
     resetFileLockStateForTest();
     await drainFileLockStateForTest();
     await resetMatrixTestStores();

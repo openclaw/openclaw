@@ -71,8 +71,6 @@ export async function selectUpdateRepairInference(params: {
       };
       let accepted: boolean;
       try {
-        // Runtime auth owns inherited profiles and OAuth refresh. Browse-only
-        // readiness cannot decide whether a refreshable credential can run.
         accepted = route.authProfileId
           ? Boolean(
               await resolveApiKeyForProviderCore({
@@ -98,7 +96,6 @@ export async function selectUpdateRepairInference(params: {
       config: params.config,
       routePolicy: {
         expand: async (base) => {
-          // Execution aliases identify the runner, not the configured model provider.
           const primaryProvider = base.modelLabel.slice(0, base.modelLabel.indexOf("/"));
           const candidates = resolveModelCandidateChain({
             cfg: params.config,

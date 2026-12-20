@@ -15,6 +15,7 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  pendingFirstRunWelcome: undefined,
   forkRequesterUserEntryId: undefined,
   titleFallbackReady: undefined,
   localWorkspaceHandoff: undefined,
@@ -35,6 +36,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "pendingFirstRunWelcome",
   "forkRequesterUserEntryId",
   "titleFallbackReady",
   "localWorkspaceHandoff",
@@ -42,6 +44,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "profileInvolvement",
   "cliHistoryBoundary",
   "publicShare",
+  "participantToolGrants",
   "activeWriterRunId",
   "lastRunId",
   "lifecycleRunId",
@@ -59,6 +62,19 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "transcriptByteCompactionLatch",
 ] as const satisfies readonly (keyof SessionEntryWithForkRequesterInput)[];
 
+/** Fork lineage for readers outside the Gateway; the recorded room stays internal. */
+export function projectPublicForkSource(
+  forkSource: InternalSessionEntry["forkSource"],
+): InternalSessionEntry["forkSource"] {
+  return (
+    forkSource && {
+      sessionKey: forkSource.sessionKey,
+      sessionId: forkSource.sessionId,
+      ...(forkSource.entryId ? { entryId: forkSource.entryId } : {}),
+    }
+  );
+}
+
 function stripPrivateSessionEntryFields(
   entry: InternalSessionEntry,
   identity: "public" | "execution",
@@ -75,7 +91,6 @@ function stripPrivateSessionEntryFields(
   for (const key of PRIVATE_SESSION_ENTRY_KEYS) {
     delete projected[key];
   }
-  // Existing databases may retain retired execution-recovery snapshots. Never expose them.
   for (const key of Object.keys(projected)) {
     if (
       key === "pendingExecNotifications" ||
@@ -87,7 +102,12 @@ function stripPrivateSessionEntryFields(
   }
   if (identity === "public") {
     delete projected.delegatedOperatorSource;
+    // Conversation content for the next request, not session metadata.
+    delete projected.idleSummary;
     delete projected.inheritedTelegramPostingRestrictions;
+    if (projected.forkSource) {
+      projected.forkSource = projectPublicForkSource(projected.forkSource);
+    }
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
     }
@@ -103,7 +123,6 @@ function stripPrivateSessionEntryFields(
   return projected;
 }
 
-/** Internal execution retains the immutable sandbox actor, not its display projection. */
 export function projectExecutionSessionEntry(entry: InternalSessionEntry): SessionEntry {
   return stripPrivateSessionEntryFields(entry, "execution");
 }
@@ -118,14 +137,15 @@ export function projectPublicSessionEntryPatch(
   return stripPrivateSessionEntryFields(patch, "public");
 }
 
-// A completed context rewrite invalidates the previous run snapshot, not the transcript ledger.
-export const COMPACTION_RUN_USAGE_CLEAR_PATCH = {
+export const SESSION_RUN_USAGE_CLEAR_PATCH = {
   usageReport: undefined,
   inputTokens: undefined,
   outputTokens: undefined,
   cacheRead: undefined,
   cacheWrite: undefined,
+  cacheUnmeasuredInput: undefined,
   estimatedCostUsd: undefined,
+  promptCacheExpiresAt: undefined,
 } satisfies Partial<InternalSessionEntry>;
 
 export function projectCompactionAccountingPatch(
@@ -134,9 +154,7 @@ export function projectCompactionAccountingPatch(
     amount?: number;
     compactionKind?: "context-engine" | "native-harness";
     now?: number;
-    /** Null invalidates an earlier estimate without incrementing the boundary count. */
     tokensAfter?: number | null;
-    /** Omission preserves host suppression; null clears it across the worker boundary. */
     transcriptByteCompactionLatch?: InternalSessionEntry["transcriptByteCompactionLatch"] | null;
   },
 ): Partial<InternalSessionEntry> {
@@ -153,7 +171,7 @@ export function projectCompactionAccountingPatch(
     ...(params.transcriptByteCompactionLatch !== undefined
       ? { transcriptByteCompactionLatch: params.transcriptByteCompactionLatch ?? undefined }
       : {}),
-    ...(incrementBy > 0 || tokensAfter !== undefined ? COMPACTION_RUN_USAGE_CLEAR_PATCH : {}),
+    ...(incrementBy > 0 || tokensAfter !== undefined ? SESSION_RUN_USAGE_CLEAR_PATCH : {}),
     ...(incrementBy > 0 ? { contextBudgetStatus: undefined } : {}),
   };
   if (params.compactionKind === "context-engine") {

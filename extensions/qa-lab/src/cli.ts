@@ -133,7 +133,6 @@ function validateQaRunMode(opts: QaRunCliOptions, command: Command) {
 }
 
 function validateQaScenarioSelection(opts: QaScenarioRunCliOptions, command: Command) {
-  // Keep omitted defaults distinct from an explicitly empty selection.
   if (command.getOptionValueSource("scenario") === "cli" && opts.scenario?.length === 0) {
     throw new Error("--scenario must name at least one non-empty scenario id.");
   }
@@ -428,7 +427,7 @@ export function registerQaLabCli(program: Command) {
     );
 
   qa.command("jsonl-replay")
-    .description("Replay curated JSONL transcripts through the runtime parity replay harness")
+    .description("List curated JSONL transcripts and user turns without running either runtime")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")
     .option(
       "--transcripts <path>",
@@ -444,6 +443,18 @@ export function registerQaLabCli(program: Command) {
     .option("--output-dir <path>", "Artifact directory for the JSONL replay report")
     .action(
       qaCliAction(async (opts) => (await loadQaLabCliRuntime()).runQaJsonlReplayCommand(opts)),
+    );
+
+  qa.command("knowledge-eval")
+    .description("Compare saved corrections and fresh-chat answers on two OpenClaw builds")
+    .requiredOption("--baseline <checkout>", "Built baseline checkout")
+    .requiredOption("--candidate <checkout>", "Built candidate checkout")
+    .option("--output-dir <path>", "Repository-relative directory for trial results")
+    .action(
+      qaCliAction(async (opts: { baseline: string; candidate: string; outputDir?: string }) => {
+        const { runKnowledgeEval } = await import("./knowledge-eval.js");
+        await runKnowledgeEval(opts);
+      }),
     );
 
   qa.command("character-eval")

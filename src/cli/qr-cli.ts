@@ -51,7 +51,6 @@ function shouldResolveLocalGatewayPasswordSecret(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  // Default/implicit password auth may require resolving a local SecretRef before encoding setup.
   if (trimToUndefined(env.OPENCLAW_GATEWAY_PASSWORD)) {
     return false;
   }
@@ -152,7 +151,7 @@ async function printQrSetup(
     if (resolved.accessDowngraded) {
       defaultRuntime.error(theme.warn(LIMITED_TRANSPORT_WARNING));
     }
-    defaultRuntime.log(setupCode);
+    defaultRuntime.writeStdout(setupCode);
     return;
   }
 
@@ -181,7 +180,7 @@ async function printQrSetup(
     `  ${theme.command(formatCliCommand("openclaw devices approve <requestId>"))}`,
   );
 
-  defaultRuntime.log(lines.join("\n"));
+  defaultRuntime.writeStdout(lines.join("\n"));
 }
 
 export function registerQrCli(program: Command) {

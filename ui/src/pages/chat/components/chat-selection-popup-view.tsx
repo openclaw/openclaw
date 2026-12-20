@@ -1,4 +1,5 @@
 import { Portal, render } from "@solidjs/web";
+import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { escapeChatSelectionText } from "../../../lib/chat/chat-selection-quote.ts";
@@ -8,7 +9,6 @@ import {
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { selectedMathParts } from "./chat-comment-anchor.ts";
 import {
   type ChatSelectionPopupActions,
   registerChatSelectionPopup,
@@ -26,7 +26,6 @@ export function showChatSelectionToolbar(
   const container = range.commonAncestorContainer;
   const selectionElement = container instanceof Element ? container : container.parentElement;
   const bubble = selectionElement?.closest<HTMLElement>(".chat-bubble");
-  // A cross-message range has no single source message.
   if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
@@ -50,11 +49,7 @@ export function showChatSelectionToolbar(
     prefix.selectNodeContents(bubble);
     prefix.setEnd(current.startContainer, current.startOffset);
     const start = prefix.toString().length;
-    const parts = selectedMathParts(bubble, current, (part) => {
-      selection.removeAllRanges();
-      selection.addRange(part);
-      return selection.toString();
-    });
+    const parts = selectedRenderedMathParts(selection);
     const source = {
       text: parts?.join("") ?? text,
       ...(parts && {
@@ -93,10 +88,7 @@ export function showChatSelectionToolbar(
             </button>
           ) : undefined}
           {actions.onAddToHomeAgent ? (
-            <button
-              type="button"
-              onClick={() => activate((source) => actions.onAddToHomeAgent?.(source))}
-            >
+            <button type="button" onClick={() => activate(actions.onAddToHomeAgent)}>
               {t("chat.messages.addToHomeAgent")}
             </button>
           ) : (
@@ -159,9 +151,6 @@ export function mountChatSelectionPopup(
   paneId: string,
   dispose: () => void,
   onEscape?: () => void,
-  // A layout-driven transcript scroll must not dismiss in-progress input. The
-  // annotation editor supplies its own policy; the selection toolbar keeps the
-  // default scroll dismissal.
   shouldDismissOnScroll: () => boolean = () => true,
 ) {
   const signal = registerChatSelectionPopup(popup, paneId, dispose);
