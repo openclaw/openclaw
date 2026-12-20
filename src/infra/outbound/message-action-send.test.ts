@@ -72,6 +72,28 @@ describe("runMessageAction plugin dispatch", () => {
   beforeEach(() => {
     resetMessageActionRunnerMocks();
   });
+  it("requests an exact route before a checked send and does not send if refused", async () => {
+    registerGatewayChat();
+    const checkSessionRoute = vi.fn(async () => {
+      throw new Error("inexact route");
+    });
+
+    await expect(
+      gatewaySend({ message: "hello" }, { agentId: "main", checkSessionRoute }),
+    ).rejects.toThrow("inexact route");
+    expect(resolveOutboundSessionRoute).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requireExactSession: true }),
+    );
+    expect(checkSessionRoute).toHaveBeenCalledWith(null);
+    expect(mocks.executeSendAction).not.toHaveBeenCalled();
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+
+    await gatewaySend({ message: "hello" }, { agentId: "main" });
+    expect(vi.mocked(resolveOutboundSessionRoute).mock.lastCall?.[0]).not.toHaveProperty(
+      "requireExactSession",
+    );
+  });
+
   describe("alias-based plugin action dispatch", () => {
     useActionHubPluginFixture();
     it("routes an inherited reply through its canonical root", async () => {
