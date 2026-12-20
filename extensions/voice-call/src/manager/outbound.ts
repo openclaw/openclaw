@@ -167,6 +167,19 @@ export async function initiateCall(
 
   ctx.pendingCallAdmissions.add(callId);
   try {
+    // Reserve capacity during lookup, but reject unsupported speech before persisting or dialing.
+    // Notify announcements belong to the carrier and never need this model capability.
+    const hasOpening = Boolean(initialMessage?.trim());
+    if (
+      mode === "conversation" &&
+      ctx.getRealtimeConversationUnavailableReason &&
+      (hasOpening || ctx.config.realtime?.consultPolicy === "always")
+    ) {
+      const error = await ctx.getRealtimeConversationUnavailableReason(agentId, hasOpening);
+      if (error) {
+        return { callId: "", success: false, error };
+      }
+    }
     await ctx.mutationQueue.enqueue("state", async () => {
       await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
       ctx.activeCalls.set(callId, callRecord);

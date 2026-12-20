@@ -41,7 +41,10 @@ import {
 import { resolveCallTranscriptionLanguage } from "../call-brief.js";
 import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "../config.js";
 import type { CallManager } from "../manager.js";
-import { REALTIME_VOICE_END_CALL_TOOL_NAME } from "../realtime-call-control.js";
+import {
+  REALTIME_VOICE_END_CALL_TOOL_NAME,
+  realtimeConversationUnavailableReason,
+} from "../realtime-call-control.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
@@ -684,13 +687,11 @@ export class RealtimeCallHandler {
       return null;
     }
 
-    const message =
-      registration.capabilities?.supportsPromptedSpeech === false &&
-      sessionPolicy.consultPolicy === "always"
-        ? "Select a model with prompted speech for consultPolicy always, or choose auto."
-        : normalizeOptionalString(callRecord.metadata?.initialMessage)
-          ? registration.capabilities?.initialGreetingUnavailableReason
-          : undefined;
+    const message = realtimeConversationUnavailableReason(
+      registration.capabilities,
+      Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
+      sessionPolicy.consultPolicy,
+    );
     if (message) {
       console.warn(`[voice-call] ${message}`);
       if (!this.activeBridgesByCallId.has(callId)) {
