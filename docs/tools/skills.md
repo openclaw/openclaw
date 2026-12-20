@@ -113,6 +113,8 @@ affects new selections. Disabling it removes it from new-session defaults.
 
 A new session selects up to 64 enabled library skills, personal skills first. Agent
 allowlists, required binaries, and OS restrictions still apply.
+The Control UI slash menu previews these defaults before the first message,
+including when a project is selected.
 
 | Limit                        | Value                                  |
 | ---------------------------- | -------------------------------------- |
