@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { resolveProviderAuths } from "./provider-usage.auth.js";
 
 const {
@@ -291,45 +292,70 @@ describe("provider usage auth boundary", () => {
     expect(auths).toEqual([{ provider: "deepseek", token: "saved-deepseek-secret" }]);
   });
 
-  it("uses the saved profile before rotation for both usage helpers", async () => {
-    const bound = "deepseek:manual";
-    const active = "deepseek:active";
-    const store = seed(
-      {
-        [bound]: { type: "api_key", provider: "deepseek", key: "bound-key" },
-        [active]: { type: "api_key", provider: "deepseek", key: "active-key" },
-      },
-      { deepseek: [active] },
-    );
-    resolveKey.mockImplementation(async ({ profileId }) => ({
-      apiKey: profileId === bound ? "bound-key" : "active-key",
-      provider: "deepseek",
-    }));
-    let candidates: string[] | undefined;
-    let legacy: string | undefined;
-    resolvePlugin.mockImplementationOnce(async ({ context }) => {
-      candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.({});
-      legacy = context.resolveApiKeyFromConfigAndStore({});
-      return candidates?.[0] ? { token: candidates[0] } : undefined;
-    });
-    const result = await resolveProviderAuths({
-      providers: ["deepseek"],
-      env: {},
-      config: {
-        models: {
-          providers: {
-            deepseek: { baseUrl: "https://api.deepseek.com", apiKey: bound, models: [] },
+  it.each(["outside rotation", "cooling down", "unavailable"])(
+    "selects usage candidates when the saved account is %s",
+    async (condition) => {
+      const bound = "deepseek:manual";
+      const active = "deepseek:active";
+      const cooling = condition === "cooling down";
+      const unavailable = condition === "unavailable";
+      const store: AuthProfileStore = seed(
+        {
+          [bound]: {
+            type: "api_key",
+            provider: "deepseek",
+            ...(unavailable
+              ? { keyRef: { source: "env", provider: "default", id: "DEEPSEEK_TEST_KEY" } }
+              : { key: "bound-key" }),
+          },
+          [active]: { type: "api_key", provider: "deepseek", key: "active-key" },
+        },
+        { deepseek: cooling ? [active, bound] : [active] },
+      );
+      if (cooling) {
+        store.usageStats = { [bound]: { cooldownUntil: Date.now() + 60_000 } };
+      }
+      resolveKey.mockImplementation(async ({ profileId }) => {
+        if (profileId === bound && unavailable) {
+          throw new SecretSurfaceUnavailableError({
+            ownerKind: "account",
+            ownerId: bound,
+            state: "unavailable",
+            paths: [],
+            refKeys: [],
+            reason: "secret resolution failed",
+          });
+        }
+        return { apiKey: profileId === bound ? "bound-key" : "active-key", provider: "deepseek" };
+      });
+      let candidates: string[] | undefined;
+      let legacy: string | undefined;
+      resolvePlugin.mockImplementationOnce(async ({ context }) => {
+        candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.({});
+        legacy = context.resolveApiKeyFromConfigAndStore({});
+        return candidates?.[0] ? { token: candidates[0] } : undefined;
+      });
+      const result = await resolveProviderAuths({
+        providers: ["deepseek"],
+        env: {},
+        config: {
+          models: {
+            providers: {
+              deepseek: { baseUrl: "https://api.deepseek.com", apiKey: bound, models: [] },
+            },
           },
         },
-      },
-      store,
-    });
-    expect(candidates).toEqual(["bound-key", "active-key"]);
-    expect(legacy).toBe(candidates?.[0]);
-    expect(result).toEqual([{ provider: "deepseek", token: "bound-key" }]);
-    expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual([bound, active]);
-  });
-
+        store,
+      });
+      const ordered = cooling ? ["active-key", "bound-key"] : ["bound-key", "active-key"];
+      expect(candidates).toEqual(unavailable ? ["active-key"] : ordered);
+      expect(legacy).toBe(candidates?.[0]);
+      expect(result).toEqual([{ provider: "deepseek", token: legacy }]);
+      expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual(
+        cooling ? [active, bound] : [bound, active],
+      );
+    },
+  );
   it("keeps a literal config api key as the first usage candidate", async () => {
     seed({}, { deepseek: [] });
     let firstCandidate: string | undefined;

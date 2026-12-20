@@ -10,6 +10,7 @@ import {
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
 import { resolveAuthProfileEligibility } from "../agents/auth-profiles/order.js";
+import { isProfileInCooldown } from "../agents/auth-profiles/usage-state.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { resolveProviderEntryApiKeyProfileReference } from "../agents/model-auth-provider-config.js";
@@ -27,7 +28,6 @@ import { resolveProviderUsageAuthWithPlugin } from "../plugins/provider-runtime.
 import type { ProviderUsageAuthToken } from "../plugins/provider-runtime.types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveProviderAuthEnvVarCandidatesCore } from "../secrets/provider-env-vars.js";
-import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
 import { isOAuthOnlyUsageProvider } from "./provider-usage.shared.js";
 import type { UsageProviderId } from "./provider-usage.types.js";
@@ -112,7 +112,6 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
     resolveAuthProfileOrder({ cfg: params.state.cfg, store, provider }),
   );
   const provider = candidate?.configuredProvider;
-  let boundProfileId: string | undefined;
   if (provider) {
     const cfg = params.state.cfg;
     const reference = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
@@ -125,12 +124,16 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
         reference.kind === "profile" &&
         resolveAuthProfileEligibility({ cfg, provider, store, profileId }).eligible
       ) {
-        boundProfileId = profileId;
-        profileIds.unshift(profileId);
+        // Prefer the binding without promoting a cooling account above a healthy one.
+        if (isProfileInCooldown(store, profileId)) {
+          profileIds.push(profileId);
+        } else {
+          profileIds.unshift(profileId);
+        }
       }
     }
   }
-  return { candidates, store, profileIds: dedupeProfileIds(profileIds), boundProfileId };
+  return { candidates, store, profileIds: dedupeProfileIds(profileIds) };
 }
 
 function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
@@ -171,7 +174,7 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
   if (params.state.allowAuthProfileStore) {
     await resolveUsageAuthStore(params.state);
   }
-  const { candidates, store, profileIds, boundProfileId } = prepareProviderApiKeyCandidates(params);
+  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
   if (!store) {
     return candidates;
   }
@@ -192,11 +195,8 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
         ...(params.state.signal ? { signal: params.state.signal } : {}),
       });
       params.state.signal?.throwIfAborted();
-    } catch (error) {
+    } catch {
       params.state.signal?.throwIfAborted();
-      if (profileId === boundProfileId && error instanceof SecretSurfaceUnavailableError) {
-        throw error;
-      }
       // Preserve the remaining credential candidates when one SecretRef fails.
       continue;
     }
