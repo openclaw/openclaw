@@ -25,8 +25,7 @@ whose base changed on a cold resume. When Codex configuration sets
 `model_instructions_file` or `instructions` (for example in `~/.codex/config.toml`
 with `appServer.homeScope: "user"`), that operator policy stays the base and
 OpenClaw sends its policy at the start of the developer instructions instead.
-Ring-zero threads keep empty base instructions, and app-server tool declarations
-are unchanged. Supervised threads, including canonical forks, have no outer
+App-server tool declarations are unchanged. Supervised threads, including canonical forks, have no outer
 OpenClaw runtime plan, so their provider guidance resolves from the thread's
 native provider and model. Their authentication and routing stay native.
 
@@ -62,8 +61,8 @@ OpenClaw does not write synthetic Codex project-doc files or depend on Codex
 fallback filenames for persona files, because Codex fallbacks only apply when
 `AGENTS.md` is missing. Ordinary policy-restricted turns have no native
 filesystem environment, so OpenClaw instead sends the bounded workspace
-`AGENTS.md` snapshot as thread-level developer instructions. Ring-zero,
-lightweight, message-only, and tool-disabled internal turns suppress that
+`AGENTS.md` snapshot as thread-level developer instructions. Lightweight,
+message-only, and tool-disabled internal turns suppress that
 carrier.
 
 For OpenClaw workspace parity, local tool notes live in the `## Tools` section

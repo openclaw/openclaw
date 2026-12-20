@@ -97,12 +97,9 @@ edits keep their normal automatic save behavior.
 ### Agent provenance
 
 OpenClaw records how each configured agent was created: `operator` for CLI,
-onboarding, and Gateway requests; `agent` when the system agent requested it;
-and `template` when a Template install added it. Agent-created entries also retain the
-requesting agent id. A configured agent can ask OpenClaw to create another
-agent through its `openclaw` tool. The system agent files the typed operation,
-shows the requesting agent id to the operator, and creates the agent only after
-operator approval. Inspect the current creation hierarchy with:
+onboarding, and Gateway requests; `agent` for entries an agent requested in
+earlier releases, which also retain the requesting agent id; and `template` when
+a Template install added it. Inspect the current creation hierarchy with:
 
 ```bash
 openclaw agents list --tree
@@ -136,9 +133,8 @@ checkout is `openclaw templates add docs/reference/templates/roles/<role>`; foll
 the [Template preview and consent flow](/cli/templates#inspect-and-preview).
 
 You can also create the chief of staff or the full team from the Control UI:
-choose **New agent** in the sidebar or Agents home, then select the role or
-small-team recommendation in the custodian chat. Creation uses the same role
-templates and waits for your approval.
+choose **New agent** in the sidebar or Agents home to create an agent, or ask
+OpenClaw to add a role or the small team. Both use the same role templates.
 
 The relevant per-agent delegation fragment is:
 

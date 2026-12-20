@@ -25,6 +25,7 @@ vi.mock("../agents/model-auth.js", () => ({
   hasAvailableAuthForProvider: async () => true,
   resolveApiKeyForProviderCore: async () => ({ apiKey: "synthetic-credential" }),
 }));
+// mock-isolation: replaces the live model probe; tests must not call a provider.
 vi.mock("../setup-inference/setup-inference-turn.js", () => ({ runSetupInferenceTurn: probe }));
 
 const config: OpenClawConfig = {

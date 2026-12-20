@@ -252,6 +252,21 @@ it.each(["tui", "commands.modelsWrite", "tools.media.asyncCompletion"])(
   (path) => expect(migratePath(path, true).raw).not.toHaveProperty(path),
 );
 
+it("retires tools.openclaw at global and agent scope", () => {
+  const raw = config({
+    "tools.openclaw.autoApproveChanges": false,
+    "agents.entries.main.tools": { deny: ["exec"], openclaw: { autoApproveChanges: true } },
+  });
+  expectIssue(raw, "tools.openclaw");
+  expectIssue(raw, "agents", "Per-agent tools.openclaw");
+  const result = applyAll(raw);
+  expect(result.raw).not.toHaveProperty("tools.openclaw");
+  expect(result.raw).toHaveProperty("agents.entries.main.tools", { deny: ["exec"] });
+  expect(
+    findLegacyConfigIssues(result.raw).filter(({ message }) => message.includes("tools.openclaw")),
+  ).toEqual([]);
+});
+
 it("keeps evidence mismatches while stripping canonical conflict aliases", () => {
   const preserved = {
     "tools.media.audio.baseUrl": "https://provider-required.example",

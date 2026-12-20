@@ -692,6 +692,17 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
     id: "runtime.retired-config-keys",
     legacyRules: [
       rule(["tui"], "tui was retired and is ignored."),
+      rule(
+        ["tools", "openclaw"],
+        "tools.openclaw was retired; Ask OpenClaw config changes use the exec approval policy.",
+      ),
+      rule(["agents"], "Per-agent tools.openclaw was retired.", (value) => {
+        let found = false;
+        visitAgentConfigScopes({ agents: value }, (scope) => {
+          found ||= Object.hasOwn(getRecord(scope.tools) ?? {}, "openclaw");
+        });
+        return found;
+      }),
       rule(["commands", "modelsWrite"], "commands.modelsWrite was retired and is ignored."),
       rule(
         ["messages", "messagePrefix"],
@@ -752,6 +763,14 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
           "Removed agents.defaults.compaction.memoryFlush.model; memory flushes now use the active session model and its fallback chain.",
         );
       }
+      if (deleteRetiredPath(raw.tools, ["openclaw"])) {
+        changes.push("Removed retired tools.openclaw; config changes use the exec approval policy.");
+      }
+      visitAgentConfigScopes(raw, (scope, path) => {
+        if (deleteRetiredPath(scope.tools, ["openclaw"])) {
+          changes.push(`Removed retired ${path}.tools.openclaw.`);
+        }
+      });
       if (deleteRetiredPath(raw, ["tui"])) {
         changes.push("Removed retired tui config; the footer uses the default compact display.");
       }

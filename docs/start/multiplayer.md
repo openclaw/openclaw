@@ -118,8 +118,8 @@ discovery, skill, image, progress, GitHub publication, native child, and
 [conversation move](/tools/session-project) tools.
 Both lists accept ordinary tool names, groups, and wildcards for core, plugin,
 and MCP tools that are otherwise offered and authorized. There is no fixed upper
-allowlist, but the `openclaw` tool and Gateway configuration, role, membership,
-and restart mutations remain denied, even with `"*"`. Installing, uninstalling,
+allowlist, but Gateway configuration, role, membership, and restart mutations
+remain denied, even with `"*"`. Installing, uninstalling,
 enabling, or disabling plugins changes Gateway configuration and is also denied.
 Plugin reload is denied because it can approve new plugin capabilities.
 Agent policy can still deny

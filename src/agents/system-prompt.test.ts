@@ -402,10 +402,10 @@ describe("buildAgentSystemPrompt", () => {
       ["ACP needs agentId", 'sessions_spawn(runtime:"acp", thread:true)'],
     ],
     [
-      "keeps update and delegated controls distinct when both tools are present",
-      { toolNames: ["openclaw", "gateway"] },
+      "keeps config reads and update controls on the gateway tool",
+      { toolNames: ["gateway"] },
       [
-        "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`.",
+        "Read config with `gateway` (`config.get|config.schema.lookup`).",
         "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`",
         "which deletes rollback copies (`dryRun` previews)",
       ],

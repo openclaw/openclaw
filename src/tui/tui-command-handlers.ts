@@ -148,7 +148,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const setAgent = async (id: string) => {
     await setSession("", normalizeAgentId(id));
-    chatLog.addSystem(`agent set to ${state.currentAgentId}; use /openclaw to return`);
+    chatLog.addSystem(`agent set to ${state.currentAgentId}`);
   };
 
   const beginPickerRequest = (): PickerRequest => {

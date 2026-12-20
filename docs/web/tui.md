@@ -245,21 +245,22 @@ on the SSH host; the physical terminal viewer is not assumed to host Chrome.
 - Local shell commands receive `OPENCLAW_SHELL=tui-local` in their environment.
 - A lone `!` is sent as a normal message. Leading spaces do not trigger local exec.
 
-## OpenClaw setup and repair helper
+## Ask OpenClaw from the terminal
 
-OpenClaw is the ring-zero setup/repair assistant. It is exposed as `openclaw setup` after the configured default model passes a live inference check. If inference is unavailable, an interactive invocation returns to inference onboarding and automation fails with repair guidance. It runs inside the same local TUI shell as `openclaw tui --local`, backed by an AI agent restricted to OpenClaw's typed, approval-gated operations:
+`openclaw setup` on a configured install opens Ask OpenClaw: a normal TUI
+session on your default agent, with the same tools, approvals, and transcript
+as any other session. If the default model fails its live inference check, an
+interactive run starts inference onboarding instead and automation fails with
+repair guidance.
 
 ```bash
-openclaw setup                       # start interactively
-openclaw setup -m "status"           # run one request and exit
-openclaw setup -m "set default model openai/gpt-5.2" --yes   # apply a config write
+openclaw setup                        # open an Ask OpenClaw session
+openclaw setup -m "why is Telegram offline?"   # one request, then exit
 ```
 
-- Persistent config writes need approval: either approve interactively or pass `--yes`.
-- `--json` prints the startup overview as JSON instead of starting the chat.
-- From inside OpenClaw, an `open-tui` request exits OpenClaw and opens the regular agent TUI. One example is asking to talk to a normal agent. Use `/openclaw` there to come back.
-
-Use local mode when the current config already passes validation and you want the embedded agent to work on it. That agent inspects the config on the same machine, compares it against the docs, and helps repair drift. Local mode does not depend on a running Gateway.
+Config changes run as `openclaw config set|unset|patch` through exec, so the
+session's normal exec approvals apply. `--json` with no message prints the
+status overview.
 
 If `openclaw config validate` is already failing, start with `openclaw configure` or `openclaw doctor --fix` first. `openclaw chat` still needs a loadable config to start.
 

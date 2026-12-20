@@ -236,10 +236,10 @@ export function registerPluginsCli(program: Command) {
 
   plugins
     .command("pack")
-    .description("Bundle a built plugin into an exact artifact for activation approval")
+    .description("Bundle a built plugin into an installable archive")
     .option("--root <path>", "Plugin package root")
     .option("--out <path>", "Output .tgz file (must not exist)")
-    .option("--json", "Print the artifact path, SHA256, and activation request")
+    .option("--json", "Print the artifact path and SHA256")
     .action(async (opts: import("./plugins-feature-artifact.js").PluginsPackOptions) => {
       const { runPluginsPackCommand } = await import("./plugins-feature-artifact.js");
       await runPluginsPackCommand(opts);

@@ -74,6 +74,7 @@ async function callHandler(
  */
 async function forwardLegacyChat(options: GatewayRequestHandlerOptions): Promise<void> {
   const { params, respond, context } = options;
+  // SAFETY: validateSystemAgentChatParams admitted these params before this handler runs.
   const { sessionId, message } = params as { sessionId: string; message?: string };
   if (!message?.trim()) {
     respond(true, { sessionId, reply: LEGACY_CHAT_UPDATE_REPLY, action: "none" });
@@ -88,6 +89,7 @@ async function forwardLegacyChat(options: GatewayRequestHandlerOptions): Promise
     createSessionIfMissing: true,
     idempotencyKey: randomUUID(),
   });
+  // SAFETY: only reads runId, which is type-checked on the next line.
   const runId = (started.payload as { runId?: unknown } | undefined)?.runId;
   if (!started.ok || typeof runId !== "string") {
     respond(
@@ -101,6 +103,7 @@ async function forwardLegacyChat(options: GatewayRequestHandlerOptions): Promise
     runId,
     timeoutMs: LEGACY_CHAT_WAIT_MS,
   });
+  // SAFETY: agent.wait answers with its run result; status and error are checked before use.
   const result = done.payload as Parameters<typeof extractAgentRunText>[0] & {
     status?: string;
     error?: string;

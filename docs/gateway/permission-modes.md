@@ -71,88 +71,14 @@ Creating a worktree pins the working directory without selecting a permission mo
 
 When a session uses **Agent default**, the Control UI permission picker shows the agent's resolved posture when it matches a session mode, for example **Ask me** for `tools.exec.mode: "ask"` without a stricter host approval policy, and marks that mode's menu row **Default**. Resolution includes global settings, agent overrides, and host approval floors. **Default (Full Access)** also requires unrestricted Gateway-host execution to be available under effective tool policy and filesystem boundaries. Settings for a disabled tool grant no authority: `tools.exec.mode: "full"` cannot establish Full Access when `exec` is denied. Allowlist-only policy and non-equivalent `security`/`ask` pairs, including `ask: "always"`, keep the plain **Default** label. Agents whose sandbox configuration could apply to their sessions also keep plain **Default**, because effective policy cannot be stated at agent scope. The label is display metadata; execution checks the current run's authority. Selecting **Agent default** clears the session override; it does not save the displayed mode into the session.
 
-## Delegated setup and repair
+## Configuration changes
 
-When a regular agent delegates a persistent change through its `openclaw` tool,
-the host applies the requesting run's effective permission policy to the exact
-proposed operation. Explicit Full access supplies advance consent for the
-session's permitted changes, including non-ClawHub plugin sources and declared
-capabilities. These decisions are recorded as automatic, not as human clicks.
-Consent is recorded only for an authenticated explicit selection and is bound to
-that session incarnation. Configured new-session defaults and remembered native
-runtime consent do not supply it. Existing Full access sessions without this
-record retain their prior behavior: choose Ask me and then Full access to record
-a fresh selection. Clearing the mode or replacing the session ends that consent.
-Inferred Full Access can apply ordinary permitted changes automatically, but it
-does not supply explicit source or capability consent. Inference requires effective unrestricted
-execution on the Gateway host through a host-controlled execution path, with no
-unaccounted-for restricting policy. Settings for unavailable tools, a remote node,
-an exported tool catalog, or a requested native Full Access/bypass mode do not
-establish that authority. Applicable execution hooks can restrict it even when
-exec is configured as full with approvals off; hooks for unrelated tools do not.
-Restricted or unknown Default configurations require human approval unless an
-independent grant authorizes the change.
-
-This rule applies across the OpenClaw runtime, Codex, Claude, and external CLI
-backends. Backend identity alone supplies no grant. Current native integrations
-do not certify all effective client-side restrictions, so unknown Default native
-runs require exact approval for each persistent delegated change. Select
-OpenClaw Full Access or use the existing standing delegation setting below to
-avoid those repeated approvals. An allow-once decision authorizes only the exact
-proposal; it does not implicitly save a permission mode or standing grant. If the
-proposal explicitly changes `tools.openclaw.autoApproveChanges` or a per-agent
-override, approving it saves that standing policy for future permitted changes.
-
-Configuration approvals show the same proposed operation in the Control UI,
-CLI, and requesting chat. Known credential fields and recognized credential
-arguments are hidden. Environment and secret-store references keep their source,
-provider, and entry name visible when authored.
-Environment templates also identify the variables they read, including when a
-variable is embedded in a value or has a default; sensitive literal and default
-text stays hidden. If an exact file or exec reference could itself contain
-credentials, OpenClaw declines that delegated
-change. An admin with access to the computer running OpenClaw can inspect and
-apply it through the existing [config CLI](/cli/config#config-set-modes).
-For MCP servers, local model services, configured media/link commands, the
-installation policy command, and plugin-declared executable arguments, submit
-the complete `args` list as a string array for delegated review.
-The approval includes the currently configured command when one exists.
-OpenClaw declines individual indexed argument changes because the proposal does
-not include the surrounding arguments needed to identify credential values.
-Retry by submitting the complete updated list through the same delegated flow.
-Likewise, submit a complete SecretRef instead of changing its identity fields
-individually. The configuration writer continues to validate proposed values.
-
-Use [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
-globally or at `agents.entries.<agentId>.tools.openclaw.autoApproveChanges` to
-control this standing authorization. The per-agent value overrides the global
-default; omitted values inherit. `false` requires human approval unless the
-operator has selected Full access for this session. `true` grants delegated
-administration within the existing boundaries, but does not imply explicit
-source or capability consent. When unset at both scopes, the defaults above apply.
-A session selection does not change either standing setting.
-
-An explicit Full Access selection or `autoApproveChanges: true` grants delegated
-administration independently of direct tool access. It can permit changes that
-enable host code execution, such as configuring services or installing plugins,
-even when direct execution or file-editing tools are denied. To keep those changes
-under human review by default, set `autoApproveChanges: false` and use Ask me
-rather than selecting Full access for the session.
-
-An expressly requested change to this standing policy, or acceptance of declared
-plugin/Template capabilities, can use explicit Full access consent within the
-requesting operator's existing administrative authority. The new policy takes
-effect only through its normal validated writer; selecting Full access alone
-never saves a future grant. Inferred Full access and an existing standing grant
-cannot approve their own expansion. Delegation and child runs retain their
-restrictive inherited ceilings. Exact Template and dependency warnings use the
-same explicit consent; changed plans, capabilities and artifact tokens still fail
-validation. Other modes keep their existing approval requirements.
-
-An action can have lasting effects without granting future authority: installing
-a plugin or Template, changing configuration, or creating a permitted automation
-is not excluded merely because it persists. The session selection does not mint
-Full access consent for later sessions or change their admission policies.
+Agents change configuration with the [config CLI](/cli/config#config-set-modes)
+(`openclaw config set|unset|patch`) through `exec`, so the session's normal
+exec permission mode and approvals decide whether a change runs. Full access
+runs it; Ask me raises an exec approval for the exact command. The config
+writer validates every change before saving it. Credentials belong in Settings
+or `openclaw onboard`, not in chat.
 
 For peer session messages, each endpoint owns its consent. Explicit Full access
 satisfies that session’s `ask` decision; source-turn tightening still applies.
@@ -165,24 +91,6 @@ For node commands, explicit session consent also satisfies OpenClaw’s source-s
 strict-inline review while the effective execution policy remains full/off. The
 node still prepares the command and enforces its own deny, ask and strict-inline
 settings. No human approval is fabricated or forwarded on this automatic path.
-
-When approval is required, runs from messaging channels ask the
-requesting chat for approval: native approval cards where the channel supports
-them, otherwise a `/approve <id> allow-once|deny` reply. Webchat and terminal runs
-decide in the Control UI or apps, subject to their approval scopes and reviewer
-bindings. Collaborators using invitation-only session access can review only
-approvals raised by their own authenticated profile's turns.
-Free-text replies such as "yes" never authorize the change.
-The requesting tool waits for the human decision and application outcome. Stopping
-the run cancels its pending approval; approving later cannot revive that run.
-
-Independent filesystem and sandbox boundaries, access to the `openclaw` tool,
-and system-agent operation restrictions still apply. The host rechecks current
-delegation authority immediately before each persistent effect, so revoking the
-grant also stops automatic changes still being prepared. It also checks that the
-requesting run and verified inference route remain valid. Interactive setup wizards and agent
-handoffs still need a direct operator session. See
-[OpenClaw operations and approval](/cli/openclaw#operations-and-approval).
 
 ## Change permissions during a task
 

@@ -38,7 +38,7 @@ Select **Talk to your Home agent** in the sidebar footer (or press
 `Cmd/Ctrl+Shift+H`) to open Home beside your current page. The assistant
 sidebar can dock on the right or bottom.
 It follows the agent selected in the sidebar's agent switcher, so there is one
-place to change agents. For system setup and repair, open **Settings → Ask OpenClaw**.
+place to change agents. For system setup and repair, use [Ask OpenClaw](/web/control-ui/panels#ask-openclaw).
 
 The dock uses your real Home conversation, including its history, tools,
 approvals, and message queue. Select the session name in the sidebar header to open that

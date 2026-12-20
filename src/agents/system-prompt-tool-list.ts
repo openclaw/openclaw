@@ -44,7 +44,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     conversations_list: "List exact external conversation addresses",
     conversations_send: "Send directly to an external conversation",
     conversations_turn: "Send and wait for one correlated external reply",
-    openclaw: "Gateway restart/system setup/config",
     gateway: "Read this Gateway's config/schema; owner-only update/restart",
     agents_list: acpSpawnRuntimeEnabled
       ? "List allowed OpenClaw subagent ids; not ACP ids"
@@ -129,7 +128,7 @@ export function buildSystemPromptToolingSection(params: {
       : []),
     ...(params.webSearchUnconfigured && !availableTools.has("web_search")
       ? [
-          "`web_search` is unavailable until web search is configured: `openclaw configure --section web` or Settings → Ask OpenClaw.",
+          "`web_search` is unavailable until web search is configured: `openclaw configure --section web`.",
         ]
       : []),
   ];

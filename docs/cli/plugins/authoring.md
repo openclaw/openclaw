@@ -85,8 +85,8 @@ checked without running `register`.
 writes an archive containing compiled code, UI, and declared skill directories
 with their supporting files, excluding `.git` and `node_modules`. There are no
 install scripts or runtime package dependencies. `--json` returns its absolute
-path, SHA-256 digest, and exact `plugin_activate_artifact` request. The output file
-must not exist.
+path, SHA-256 digest, and plugin id; install it with `openclaw plugins install
+<archive>`. The output file must not exist.
 
 Skills must be in a dedicated subdirectory. Packing refuses package-root skill
 declarations and skill resources that conflict with generated files. Move those

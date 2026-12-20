@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   runEmbedded: vi.fn<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>(),
 }));
 
+// mock-isolation: replaces live inference verification; tests must not call a provider.
 vi.mock("../setup-inference/setup-inference.js", () => ({
   verifySetupInferenceConfig: mocks.verify,
 }));

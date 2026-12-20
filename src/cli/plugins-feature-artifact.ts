@@ -284,7 +284,6 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       sha256,
       pluginId,
       bytes: bytes.length,
-      activation: { action: "plugin_activate_artifact", path: outputPath, sha256 },
     };
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
@@ -298,6 +297,6 @@ export async function runPluginsPackCommand(opts: PluginsPackOptions): Promise<v
     return;
   }
   defaultRuntime.log(
-    terminalText`Packed ${receipt.pluginId}: ${receipt.path}\nSHA256: ${receipt.sha256}\nUse plugin_activate_artifact with this path and digest to request activation approval.`,
+    terminalText`Packed ${receipt.pluginId}: ${receipt.path}\nSHA256: ${receipt.sha256}\nInstall with: openclaw plugins install ${receipt.path}`,
   );
 }

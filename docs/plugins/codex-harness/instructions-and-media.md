@@ -44,7 +44,7 @@ OpenClaw system prompt. Native threads run with `personality: "none"` so
 workspace personality files and agent identity stay authoritative. A
 policy-restricted turn without a native filesystem carries the bounded
 workspace `AGENTS.md` snapshot as thread developer instructions; lightweight,
-ring-zero, message-only, and tool-disabled turns suppress project docs.
+message-only, and tool-disabled turns suppress project docs.
 
 Thread developer instructions carry OpenClaw runtime guidance, skill catalogs,
 shared persona files, memory-provider instructions, tool-routed `MEMORY.md`

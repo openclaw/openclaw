@@ -1,5 +1,5 @@
 ---
-summary: "CLI reference for `openclaw setup` (system-agent chat with onboarding fallback)"
+summary: "CLI reference for `openclaw setup` (Ask OpenClaw with onboarding fallback)"
 read_when:
   - You want to chat with OpenClaw for setup or repair
   - You're doing first-run setup with the onboarding wizard
@@ -16,8 +16,9 @@ configure it later with `openclaw configure --section memory`. This step does no
 download local models or rebuild indexes. Baseline and non-interactive setup do
 not prompt for embeddings. See [Configure](/cli/configure#memory-section).
 
-`openclaw setup` is the system-agent entry point. On a configured system, bare
-`openclaw setup` opens an interactive OpenClaw chat. On a fresh system, it
+`openclaw setup` is the terminal entry point for Ask OpenClaw. On a configured
+system, bare `openclaw setup` opens an Ask OpenClaw TUI session on the default
+agent. On a fresh system, it
 falls through to guided onboarding. Use `-m`/`--message` for one request or
 `--baseline` to initialize config/workspace folders without the wizard.
 For offline help, use `openclaw setup --explain-error "<redacted error>"`.
@@ -46,8 +47,10 @@ all other setup options. Otherwise, routing order is:
 1. Any onboarding option (`--wizard`, `--baseline`, workspace, reset,
    non-interactive, flow, mode, Gateway, daemon, skip, import, remote, or auth
    options) runs onboarding exactly as `openclaw onboard` does.
-2. `-m`/`--message` or `--yes` runs the system agent.
-3. With no routing option, a configured interactive system opens OpenClaw. A
+2. `-m`/`--message` sends one request to an Ask OpenClaw session on the
+   default agent and exits.
+3. With no routing option, a configured interactive system opens an Ask
+   OpenClaw TUI session. A
    fresh system runs onboarding. On a configured system, `--json` prints the
    system overview even without a TTY; an onboarding option keeps onboarding's
    JSON summary.

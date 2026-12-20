@@ -96,18 +96,13 @@ that turn. Other OpenClaw dynamic tools use the same policy. The bounded workspa
 snapshot still reaches the model as thread-level developer instructions because
 project instructions are context, not tool authority.
 
-**Ring zero** is stronger and separate. It is the host-owned OpenClaw system
-agent used for setup and repair operations. The host activates it with the
-single `openclaw` tool; normal agent config cannot opt a chat into ring zero.
-Ring-zero turns keep only that host-scoped tool, replace ambient Codex
-instructions with host-authored setup instructions, disable native tools and
-MCP servers, and suppress workspace project documents, including the
-`AGENTS.md` developer-instruction carrier.
+**Ring zero** was the restricted surface for OpenClaw's former separate setup
+agent. Current OpenClaw hosts never start it; the plugin keeps the path only for
+older hosts.
 
 Other narrow internal modes also suppress project documents: lightweight
 bootstrap turns, message-only source replies, and tool-disabled internal turns.
-They share some isolation settings with policy-restricted turns but are not
-synonyms for ring zero.
+They share some isolation settings with policy-restricted turns.
 
 ### Project instructions
 
@@ -120,7 +115,7 @@ tool authority. Their isolated native environment cannot read workspace files,
 so OpenClaw supplies the bounded workspace `AGENTS.md` snapshot as thread-level
 developer instructions. An explicitly authored native
 `project_doc_max_bytes` setting overrides the 128 KiB fallback for ordinary
-threads; Codex's materialized 32 KiB default does not. Lightweight, ring-zero,
+threads; Codex's materialized 32 KiB default does not. Lightweight,
 message-only, and tool-disabled internal turns set the native project-document
 budget to zero instead.
 

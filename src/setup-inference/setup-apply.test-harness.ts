@@ -59,6 +59,7 @@ vi.mock("../commands/onboard-agent.js", async (importOriginal) => ({
   ensureOnboardingAgent: mocks.ensureOnboardingAgent,
 }));
 
+// mock-isolation: replaces live inference verification; tests must not call a provider.
 vi.mock("./setup-inference.js", () => ({
   verifySetupInferenceConfig: mocks.verifySetupInferenceConfig,
 }));
@@ -74,6 +75,7 @@ vi.mock("../wizard/setup.shared.js", async (importOriginal) => ({
   readSetupConfigFileSnapshot: mocks.readSnapshot,
 }));
 
+// mock-isolation: onboarding helpers probe the host and Gateway.
 vi.mock("../commands/onboard-helpers.js", () => ({
   applyWizardMetadata: (config: OpenClawConfig) => ({
     ...config,
@@ -97,14 +99,17 @@ vi.mock("../plugins/install-record-commit.js", async (importOriginal) => ({
   transformConfigWithPendingPluginInstalls: mocks.commit,
 }));
 
+// mock-isolation: Gateway config setup prompts and writes host config.
 vi.mock("../wizard/setup.gateway-config.js", () => ({
   configureGatewayForSetup: mocks.configureGateway,
 }));
 
+// mock-isolation: finalize installs services and launches clients.
 vi.mock("../wizard/setup.finalize.js", () => ({
   ensureGatewayServiceForOnboarding: mocks.ensureGatewayService,
 }));
 
+// mock-isolation: exec approvals read and write host approval state.
 vi.mock("../infra/exec-approvals.js", () => ({
   updateExecApprovals: mocks.updateExecApprovals,
 }));

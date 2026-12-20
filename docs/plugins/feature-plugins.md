@@ -1024,7 +1024,7 @@ to replace the running plugin without restarting the Gateway. Browser
 reload does not replace backend services or change an already running agent's
 tool catalog.
 
-## Approve an agent-built artifact
+## Install an agent-built artifact
 
 After building and validating, produce an import archive:
 
@@ -1032,8 +1032,7 @@ After building and validating, produce an import archive:
 openclaw plugins pack --root . --out ./draft-review.tgz --json
 ```
 
-The receipt contains the absolute archive path, SHA-256 digest, plugin id, and
-`plugin_activate_artifact` request. Packing includes bundled backend dependencies,
+The receipt contains the absolute archive path, SHA-256 digest, and plugin id. Packing includes bundled backend dependencies,
 compiled UI, the manifest, and [declared skills](/cli/plugins/authoring#feature-scaffold-and-artifacts). Host `openclaw` imports stay external.
 There are no install scripts or runtime package dependencies. One backend entry
 is required; separate backend runtime files need the normal reviewed package-install
@@ -1049,23 +1048,14 @@ indirect `require` calls, and prebundles with opaque runtime loaders are rejecte
 Provide an entry compiled without those loaders so packing can bundle its
 dependencies, or use the normal package-install flow.
 
-The system agent can propose activation with that path and digest. Before
-approval, OpenClaw verifies and retains the exact archive and inspects its
-declared capabilities and native UI presence without executing the plugin.
-Approved application uses those retained bytes through the managed plugin
-installer. Changing the source file while approval is pending cannot change
-what is installed. Existing install policy and capability checks still apply.
+Install it with `openclaw plugins install <archive>`. An agent runs that command
+through `exec`, so the session's exec approvals decide it, and the normal
+install policy and capability checks apply.
 
-Artifact approval includes trusted backend code and native UI. Browser views
+The archive includes trusted backend code and native UI. Browser views
 are available by default after the plugin is enabled, unless the Gateway’s
 advanced native UI opt-out is explicitly false. Backend activation and observed
 browser activation remain separate outcomes.
-
-Pending imports expire after one hour. OpenClaw keeps at most eight pending
-archives of up to 32 MiB each and prunes expired or oldest imports when another
-proposal is prepared. An expired or evicted review requires a fresh proposal.
-Approved archives are retained separately as the install source, including when
-an installer error leaves the final installation outcome uncertain.
 
 Artifact activation currently requires plugin configuration in the root config
 file without a root-level `$include`. For a `plugins` section containing only

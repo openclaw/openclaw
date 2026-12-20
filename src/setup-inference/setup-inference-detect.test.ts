@@ -41,13 +41,16 @@ vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
 vi.mock("../infra/owned-directory-observation.js", () => ({
   observeOwnedDirectory: () => ({ close() {} }),
 }));
+// mock-isolation: provider method detection reads host credentials.
 vi.mock("./setup-provider-method.js", () => ({
   withSetupProviderAuthMethod: fixture.withSetupProviderAuthMethod,
 }));
+// mock-isolation: native session catalogs read host CLI state.
 vi.mock("./setup-native-session-catalogs.js", () => ({
   listSetupNativeSessionCatalogs: () => [],
   requiresSetupNativeSessionCatalogConsent: () => false,
 }));
+// mock-isolation: the provider install catalog scans installed plugins.
 vi.mock("../plugins/provider-install-catalog.js", () => ({
   resolveProviderInstallCatalogEntries: () => [],
 }));

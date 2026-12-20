@@ -34,8 +34,6 @@ import {
   buildForwardedExecResolvedPayload,
   buildForwardedPluginPendingPayload,
   buildForwardedPluginResolvedPayload,
-  buildForwardedSystemAgentPendingPayload,
-  buildForwardedSystemAgentResolvedPayload,
 } from "./exec-approval-forwarder.messages.js";
 import type { ExecApprovalRequest, ExecApprovalResolved } from "./exec-approvals.js";
 import {
@@ -43,10 +41,6 @@ import {
   type PluginApprovalRequest,
   type PluginApprovalResolved,
 } from "./plugin-approvals.js";
-import type {
-  SystemAgentApprovalRequest,
-  SystemAgentApprovalResolved,
-} from "./system-agent-approvals.js";
 
 const log = createSubsystemLogger("gateway/exec-approvals");
 
@@ -87,8 +81,6 @@ export type ExecApprovalForwarder = {
   handleResolved: (resolved: ExecApprovalResolved) => Promise<void>;
   handlePluginApprovalRequested?: (request: PluginApprovalRequest) => Promise<boolean>;
   handlePluginApprovalResolved?: (resolved: PluginApprovalResolved) => Promise<void>;
-  handleSystemAgentApprovalRequested?: (request: SystemAgentApprovalRequest) => Promise<boolean>;
-  handleSystemAgentApprovalResolved?: (resolved: SystemAgentApprovalResolved) => Promise<void>;
   stop: () => Promise<void>;
 };
 
@@ -528,16 +520,6 @@ const pluginApprovalStrategy = {
   buildResolvedPayload: buildForwardedPluginResolvedPayload,
 } satisfies ApprovalStrategy<PluginApprovalRequest, PluginApprovalResolved>;
 
-const SYSTEM_AGENT_FORWARDING: ExecApprovalForwardingConfig = { enabled: true, mode: "session" };
-
-const systemAgentApprovalStrategy = {
-  kind: "system-agent",
-  config: () => SYSTEM_AGENT_FORWARDING,
-  buildPendingPayload: buildForwardedSystemAgentPendingPayload,
-  buildResolvedPayload: buildForwardedSystemAgentResolvedPayload,
-  liveOriginOnly: true,
-} satisfies ApprovalStrategy<SystemAgentApprovalRequest, SystemAgentApprovalResolved>;
-
 export function createExecApprovalForwarder(
   deps: ExecApprovalForwarderDeps = {},
 ): ExecApprovalForwarder {
@@ -552,20 +534,14 @@ export function createExecApprovalForwarder(
     getNativeApprovalRouteCoordinator,
     strategy: pluginApprovalStrategy,
   });
-  const systemAgentHandlers = createApprovalHandlers({
-    getNativeApprovalRouteCoordinator,
-    strategy: systemAgentApprovalStrategy,
-  });
 
   return {
     handleRequested: execHandlers.handleRequested,
     handleResolved: execHandlers.handleResolved,
     handlePluginApprovalRequested: pluginHandlers.handleRequested,
     handlePluginApprovalResolved: pluginHandlers.handleResolved,
-    handleSystemAgentApprovalRequested: systemAgentHandlers.handleRequested,
-    handleSystemAgentApprovalResolved: systemAgentHandlers.handleResolved,
     stop: async () => {
-      await Promise.all([execHandlers.stop(), pluginHandlers.stop(), systemAgentHandlers.stop()]);
+      await Promise.all([execHandlers.stop(), pluginHandlers.stop()]);
     },
   };
 }

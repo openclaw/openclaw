@@ -356,10 +356,9 @@ Installing new local, npm, Git, or archive sources still uses the CLI workflow
 above.
 
 Workspace plugins (`<workspace>/.openclaw/extensions`) load into the Gateway.
-The tool does not enable one when [delegated changes](/gateway/permission-modes#delegated-setup-and-repair)
-are refused for a `guarded`, `workspace`, or `read-only` mode or a restricted exec
-policy; `autoApproveChanges` and sandboxed runs are unaffected. The operator can
-run `openclaw plugins enable <plugin-id>`.
+The tool does not enable one when the run's command execution is restricted,
+for example a `guarded`, `workspace`, or `read-only` mode or a restricted exec
+policy. The operator can run `openclaw plugins enable <plugin-id>`.
 
 When the current turn uses the plugin being reloaded, use `reloadAndResume`.
 It checks administrator authority before accepting the handoff. Acceptance ends

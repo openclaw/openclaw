@@ -287,7 +287,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     : availableTools.has("exec");
   const hasProcess = availableTools.has("process");
   const hasGateway = availableTools.has("gateway");
-  const hasOpenClaw = availableTools.has("openclaw");
   const restartCommandsEnabled = params.restartCommandsEnabled !== false;
   const messageToolAvailable = availableTools.has("message");
   const hasAutomations = availableTools.has(AUTOMATIONS_TOOL_NAME);
@@ -380,7 +379,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       ]
     : ["## Workspace", `Working directory: ${displayWorkspaceDir}`];
   const careSection = buildCareSection({
-    controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
+    controlToolsAvailable: availableTools.has("gateway"),
   });
   const { section: skillsSection, skillsPrompt: renderedSkillsPrompt } = buildSkillsSection({
     skillsPrompt,
@@ -519,7 +518,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     care: () => careSection,
     openclaw_control: () =>
       buildOpenClawControlSection({
-        hasOpenClaw,
         hasGateway,
         hasExec,
         restartCommandsEnabled,

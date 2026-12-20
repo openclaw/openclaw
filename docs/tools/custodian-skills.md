@@ -8,7 +8,7 @@ read_when:
   - Planning operational skill coverage
 ---
 
-Custodian skills are release-versioned operational playbooks shipped with OpenClaw. They live under `custodian-skills/` in the package. They load at the bundled-skill precedence tier, but only for the agent resolved by `agents.defaults.systemAgent.agentId`.
+Custodian skills are release-versioned operational playbooks shipped with OpenClaw. They live under `custodian-skills/` in the package. They load at the bundled-skill precedence tier, but only for the agent resolved by `agents.defaults.systemAgent.agentId`. `openclaw setup` opens [Ask OpenClaw](/cli/openclaw) on that same agent.
 
 When that setting is absent, OpenClaw falls back to a retained legacy default owner, the sole configured agent, or legacy `main` when no explicit agent roster exists. If several agents are configured without a system agent or retained legacy owner, no agent receives the library. For every other agent, Custodian skills are absent from discovery, snapshots, slash-command catalogs, sandbox sync, and the model-facing skills prompt.
 
@@ -19,7 +19,7 @@ Normal skill controls still apply. `skills.entries.<name>.enabled: false` disabl
 Every shipped Custodian skill uses the same five sections in this order:
 
 1. **Gather** reads redacted current config and checks live state.
-2. **Mutate** uses validated non-interactive writes, never a direct file edit. Those writes are `openclaw config set` / `openclaw config patch` from a trusted shell, or the in-session Custodian tool actions where policy allows.
+2. **Mutate** uses validated non-interactive writes, never a direct file edit. Those writes are `openclaw config set` / `openclaw config patch` through `exec`, under the session's normal exec approval policy.
 3. **Repair** diagnoses with `openclaw doctor --lint`. Only an explicitly approved repair uses `openclaw doctor --fix --non-interactive`. The read-only `diagnose-gateway` skill recommends that separate step but never runs it.
 4. **Prove** exercises one live end-to-end outcome.
 5. **Report** records what changed, what was observed, and what remains.

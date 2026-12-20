@@ -11,7 +11,7 @@ Guided setup that establishes inference first: it detects existing AI access,
 waits for your provider choice, verifies that connection, persists only the working route, and then starts
 OpenClaw to configure the rest. `openclaw setup` reaches this flow on fresh
 systems or whenever an onboarding option is present; configured systems use
-bare `openclaw setup` for system-agent chat. `openclaw setup --baseline` only
+bare `openclaw setup` to open Ask OpenClaw. `openclaw setup --baseline` only
 writes the baseline config/workspace.
 
 <CardGroup cols={2}>
@@ -254,8 +254,8 @@ state:
   inference and is not used to repair this pre-inference state.
 - If the config file is valid, it opens the normal agent TUI. A reachable
   configured Gateway with an agent and model goes directly to that UI without
-  onboarding or OpenClaw. On a configured install, reach OpenClaw with
-  `/openclaw` inside the TUI or `openclaw setup`.
+  onboarding. On a configured install, `openclaw setup` opens an Ask OpenClaw
+  session.
 
 Remote setup reuses device pairing for the selected Gateway, including a
 configured remote connection forwarded through loopback. Its readiness checks
@@ -571,4 +571,4 @@ openclaw agents add <name>
 ## Related
 
 - [CLI reference](/cli)
-- [`openclaw setup`](/cli/setup) — the system-agent entry point; bare `setup` is interactive, and falls through to guided onboarding on a fresh system
+- [`openclaw setup`](/cli/setup) — the Ask OpenClaw entry point; bare `setup` is interactive, and falls through to guided onboarding on a fresh system

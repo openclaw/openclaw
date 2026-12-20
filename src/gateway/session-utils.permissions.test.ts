@@ -69,8 +69,6 @@ test("listAgentsForGateway infers Full Access only from available unrestricted G
         defaults: { model: { primary: "fixture/probe-model" } },
         entries: {
           allowed: {},
-          fullWithFalse: { tools: { openclaw: { autoApproveChanges: false } } },
-          grantedRestricted: { tools: { deny: ["exec"], openclaw: { autoApproveChanges: true } } },
           editDenied: { tools: { deny: ["edit", "write", "apply_patch"] } },
           execDenied: { tools: { deny: ["exec"] } },
           readOnlyTools: { tools: { allow: ["read", "openclaw"] } },
@@ -88,8 +86,6 @@ test("listAgentsForGateway infers Full Access only from available unrestricted G
       ),
     ).toEqual({
       allowed: "full",
-      fullwithfalse: "full",
-      grantedrestricted: undefined,
       editdenied: "full",
       execdenied: undefined,
       readonlytools: undefined,

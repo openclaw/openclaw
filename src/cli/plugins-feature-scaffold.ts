@@ -199,7 +199,7 @@ Native UI is available by default once the plugin is enabled, with no Labs opt-i
 
 Select ${params.name} in the Control UI sidebar. Open **Plugins > Customize UI** and choose Draft composer to try the replacement; choose Built-in to restore it.
 
-For agent-requested activation, run \`npm run pack\`. The receipt contains the exact archive path and SHA-256 digest for \`plugin_activate_artifact\`. Approval applies to those bundled bytes, including their native UI; existing advanced native UI opt-outs remain honored. The archive has no install scripts or package dependencies; backend activation applies through the running Gateway.
+To install a reviewed build, run \`npm run pack\`, then \`openclaw plugins install <archive>\` with the path from the receipt. The archive has no install scripts or package dependencies; existing advanced native UI opt-outs remain honored.
 
 After browser-only changes, run the build again and use **Plugins > Customize UI > Reload plugin UI** as an administrator. After editing installed backend source, run \`openclaw plugins reload ${params.id}\`. Rebuild compiled code before reloading; for a copied installation, reinstall the rebuilt package. Plugin install and update commands apply changes through the running Gateway. Native plugins run trusted code in the Gateway and browser; install only code you trust.
 

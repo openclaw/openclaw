@@ -16,6 +16,7 @@ import type {
 import { wizardHandlers } from "./wizard.js";
 
 const setupInferenceMocks = vi.hoisted(() => ({ activateSetupInference: vi.fn() }));
+// mock-isolation: replaces live inference verification; tests must not call a provider.
 vi.mock("../../setup-inference/setup-inference.js", () => ({
   activateSetupInference: setupInferenceMocks.activateSetupInference,
 }));

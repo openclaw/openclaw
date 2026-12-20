@@ -233,7 +233,6 @@ it("gives missing-setup context in minimal prompts without a callable", async ()
   const prompt = await render(true);
   expect(prompt).toContain(unconfigured);
   expect(prompt).toContain("openclaw configure --section web");
-  expect(prompt).toContain("Settings → Ask OpenClaw");
   expect(prompt).not.toContain("- web_search:");
   expect(await render(false)).not.toContain(unconfigured);
   expect(await render(true, ["web_search"])).not.toContain(unconfigured);

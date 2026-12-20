@@ -343,14 +343,14 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(prompt).toContain("portal");
   });
 
-  it("routes config through openclaw without restating its exact commands", async () => {
-    const toolNames = ["openclaw", "exec"];
+  it("routes config changes through the openclaw config CLI under exec approvals", async () => {
+    const toolNames = ["exec"];
     for (const prompt of [
       await buildPrompt({ toolNames }),
       buildAgentHarnessBasePrompt({ toolNames }),
     ]) {
-      expect(prompt).toContain("models/providers go through `openclaw`.");
-      expect(prompt).not.toContain("config set <path> <value>");
+      expect(prompt).toContain("Change config with `openclaw config set|unset|patch` through exec");
+      expect(prompt).not.toContain("/openclaw");
     }
   });
 

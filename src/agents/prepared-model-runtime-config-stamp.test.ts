@@ -77,7 +77,7 @@ describe("prepared model runtime config stamps", () => {
   });
 
   it("keeps Gateway policy live through startup publication and config stamps", async () => {
-    const initial: OpenClawConfig = { tools: { openclaw: { autoApproveChanges: true } } };
+    const initial: OpenClawConfig = { tools: { exec: { mode: "full" } } };
     clearRuntimeConfigSnapshot();
     try {
       await publish(initial, { catalogMode: "static" });
@@ -104,7 +104,7 @@ describe("prepared model runtime config stamps", () => {
         },
         { catalogMode: "static", pluginGeneration: runtime.pluginGeneration },
       );
-      const revoked = { tools: { openclaw: { autoApproveChanges: false } } };
+      const revoked = { tools: { exec: { mode: "ask" } } };
       setRuntimeConfigSnapshot(revoked);
       expect(getPreparedModelRuntimePolicyConfigReader(lease.snapshot)!()).toBe(revoked);
     } finally {
@@ -115,7 +115,7 @@ describe("prepared model runtime config stamps", () => {
   it.each(["live-first", "scoped-first"] as const)(
     "shares model inventory without sharing admitted policy: %s",
     async (order) => {
-      const live = { tools: { openclaw: { autoApproveChanges: true } } };
+      const live = { tools: { exec: { mode: "full" } } };
       const scoped = structuredClone(live);
       clearRuntimeConfigSnapshot();
       const readScoped = createRuntimeConfigReader(scoped);
@@ -135,7 +135,7 @@ describe("prepared model runtime config stamps", () => {
         expect(second.snapshot.observationConfig).toBe(first.snapshot.observationConfig);
         const liveLease = order === "live-first" ? first : second;
         const scopedLease = order === "scoped-first" ? first : second;
-        const revoked = { tools: { openclaw: { autoApproveChanges: false } } };
+        const revoked = { tools: { exec: { mode: "ask" } } };
         setRuntimeConfigSnapshot(revoked);
         expect(getPreparedModelRuntimePolicyConfigReader(liveLease.snapshot)!()).toBe(revoked);
         expect(getPreparedModelRuntimePolicyConfigReader(scopedLease.snapshot)!()).toBe(scoped);

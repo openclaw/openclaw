@@ -52,9 +52,10 @@ disk. They appear below 5% free or 1 GiB, whichever is smaller, and clear at
 7.5% free or 1.5 GiB, whichever is smaller. Allow a minute for a disk recovery
 check with the Control UI visible.
 
-Expand an alert to see the next step. When Ask OpenClaw is available,
-**Investigate** requests read-only checks and **Guide me through a fix** requests
-a repair plan. Neither action approves a change. Alerts clear independently as
+Expand an alert to see the next step. **Investigate** opens a new chat that
+asks for read-only checks, and **Guide me through a fix** asks for a repair
+plan. Both are [ordinary sessions](/cli/openclaw), so the agent's normal
+approvals apply to any change. Alerts clear independently as
 the Gateway reports recovery.
 
 ## Serving settings

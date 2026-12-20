@@ -12,10 +12,6 @@ import {
   buildTypedApprovalPendingReplyPayload,
   buildTypedPluginApprovalPendingReplyPayload,
 } from "../plugin-sdk/approval-renderers.js";
-import {
-  buildSystemAgentApprovalResolvedText,
-  SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT,
-} from "../plugin-sdk/approval-terminal.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
@@ -33,11 +29,6 @@ import {
   type PluginApprovalRequest,
   type PluginApprovalResolved,
 } from "./plugin-approvals.js";
-import {
-  SYSTEM_AGENT_APPROVAL_DECISIONS,
-  type SystemAgentApprovalRequest,
-  type SystemAgentApprovalResolved,
-} from "./system-agent-approvals.js";
 
 function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: number) {
   const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(request.request);
@@ -174,60 +165,4 @@ export function buildForwardedPluginResolvedPayload(params: {
 }): ReplyPayload {
   const render = resolveApprovalRenderer(params.target)?.plugin?.buildResolvedPayload;
   return render?.(params) ?? buildPluginApprovalResolvedReplyPayload({ resolved: params.resolved });
-}
-
-export function buildForwardedSystemAgentPendingPayload(params: {
-  cfg: OpenClawConfig;
-  request: SystemAgentApprovalRequest;
-  target: ExecApprovalForwardTarget;
-  nowMs: number;
-}): ReplyPayload {
-  const { request, nowMs } = params;
-  const expiresIn = Math.max(0, Math.round((request.expiresAtMs - nowMs) / 1000));
-  return buildTypedApprovalPendingReplyPayload({
-    approvalKind: "system-agent",
-    approvalId: params.request.id,
-    approvalSlug: params.request.id.slice(0, 8),
-    text: [
-      "🛠️ OpenClaw change requires approval",
-      "Change:",
-      formatFencedCodeBlock(request.request.description),
-      ...(request.request.agentId ? [`Agent: ${request.request.agentId}`] : []),
-      `ID: ${request.id}`,
-      `Expires in: ${expiresIn}s`,
-      `Reply with: /approve ${request.id} ${SYSTEM_AGENT_APPROVAL_DECISIONS.join("|")}`,
-    ].join("\n"),
-    agentId: params.request.request.agentId ?? null,
-    allowedDecisions: SYSTEM_AGENT_APPROVAL_DECISIONS,
-    sessionKey: params.request.request.sessionKey ?? null,
-  });
-}
-
-export function buildForwardedSystemAgentResolvedPayload(params: {
-  cfg: OpenClawConfig;
-  resolved: SystemAgentApprovalResolved;
-  target: ExecApprovalForwardTarget;
-}): ReplyPayload {
-  const { resolved } = params;
-  return buildApprovalResolvedReplyPayload({
-    approvalId: resolved.id,
-    approvalSlug: resolved.id.slice(0, 8),
-    text:
-      resolved.terminalStatus === "expired"
-        ? SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT
-        : buildSystemAgentApprovalResolvedText({
-            approvalKind: "system-agent",
-            approvalId: resolved.id,
-            phase: "resolved",
-            title: "OpenClaw change",
-            description: resolved.request?.description ?? null,
-            metadata: [],
-            commandText: resolved.request?.description ?? "",
-            operationSummary: resolved.request?.description ?? "the requested change",
-            decision: resolved.decision,
-            resolvedBy: resolved.resolvedBy,
-            applicationStatus: resolved.applicationStatus,
-            terminalStatus: resolved.terminalStatus,
-          }),
-  });
 }

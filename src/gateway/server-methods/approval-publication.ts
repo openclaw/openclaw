@@ -7,10 +7,7 @@ import type {
   PluginApprovalRequestPayload,
   PluginApprovalResolved,
 } from "../../infra/plugin-approvals.js";
-import type {
-  SystemAgentApprovalRequestPayload,
-  SystemAgentApprovalResolved,
-} from "../../infra/system-agent-approvals.js";
+import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import type { ExecApprovalRecord } from "../exec-approval-manager.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.js";
 import { broadcastApprovalResolvedEvent } from "./approval-shared.js";
@@ -111,16 +108,6 @@ export async function publishAppliedApprovalResolution(params: {
   if (params.record.kind === "plugin" && params.pluginIosPushDelivery?.handleResolved) {
     await runSideEffect("ios-push", () =>
       params.pluginIosPushDelivery!.handleResolved!(event as PluginApprovalResolved),
-    );
-  }
-  if (
-    params.record.kind === "system-agent" &&
-    (params.record.status === "expired" || params.record.status === "cancelled") &&
-    params.forwarder?.handleSystemAgentApprovalResolved
-  ) {
-    await runSideEffect("forwarder", () =>
-      // SAFETY: a system-agent record's live request is a system-agent payload.
-      params.forwarder!.handleSystemAgentApprovalResolved!(event as SystemAgentApprovalResolved),
     );
   }
 }

@@ -85,7 +85,7 @@ Codex runtime, so `Promise.all` does not submit them concurrently; use a
 bounded sequential launch loop when starting collector children.
 
 Tools marked `catalogMode: "direct-only"`, including the OpenClaw `computer`
-tool and regular-agent `openclaw` delegation, are grouped under `openclaw_direct`.
+tool, are grouped under `openclaw_direct`.
 OpenClaw adds that namespace to Codex's
 `features.code_mode.direct_only_tool_namespaces` list without replacing
 operator-supplied entries. Codex therefore exposes those tools as

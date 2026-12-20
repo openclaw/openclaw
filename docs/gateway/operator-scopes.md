@@ -391,8 +391,7 @@ The defaults are `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`,
   participant needs deferred tools.
 - A participant with automation access can edit their own automations;
   allowing `automations` lets them create jobs within the invitation.
-- The `openclaw` tool is always denied. Participants cannot change Gateway
-  config, roles, membership, or plugins, reload plugins, or restart the
+- Participants cannot change Gateway config, roles, membership, or plugins, reload plugins, or restart the
   Gateway, even with `"*"`.
 - Participant `sessions_spawn` creates only hidden, same-agent children with
   the same invitation and ceilings. Child exec approvals need the session

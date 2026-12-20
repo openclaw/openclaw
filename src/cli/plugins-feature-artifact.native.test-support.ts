@@ -152,7 +152,6 @@ void describe("plugin artifact authoring", () => {
         sha256,
         pluginId: "draft-review",
         bytes: bytes.length,
-        activation: { action: "plugin_activate_artifact", path: archive, sha256 },
       },
     ]);
     const extracted = path.join(parent, "extracted");

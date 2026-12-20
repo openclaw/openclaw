@@ -64,11 +64,10 @@ export function buildAgentHarnessBasePrompt(params: {
         ? buildToolCallStyleSection()
         : [],
     buildCareSection({
-      controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
+      controlToolsAvailable: availableTools.has("gateway"),
     }),
     buildOpenClawControlSection({
       setupIssue: params.config ? describeSystemAgentConfigConflict(params.config) : undefined,
-      hasOpenClaw: availableTools.has("openclaw"),
       hasGateway: availableTools.has("gateway"),
       hasExec: availableTools.has("exec"),
       restartCommandsEnabled: params.config ? isRestartEnabled(params.config) : true,

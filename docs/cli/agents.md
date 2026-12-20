@@ -24,9 +24,7 @@ agent. `openclaw agents add` still maps a new display name to a fresh id.
 
 `openclaw` and `crestodian` are reserved system-agent IDs (case-insensitive). A display name such as `OpenClaw` is fine when the agent's ID is different.
 
-A configured agent with a reserved ID conflicts with managed setup, and for the `openclaw` ID the setup helper is omitted. Full Access and tool allowlists do not resolve the conflict. To fix it, move the agent to a non-reserved ID while preserving its workspace, sessions, database, channel bindings, and credentials. There is no automatic rename: changing only the config key or deleting and recreating the agent does not keep history. Back up the affected state first.
-
-The `openclaw` setup tool manages only the Gateway hosting the conversation. It does not select another Gateway by node or host. `/openclaw` rescue accepts supported commands, not free-form setup instructions, and cannot enable a missing tool from free-form text.
+A configured agent with a reserved ID conflicts with managed setup. To fix it, move the agent to a non-reserved ID while preserving its workspace, sessions, database, channel bindings, and credentials. There is no automatic rename: changing only the config key or deleting and recreating the agent does not keep history. Back up the affected state first.
 
 ## Examples
 

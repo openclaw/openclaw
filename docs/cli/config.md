@@ -583,7 +583,8 @@ Direct editor writes are still allowed, but the running Gateway treats them as u
 
 ### Agent-assisted recovery
 
-The agent's `openclaw` tool accepts exact config commands in its `message`: `config set <path> <value>`, `config unset <path>`, `config get <path>`, `config schema <path>`, and `config validate`. These use the normal approval checks and work without a setup-helper model; natural-language requests still need working inference. Permission-policy changes still need their exact human approval.
+Agents change config through this CLI with exec, so `openclaw config set|unset|patch`
+runs under the session's normal exec approvals and the same validation as a manual run.
 
 If broken config blocks an explicitly requested local repair, an agent may use its file or exec tools under their existing permissions: preserve a rollback copy, make the narrow repair, then validate. This cannot override an approval decision, readonly config, containment, or disabled tools, or change access, approval, or ownership policies. Gateway updates, restarts, and service control still use supervised maintenance.
 

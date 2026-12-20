@@ -283,6 +283,7 @@ vi.mock("./setup.migration-import.js", () => ({
 
 vi.mock("./setup.memory-import.js", () => ({ runSetupMemoryImportStep }));
 
+// mock-isolation: replaces live inference verification; tests must not call a provider.
 vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInferenceConfig }));
 
 vi.mock("../config/config.js", async (importActual) => {

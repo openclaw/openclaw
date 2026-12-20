@@ -328,9 +328,7 @@ In the Mac app, **This Mac → Check for Updates…** updates the app; the signe
 
 ## Settings
 
-The Settings sidebar holds the title, agent picker, **Search settings**, and **Ask OpenClaw** above **Preferences**. Shift-Command-Comma (Apple) or Ctrl-Shift-Comma opens Settings.
-
-In **Ask OpenClaw**, send `explain error:` followed by the error text to get an explanation and one next step without calling a model. If the panel can't start, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
+The Settings sidebar holds the title, agent picker, and **Search settings** above **Preferences**. Shift-Command-Comma (Apple) or Ctrl-Shift-Comma opens Settings.
 
 **Settings → Team → Roles** manages [named operator roles](/gateway/operator-scopes#named-operator-roles) for `operator.admin`. Each role shows its people, GitHub mappings, and permissions for own sessions, invited sessions, sandboxing, agents, tools, and the Gateway. Tools allowed beyond the participant defaults are marked **Added** and can be removed. Edits save only on **Save**; concurrent changes trigger **Reload**. **New role**, **Duplicate**, **Assign people**, and **Delete** (moves people first) are available; the default role cannot be deleted. If a duplicate is created but assigning it fails, the dialog retries only the assignment. People whose role changes reconnect. Besides **Make permanent…** in a session's People section, which moves a participant's session-allowed tools into their role (or an assigned copy) and removes those session grants, this is the only place to change an existing person's role.
 
@@ -449,8 +447,6 @@ Native UI needs HTTPS or a browser-trusted loopback URL.
 4. If files exist, enable **Replace existing imports**, refresh, and confirm.
 
 Codex imports `MEMORY.md` and `memory_summary.md`. Claude Code imports project auto-memory Markdown and a configured `autoMemoryDirectory`, not sessions, settings, or credentials. Files land under `memory/imports/` in the workspace; sources are never changed. Each apply needs `operator.admin`, creates a backup, and writes a redacted report. If an error says apply completed but the result was lost, check the report before importing again.
-
-In **Ask OpenClaw**, `import memory` copies only new memory into the default agent, without previews or replacement.
 
 See [Memory overview](/concepts/memory#import-from-coding-assistants).
 

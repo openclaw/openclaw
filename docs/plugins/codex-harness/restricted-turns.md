@@ -1,5 +1,5 @@
 ---
-summary: "When a tool policy restricts the Codex native surface, and what ring zero adds"
+summary: "When a tool policy restricts the Codex native surface"
 read_when:
   - You are setting a tool allow or deny policy for Codex
   - You need the audited safe-deny tool names
@@ -123,13 +123,9 @@ requests without an effective policy change keep the ordinary conversation. See
 [Restricted turns and ring zero](/plugins/codex-harness/configuration#restricted-turns-and-ring-zero)
 for policy changes and replacement behavior.
 
-Ring zero is not a configurable policy profile. It is the host-scoped system
-agent path used by OpenClaw setup and repair flows. The host must activate the
-system-agent authority and provide the exact single-tool allowlist
-`["openclaw"]`. Ring zero applies the restricted tool surface plus host-authored
-base instructions and zero project-document budget. It also suppresses
-OpenClaw's `AGENTS.md` developer-instruction carrier, so ambient workspace
-instructions cannot enter the setup/repair turn.
+**Ring zero** was the restricted surface for OpenClaw's former separate setup
+agent. Current OpenClaw hosts never start it; the plugin keeps the path only for
+older hosts.
 
 Message-only source replies also use the restricted tool surface. Lightweight
 bootstrap turns and tool-disabled internal turns additionally set the project-

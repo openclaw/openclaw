@@ -26,27 +26,17 @@ disclosure. Task progress remains independently collapsible. If the connection
 drops, progress shows **Disconnected · Activity may be outdated** while keeping
 the saved steps visible. A failed refresh keeps the last update and offers a retry.
 
-## OpenClaw system care
+## Ask OpenClaw
 
-Open **Settings → Ask OpenClaw** for setup and repair, or choose **Ask OpenClaw** from the command palette to open the right panel. Both share one machine-wide conversation stored on the Gateway. Closing the UI lets the turn finish. Reopen it to see the reply. The panel hides while the full page is open. It starts at 400 pixels and remembers widths from 360 to 480 pixels. On phones it opens full width and preserves the desktop width.
+**Investigate** on an alert, update triage, and plugin help open a new chat on
+the agent you are using, with the question already filled in. It is an
+ordinary session: it has that agent's tools, tool search, approvals and
+transcript, and it appears in the session list like any other chat. See
+[Ask OpenClaw](/cli/openclaw).
 
-If no provider is configured, choose **Connect an AI provider**. If runtime verification fails, the conversation shows the error. **Retry** checks the runtime again and preserves your draft and earlier messages. Sending resumes after verification succeeds.
-
-Ask OpenClaw has its own identity. Greetings and command planning use the configured owner's model and runtime policy without loading that owner's workspace persona files, such as `SOUL.md` and `IDENTITY.md`.
-
-With a [required worker](/gateway/cloud-workers/native-inference), the Gateway answers setup questions with its own model while the required worker is connected as the session's sandbox. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
-
-Onboarding suggestions can focus the recommended answer when nothing else has focus. If you have already focused the composer or another control, arriving suggestions leave your keyboard focus there.
-
-Each chat message carries the Control UI page you are currently viewing as an untrusted ambient hint, so requests like "configure this channel" or "why is this page empty?" resolve against the page you are looking at.
-
-Guided channel setup, workspace skills setup, web-search provider setup, and local Gateway setup run as hosted wizards inside the chat. Wizard questions stay in the conversation, secret steps mask input in the browser, and successful config-backed flows are audited and re-validated. If a chosen web-search provider needs a plugin install and that install fails, setup stops and reports the failure instead of pretending the provider is configured.
-
-For Gateway setup, say `configure gateway` to choose the port, bind address, token or password auth, and Tailscale exposure. Before the first question, the web surface warns that applying the saved settings requires a restart that may disconnect the chat or require a new Control UI sign-in. The wizard changes config only; say `restart gateway` when you are ready to apply it. It manages only a local Gateway, so remote mode changes stay in `openclaw onboard` or `openclaw configure`.
-
-Say `import memory` to copy detected local memory into the existing default agent workspace. This flow does not change config or import credentials or skills, needs no Gateway restart, and distinguishes confirmed imports, nothing to import, provider failures, and failures where some files may already have been copied. Finish onboarding first if the default workspace does not exist. See [Import agent memory](/web/control-ui/settings#import-assistant-memory) for the broader page that can target another agent or replace existing imports, and [`openclaw setup`](/cli/openclaw) for the operation and approval contract.
-
-Outside onboarding, this page can show at most one dismissible event chip per visit. It stays silent for routine Gateway traffic and reacts only to health snapshots that report a disabled configuration reloader, a configured channel disconnect/degradation, a failed channel check, or unavailable channel credentials. A newer event replaces the pending chip only when it is more severe; dismissing or using the chip silences event prompts for that visit. Clicking the chip sends its diagnosis question as a real `openclaw.chat` message, so the transcript records the request and OpenClaw performs the diagnosis. Onboarding never shows these event chips.
+The `/custodian` URL still works for links from native apps and
+`openclaw onboard`. It opens model setup while no model works yet, and chat
+otherwise.
 
 ## Home dock
 

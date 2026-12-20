@@ -405,12 +405,6 @@ const ElevatedToolsSchema = z
   })
   .optional();
 
-const OpenClawToolConfigSchema = z
-  .strictObject({
-    autoApproveChanges: z.boolean().optional(),
-  })
-  .optional();
-
 const MessageToolConfigSchema = z
   .strictObject({
     crossContext: z
@@ -448,7 +442,6 @@ const AgentToolsSchema = z
     exec: ToolExecSchema.safeExtend({
       allowMachines: z.array(ExecMachineNameSchema).optional(),
     }).optional(),
-    openclaw: OpenClawToolConfigSchema,
     github: AgentGitHubToolIdentitySchema,
     fs: ToolFsSchema,
     loopDetection: ToolLoopDetectionSchema,
@@ -568,7 +561,6 @@ const ToolsObjectSchema = z
       .optional(),
     elevated: ElevatedToolsSchema,
     exec: ToolExecSchema.optional(),
-    openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
     subagents: NestedToolPolicySchema,
     sandbox: NestedToolPolicySchema,
