@@ -129,11 +129,6 @@ async function linkAgyTokenFiles(cliDir: string): Promise<void> {
     }
   };
   await Promise.all([
-    // agy 1.6.1 writes the unified token on headless Linux but its ACP
-    // server still reads the legacy name, so point the legacy link at the
-    // unified file when that is the only token the user has. With no token
-    // at all, keep the legacy link so a sign-in writes through to the
-    // user's own directory instead of the isolated one.
     linkExact(hasLegacy || !hasUnified ? legacy : unified, path.join(cliDir, AGY_TOKEN_FILE)),
     linkOrRemoveStale(unified, hasUnified, AGY_UNIFIED_TOKEN_FILE),
     linkOrRemoveStale(session, hasSession, AGY_UNIFIED_SESSION_FILE),

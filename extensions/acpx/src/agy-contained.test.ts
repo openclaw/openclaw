@@ -111,17 +111,15 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     const stateDir = path.join(root, "state");
     await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
     const cliDir = path.join(stateDir, "acpx", "agy-contained", "gemini", "antigravity-cli");
-    // agy 1.6.1 ACP still reads the legacy name, so it must resolve to the
-    // unified token; the unified names are linked for newer readers.
     expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token"))).toBe(
       path.join(signedIn, "antigravity-oauth-token-unified"),
     );
     expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token-unified"))).toBe(
       path.join(signedIn, "antigravity-oauth-token-unified"),
     );
-    expect(
-      await fs.readlink(path.join(cliDir, "antigravity-oauth-token-unified-session")),
-    ).toBe(path.join(signedIn, "antigravity-oauth-token-unified-session"));
+    expect(await fs.readlink(path.join(cliDir, "antigravity-oauth-token-unified-session"))).toBe(
+      path.join(signedIn, "antigravity-oauth-token-unified-session"),
+    );
   });
 
   it("checks the CLI version without the Gateway's environment", async () => {
