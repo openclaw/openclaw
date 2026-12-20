@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorktreesGcResultSchema } from "../../packages/gateway-protocol/src/schema/worktrees.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
@@ -827,7 +828,7 @@ it.each([
   async ({ batchSize, elapsedMs }) => {
     await using fixture = maintenanceFixture();
     const { clock, getRuntimeConfig, onComplete, onError, start } = fixture;
-    const paused = createDeferred();
+    const paused = createTestCheckpoint();
     const gitMaintenance: NonNullable<ManagedWorktreeGcResult["gitMaintenance"]> = {
       repoRoot: "/synthetic/project",
       stage: "packs",
@@ -852,11 +853,7 @@ it.each([
     const receipt = requestGatewayWorktreeMaintenance(getRuntimeConfig, { retryDeferred: true });
     expect(owner.request()).toEqual(receipt);
     const running = fixture.run();
-    await awaitGateBeforeSettlement(
-      paused.promise,
-      Promise.resolve(running),
-      "cleanup never reached its batch boundary",
-    );
+    await paused.waitBefore(Promise.resolve(running), "cleanup never reached its batch boundary");
     expect(owner.request({ jobId: receipt.jobId })).toMatchObject({
       state: "running",
       protectedCount: batchSize,

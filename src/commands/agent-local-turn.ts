@@ -137,8 +137,9 @@ export async function runLocalAgentCliTurn(
         sessionKey: child.childSessionKey,
         expectedRunId: child.runId,
         expectedOwnerKey: sessionKey,
+        suppressTaskDelivery: true,
       });
-      if (kill.found && kill.killed && !kill.error) {
+      if (kill.found && (kill.killed || kill.continuationRetired) && !kill.error) {
         stopped.push(`${sanitizeTerminalText(child.label ?? child.runId)} (cancelled)`);
       }
     }
