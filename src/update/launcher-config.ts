@@ -11,6 +11,7 @@ import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 
 const SELECTOR =
   /\b(?:OPENCLAW_(?:CONFIG_PATH|STATE_DIR|PROFILE|HOME)|HOME|USERPROFILE)\b|\$include/;
+const DOTENV_SELECTOR = new RegExp(SELECTOR, process.platform === "win32" ? "i" : "");
 
 export function resolveLauncherConfig(): { config: string; stateDir: string } | undefined {
   const profile = parseCliProfileArgs(process.argv);
@@ -52,9 +53,9 @@ export function resolveLauncherConfig(): { config: string; stateDir: string } | 
       continue;
     }
     if (
-      (kind === "dotenv" ? Object.keys(parseDotEnv(text)) : [text]).some((key) =>
-        SELECTOR.test(key),
-      )
+      kind === "dotenv"
+        ? Object.keys(parseDotEnv(text)).some((key) => DOTENV_SELECTOR.test(key))
+        : SELECTOR.test(text)
     ) {
       return undefined;
     }
