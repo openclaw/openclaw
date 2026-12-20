@@ -1,5 +1,5 @@
+import { parseSidebarSessionReference } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { parseSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
@@ -77,12 +77,12 @@ type PinProjectionOptions = {
   navigation: SidebarSessionNavigationState;
 };
 
-export function savedSessionReferences(entries: readonly string[]): Map<string, boolean> {
-  const pins = new Map<string, boolean>();
+export function savedSessionReferences(entries: readonly string[]): Set<string> {
+  const pins = new Set<string>();
   for (const value of entries) {
-    const entry = parseSidebarEntry(value);
-    if (entry?.type === "session") {
-      pins.set(entry.key, !entry.rail || pins.get(entry.key) === true);
+    const key = parseSidebarSessionReference(value);
+    if (key) {
+      pins.add(key);
     }
   }
   return pins;
@@ -505,6 +505,7 @@ export function personalSidebarZone(
   rows: SidebarRecentSession[],
   rosterResult: SessionsListResult | null | undefined,
   referenceMemos: SidebarReferenceMemos = new Map(),
+  savedKeys: ReadonlySet<string> = savedSessionReferences(host.sidebarEntries),
 ) {
   host.pinnedSessions.beginProjection(referenceMemos);
   let navigationState: SidebarSessionNavigationState | undefined;
@@ -512,9 +513,10 @@ export function personalSidebarZone(
   for (const row of rows) {
     sessionRows.set(row.key, row);
   }
-  const pins = [...savedSessionReferences(host.sidebarEntries)].flatMap(([key]) => {
+  const pins: SidebarRecentSession[] = [];
+  for (const key of savedKeys) {
     if (host.sessionDataContext?.sessions.deletionState(key)) {
-      return [];
+      continue;
     }
     navigationState ??= host.getSessionNavigationState();
     const projected =
@@ -523,8 +525,10 @@ export function personalSidebarZone(
         : sessionRows.get(key);
     const row =
       projected ?? resolvePinnedSession(host, key, navigationState, rosterResult, referenceMemos);
-    return row ? [row] : [];
-  });
+    if (row) {
+      pins.push(row);
+    }
+  }
   if (pins.length) {
     host.pinnedSessions.seed(pins);
     for (const pin of pins) {

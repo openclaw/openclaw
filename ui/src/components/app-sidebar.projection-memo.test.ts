@@ -399,6 +399,27 @@ describe("sidebar projection memo", () => {
     }
   });
 
+  it("skips pin reconciliation for live rows without session shortcuts", async () => {
+    const target = session("ordinary");
+    const { sidebar } = await mount([target]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const reconcile = vi.spyOn(owner, "reconciledSidebarZone");
+    const rows = owner.visibleSessionRowsInOrder();
+    expect(rows.map((row) => row.key)).toEqual([target.key]);
+    rows.pop();
+    expect(owner.visibleSessionRowsInOrder()).toHaveLength(1);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    const pin = owner.getSessionNavigationState().toSidebarSession(target);
+    owner.sidebarSnapshot = {
+      ...sidebarBootSnapshot(null),
+      entries: [`session:${target.key}`],
+      pinnedSessions: snapshotSessions([pin]),
+    };
+    expect(owner.visibleSessionRowsInOrder().map((row) => row.key)).toEqual([target.key]);
+    owner.sidebarSnapshot = null;
+  });
+
   it("indexes each visible row once before merging saved pins", async () => {
     const pin = session("visible");
     const other = session("ordinary");
