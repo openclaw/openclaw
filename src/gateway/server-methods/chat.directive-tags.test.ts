@@ -2274,43 +2274,41 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
   });
 
-  it("persists non-agent plugin-bound replies in the binding-owned session", async () => {
+  async function createBindingHistoryTarget(targetSessionId: string) {
     await createTranscriptFixture("openclaw-chat-send-plugin-binding-history-");
     const targetSessionKey = "plugin-binding:codex:history123";
-    const targetSessionId = "plugin-binding-history-session";
     mockState.sessionIdsByKey.set(targetSessionKey, targetSessionId);
-    await replaceSessionEntry(
-      {
-        agentId: "main",
-        sessionKey: `agent:main:${targetSessionKey}`,
-        storePath: mockState.storePath,
-      },
-      { sessionId: targetSessionId, updatedAt: Date.now() },
-    );
+    const target = {
+      agentId: "main",
+      sessionKey: `agent:main:${targetSessionKey}`,
+      sessionId: targetSessionId,
+      storePath: mockState.storePath,
+    };
+    await replaceSessionEntry(target, { sessionId: targetSessionId, updatedAt: Date.now() });
+    const owner = {
+      sessionKey: targetSessionKey,
+      agentId: target.agentId,
+      expectedSessionId: targetSessionId,
+    };
+    return { target, owner };
+  }
+
+  it("persists non-agent plugin-bound replies in the binding-owned session", async () => {
+    const { target, owner } = await createBindingHistoryTarget("plugin-binding-history-session");
+    const targetSessionKey = owner.sessionKey;
     mockState.finalPayload = setReplyPayloadMetadata(
       {
         text: "bound history reply",
         mediaUrl: `data:image/png;base64,${TINY_PNG_BASE64}`,
       },
-      {
-        sourceReplyTranscriptMirror: {
-          sessionKey: targetSessionKey,
-          agentId: "main",
-          expectedSessionId: targetSessionId,
-        },
-      },
+      { sourceReplyTranscriptMirror: owner },
     );
     await sendNewChatRequest({
       idempotencyKey: "idem-plugin-binding-history",
       expectBroadcast: false,
     });
 
-    const targetMessages = loadTranscriptEventsSync({
-      agentId: "main",
-      sessionKey: `agent:main:${targetSessionKey}`,
-      sessionId: targetSessionId,
-      storePath: mockState.storePath,
-    })
+    const targetMessages = loadTranscriptEventsSync(target)
       .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
       .filter((message) => message?.role === "assistant");
     expect(targetMessages).toHaveLength(1);
@@ -2340,6 +2338,26 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     expect(JSON.stringify(assistantUpdate?.message)).not.toContain(
       "/api/chat/media/outgoing/agent%3Amain%3Amain/",
     );
+  });
+
+  it("keeps the source command run off a binding-owned answer", async () => {
+    const { target, owner } = await createBindingHistoryTarget("plugin-binding-command-session");
+    const runId = "command-binding-history";
+    mockState.dispatchedReplies = [createSourceReply({ text: "Bound command answer" }, owner)];
+    const { payload } = await sendNewChatRequest({ idempotencyKey: runId, message: "/whoami" });
+    const entries = loadTranscriptEventsSync(target)
+      .map(asOptionalRecord)
+      .filter((entry) => asOptionalRecord(entry?.message)?.role === "assistant");
+    expect(entries).toHaveLength(1);
+    const answer = expectDefined(entries[0], "binding-owned command answer");
+    expect(answer.id).toEqual(expect.any(String));
+    expect(answer.message).toMatchObject({ idempotencyKey: runId });
+    expect(answer.message).not.toHaveProperty("__openclaw.runId");
+    expect(payload).toMatchObject({
+      state: "final",
+      runId,
+      message: { __openclaw: { id: answer.id } },
+    });
   });
 
   it("replaces failed managed media with bounded visible guidance", async () => {
@@ -4281,6 +4299,11 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(nodeSend?.[2]).toMatchObject({ sessionKey: canonicalKey, agentId });
       } else {
         expect(response?.[1]?.ok).toBe(true);
+        const stored = loadTranscriptEventsSync({ ...transcriptScope(), sessionKey: canonicalKey })
+          .map(asOptionalRecord)
+          .find((entry) => entry?.id === response?.[1]?.messageId);
+        expect(stored?.message).toMatchObject({ role: "assistant" });
+        expect(stored?.message).not.toHaveProperty("__openclaw.runId");
         expect(lastBroadcastPayload(context)?.sessionKey).toBe(canonicalKey);
         expect(nodeSend?.[0]).toBe(canonicalKey);
         expect(nodeSend?.[1]).toBe("chat");
