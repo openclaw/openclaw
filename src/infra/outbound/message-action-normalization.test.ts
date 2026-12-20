@@ -183,36 +183,39 @@ describe("normalizeMessageActionInput", () => {
     },
   );
 
-  it.each(["thread-close", "thread-archive", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
-    "requires explicit and consistent destinations for %s",
-    (action) => {
-      const normalize = (args: Record<string, unknown>) =>
-        normalizeArgs({ action, args, toolContext: routedThreadContext });
-      expect(() => normalize({})).toThrow(/target/i);
-      expect(() => normalize({ target: "T1", channelId: "T2" })).toThrow(
-        /conflicting values for target, channelId\. Pass one field or use matching IDs/,
-      );
-      expect(() => normalize({ to: "T1", channel_id: "T2" })).toThrow(
-        /conflicting values for to, channel_id\./,
-      );
-      expect(() => normalize({ target: "C1", threadId: 6, thread_id: "7" })).toThrow(
-        /conflicting values for threadId, thread_id\. Pass one field or use matching IDs/,
-      );
-      expect(() => normalize({ target: "C1", thread_id: { id: 7 } })).toThrow(/string or number/);
-      expect(normalize({ target: "C1:topic:77", threadId: null, thread_id: 88 })).toMatchObject({
-        to: "C1:topic:77",
-        threadId: "88",
-      });
-      expect(normalize({ channelId: null, channel_id: "C1", threadId: "77" })).toMatchObject({
-        to: "C1",
-        threadId: "77",
-      });
-      expect(normalize({ target: "C1", thread_id: "7" })).toMatchObject({
-        to: "C1",
-        threadId: "7",
-      });
-    },
-  );
+  it.each([
+    "thread-close",
+    "thread-archive",
+    "thread-reopen",
+    "thread-hide",
+    "thread-unhide",
+  ] as const)("requires explicit and consistent destinations for %s", (action) => {
+    const normalize = (args: Record<string, unknown>) =>
+      normalizeArgs({ action, args, toolContext: routedThreadContext });
+    expect(() => normalize({})).toThrow(/target/i);
+    expect(() => normalize({ target: "T1", channelId: "T2" })).toThrow(
+      /conflicting values for target, channelId\. Pass one field or use matching IDs/,
+    );
+    expect(() => normalize({ to: "T1", channel_id: "T2" })).toThrow(
+      /conflicting values for to, channel_id\./,
+    );
+    expect(() => normalize({ target: "C1", threadId: 6, thread_id: "7" })).toThrow(
+      /conflicting values for threadId, thread_id\. Pass one field or use matching IDs/,
+    );
+    expect(() => normalize({ target: "C1", thread_id: { id: 7 } })).toThrow(/string or number/);
+    expect(normalize({ target: "C1:topic:77", threadId: null, thread_id: 88 })).toMatchObject({
+      to: "C1:topic:77",
+      threadId: "88",
+    });
+    expect(normalize({ channelId: null, channel_id: "C1", threadId: "77" })).toMatchObject({
+      to: "C1",
+      threadId: "77",
+    });
+    expect(normalize({ target: "C1", thread_id: "7" })).toMatchObject({
+      to: "C1",
+      threadId: "7",
+    });
+  });
 
   it("keeps guild queries untargeted and passes an explicit parent through for a topic listing", () => {
     const normalize = (args: Record<string, unknown>) =>
