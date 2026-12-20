@@ -203,7 +203,7 @@ async function checkMemberChannelPermissions(
 
 async function canViewChannel(
   permissions: bigint,
-  channel: APIChannel,
+  channel: Pick<APIChannel, "id" | "type">,
   rest: RequestClient,
   userId: string,
   verifyMembership = false,
@@ -251,15 +251,6 @@ export function createDiscordPrivateThreadVisibility(
       opts.callerSignal?.throwIfAborted();
       opts.signal?.throwIfAborted();
       rest ??= resolveDiscordRest(opts);
-      const channel = await getChannel(rest, channelId);
-      if (
-        channel.id !== channelId ||
-        channel.type !== ChannelType.PrivateThread ||
-        channel.parent_id !== parentId ||
-        channel.guild_id !== guildId
-      ) {
-        throw new Error("Discord returned inconsistent private thread metadata.");
-      }
       let permissions = byParent.get(parentId);
       if (permissions === undefined) {
         const parent = await getChannel(rest, parentId);
@@ -294,7 +285,13 @@ export function createDiscordPrivateThreadVisibility(
         membership = pair;
         byParent.set(parentId, permissions);
       }
-      return await canViewChannel(permissions, channel, rest, userId, true);
+      return await canViewChannel(
+        permissions,
+        { id: channelId, type: ChannelType.PrivateThread },
+        rest,
+        userId,
+        true,
+      );
     } catch (error) {
       opts.callerSignal?.throwIfAborted();
       opts.signal?.throwIfAborted();

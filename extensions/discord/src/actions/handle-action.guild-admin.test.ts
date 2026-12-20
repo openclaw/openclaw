@@ -20,7 +20,8 @@ const defaultScenario = {
   membership: { id: "1701", user_id: "sender-1" },
   parentGuild: "G1",
   parentId: "P1",
-  privateParent: "P1",
+  listedParent: "P1",
+  listedType: ChannelType.PrivateThread as ChannelType,
   missingCode: 10007,
   type: ChannelType.GuildPublicThread as ChannelType,
 };
@@ -72,9 +73,14 @@ beforeAll(async () => {
         const threads = scenario.privatePage
           ? privatePage
           : [
-              { id: "1701", type: ChannelType.PrivateThread },
+              { id: "1701", type: scenario.listedType },
               { id: "1700", type: ChannelType.PublicThread },
-            ].map(({ id, type }) => ({ id, type, guild_id: "G1", parent_id: "P1" }));
+            ].map(({ id, type }) => ({
+              id,
+              type,
+              guild_id: "G1",
+              parent_id: scenario.listedParent,
+            }));
         return { threads, members: threads.map(({ id }) => ({ id })) };
       }
       if (isGet && scenario.privatePage) {
@@ -124,7 +130,7 @@ beforeAll(async () => {
         id: request.path?.endsWith(Routes.channel("1701")) ? "1701" : "T1",
         type: scenario.type,
         guild_id: "G1",
-        parent_id: scenario.privateParent,
+        parent_id: "P1",
         thread_metadata: {
           archived: isGet || JSON.parse(request.body ?? "{}").archived,
           locked: scenario.locked,
@@ -179,7 +185,7 @@ describe("registered Discord thread-list visibility", () => {
     });
   }
 
-  it("reuses requester permissions only within the active page", async () => {
+  it("uses active thread identities and reuses requester permissions only within the page", async () => {
     scenario.privatePage = true;
     const requests = () => loopback.requests.map(({ method, path }) => `${method} ${path}`);
     const shared = [
@@ -199,7 +205,6 @@ describe("registered Discord thread-list visibility", () => {
     const expected = [
       ...shared,
       Routes.channel("P2"),
-      ...privatePage.map(({ id }) => Routes.channel(id)),
       ...["1705", "1704", "1702", "1701"].map((id) => Routes.threadMembers(id, "sender-1")),
     ];
     const firstRequests = requests();
@@ -211,9 +216,7 @@ describe("registered Discord thread-list visibility", () => {
       returnedCount: 0,
       threads: { threads: [], members: [] },
     });
-    expect(requests().toSorted()).toEqual(
-      [...shared, Routes.channel("1701")].map((path) => `GET /v10${path}`).toSorted(),
-    );
+    expect(requests().toSorted()).toEqual(shared.map((path) => `GET /v10${path}`).toSorted());
     expect(firstRequests.toSorted()).toEqual(expected.map((path) => `GET /v10${path}`).toSorted());
   });
 
@@ -240,8 +243,6 @@ describe("registered Discord thread-list visibility", () => {
     ["missing guild", { parentGuild: undefined }, 0],
     ["different guild", { parentGuild: "G2" }, 0],
     ["different parent", { parentId: "P2" }, 0],
-    ["changed ancestry", { privateParent: "P2" }, 0],
-    ["non-private lookup", { type: ChannelType.PublicThread }, 0],
   ] as const)(
     "rejects inconsistent private visibility for %s",
     async (_name, overrides, lookups) => {
@@ -249,6 +250,17 @@ describe("registered Discord thread-list visibility", () => {
       await expect(listThreads()).rejects.toThrow("retry this listing");
       expect(membershipLookups()).toHaveLength(lookups);
       expect(loopback.requests.every(({ method }) => method === "GET")).toBe(true);
+    },
+  );
+
+  it.each([{ listedParent: "" }, { listedType: ChannelType.GuildText }])(
+    "rejects incomplete private inventory before any permission reads for %o",
+    async (overrides) => {
+      Object.assign(scenario, overrides);
+      await expect(listThreads()).rejects.toThrow("incomplete thread page");
+      expect(loopback.requests.map(({ path }) => path)).toEqual([
+        `/v10${Routes.guildActiveThreads("G1")}`,
+      ]);
     },
   );
 
