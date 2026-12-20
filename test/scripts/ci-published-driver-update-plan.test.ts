@@ -780,6 +780,19 @@ function runFakeCutover(
       "docker_e2e_build_or_reuse() { :; }",
       'docker_e2e_docker_run_cmd() { echo marker >"$work/inputs/next.tgz"; cp "$PWD/builder.json" "$work/inputs/fixture.json"; case "$BAD_OUTPUT" in next.tgz|fixture.json) mv "$work/inputs/$BAD_OUTPUT" "$work/inputs/local-alias"; ln -s local-alias "$work/inputs/$BAD_OUTPUT";; esac; }',
       'docker_e2e_run_with_harness() { if [[ "$BAD_OUTPUT" == entry ]]; then while [[ "$1" != bash ]]; do shift; done; local cell="${3//\\/tmp\\/cutover-evidence/$raw}"; node() { return 33; }; (export -f node; bash -euc "$cell" "$4" "$5"); return; fi',
+      'if [[ "$BAD_OUTPUT" == views-* ]]; then',
+      '  while [[ "$1" != bash ]]; do shift; done; local cell="${3//\\/tmp\\/cutover-evidence/$raw}"; cell="${cell//\\/proof\\//$kit/}";',
+      '  cp -a "$WITNESS_DIRECTORY/." "$raw/"; if [[ "$BAD_OUTPUT" == views-unreadable ]]; then chmod 000 "$raw/witness-hook-1.json"; fi; if [[ "$BAD_OUTPUT" == views-write-refused ]]; then mkdir "$raw/app-view.json"; fi; node() { return 37; }; local code=0;',
+      '  (export -f node; bash -euc "$cell" "$4" "$5") || code=$?;',
+      '  case "$BAD_OUTPUT" in',
+      '    views-host-failure) python3() { if [[ "${3:-}" == public-witness-views ]]; then return 86; fi; command python3 "$@"; };;',
+      '    views-disagree) rm -f "$raw/witness-hook-1.json"; docker_e2e_docker_cmd() { if [[ "$1" == ps ]]; then rm -f "$raw"/witness-*.json "$raw/app-view.json"; fi; :; };;',
+      '    views-corrupt) printf "%s" private-fixture-canary >"$raw/app-view.json";;',
+      '    views-oversized) printf "%02048d" 1 >"$raw/app-view.json";;',
+      '    views-symlink) rm -f "$raw/app-view.json"; ln -s witness-hook-1.json "$raw/app-view.json";;',
+      '    views-extra) echo \'{"binding":"matched","extra":"private-fixture-canary"}\' >"$raw/app-view.json";;',
+      '    views-unavailable) rm -f "$raw/app-view.json";;',
+      '  esac; return "$code"; fi',
       'if [[ "$BAD_OUTPUT" == detail-unavailable ]]; then driver_phase() { return 86; }; driver_observations() { return 86; }; fi',
       'printf "%s" "$MARKER" >"$raw/phase.txt"',
       'if [[ -n "$WITNESS_DIRECTORY" ]]; then cp -a "$WITNESS_DIRECTORY/." "$raw/"; fi',
@@ -963,8 +976,16 @@ it.each([
       captureRpcOutputPresent: false,
     },
   });
-  const publicFiles = ["admission.json", "cleanup.json", "failure.json", "provenance.json"];
-  expect(readdirSync(f.file("evidence/public")).toSorted()).toEqual([...publicFiles, "reuse"]);
+  const publicFiles = [
+    "admission.json",
+    "cleanup.json",
+    "failure.json",
+    "provenance.json",
+    "witness-views.json",
+  ];
+  expect(readdirSync(f.file("evidence/public")).toSorted()).toEqual(
+    [...publicFiles, "reuse"].toSorted(),
+  );
   expect(readdirSync(f.file("evidence/public/reuse"))).toEqual([]);
   const projection = JSON.parse(f.read("evidence/public/provenance.json")).builds;
   const known = ["agentSchema", "buildId", "commit", "schema", "version"];
@@ -2015,6 +2036,148 @@ const witnessCapture = {
   runId: witnessRun,
   seed: "cutover-seed-" + witnessRun,
 };
+
+const okView = {
+  binding: "matched",
+  hook1: "matched",
+  fault1: { source: "observe", line: 11, column: 4 },
+  hook2: "missing",
+  fault2: "missing",
+};
+
+function viewFixture() {
+  const f = fixture("uid-views");
+  f.file("raw/during-capture-rpc.json", JSON.stringify(witnessCapture));
+  f.file("raw/witness-hook-1.json", JSON.stringify({ runId: witnessRun, pid: 17 }));
+  f.file("raw/witness-fault-1.json", JSON.stringify({ pid: 17, ...okView.fault1 }));
+  return f;
+}
+
+function failedViews(input: string, variant: string) {
+  const { f, result } = runFakeCutover("assertions\n", "views-" + variant, {
+    witnessDirectory: input,
+  });
+  expect(result.status).toBe(37);
+  expect(JSON.parse(f.read("evidence/public/cleanup.json"))).toEqual({
+    exitCode: 37,
+    resourcesAbsent: true,
+  });
+  const receipt = f.read("evidence/public/witness-views.json");
+  expect(receipt).not.toMatch(
+    /private-fixture-canary|secret-canary|postgresql:|cutover-seed|00000000-0000|"pid"/u,
+  );
+  return JSON.parse(receipt);
+}
+
+it("collects UID witness views at driver failure, before host cleanup", () => {
+  const f = viewFixture();
+  const views = failedViews(f.file("raw"), "disagree");
+  expect(views).toEqual({
+    mode: "reuse",
+    app: okView,
+    host: { ...okView, hook1: "missing", fault1: "unbound" },
+  });
+});
+
+it.each([
+  ["missing", "missing"],
+  ["malformed", "rejected"],
+  ["oversized", "rejected"],
+  ["symlink", "rejected"],
+  ["extra-field", "rejected"],
+  ["other-run", "unbound"],
+] as const)("classifies UID witness views without exporting hook content: %s", (bad, status) => {
+  const f = viewFixture();
+  const file = f.file("raw/witness-hook-1.json");
+  rmSync(file);
+  switch (bad) {
+    case "missing":
+      break;
+    case "malformed":
+      f.file("raw/witness-hook-1.json", "private-fixture-canary");
+      break;
+    case "oversized":
+      f.file("raw/witness-hook-1.json", " ".repeat(600));
+      break;
+    case "symlink":
+      symlinkSync(f.file("canary", "private-fixture-canary"), file);
+      break;
+    case "extra-field":
+      f.file(
+        "raw/witness-hook-1.json",
+        JSON.stringify({ runId: witnessRun, pid: 17, private: "private-fixture-canary" }),
+      );
+      break;
+    case "other-run":
+      f.file(
+        "raw/witness-hook-1.json",
+        JSON.stringify({ runId: "00000000-0000-4000-8000-000000000002", pid: 17 }),
+      );
+      break;
+  }
+  const view = { ...okView, hook1: status, fault1: "unbound" };
+  expect(failedViews(f.file("raw"), "same")).toEqual({ mode: "reuse", host: view, app: view });
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "distinguishes unreadable UID witness views from absent evidence",
+  () => {
+    const f = viewFixture();
+    const view = { ...okView, hook1: "unreadable", fault1: "unbound" };
+    expect(failedViews(f.file("raw"), "unreadable")).toEqual({
+      mode: "reuse",
+      host: view,
+      app: view,
+    });
+  },
+);
+
+it("rejects a UID witness fault location from an unlisted source", () => {
+  const f = viewFixture();
+  f.file(
+    "raw/witness-fault-1.json",
+    JSON.stringify({ pid: 17, source: "private-fixture-canary", line: 11, column: 4 }),
+  );
+  const view = { ...okView, fault1: "rejected" };
+  expect(failedViews(f.file("raw"), "same")).toEqual({ mode: "reuse", host: view, app: view });
+});
+
+it.each(["corrupt", "oversized", "symlink", "extra", "unavailable", "write-refused"] as const)(
+  "withholds invalid app UID witness views without masking the driver exit: %s",
+  (fault) => {
+    const f = viewFixture();
+    expect(failedViews(f.file("raw"), fault)).toEqual({
+      mode: "reuse",
+      host: okView,
+      app: fault === "unavailable" ? "missing" : "rejected",
+    });
+  },
+);
+
+it("does not bind UID witness observations to a missing capture run", () => {
+  const f = viewFixture();
+  rmSync(f.file("raw/during-capture-rpc.json"));
+  const unbound = { ...okView, binding: "missing", hook1: "unbound", fault1: "unbound" };
+  expect(failedViews(f.file("raw"), "same")).toEqual({
+    mode: "reuse",
+    host: unbound,
+    app: unbound,
+  });
+});
+
+it("preserves the original exit and cleanup if the host UID witness projection fails", () => {
+  const input = viewFixture().file("raw");
+  const { f, result } = runFakeCutover("assertions\n", "views-host-failure", {
+    witnessDirectory: input,
+  });
+  expect(result.status).toBe(37);
+  expect(JSON.parse(f.read("evidence/public/failure.json")).exitCode).toBe(37);
+  expect(JSON.parse(f.read("evidence/public/cleanup.json"))).toEqual({
+    exitCode: 37,
+    resourcesAbsent: true,
+  });
+  expect(existsSync(f.file("evidence/public/witness-views.json"))).toBe(false);
+});
 
 function witnessProjection(dir: string) {
   const { f, result } = runFakeCutover("assertions\n", "", { witnessDirectory: dir });

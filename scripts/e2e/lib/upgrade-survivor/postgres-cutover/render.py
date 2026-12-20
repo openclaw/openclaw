@@ -257,14 +257,99 @@ def integer(value, low, high):
     return value
 
 
-def bounded_file(path, limit):
+def bounded_file(path, limit, *, single_link=False):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit)
+        require(not single_link or info.st_nlink == 1)
         data = stream.read(limit + 1)
     require(len(data) == info.st_size)
     return data
+
+
+def diagnostic_record(path):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs))
+        return obj
+
+    try:
+        data = bounded_file(path, 512, single_link=True)
+        obj = json.loads(data, object_pairs_hook=unique)
+        require(isinstance(obj, dict))
+        return obj
+    except FileNotFoundError:
+        return "missing"
+    except PermissionError:
+        return "unreadable"
+    except (OSError, ValueError, TypeError, RecursionError):
+        return "rejected"
+
+
+def observe_location(obj):
+    return {"source": same(obj["source"], "observe"),
+            "line": integer(obj["line"], 1, 999999), "column": integer(obj["column"], 1, 999999)}
+
+
+def witness_view(root):
+    capture = diagnostic_record(root / "during-capture-rpc.json")
+    run = None
+    binding = capture if isinstance(capture, str) else "rejected"
+    if isinstance(capture, dict) and set(capture) == {"runId", "method", "seed"}:
+        try:
+            same(capture["method"], "voicewake.get")
+            matching(capture["seed"], "cutover-seed-" + UUID)
+            run = matching(capture["runId"], UUID)
+            binding = "matched"
+        except ValueError:
+            pass
+    view = {"binding": binding}
+    for n in (1, 2):
+        hook = diagnostic_record(root / f"witness-hook-{n}.json")
+        fault = diagnostic_record(root / f"witness-fault-{n}.json")
+        pid = None
+        if isinstance(hook, dict):
+            try:
+                require(set(hook) == {"pid", "runId"})
+                owner = integer(hook["pid"], 2, 4194304)
+                if matching(hook["runId"], UUID) == run:
+                    pid, hook = owner, "matched"
+                else:
+                    hook = "unbound"
+            except ValueError:
+                hook = "rejected"
+        if isinstance(fault, dict):
+            try:
+                require(set(fault) == {"pid", "source", "line", "column"})
+                loc = observe_location(fault)
+                fault = loc if integer(fault["pid"], 2, 4194304) == pid else "unbound"
+            except ValueError:
+                fault = "rejected"
+        view[f"hook{n}"], view[f"fault{n}"] = hook, fault
+    return view
+
+
+def app_witness_view(root):
+    view = diagnostic_record(root / "app-view.json")
+    if isinstance(view, str):
+        return view
+    try:
+        require(set(view) == {"binding", "hook1", "fault1", "hook2", "fault2"})
+        unknown = ("missing", "unreadable", "rejected")
+        require(view["binding"] in (*unknown, "matched"))
+        for n in (1, 2):
+            hook, fault = view[f"hook{n}"], view[f"fault{n}"]
+            require(hook in (*unknown, "unbound", "matched"))
+            require(hook != "matched" or view["binding"] == "matched")
+            if isinstance(fault, dict):
+                require(hook == "matched" and set(fault) == {"source", "line", "column"})
+                observe_location(fault)
+            else:
+                require(fault in (*unknown, "unbound"))
+        return view
+    except ValueError:
+        return "rejected"
 
 
 def read_receipt(path):
@@ -442,7 +527,16 @@ def public_receipts(raw, mode, builds):
             "migrations": migrations}
 
 
-if sys.argv[1] == "producer-source-sha":
+if sys.argv[1] == "app-witness-view":
+    root = Path(sys.argv[2])
+    view = witness_view(root)
+    with (root / "app-view.json").open("x", encoding="ascii") as out:
+        json.dump(view, out)
+elif sys.argv[1] == "public-witness-views":
+    root, mode = Path(sys.argv[2]), sys.argv[3]
+    require(mode in ("reuse", "recapture"))
+    print(json.dumps({"mode": mode, "host": witness_view(root), "app": app_witness_view(root)}))
+elif sys.argv[1] == "producer-source-sha":
     try:
         data = bounded_file(sys.argv[2], 16384)
         if hashlib.sha256(data).hexdigest() != sys.argv[3]:

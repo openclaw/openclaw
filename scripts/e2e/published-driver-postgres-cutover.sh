@@ -214,7 +214,13 @@ write_failure() {
 finish() {
   local rc=$? cleanup=true images phase=unknown
   trap - EXIT INT TERM HUP
-  if (( rc != 0 )); then write_failure "$rc" unknown || :; fi
+  if (( rc != 0 )); then
+    write_failure "$rc" unknown || :
+    if [[ "$stage" == installed-driver ]]; then
+      (python3 -IB "$kit/render.py" public-witness-views "$work/$active_mode" "$active_mode" >"$work/witness-views.tmp" &&
+        mv -fT -- "$work/witness-views.tmp" "$public/witness-views.json") 2>/dev/null || :
+    fi
+  fi
   clean_resources || cleanup=false
   if [[ "$owned_image" == true ]]; then
     images=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag") || cleanup=false
@@ -313,7 +319,11 @@ for CUTOVER_MODE in reuse recapture; do
     -v "$raw:/tmp/cutover-evidence" "$bare" bash -euc '
       umask 022
       printf "app-entry\n" >/tmp/cutover-evidence/phase.txt
-      node scripts/e2e/lib/upgrade-survivor/published-driver.mjs /inputs/next.tgz /tmp/cutover-evidence "$1"
+      node scripts/e2e/lib/upgrade-survivor/published-driver.mjs /inputs/next.tgz /tmp/cutover-evidence "$1" || {
+        rc=$?
+        python3 -IB /proof/render.py app-witness-view /tmp/cutover-evidence >/dev/null 2>&1 || :
+        exit "$rc"
+      }
       cd /tmp/cutover-evidence
       for f in migration-*.json state-before.json pre-activation.json captured.json state-restored.json product-evidence.json stop-service-exit.json; do
         [[ -f "$f" && ! -L "$f" ]] && chmod 644 "$f" || exit 1
