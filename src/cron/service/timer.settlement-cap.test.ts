@@ -10,7 +10,7 @@ import { requestActiveCronJobCancellation } from "../active-jobs.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
-import type { CronJobExecutionResult } from "../types.js";
+import type { CronJob, CronJobExecutionResult } from "../types.js";
 import { abortActiveCronTaskRuns } from "./active-run-cancellation.js";
 import { locked } from "./locked.js";
 import { stop } from "./ops-lifecycle.js";
@@ -29,7 +29,7 @@ const fixtures = setupCronRegressionFixtures({
 
 let fixtureId = 0;
 
-async function fixture(recurring = true) {
+async function fixture(recurring = true, delivery: CronJob["delivery"] = { mode: "none" }) {
   const { storePath } = fixtures.makeStorePath();
   const job = createIsolatedRegressionJob({
     id: `settlement-cap-${fixtureId++}`,
@@ -41,7 +41,7 @@ async function fixture(recurring = true) {
     payload: { kind: "agentTurn", message: "synthetic work", timeoutSeconds: 1 },
     state: { nextRunAtMs: SCHEDULED_AT },
   });
-  job.delivery = { mode: "none" };
+  job.delivery = delivery;
   job.failureAlert = { mode: "webhook", to: "https://example.invalid/alerts", after: 1 };
   await saveCronStore(storePath, { version: 1, jobs: [job] });
   const started = createDeferred();
@@ -190,6 +190,56 @@ it.each(["restart", "timeout", "cancellation"] as const)(
     }
   },
 );
+
+it("records an effectful result while its webhook is still pending", async () => {
+  const f = await fixture(false, { mode: "webhook", to: "https://example.invalid/report" });
+  const entered = createDeferred();
+  const release = createDeferred();
+  f.state.deps.sendCronWebhook = async () => {
+    entered.resolve();
+    await release.promise;
+    return { status: "delivered" };
+  };
+  const timer = onTimer(f.state);
+  try {
+    await f.started.promise;
+    f.execution.resolve({
+      status: "error",
+      error: "reported failure",
+      hadPotentialSideEffects: true,
+    });
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await timer;
+    expect(f.finished()).toHaveLength(1);
+    expect(f.current().state.oneShotEnded).toBe(true);
+    expect(f.receipt()).toBeDefined();
+  } finally {
+    release.resolve();
+    await f.cleanup();
+    await timer;
+  }
+});
+
+it("settles Run now when a late write is recorded without releasing the execution receipt", async () => {
+  const f = await fixture(false);
+  try {
+    const result = await enqueueRun(f.state, f.job.id, "force");
+    if (!("runId" in result)) {
+      throw new Error("manual run was not enqueued");
+    }
+    const completion = waitForManualRun(f.state, result.runId, 30_000);
+    await f.started.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
+    await vi.waitFor(() => expect(f.finished()).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await completion).toBe(true);
+    expect(f.receipt()).toBeDefined();
+  } finally {
+    await f.cleanup();
+  }
+});
 
 it("releases the receipt after grace when a timed-out run already reported changes", async () => {
   const f = await fixture();

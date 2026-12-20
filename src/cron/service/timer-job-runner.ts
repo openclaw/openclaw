@@ -518,7 +518,10 @@ async function executeJobCoreWithTimeoutUnfinalized(
           );
       const pending = !completed && executionPending;
       const effectReported =
-        pending && result.status === "error" && !hadPotentialSideEffects
+        pending &&
+        result.status === "error" &&
+        !result.hadPotentialSideEffects &&
+        !hadPotentialSideEffects
           ? createDeferredCore()
           : undefined;
       reportEffect = effectReported?.resolve;
