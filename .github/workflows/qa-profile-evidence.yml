@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check follower pane reconciliation
+    name: Check preserved reply restoration
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,16 +886,16 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 12aebd23012d362e2bd79c9c26404a01c5e33c93 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == ff1f2ee91f9dea62bf6008a2fd95e5d98488b981 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-viewer.patch | cmp - "$out/changed"
-          test ! -L scripts/qa/chaos-claw/history-viewer.patch
-          echo '171b310f8d6af164814510c4294868f7f2d8bcc2d9f7508c702dea216cdbd88b  scripts/qa/chaos-claw/history-viewer.patch' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-viewer.patch > "$out/harness.sha256"
-          cp scripts/qa/chaos-claw/history-viewer.patch "$RUNNER_TEMP/fixture.patch"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-versions.patch | cmp - "$out/changed"
+          test ! -L scripts/qa/chaos-claw/history-versions.patch
+          echo '79ee4c326d9e993ef1922c01a1314f9c8c4e833a83630e7ddd680d8211d826b1  scripts/qa/chaos-claw/history-versions.patch' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-versions.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/history-versions.patch "$RUNNER_TEMP/fixture.patch"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: e5c877878f0b2c5a156a5b957722c03579566346
@@ -908,7 +908,7 @@ jobs:
           [[ "$(git rev-parse 'HEAD^{tree}')" == 7d05758f4445fa6d3e7a604cb1e4c85b226a5e3a ]]
           git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
           echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
-          test ! -e ui/src/pages/chat/chat-pane-rewind-partial.test.ts && test ! -L ui/src/pages/chat/chat-pane-rewind-partial.test.ts
+          test ! -e ui/src/pages/chat/chat-pane-versions-follower.test.ts && test ! -L ui/src/pages/chat/chat-pane-versions-follower.test.ts
           git diff --exit-code --quiet HEAD
       - uses: ./.github/actions/setup-node-env
         with:
@@ -916,21 +916,21 @@ jobs:
           frozen-lockfile: "true"
           install-bun: "false"
           cache-mode: "off"
-      - name: Check the same conversation in a second pane
+      - name: Check the preserved reply after switching Versions
         timeout-minutes: 10
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/cc-viewer"
-          file=ui/src/pages/chat/chat-pane-rewind-partial.test.ts
-          title="^(?:checks the rendered reply after a follower reconciles a partial rewind page|keeps the active reply when an anchored older page excludes it without a rewind)$"
+          file=ui/src/pages/chat/chat-pane-versions-follower.test.ts
+          title="^(?:restores one copy of the preserved reply in the follower when Versions switches back)$"
           patch="$RUNNER_TEMP/fixture.patch"
           git diff --exit-code --quiet HEAD
-          echo "171b310f8d6af164814510c4294868f7f2d8bcc2d9f7508c702dea216cdbd88b  $patch" | sha256sum -c -
+          echo "79ee4c326d9e993ef1922c01a1314f9c8c4e833a83630e7ddd680d8211d826b1  $patch" | sha256sum -c -
           test ! -e "$file" && test ! -L "$file"
           git apply --index --check --unidiff-zero --whitespace=error "$patch"
           git apply --index --unidiff-zero --whitespace=error "$patch"
           [[ "$(git diff --name-only HEAD)" == "$file" ]]
-          echo "9943d56f2495aba7fa308fd21c243abdb590bb356fe1a9a715a7f0ddfe42783d  $file" | sha256sum -c -
+          echo "baf51a7b618a5a514ed70eeee923c7ead43cedff99072ab4763a7504be64a1fc  $file" | sha256sum -c -
           sha256sum "$file" > "$out/suite.sha256"
           work=$(mktemp -d)
           code=0
@@ -952,10 +952,10 @@ jobs:
           row,=doc["testResults"]
           assert pathlib.Path(row["name"]).resolve()==pathlib.Path(file).resolve()
           attempted=row["assertionResults"]
-          titles=["checks the rendered reply after a follower reconciles a partial rewind page", "keeps the active reply when an anchored older page excludes it without a rewind"]
+          titles=["restores one copy of the preserved reply in the follower when Versions switches back"]
           assert sorted(t["title"] for t in attempted)==sorted(titles)
           records=[]
-          notes=["Indeterminate: no request-owned follower reset", "Indeterminate: no cursorless fallback for that reset", "Indeterminate: normal events advanced or retired the remembered leaf", "Indeterminate: R was not observed live on delivery and live, nonpending and rendered at reset", "Indeterminate: the reset read did not publish a page", "Indeterminate: accepted post-gap page or settled pane is not partial", "Indeterminate: row retained in state but not rendered in this viewport", "Unsubstantiated: no older page"]
+          notes=["Indeterminate: no unique offered inactive tip contains the persisted reply"]
           detail=" ".join((p.parent/n).read_text(errors="replace")[:250000] for n in ("stdout","stderr"))
           for title in titles:
               test,=[t for t in attempted if t["title"]==title]
@@ -964,10 +964,11 @@ jobs:
               if status!="passed":
                   errors="\n".join(test.get("failureMessages",[]))
                   if status in ("skipped","pending"):
-                      item["notes"]=[note for note in notes if note in detail and ("no older page" in note)==(title==titles[1])]
+                      item["notes"]=[note for note in notes if note in detail]
                   item["locations"]=re.findall(re.escape(pathlib.Path(file).name)+r":(\d{1,5}):(\d{1,4})",errors)[:8]
-                  codes=["fixture: original R rendered","fixture: admitted post-gap page for this reset","fixture: settled pane owns post-cut cursor","stock projected delta","fixture: rewound branch rendered","off-branch R rendered after settled partial reset","fixture: anchored older read","active R retained after older page","Fixture did not settle","Unexpected raw history range","Owner did not admit","generation_mismatch"]
+                  codes=["Fixture cut refused", "Fixture: ambiguous, cyclic", "Fixture: missing parent", "Fixture: branch enumeration unavailable", "Fixture: missing page limit", "Fixture: incomplete history projection", "generation_mismatch", "Unexpected fixture delta", "fixture: follower has not accepted the selected session and tip", "Fixture: unsettled or partial page", "fixture: no complete follower wire page for committed cursor", "fixture: wrong pane or multiple transcript roots", "Fixture: unrelated mutation", "Method not authorized", "Fixture: unlisted", "Fixture: missing event baseline", "fixture: incorrect sibling page", "fixture: visible sibling baseline", "mounted Versions menu", "Expected native menu action", "fixture: actual list request", "fixture: a single authorized switch", "fixture: missing or duplicated reply on the wire", "fixture: persisted reply identity or bytes changed", "fixture: row before restored reply", "fixture: row after restored reply", "fixture: sibling still displayed", "follower: restored persisted ID and reply text", "follower: duplicate or missing model entry despite DOM result"]
                   item["check"]=[n for n in codes if n in errors]
+                  item["heldCounts"]=re.findall(r"held copies: ([0-9]{1,3})\b",errors)[:1]
                   item["assertion"]="AssertionError" in errors
                   item["timeout"]="timed out" in errors.lower() or "test timeout" in errors.lower()
               records.append(item)
