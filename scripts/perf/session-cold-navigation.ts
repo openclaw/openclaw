@@ -64,6 +64,7 @@ async function prepare() {
   const search = values.action === "prepare-search";
   const sessions = numberOption(values.sessions ?? (search ? "25" : "2048"), "sessions");
   const count = numberOption(values.events ?? (search ? "800" : "1024"), "events");
+  assert(count <= 0xffff_ffff, "--events exceeds the maximum array length");
   mkdirSync(root, { mode: 0o700 });
   for (const directory of ["home", "tmp", "workspace"]) {
     mkdirSync(path.join(root, directory));
