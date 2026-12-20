@@ -453,7 +453,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     trigger: params.trigger,
     provider: params.messageChannel ?? params.messageProvider,
     accountId: params.agentAccountId,
-    senderId: params.senderId,
+    senderId: params.senderId ?? undefined,
     nativeChannelId: params.chatId,
   });
   const verifiedDiscordSourceScope = verifiedDiscordSource
