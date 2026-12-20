@@ -24,7 +24,7 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import {
-  hasClaimedSubagentControllerInput,
+  captureSubagentControllerInputWithdrawal,
   retireSubagentControllerInputs,
 } from "./subagent-controller-inputs.js";
 import {
@@ -119,7 +119,14 @@ export async function retireSubagentObligationsInContext(
   } = {},
 ): Promise<boolean> {
   assertCurrent();
-  retireSubagentControllerInputs(entry);
+  const ordinaryPending =
+    options.retirePendingDelivery === true &&
+    !entry.requesterSettleWake &&
+    !pendingLateExecRunId(entry) &&
+    hasPendingRequesterDelivery(entry);
+  if (!ordinaryPending) {
+    retireSubagentControllerInputs(entry);
+  }
   const detach = options.detachRequester === true;
   const requesterNotified =
     detach || options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
@@ -128,16 +135,13 @@ export async function retireSubagentObligationsInContext(
     !detach &&
     !entry.requesterSettleWake &&
     !pendingLateExecRunId(entry) &&
-    !(
-      options.retirePendingDelivery &&
-      requesterNotified &&
-      hasPendingRequesterDelivery(entry) &&
-      !hasClaimedSubagentControllerInput(entry)
-    )
+    !(options.retirePendingDelivery && requesterNotified && hasPendingRequesterDelivery(entry))
   ) {
     return false;
   }
   const workerContext = captureOpenClawStateWorkerContext();
+  let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
+  let uncertain = false;
   const retirement = await mutateSubagentRuns(
     [entry.runId],
     (rows) => {
@@ -159,8 +163,8 @@ export async function retireSubagentObligationsInContext(
         !wake &&
         hasPendingRequesterDelivery(current);
       if (pendingDelivery) {
-        retireSubagentControllerInputs(current);
-        pendingDelivery = !hasClaimedSubagentControllerInput(current);
+        withdrawal = captureSubagentControllerInputWithdrawal(current);
+        pendingDelivery = withdrawal !== undefined;
       }
       if (!wake && !detach && !pendingDelivery) {
         return {
@@ -170,6 +174,7 @@ export async function retireSubagentObligationsInContext(
                 keepsCohort: false,
                 scope: requesterSettleWakeScope(current),
                 continuationRetired: newlyCancelled,
+                pendingDelivery: false,
               }
             : undefined,
           ...(cancelled ? { postimages: new Map([[next.runId, next]]) } : {}),
@@ -217,7 +222,13 @@ export async function retireSubagentObligationsInContext(
         next.requesterSettleWake = undefined;
       }
       return {
-        value: { wake, keepsCohort, scope: requesterSettleWakeScope(current), continuationRetired },
+        value: {
+          wake,
+          keepsCohort,
+          scope: requesterSettleWakeScope(current),
+          continuationRetired,
+          pendingDelivery,
+        },
         postimages: new Map([[next.runId, next]]),
       };
     },
@@ -225,6 +236,35 @@ export async function retireSubagentObligationsInContext(
       runs: context.options.runs,
       context: workerContext,
       assertCurrent,
+      onCommitted: (retired) => {
+        if (retired?.pendingDelivery) {
+          withdrawal?.commit(new Error("Subagent obligation retired"));
+        }
+      },
+      onUncertain: () => {
+        uncertain = true;
+      },
+      onReconciled: (rows) => {
+        const current = rows.get(entry.runId);
+        try {
+          if (
+            current &&
+            isSameSubagentRunOwner(current, entry) &&
+            isSubagentDeliveryClosed(current)
+          ) {
+            withdrawal?.commit(new Error("Subagent obligation retired"));
+          } else {
+            withdrawal?.release();
+          }
+        } catch (error) {
+          context.options.warn("failed to settle reconciled completion withdrawal", {
+            runId: entry.runId,
+            error,
+          });
+        } finally {
+          withdrawal = undefined;
+        }
+      },
       onPublished: (postimages, retired) => {
         const published = postimages.get(entry.runId);
         if (!retired?.wake || !published) {
@@ -259,7 +299,11 @@ export async function retireSubagentObligationsInContext(
         }
       },
     },
-  );
+  ).finally(() => {
+    if (!uncertain) {
+      withdrawal?.release();
+    }
+  });
   if (retirement && !retirement.keepsCohort) {
     await settleLastRequesterWake([entry], retirement.wake, "aborted");
   }

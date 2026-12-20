@@ -1,5 +1,6 @@
 import {
   abortSessionControllerInput,
+  holdSessionControllerSourceWithdrawal,
   sessionControllerMailboxes,
 } from "../../../sessions/session-controller.mailbox.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
@@ -86,13 +87,52 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
 
-export function hasClaimedSubagentControllerInput(entry: SubagentRunRecord): boolean {
+export function captureSubagentControllerInputWithdrawal(entry: SubagentRunRecord) {
+  const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
+  const release = () => {
+    for (const hold of holds.splice(0)) {
+      hold.release();
+    }
+  };
   for (const input of subagentControllerInputs(entry)) {
-    if (input.claim) {
-      return true;
+    if (input.claim || input.injection || input.withdrawalHolds) {
+      release();
+      return undefined;
+    }
+    if (
+      input.abortSignal.aborted ||
+      input.retirementRequested ||
+      input.custody.cancellationRetired
+    ) {
+      continue;
+    }
+    try {
+      holds.push(holdSessionControllerSourceWithdrawal(input));
+    } catch {
+      release();
+      return undefined;
     }
   }
-  return false;
+  return {
+    release,
+    commit(reason: unknown) {
+      const failures: unknown[] = [];
+      try {
+        for (const hold of holds) {
+          try {
+            hold.commit(reason);
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+      } finally {
+        release();
+      }
+      if (failures.length) {
+        throw new AggregateError(failures, "Subagent input withdrawal failed");
+      }
+    },
+  };
 }
 
 export function retireSubagentControllerInputs(entry: SubagentRunRecord): void {

@@ -85,23 +85,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     }
   };
 
-  const currentNaturalTarget = () => {
-    const target = params.isCurrent() ? params.targetState() : undefined;
-    return target && !isKilledSubagentTarget(target) ? target : undefined;
-  };
-  const changedClaimResult = (): SubagentRunKillResult => {
-    params.assertState();
-    const targetState = currentNaturalTarget();
-    return targetState ? { killed: false, targetState } : { killed: false, superseded: true };
-  };
-  const assertSettlementCurrent = () => {
-    params.assertState();
-    if (!isCurrent() && !currentNaturalTarget()) {
-      throw new Error("Subagent kill lost its original claim.");
-    }
-  };
-
-  // Completion can win while Stop waits for terminal publication and consume its kill claim.
   const canRetireObligations = (entry: SubagentRunRecord) =>
     isSubagentObligationRetired(entry) ||
     (params.suppressTaskDelivery === true &&
@@ -147,7 +130,7 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
 
   const settleKill = async (claim: SubagentKillClaim): Promise<SubagentRunKillResult> => {
     if (!isCurrent()) {
-      return changedClaimResult();
+      return { killed: false, superseded: true };
     }
     const selected = params.currentEntry();
     if (!selected) {
@@ -164,8 +147,8 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
         reason: "killed",
         suppressTaskDelivery: params.suppressTaskDelivery,
         context: params.stateContext,
-        assertCurrent: assertSettlementCurrent,
-        assertPublicationCurrent: assertSettlementCurrent,
+        assertCurrent: assertClaimCurrent,
+        assertPublicationCurrent: assertClaimCurrent,
         onPublished: (count) => {
           marked = count;
         },
@@ -194,7 +177,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     return { killed: true };
   };
   const settle = async (claim: SubagentKillClaim) => retireObligations(await settleKill(claim));
-  const settleChangedClaim = () => retireObligations(changedClaimResult());
 
   return {
     assertClaimCurrent,
@@ -202,7 +184,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     ownsIntent,
     retireObligations,
     settle,
-    settleChangedClaim,
   };
 }
 

@@ -14,6 +14,7 @@ export type PendingRegistryWrite = {
   admission: OpenClawStateWorkerContext["admission"];
   settled: ReturnType<typeof createDeferredCore<void>>;
   uncertain?: SubagentRegistryWriteFailure;
+  onReconciled?: (rows: ReadonlyMap<string, SubagentRunRecord>) => void;
   killClaim?: SubagentRunRecord;
   rekeys?: Array<{
     from: string;
@@ -42,6 +43,9 @@ export type SubagentRunMutationOptions<P extends SubagentRunMutation<unknown>> =
   context?: OpenClawStateWorkerContext;
   assertCurrent?: () => void;
   pendingKillClaim?: SubagentRunRecord;
+  onCommitted?: (value: P["value"]) => void;
+  onUncertain?: () => void;
+  onReconciled?: (rows: ReadonlyMap<string, SubagentRunRecord>) => void;
   onPublished?: (
     postimages: ReadonlyMap<string, SubagentRunRecord | null>,
     value: P["value"],

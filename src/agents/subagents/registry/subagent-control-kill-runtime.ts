@@ -349,14 +349,14 @@ export async function mutateSubagentRunForKill(
         }
         if (killClaim) {
           if (!killSettlement.isCurrent()) {
-            preparationResult = await killSettlement.settleChangedClaim();
+            preparationResult = { killed: false, superseded: true };
             return;
           }
         }
       }
       assertState();
       if (!killSettlement.isCurrent()) {
-        preparationResult = await killSettlement.settleChangedClaim();
+        preparationResult = { killed: false, superseded: true };
         return;
       }
       const preparationStop = cancelCapturedSessionControllerSource(capturedPreparation, {
@@ -489,7 +489,7 @@ export async function mutateSubagentRunForKill(
         }
       }
       if (!killClaim) {
-        return await killSettlement.settleChangedClaim();
+        return { killed: false, superseded: true };
       }
       const claimedKill = killClaim;
       try {
@@ -514,7 +514,7 @@ export async function mutateSubagentRunForKill(
         }
         const active = capturedStop?.operations.some((operation) => !operation.result) === true;
         if (!killSettlement.isCurrent()) {
-          return await killSettlement.settleChangedClaim();
+          return { killed: false, superseded: true };
         }
         commands?.observe(currentEntry());
         const stopped = capturedStop
@@ -537,7 +537,7 @@ export async function mutateSubagentRunForKill(
         const noControllerRecord = !capturedStop?.inputs.length && !capturedStop?.operations.length;
         const refused = capturedRuntimeRefused();
         if (!killSettlement.isCurrent()) {
-          return await killSettlement.settleChangedClaim();
+          return { killed: false, superseded: true };
         }
         const selected = capturedQueued
           .filter(

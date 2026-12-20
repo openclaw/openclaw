@@ -407,6 +407,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
     admission: context.admission,
     settled: createDeferredCore(),
     killClaim: options.pendingKillClaim,
+    onReconciled: options.onReconciled,
   };
   const predecessors = new Set<Promise<void>>(queue.restore ? [queue.restore] : []);
   for (const runId of runIds) {
@@ -521,9 +522,10 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
       ? await options.commit(planned, authority)
       : await commitRows(planned, context, authority, runs);
     try {
-      authority.assertDatabase();
       const postimages = committed.postimages ?? new Map<string, SubagentRunRecord | null>();
       bindPostimages(postimages, true);
+      options.onCommitted?.(committed.value);
+      authority.assertDatabase();
       publishRows(runs, postimages, context, () => {
         published = true;
         for (const notice of committed.notices ?? []) {
@@ -552,6 +554,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
         error instanceof SubagentRegistryWriteError
           ? error
           : new SubagentRegistryWriteError("unknown", error);
+      options.onUncertain?.();
     }
     throw error;
   } finally {
@@ -679,5 +682,8 @@ function reconcileRetiredSubagentRegistryWrites(
       subagentRuns.publishQueuedSubagentRunRekey(previous, accepted);
     }
     pendingWrites.delete(pending);
+    const onReconciled = pending.onReconciled;
+    pending.onReconciled = undefined;
+    onReconciled?.(restored);
   }
 }
