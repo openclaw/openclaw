@@ -786,7 +786,9 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
 
     public func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
         self.registerExpectedAuthority(url: request.url)
-        if self.usesPinnedTransport || (self.params.requiresSystemTrust && request.url?.scheme?.lowercased() != "wss") {
+        if self.params.expectedFingerprint != nil,
+           !self.params.requiresSystemTrust || request.url?.scheme?.lowercased() != "wss"
+        {
             return WebSocketTaskBox(task: GatewayPinnedWebSocket(request: request, parameters: self.pinnedParameters))
         }
         let task = self.session.webSocketTask(with: request)
@@ -799,7 +801,7 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
         file: URL? = nil,
         maximumBytes: Int? = nil) async throws -> (Data, URLResponse)?
     {
-        guard self.usesPinnedTransport || self.params.requiresSystemTrust else { return nil }
+        guard self.params.expectedFingerprint != nil else { return nil }
         guard let url = request.url, url.scheme?.lowercased() == "https" else {
             throw URLError(.appTransportSecurityRequiresSecureConnection)
         }
