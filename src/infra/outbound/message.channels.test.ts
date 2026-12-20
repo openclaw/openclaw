@@ -473,9 +473,19 @@ describe("sendMessage replyToId threading", () => {
     },
   );
 
-  it.each(["send", "poll"] as const)(
-    "keeps a scoped selection through the %s fallback",
-    async (action) => {
+  it.each([
+    ["send", "room"],
+    ["poll", "room"],
+    ["send", "channel:room"],
+    ["poll", "channel:room"],
+  ] as const)(
+    "keeps a scoped selection through the %s fallback for %s",
+    async (action, recipient) => {
+      const fromDirectory = recipient === "channel:room";
+      const scoped = recipient + ":77";
+      const listGroups = vi.fn(async () => [
+        { id: "room", name: "Builds", kind: "group" as const },
+      ]);
       const { runMessageAction } = await import("./message-action-runner.js");
       const channel = "threadchat";
       const sendText = vi.fn(async () => ({ channel, messageId: "m1" }));
@@ -500,12 +510,24 @@ describe("sendMessage replyToId threading", () => {
           id: channel,
           capabilities: { chatTypes: ["channel"], threads: true },
         }),
-        messaging: { normalizeTarget: (raw) => raw, targetResolver: { looksLikeId: () => true } },
+        messaging: {
+          normalizeTarget: (raw) => (raw === "room" ? recipient : raw),
+          targetResolver: { looksLikeId: (raw) => raw === recipient },
+        },
+        directory: { listGroups },
         threading: {
           resolveCurrentChannelId: ({ to }) => to,
           deliveryThreadIds: { [action]: parse },
         },
-        outbound: { deliveryMode: "direct", sendText, sendPoll: poll },
+        outbound: {
+          deliveryMode: "direct",
+          sendText,
+          sendPoll: poll,
+          resolveTarget: ({ to }) => {
+            expect(to).toBe(recipient);
+            return { ok: true, to: "room" };
+          },
+        },
       };
       setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
       const run = () =>
@@ -514,34 +536,53 @@ describe("sendMessage replyToId threading", () => {
           action,
           params: {
             channel,
-            target: "room",
-            thread_id: "room:77",
+            target: fromDirectory ? "channel:Builds" : recipient,
+            thread_id: scoped,
             ...(action === "send"
               ? { message: "hello" }
               : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
           },
         });
+      const preview = (threadId: string) => {
+        const params = {
+          channel,
+          to: recipient,
+          threadId,
+          dryRun: true,
+          preparedPlugin: plugin,
+          preparedThread: { to: recipient, threadId: "77", scopedThreadId: scoped },
+        };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(preview("77")).resolves.toMatchObject({ dryRun: true });
+      await expect(preview("78")).rejects.toThrow(/thread changed after thread selection/);
+      expect(observed).toEqual([]);
       await expect(run()).resolves.toMatchObject({ kind: action, handledBy: "core" });
-      expect(observed).toEqual(["room:77"]);
+      expect(observed).toEqual([scoped]);
+      if (fromDirectory) {
+        expect(listGroups).toHaveBeenCalledWith(expect.objectContaining({ query: "Builds" }));
+      }
       const delivered = action === "send" ? sendText : poll;
       expect(delivered).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ to: "room", threadId: "77" }),
       );
-      plugin.outbound!.resolveTarget = () => ({ ok: true, to: "other" });
-      await expect(run()).rejects.toThrow(
-        "The recipient or thread changed after thread selection. Confirm the intended recipient and select a thread in that conversation before trying again.",
-      );
-      expect(delivered).toHaveBeenCalledOnce();
+      for (const to of ["other", "user:room"]) {
+        plugin.outbound!.resolveTarget = () => ({ ok: true, to });
+        await expect(run()).rejects.toThrow(
+          "The recipient or thread changed after thread selection. Confirm the intended recipient and select a thread in that conversation before trying again.",
+        );
+        expect(delivered).toHaveBeenCalledOnce();
+      }
       plugin.outbound!.deliveryMode = "gateway";
       callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
       await run();
       expect(callGatewayMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           method: action,
-          params: expect.objectContaining({ to: "room", threadId: "room:77" }),
+          params: expect.objectContaining({ to: recipient, threadId: scoped }),
         }),
       );
-      expect(observed).toEqual(["room:77", "room:77", "room:77"]);
+      expect(observed).toEqual([scoped, scoped, scoped, scoped]);
     },
   );
 

@@ -1956,7 +1956,14 @@ describe("gateway send conversation ownership", () => {
         plugin.capabilities.threads = true;
         plugin.threading = {
           resolveCurrentChannelId: ({ to }) => to,
-          deliveryThreadIds: { poll: () => select },
+          deliveryThreadIds: {
+            poll: ({ threadId }) => {
+              if (threadId !== "room:77") {
+                throw new Error("Missing qualified poll target");
+              }
+              return Object.assign(select, { scopedThreadId: threadId });
+            },
+          },
         };
         plugin.actions = {
           messageActionTargetAliases: {

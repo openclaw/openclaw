@@ -14,7 +14,10 @@ export type CliThreadAction = (typeof CHANNEL_THREAD_COMMANDS)[ThreadOperation];
 const operationNames = Object.keys(CHANNEL_THREAD_COMMANDS) as ThreadOperation[];
 const commandNames = new Set<string>(Object.values(CHANNEL_THREAD_COMMANDS));
 
-export type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
+export type DeliveryChannel = Pick<
+  ChannelPlugin,
+  "id" | "capabilities" | "threading" | "messaging"
+>;
 
 export function acceptsDeliveryThreadId(plugin: Partial<DeliveryChannel>): boolean {
   return plugin.capabilities?.threads !== false && plugin.threading?.acceptsThreadId !== false;
@@ -109,6 +112,17 @@ export type PreparedDeliveryThread = {
   scopedThreadId?: string;
 };
 
+function matchesThreadRecipient(plugin: DeliveryChannel, selected: string, to: string) {
+  if (selected === to) {
+    return true;
+  }
+  // Directory and wire addresses can differ. Only the selected plugin can
+  // establish that both still identify the same recipient.
+  const normalize = plugin.messaging?.normalizeTarget;
+  const expected = normalize?.(selected)?.trim();
+  return Boolean(expected && expected === normalize?.(to)?.trim());
+}
+
 export function resolveTransportThreadId<T extends string | number>(
   plugin: DeliveryChannel,
   action: "send" | "poll",
@@ -117,7 +131,7 @@ export function resolveTransportThreadId<T extends string | number>(
   prepared?: PreparedDeliveryThread,
 ) {
   if (prepared) {
-    if (prepared.to !== to || prepared.threadId !== threadId) {
+    if (prepared.threadId !== threadId || !matchesThreadRecipient(plugin, prepared.to, to)) {
       throw new Error(
         "The recipient or thread changed after thread selection. Confirm the intended recipient and select a thread in that conversation before trying again.",
       );

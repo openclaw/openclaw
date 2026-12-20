@@ -716,7 +716,14 @@ describe("runMessageAction plugin dispatch", () => {
         },
         threading: {
           resolveCurrentChannelId: ({ to }) => to,
-          deliveryThreadIds: { poll: () => Object.assign(select, { scopedThreadId: "room:77" }) },
+          deliveryThreadIds: {
+            poll: ({ threadId }) => {
+              if (threadId !== "room:77") {
+                throw new Error("Missing qualified poll target");
+              }
+              return Object.assign(select, { scopedThreadId: threadId });
+            },
+          },
         },
         handleAction,
       }),

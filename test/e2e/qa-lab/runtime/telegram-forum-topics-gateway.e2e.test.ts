@@ -224,6 +224,8 @@ test("a Telegram topic keeps its address through operator actions and a General 
           }),
         );
         expect(await savedTopic()).toBe(sessionKey);
+        await send(alias, "77", "Bare alias", sessionKey);
+        expect(await savedTopic()).toBe(sessionKey);
         const { runId } = (await gateway.call("agent", {
           sessionKey,
           deliver: true,
@@ -245,6 +247,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
           )
           .toEqual([
             ["Alias", archiveParent, 77],
+            ["Bare alias", archiveParent, 77],
             ["FORUM-REPLY", archiveParent, 77],
           ]);
         expect(await savedTopic()).toBe(sessionKey);
@@ -373,6 +376,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["createForumTopic", to, undefined],
           ["editForumTopic", to, 77],
           ["sendMessage", to, 77],
+          ["sendMessage", archiveParent, 77],
           ["sendMessage", archiveParent, 77],
           ["sendMessage", archiveParent, 77],
           ["sendMessage", archiveParent, 77],

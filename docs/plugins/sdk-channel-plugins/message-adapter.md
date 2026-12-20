@@ -154,13 +154,19 @@ for `thread-create` and `topic-create` (parent chat) and for `thread-list` and
 
 Return the effective ID or `undefined`. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
-IDs for explicit controls. Telegram accepts positive, safe integer topic IDs. For strings, use digits only. Decimal and exponent forms could select a topic in a native action that the transport would not recognize.
+IDs for explicit controls. Telegram accepts positive, safe integer topic IDs.
+Use digits for the topic in a chat-qualified ID. A standalone topic string
+can also start with a plus sign, as in `+77`. Decimal and exponent strings
+are rejected because a native action and the transport could disagree.
 
 Chat-scoped parsers can return a function that validates the resolved
 recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
 and a single `to` target. Return a nonempty string or a safe integer.
 Standalone sends and polls check the supplied thread ID against the resolved
 recipient too. Core delivery reuses the selected ID for that recipient.
+If the outbound adapter rewrites a directory ID for delivery, implement
+`messaging.normalizeTarget` so both forms return the same nonempty address.
+A different recipient or thread stops the send before dispatch.
 The Gateway validates the selected ID against its own resolved destination.
 If your parser requires a chat-qualified address such as `room:7`, set
 `scopedThreadId` on the callback to that address. The Gateway passes it

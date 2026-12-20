@@ -887,7 +887,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           ]) {
             expect(() => parse({ to: "-100123", [key]: id })).toThrow(/positive integer/);
           }
-          for (const id of ["0077", 77]) {
+          for (const id of ["0077", "+77", 77]) {
             const selected = parse({ to: "-100123", [key]: id });
             expect(typeof selected === "function" ? selected("-100123") : selected).toBe(77);
           }
@@ -900,6 +900,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       "resolves scalar and native %s hints against the recipient",
       (method) => {
         const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
+        expect(() => parse({ threadId: "-100123:topic:+77" })).toThrow(
+          /scoped to the selected chat/,
+        );
         for (const args of [
           { threadId: 77 },
           { threadId: "77" },
