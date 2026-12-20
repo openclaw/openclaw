@@ -51,11 +51,10 @@ const BODY_KEYS = [
   "successorClawId",
 ];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]) {
+function hasExactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
   const actual = Object.keys(value).toSorted();
   return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
 }
@@ -84,7 +83,7 @@ function decodesTo(text: unknown, length: number): text is string {
 }
 
 function parseBody(value: unknown): ClawSuccessionBody | null {
-  if (!isRecord(value) || !hasExactKeys(value, BODY_KEYS)) {
+  if (!hasExactKeys(value, BODY_KEYS)) {
     return null;
   }
   const {
@@ -121,7 +120,7 @@ function parseBody(value: unknown): ClawSuccessionBody | null {
 
 /** Parses an untrusted succession record; returns null for any shape it does not define. */
 export function parseClawSuccession(value: unknown): ClawSuccession | null {
-  if (!isRecord(value) || !hasExactKeys(value, ["body", "signature", "signer"])) {
+  if (!hasExactKeys(value, ["body", "signature", "signer"])) {
     return null;
   }
   const body = parseBody(value.body);
