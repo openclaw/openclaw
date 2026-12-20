@@ -65,7 +65,6 @@ import {
   resolveGatewaySessionDisplayName,
   resolveGatewaySessionKind,
   projectGatewaySessionRunState,
-  projectGatewaySessionActiveRun,
   resolveGatewaySessionGoal,
 } from "./session-utils-display.js";
 import type { SessionListModelCatalog, SessionsListResult } from "./session-utils.types.js";
@@ -360,10 +359,12 @@ export function filterSessionEntries(
     searchModelProvider.trimEnd() === searchModelProvider &&
     searchModelId.trimStart() === searchModelId;
   const searchStatus =
-    !titlesOnly && search && SESSION_SEARCH_STATUSES.filter((status) => status.includes(search));
+    !titlesOnly && search
+      ? SESSION_SEARCH_STATUSES.filter((status) => status.includes(search))
+      : [];
   const searchLive = !titlesOnly && Boolean(search) && "live running".includes(search);
   const searchIdle = !titlesOnly && Boolean(search) && "idle".includes(search);
-  const searchRunState = searchLive || searchIdle || Boolean(searchStatus && searchStatus.length);
+  const searchRunState = searchLive || searchIdle || searchStatus.length > 0;
   const searchAgentKey = search.startsWith("agent:");
   let identityMatches: Map<string, boolean> | undefined;
   let modelMatches: Map<string, boolean> | undefined;
@@ -459,21 +460,26 @@ export function filterSessionEntries(
         }
         const agentId = target.agentId;
         if (searchRunState) {
-          const run = projectGatewaySessionRunState({
-            key: storeKey,
-            entry,
-            now,
-            rowContext: getRowContext(),
-          }).fields;
           const active = params.projectActiveRun?.(key, entry, agentId);
-          const state = projectGatewaySessionActiveRun(active, run.status);
-          if (
-            (state.status && searchStatus && searchStatus.includes(state.status)) ||
-            (isSessionRunStateActive(state)
-              ? searchLive
-              : searchIdle && state.hasActiveRun === false)
-          ) {
+          if (active?.active ? searchLive : active?.active === false && searchIdle) {
             return true;
+          }
+          if (searchStatus.length || (!active && searchLive)) {
+            const status = active?.active
+              ? (active.status ?? "running")
+              : projectGatewaySessionRunState({
+                  key: storeKey,
+                  entry,
+                  now,
+                  rowContext: getRowContext(),
+                }).fields.status;
+            if (
+              status &&
+              (searchStatus.includes(status) ||
+                (!active && searchLive && isSessionRunStateActive({ status })))
+            ) {
+              return true;
+            }
           }
         }
         let identityMatch = identityMatches?.get(agentId);

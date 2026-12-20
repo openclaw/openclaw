@@ -754,3 +754,18 @@ test("exact stored model references match without preparing row text", () => {
   params.opts = { search: "fixture/nested/model", searchTitlesOnly: true };
   expect(searchKeys(params)).toEqual([]);
 });
+
+test("idle search uses live activity without reading historical run state", () => {
+  const key = "agent:main:work";
+  const { params, rowContext } = searchFixture(
+    [[key, { sessionId: "work", updatedAt: now, status: "running" }]],
+    { opts: { search: "idle" }, projectActiveRun: () => ({ active: false }) },
+  );
+  using readRun = vi.spyOn(rowContext.subagentRuns, "getSessionDisplayFacts");
+  expect(searchKeys(params)).toEqual([key]);
+  expect(readRun).not.toHaveBeenCalled();
+
+  params.opts = { search: "running" };
+  expect(searchKeys(params)).toEqual([key]);
+  expect(readRun).toHaveBeenCalledOnce();
+});
