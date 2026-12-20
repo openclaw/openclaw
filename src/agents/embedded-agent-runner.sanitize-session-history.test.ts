@@ -692,7 +692,6 @@ describe("sanitizeSessionHistory", () => {
     const second = extractToolCallsFromAssistant(sanitized[4] as AssistantMessage)[0]?.id;
     expect(first).not.toBe("call1");
     expect(second).toBe("call1");
-    expect(first).not.toBe(second);
     expect(sanitized[2]).toMatchObject({ toolCallId: first });
     expect(sanitized[5]).toMatchObject({ toolCallId: "call1" });
     expect(assistantContent(validated, 4)).toEqual(signed);

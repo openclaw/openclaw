@@ -1,5 +1,6 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { createMemo, createSignal, Show } from "solid-js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { ChannelPickerOption } from "../../components/solid/channel-picker.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -155,7 +156,13 @@ export function Advanced(
               {...props}
               field="ownerProfileId"
               label={t("cron.form.humanOwner")}
-              help={t("cron.form.humanOwnerHelp")}
+              help={t(
+                props.editingJob.enabled &&
+                  props.form.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+                  props.editingJob.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID
+                  ? "cron.form.sharedTransferHelp"
+                  : "cron.form.humanOwnerHelp",
+              )}
               disabled={!props.canManage}
               options={
                 props.ownerOptions ?? [

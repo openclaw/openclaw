@@ -90,6 +90,9 @@ const pendingLiveAssistantTailFilter: TextFilter = {
           if (mediaPrefixLength === 0 && /\s/u.test(char)) {
             continue;
           }
+          if (mediaPrefixLength === 0 && "*_`".includes(char)) {
+            continue;
+          }
           possibleMediaLine = char.toUpperCase() === "MEDIA"[mediaPrefixLength];
           if (possibleMediaLine) {
             mediaPrefixLength += 1;

@@ -64,16 +64,17 @@ available for failed-open and process-exit cleanup.
     ```
 
     `enqueueSystemEvent(...)` queues context without starting a turn.
-    `enqueueSessionEvent(...)` starts a turn and returns a receipt: `accepted`
-    confirms the turn was admitted, and `settled` reports `completed`, `failed`,
-    or `cancelled`, independent of reply delivery. Record your own bookkeeping
-    only after acceptance, and check settlement before reporting completion.
+    `enqueueSessionEvent(...)` returns a receipt. Record turn admission only
+    when `accepted` resolves with `ok: true`. Check `settled` (`completed`, `failed`,
+    or `cancelled`) separately from reply delivery.
 
-    `captureSessionEventTarget(agentId, sessionKey)` returns an opaque handle for
-    the current session. Capture it before async work and pass it as
-    `expectedTarget`; copied or fabricated handles are rejected. If the session was
-    reset or access revoked, the event fails instead of going to a new
-    conversation.
+    Before asynchronous work, call `captureSessionEventTarget(agentId, sessionKey)`.
+    Pass the original opaque handle as `expectedTarget`. The runtime rechecks
+    plugin and Gateway ownership at admission and rejects copied, fabricated,
+    or revoked handles. After a reset, events can run in that chat's new session.
+
+    Plugins cannot supply a sender. [Slack interactions](/channels/slack#interaction-permissions)
+    require the host to bind the verified sender to that target.
 
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and

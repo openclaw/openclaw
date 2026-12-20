@@ -2,8 +2,9 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { castAgentMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { BUILTIN_AGENT_HARNESS_METADATA } from "../agents/harness/builtin-openclaw-metadata.js";
 import { runAgentHarnessLifecycleAttempt } from "../agents/harness/lifecycle.js";
 import {
@@ -187,7 +188,7 @@ describe("user turn transcript persistence", () => {
       };
       const original = structuredClone(requesterOrigin);
       const input = { text: "continue", idempotencyKey: "requester-custody:user", requesterOrigin };
-      const resolvingTarget = createDeferred();
+      const resolvingTarget = createTestCheckpoint();
       const releaseTarget = createDeferred();
       const recorder = createUserTurnTranscriptRecorder({
         input,
@@ -216,11 +217,7 @@ describe("user turn transcript persistence", () => {
           runId: "requester-custody",
           assertCurrent: () => {},
         });
-        await awaitGateBeforeSettlement(
-          resolvingTarget.promise,
-          staging,
-          "staging settled before resolving its target",
-        );
+        await resolvingTarget.waitBefore(staging, "staging settled before resolving its target");
         exposedMessage["__openclaw"] = { requesterOrigin: { ...original, senderId: "carol" } };
         releaseTarget.resolve();
         expect(await staging).toBe(true);
