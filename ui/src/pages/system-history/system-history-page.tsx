@@ -21,6 +21,7 @@ import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "../../lib/g
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { selectedHomeTarget } from "../../lib/sessions/home-target.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { buildAgentMainSessionKey } from "../../lib/sessions/session-key.ts";
@@ -238,9 +239,9 @@ function HistoryContents(props: { scope: HistoryScope }) {
   });
   onSettled(() => {
     loadChanges(true);
-    window.addEventListener("storage", syncSession);
+    const stopStorage = listen(window, "storage", syncSession);
     return () => {
-      window.removeEventListener("storage", syncSession);
+      stopStorage();
       owner.retired = true;
     };
   });
