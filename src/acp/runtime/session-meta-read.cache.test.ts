@@ -1,9 +1,10 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import * as databaseAdmissions from "../../infra/sqlite-database-admission.js";
 import { admitSqliteSchema, runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../../infra/sqlite-schema-sql.js";
 import {
@@ -42,11 +43,11 @@ const command = {
   type: "acpSessions.metadata",
   entries: [{ keys: [key], entry: { sessionId: "session", lifecycleRevision: "generation" } }],
 } satisfies AcpSessionReadCommand;
-function insert(db: DatabaseSync, name: string) {
+function insert(db: DatabaseSync, name: string, sessionKey = key) {
   upsertAcpSessionMetaRow(
     db,
     bindAcpSessionMeta({
-      sessionKey: key,
+      sessionKey,
       lifecycleRevision: "generation",
       updatedAt: 100,
       meta: createAcpMeta({ runtimeSessionName: name }),
@@ -87,6 +88,48 @@ it("matches missing rows and metadata beyond the first admission batch", () => {
   expect(result.rows.slice(0, 500)).toEqual(Array.from({ length: 500 }, () => null));
   expectName(result.rows[500], "last-cohort");
 });
+
+it.each([false, true])(
+  "keeps committed metadata after a late absent read (evicted: %s)",
+  (evicted) => {
+    const { writer, pathname, read } = fixture();
+    const publish = databaseAdmissions.publishSqliteDatabaseAdmission;
+    let committed = false;
+    const paused = vi
+      .spyOn(databaseAdmissions, "publishSqliteDatabaseAdmission")
+      .mockImplementation((database, fact, value, options) => {
+        if (
+          !committed &&
+          fact.name === "acp.metadata" &&
+          value instanceof Map &&
+          value.has(key) &&
+          value.get(key) === undefined
+        ) {
+          committed = true;
+          insert(writer, "committed-during-read");
+          if (evicted) {
+            for (let index = 0; index < 128; index++) {
+              insert(writer, "other-session", "other-" + index);
+            }
+          }
+        }
+        return publish(database, fact, value, options);
+      });
+    try {
+      read();
+      expect(committed).toBe(true);
+      if (!evicted) {
+        expectName(
+          readPublishedAcpSessionRows(pathname, command.entries)?.[0],
+          "committed-during-read",
+        );
+      }
+      expectName(read().rows[0], "committed-during-read");
+    } finally {
+      paused.mockRestore();
+    }
+  },
+);
 
 it("invalidates local writes and retired readers while preserving a pinned ACP snapshot", () => {
   const { writer, pathname, read, withReader } = fixture();
