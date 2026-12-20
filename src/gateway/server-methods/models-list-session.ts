@@ -1,0 +1,73 @@
+import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
+import { sessionModelRevision } from "../session-model-revision.js";
+import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
+import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
+import type { PreparedModelsListRequest } from "./models-list-context.js";
+import { buildModelsListResult } from "./models-list-result.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
+
+export async function prepareSessionModelsList({
+  context,
+  client,
+  request,
+  retained,
+  publicationScope,
+  assertCurrent,
+}: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
+  request: PreparedModelsListRequest;
+  retained?: ModelsListResult;
+  publicationScope: ChatMetadataReadParams;
+  assertCurrent: () => void;
+}) {
+  const { agentId, params, readScope: scope } = request;
+  const prepared =
+    retained ??
+    (params.refresh !== true ? await context.readPreparedModelsList?.(request) : undefined);
+  const result =
+    prepared ??
+    (await buildModelsListResult({
+      source: { kind: "gateway", context },
+      ...request,
+      publicationScope,
+    }));
+  const runtimeOwnership =
+    scope && params.view !== "provider-config"
+      ? await readSessionRuntimeOwnershipAsync({
+          ...scope,
+          config: context.getRuntimeConfig(),
+          assertCurrent,
+        })
+      : undefined;
+  return (currentConfig: OpenClawConfig) => {
+    const projected =
+      params.view !== "provider-config"
+        ? {
+            ...result,
+            ...(scope?.sessionKey
+              ? {
+                  sessionModelRevision: sessionModelRevision(
+                    scope.sessionEntry,
+                    scope.workerInference,
+                    runtimeOwnership ?? null,
+                  ),
+                }
+              : {}),
+            models: projectSessionModelCatalog(
+              scope ?? { agentId },
+              result.models,
+              currentConfig,
+              runtimeOwnership,
+            ),
+          }
+        : result;
+    const policy = prepareOperatorModelPresentation({
+      cfg: currentConfig,
+      policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
+      client,
+    })?.forAgent(agentId, projected.models);
+    return { catalog: policy ? policy.catalog(projected) : projected, restricted: Boolean(policy) };
+  };
+}

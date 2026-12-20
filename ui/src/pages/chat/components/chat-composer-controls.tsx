@@ -213,19 +213,6 @@ export function ComposerDictationSendAction(props: {
   };
   return (
     <Show when={props.readDictation().active}>
-      {props.readDictation().connecting ? null : (
-        <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          {props.readDictation().recordingAudio
-            ? t(
-                props.readDictation().finalizing
-                  ? "chat.composer.preparingAttachments"
-                  : "chat.composer.recordingAudio",
-              )
-            : props.readDictation().finalizing
-              ? t("chat.composer.dictationFinalizing")
-              : t("chat.composer.dictationListening")}
-        </span>
-      )}
       <openclaw-tooltip prop:content={t("chat.runControls.send")}>
         <button
           class="chat-send-btn chat-send-btn--send chat-send-btn--dictation-commit"

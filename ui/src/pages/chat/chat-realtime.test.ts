@@ -15,7 +15,7 @@ import {
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
-import { RealtimeTalkSelectedMicrophoneError } from "./talk/input.ts";
+import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
 

@@ -194,7 +194,9 @@ export function resolveSessionCatalogProfiles(
   runtimeOverride?: string;
 } {
   const profileId = sessionEntry?.authProfileOverride?.trim();
-  const runtime = resolveSessionCatalogRuntime(sessionEntry);
+  const runtime = sessionEntry?.agentRuntimeOverride?.trim()
+    ? resolveSessionCatalogRuntime(sessionEntry)
+    : undefined;
   const provider =
     (sessionEntry?.modelOverrideSource === "default"
       ? undefined

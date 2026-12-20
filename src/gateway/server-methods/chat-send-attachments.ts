@@ -28,6 +28,7 @@ import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
+import { prepareSessionModelsList } from "./models-list-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 export async function prepareChatSendAttachments(params: {
@@ -95,17 +96,31 @@ export async function prepareChatSendAttachments(params: {
       ) {
         throw new Error(unsupported);
       }
-      const { models } = await context.readChatMetadata({
+      const readScope = {
         agentId,
         sessionKey: session.sessionKey,
+        storePath: session.storePath,
         sessionEntry,
-        includeModels: true,
         requesterProfileId: params.client?.authenticatedUserProfile?.profileId,
+        assertCurrent: assertInputCurrent,
+      };
+      const readModels = await prepareSessionModelsList({
+        context,
+        client: params.client ?? null,
+        request: {
+          agentId,
+          params: { view: "configured", sessionKey: session.sessionKey },
+          includeManualSelection: true,
+          requesterProfileId: readScope.requesterProfileId,
+          readScope,
+        },
+        publicationScope: readScope,
         assertCurrent: assertInputCurrent,
       });
       assertInputCurrent();
+      const { models } = readModels(cfg).catalog;
       const { provider, model } = resolvedSessionModel;
-      const row = findModelInCatalog(models ?? [], provider, model);
+      const row = findModelInCatalog(models, provider, model);
       const runtime = resolveSessionCatalogRuntime(sessionEntry);
       const selected =
         isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime

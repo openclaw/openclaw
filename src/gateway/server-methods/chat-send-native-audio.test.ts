@@ -108,9 +108,8 @@ it("rejects a new recording before offload when Labs is off", async () => {
   });
 });
 
-function recordingMetadata(audio = true) {
+function recordingCatalog(audio = true) {
   return {
-    swarmEnabled: false,
     models: [
       {
         id: "fixture",
@@ -161,7 +160,8 @@ it.each([
             session: { cfg: enabled ? enabledConfig(state) : attachmentConfig(state) },
             context: {
               logGateway: createSubsystemLogger("test/native-audio"),
-              readChatMetadata: async () => recordingMetadata(),
+              getRuntimeConfig: () => enabledConfig(state),
+              readPreparedModelsList: async () => recordingCatalog(),
             },
             abortCleanup: () => {},
           }),
@@ -212,8 +212,8 @@ it.each([
         context: {
           logGateway,
           loadGatewayModelCatalog,
-          readChatMetadata: async () => ({
-            swarmEnabled: false,
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => ({
             models: await loadGatewayModelCatalog(),
           }),
         },
@@ -296,7 +296,8 @@ it.each([
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
-          readChatMetadata: async () => recordingMetadata(Boolean(message)),
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => recordingCatalog(Boolean(message)),
         },
       });
       expect(result.ok).toBe(false);
@@ -371,15 +372,6 @@ it.each([
         context: {
           ...context,
           logGateway: createSubsystemLogger("test/native-audio"),
-          readChatMetadata: async (readScope) => ({
-            swarmEnabled: false,
-            ...(await buildModelsListResult({
-              source: { kind: "gateway", context },
-              agentId: readScope.agentId,
-              readScope,
-              params: { view: "configured" },
-            })),
-          }),
         },
       });
       if (!accepted) {
@@ -459,8 +451,8 @@ it.each([
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
           loadGatewayModelCatalog: async () => [],
-          readChatMetadata: async () => ({
-            swarmEnabled: false,
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => ({
             models: [
               {
                 provider: "fixture",
@@ -488,6 +480,56 @@ it.each([
   },
 );
 
+it("accepts a discovered Responses recording retained only by the current session picker", async () => {
+  await withOpenClawTestState({ label: "retained-responses" }, async (state) => {
+    const cfg = enabledConfig(state, { mode: "off" });
+    const provider = "clawrouter";
+    const id = "openai/fixture";
+    const model = {
+      provider,
+      id,
+      name: "Audio",
+      api: "openai-responses" as const,
+      baseUrl: "https://router.example/v1",
+      input: ["text" as const, "audio" as const],
+      inference: { chat: true, chatEvidence: "unlikely" as const },
+    };
+    const entry = { providerOverride: provider, modelOverride: id };
+    const context = createModelsListTestContext({
+      cfg,
+      catalog: [model],
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({
+        "clawrouter:default": { type: "api_key", provider, key: "fixture" },
+      }),
+    });
+    const params = attachmentParams("retained-responses", "clip.wav", wav);
+    assert(params.attachments[0]);
+    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+    const request = {
+      source: { kind: "gateway" as const, context },
+      agentId: "main",
+      params: { view: "configured" as const },
+      readScope: { agentId: "main", sessionKey: params.sessionKey, sessionEntry: entry },
+    };
+    const ordinary = await buildModelsListResult(request);
+    expect(ordinary.models.some((row) => row.id === id)).toBe(false);
+    const picker = await buildModelsListResult({ ...request, includeManualSelection: true });
+    expect(picker.models.find((row) => row.id === id)?.input).toContain("audio");
+    const { result } = await prepareAttachmentFixture({
+      params,
+      session: { cfg, entry, resolvedSessionModel: { provider, model: id } },
+      abortCleanup: () => {},
+      context: {
+        ...context,
+        logGateway: createSubsystemLogger("test/native-audio"),
+      },
+    });
+    assert(result.ok);
+    expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);
+  });
+});
+
 it.each([true, false])(
   "uses the discovered Responses endpoint when refreshed audio support is %s",
   async (supported) => {
@@ -510,7 +552,8 @@ it.each([true, false])(
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
-          readChatMetadata: async () => ({ swarmEnabled: false, models: [row] }),
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => ({ models: [row] }),
           loadGatewayModelCatalogSnapshot: async () => ({
             agentId: "main",
             agentDir: state.agentDir(),
@@ -570,7 +613,8 @@ it("rejects a recording identified only by its filename and MIME hint", async ()
       abortCleanup: () => {},
       context: {
         logGateway: createSubsystemLogger("test/native-audio"),
-        readChatMetadata: async () => recordingMetadata(),
+        getRuntimeConfig: () => enabledConfig(state),
+        readPreparedModelsList: async () => recordingCatalog(),
         loadGatewayModelCatalog: async () => [
           {
             id: "fixture",
@@ -618,7 +662,8 @@ it.each([[17], [9, 8]])(
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
-          readChatMetadata: async () => recordingMetadata(),
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => recordingCatalog(),
           loadGatewayModelCatalog: async () => [
             {
               id: "fixture",

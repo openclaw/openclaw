@@ -9,7 +9,7 @@ import {
   measureRealtimeTalkAudioFrame,
   RealtimeTalkPcmInputPump,
 } from "../talk/audio.ts";
-import { RealtimeTalkInputOwner } from "../talk/input.ts";
+import { RealtimeTalkInputOwner } from "../talk/capture.ts";
 import { RealtimeTalkLevelSignal } from "../talk/level.ts";
 import {
   attachmentReservationBytes,

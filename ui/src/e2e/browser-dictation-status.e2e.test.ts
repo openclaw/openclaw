@@ -420,6 +420,9 @@ suite.define(() => {
           .toBe(route === "new" ? "Dictate" : "Dictation");
         await mic.click();
         await admit();
+        await expect
+          .poll(() => page.getByRole("status").filter({ hasText: "Listening…" }).count())
+          .toBe(1);
         await button(page, "Stop and keep text").click();
         await gateway.waitForRequest("talk.session.close");
         await emit("spoken words", true);
@@ -472,6 +475,9 @@ suite.define(() => {
           await textarea.fill("Keep this caption");
           await button(page, "Record audio", true).click();
           await expect.poll(() => button(page, "Send", true).isEnabled()).toBe(true);
+          await expect
+            .poll(() => page.getByRole("status").filter({ hasText: "Recording…" }).count())
+            .toBe(1);
           await button(page, "Stop recording", true).click();
           const preview = page.locator(".chat-attachments-preview audio");
           await preview.waitFor();
