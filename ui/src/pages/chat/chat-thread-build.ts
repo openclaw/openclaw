@@ -245,6 +245,7 @@ export function buildChatItems(
     /** A selection names the selected origin; the view records the model that last answered. */
     selected?: true;
   };
+  let turnStart: number | undefined;
   let transitions: Transition[] = [];
   // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
   const handoffs = new Map<string, ContextHandoffFact & { detail?: string; metric?: string }>();
@@ -265,6 +266,9 @@ export function buildChatItems(
         ...(description ? { description } : {}),
         text: "",
       };
+      if (target.added && target === transitions[0] && turnStart !== undefined) {
+        items.splice(turnStart, 0, ...items.splice(index, 1));
+      }
     }
     transitions = [];
     handoffs.clear();
@@ -297,6 +301,7 @@ export function buildChatItems(
       // Late media and input steered into the running request stay within its turn.
       if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
         settleHandoff();
+        turnStart = items.length;
       }
     } else {
       // Every reply of the request records its view, failed attempts included.
