@@ -381,8 +381,7 @@ it.each(["completed", "failed"] as const)(
         Object.assign(new Error("Birch can’t read its notes."), { name: "MemoryImportError" }),
       );
       await waitText(reopened.element, "open the Settings tab and choose OpenClaw Memory");
-      expect(intent).not.toBeNull();
-      expect(completed).toBe(false);
+      await waitForSolid(() => expect(intent).toBeNull());
     } else {
       finished.resolve();
       await waitText(reopened.element, "Your saved memories are ready to search.");

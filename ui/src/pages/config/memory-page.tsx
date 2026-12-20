@@ -874,10 +874,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           },
           { canDispatch: () => current() && canDispatchPluginMutation(connection) },
         );
-        if (!hash && !restored.value) {
-          failure = t("memoryPage.upgrade.restoreUnconfirmed");
-          return;
-        }
         failure = restored.value
           ? t(
               restored.value.applied
@@ -885,7 +881,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                 : "memoryPage.upgrade.restorePending",
               { reason: rollback.rollback },
             )
-          : t("memoryPage.upgrade.changed");
+          : t(hash ? "memoryPage.upgrade.changed" : "memoryPage.upgrade.restoreUnconfirmed");
         await finish();
       } else {
         failure = t("memoryPage.upgrade.restoreUnconfirmed");

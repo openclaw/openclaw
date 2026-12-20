@@ -297,11 +297,10 @@ export function stageSessionPendingInput(
   });
 }
 
-export async function recordSessionInputCompletion(
+export async function recordFailedSessionInput(
   input: TranscriptEntryAnchor | SessionPendingInputReceipt,
   runId: string,
   lifecycleGeneration: string,
-  outcome: AgentRunTerminalOutcome,
   assertCurrent: () => void,
 ) {
   const guard = () => {
@@ -363,7 +362,7 @@ export async function recordSessionInputCompletion(
         runId,
         requestHash,
         lifecycleGeneration,
-        outcome,
+        outcome: { status: "error", reason: "failed" },
       },
       guard,
     );

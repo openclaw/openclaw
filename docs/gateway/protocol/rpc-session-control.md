@@ -32,45 +32,47 @@ Use the canonical form for caches, exports, notifications, and replacement
 connections. The field does not change command authorization or pairing scopes.
 
 `chat.send.idempotencyKey` identifies one submission in the current session.
-After a lost acknowledgment, retry the same content and key. An indexed lookup
-checks `<key>:user` or its durable receipt before dispatch, without scanning history.
-Recorded submissions cannot add another turn or user row after cache expiry or
-Gateway restart. Attachments, chat commands and per-message overrides use this
-check. Different content with a recorded key returns `INVALID_REQUEST`
-(`details.reason: "chat-request-conflict"`).
+Retry the same content with the original key after a lost acknowledgment.
+Before dispatch, the Gateway checks the recorded user message (`<key>:user`)
+or durable input receipt through an indexed submission lookup, not a history
+scan. A recorded submission cannot dispatch another turn or append another row,
+even after the in-memory deduplication cache expires or the Gateway restarts.
+Attachments, commands through `chat.send`, and per-message overrides use the same
+check. Reusing a recorded key with different content returns `INVALID_REQUEST`
+with `details.reason: "chat-request-conflict"`.
 
-Duplicates return cached responses; otherwise queued inputs or accepted inputs
-with live owners return `{ runId, status: "in_flight" }`. Without a live owner,
-a recorded terminal error returns `UNAVAILABLE`, `status: "error"` and
-`error.details.reason: "chat-input-failed"`. Cached `UNAVAILABLE` replies add
-that reason only for the same indexed input's saved terminal error when not queued,
-preserving other fields. It identifies that input, not a latest-run, transport,
-admission or provider error. Active-steer receipts and cancelled inputs retain
-their existing contracts and do not use this reason.
-
-Older Gateways may omit this additive reason; no protocol version changed.
-Missing or unknown reasons do not confirm failure: retain the original ID and
-recovery behavior. Use a fresh ID only after an explicit user decision. Other
-recorded inputs return `{ runId, status: "ok" }` even without a saved outcome,
-confirming acceptance only, not completion or automatic restart recovery.
-
-Optional `inputCompletion` classifies that original indexed input's saved outcome
-as `success`, `failure`, `timeout` or `cancellation`, without changing acceptance
-or error fields. Cached errors may also expose `error.details.inputCompletion`.
-Queued inputs and active-steer receipts omit it; omission means unconfirmed.
-Stored error text and internal receipt data stay private.
+A duplicate returns the cached response when available. Otherwise, queued input
+or accepted input with a live owner returns `{ runId, status: "in_flight" }`.
+For a recorded submission without a live owner, a saved failure returns
+`UNAVAILABLE` with `status: "error"` and `error.details.reason: "chat-input-failed"`.
+Cached `UNAVAILABLE` failures carry that reason only when the same indexed input
+has a saved terminal error and is not queued; their existing payload and error
+fields are preserved. The reason identifies that exact failed submission, not
+the latest run or a generic transport, admission, or provider error. It does not
+apply to active-steer receipts or cancelled inputs, whose existing contract is
+unchanged. After an explicit user decision to send again, clients can use a fresh
+message ID; they must not automatically replace an uncertain submission's ID.
+Older Gateways may omit the reason. Missing or unknown reasons do not confirm a
+failed input: retain the original ID and existing recovery behavior. This is an
+additive error-details field, with no protocol version change.
+Other recorded submissions return
+`{ runId, status: "ok" }`, even if there is no saved outcome. This confirms
+acceptance only. It does not guarantee completion or automatic restart recovery.
 
 An admission reservation without accepted or recorded input returns a retryable
-error; retain its pending payload. Duplicate protection lasts while the original
-session retains its user row or receipt; deletion or replacement ends it. Retain
-the original `sessionId`: a missing or different physical session rejects replay.
-The Control UI retains its transcript-root guard for non-steering sends.
-
-Same-key retries do not revive legacy interrupted input or grant new execution
-authority. Only queued IDs in the graceful-shutdown marker follow the session's
-resume input under each sender's current authority; older crash-left rows remain
-inert. Other RPCs and Structured Goal requests retain their own retry and conflict
-contracts, including Goal retries after preparation fails.
+error so the sender retains its pending payload. Duplicate protection lasts while
+the user row or input receipt remains in that session. It ends if the session
+is deleted or replaced. RPC methods other than `chat.send` retain their own retry
+contracts.
+A same-key retry reconciles the recorded submission without appending another
+user message. It does not revive legacy interrupted input or grant new execution
+authority. Only queued user input IDs captured in the graceful-shutdown marker
+follow the session’s resume input under each sender’s current authority. Older
+crash-left queued rows remain inert. Structured Goal requests retain their own operation
+receipts and conflict checks, including retries after preparation fails.
+Retain the original `sessionId` when replaying a submission; a missing or different
+current physical session rejects that retry. The Control UI also keeps its
+transcript-root guard for non-steering sends.
 
 Session rows include `snapshotAt`, the Gateway's sampling time in milliseconds since the Unix epoch. Cached rows retain their original sampling time. Clients use it to order read snapshots, including runtime-only changes that do not advance persisted `updatedAt`; request order breaks equal-time ties. Read observations without sampling metadata retain request-order reconciliation. This read timestamp does not replace event ordering or session-identity checks.
 

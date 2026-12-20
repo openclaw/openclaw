@@ -19,7 +19,7 @@ import {
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import {
-  recordSessionInputCompletion,
+  recordFailedSessionInput,
   type SessionPendingInputReceipt,
 } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -245,11 +245,10 @@ function captureChatFailureGuard(
       return;
     }
     try {
-      await recordSessionInputCompletion(
+      await recordFailedSessionInput(
         input,
         runId,
         admission.lifecycleGeneration,
-        { status: "error", reason: "failed" },
         assertCommitAllowed,
       );
     } catch (error) {

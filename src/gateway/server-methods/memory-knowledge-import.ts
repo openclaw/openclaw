@@ -10,25 +10,17 @@ class MemorySwitchRefusal extends Error {}
 
 type SwitchIntent = {
   id: string;
-  requester: string;
   agentId: string;
   agents: string[];
   baseHash: string;
   restore: string | null;
   hash?: string;
   rollback?: string;
-  sessions?: Record<string, string>;
 };
 
 export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (options) => {
-  const { params, client, context, respond } = options;
+  const { params, context, respond } = options;
   try {
-    const principal = client?.authenticatedUserProfile?.profileId ?? client?.authenticatedUserId;
-    const device = client?.connect.device?.id;
-    const requester = principal ? `person:${principal}` : device ? `device:${device}` : undefined;
-    if (!requester) {
-      throw new MemorySwitchRefusal("A current authenticated requester is required.");
-    }
     const store = createCorePluginStateKeyedStoreV2<SwitchIntent>(
       {
         ownerId: "core:memory",
@@ -41,12 +33,7 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
     const observed = await store.observe("pending");
     let intent = observed.value ?? null;
     const operation = params.operation ?? "read";
-    if (operation === "read") {
-      intent = intent?.requester === requester ? intent : null;
-    } else {
-      if (intent && intent.requester !== requester) {
-        throw new MemorySwitchRefusal("Another person is already switching memory.");
-      }
+    if (operation !== "read") {
       if (operation === "prepare") {
         if (!intent) {
           const { snapshot } = await readConfigFileSnapshotForWrite();
@@ -66,7 +53,6 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
           }
           intent = {
             id: randomUUID(),
-            requester,
             agentId: params.agentId,
             agents,
             baseHash: hash,
@@ -78,32 +64,6 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
         return;
       } else if (!intent || intent.id !== params.id) {
         throw new MemorySwitchRefusal("This memory switch is no longer pending.");
-      } else if (
-        operation === "session" &&
-        typeof params.agentId === "string" &&
-        intent.agents.includes(params.agentId) &&
-        typeof params.sessionId === "string" &&
-        params.sessionId
-      ) {
-        if (intent.rollback) {
-          throw new MemorySwitchRefusal("The memory switch is restoring its previous settings.");
-        }
-        const sessionId =
-          intent.sessions && Object.hasOwn(intent.sessions, params.agentId)
-            ? intent.sessions[params.agentId]
-            : undefined;
-        if (
-          sessionId !== undefined &&
-          (typeof sessionId !== "string" || sessionId !== params.sessionId)
-        ) {
-          throw new MemorySwitchRefusal("The original memory import conversation changed.");
-        }
-        if (!sessionId) {
-          intent = {
-            ...intent,
-            sessions: { ...intent.sessions, [params.agentId]: params.sessionId },
-          };
-        }
       } else if (operation === "saved" && typeof params.hash === "string" && params.hash) {
         if (!intent.hash) {
           intent = { ...intent, hash: params.hash };
@@ -128,29 +88,14 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
             ? { operation: "update", action: "set", value: intent }
             : { operation: "delete", action: "delete" },
         );
-        if (result.status === "conflict") {
-          const current = result.current.value;
-          if (
-            operation === "session" &&
-            current &&
-            current.id === intent?.id &&
-            !current.rollback &&
-            typeof params.agentId === "string" &&
-            current.sessions &&
-            Object.hasOwn(current.sessions, params.agentId) &&
-            current.sessions[params.agentId] === params.sessionId
-          ) {
-            intent = current;
-          } else if (operation !== "finish" || current) {
-            throw new MemorySwitchRefusal(
-              "The memory switch changed. Reopen Memory settings to check it.",
-            );
-          }
+        if (result.status === "conflict" && (operation !== "finish" || result.current.value)) {
+          throw new MemorySwitchRefusal(
+            "The memory switch changed. Reopen Memory settings to check it.",
+          );
         }
       }
     }
-    const { requester: _requester, ...visible } = intent ?? {};
-    respond(true, { intent: intent ? visible : null });
+    respond(true, { intent });
   } catch (error) {
     respond(
       false,

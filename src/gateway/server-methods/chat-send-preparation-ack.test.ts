@@ -1,17 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
-import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import {
   listSessionPendingInputs,
   loadSessionEntry,
   patchSessionEntryCore,
-  readSessionSubmittedInput,
 } from "../../config/sessions/session-accessor.js";
 import { loadTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
@@ -98,61 +95,6 @@ it("acknowledges staged chat input and joins its terminal disposition without ho
   expect(await listSessionPendingInputs(fixture.scope)).toMatchObject({
     items: [{ state: "cancelled", runId }],
   });
-});
-
-it("records settled Memory input completion through directly committed chat custody", async () => {
-  const fixture = await createFixture({ active: false, emptyTranscript: true });
-  fixture.params.toolBindings = {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
-  };
-  const dispatch = dispatchInboundMessageMock.getMockImplementation()!;
-  dispatchInboundMessageMock.mockImplementationOnce(async (params) => {
-    const result = await dispatch(params);
-    if (!isRecord(result)) {
-      throw new Error("Expected a record from the dispatch fixture");
-    }
-    params.replyOptions?.onAgentRunTerminalOutcome?.("completed");
-    return recordAgentRunTerminalOutcome(result, "completed");
-  });
-  try {
-    const ack = await fixture.send();
-    expect(ack.mock.calls[0]?.[0]).toBe(true);
-    await fixture.dispatchedRecorder;
-    await fixture.finishDispatch();
-    const original = await readSessionSubmittedInput(
-      fixture.scope,
-      `${fixture.params.idempotencyKey}:user`,
-      { includeSource: true, includeCompletion: true },
-    );
-    expect(original?.completion).toMatchObject({ status: "ok", reason: "completed" });
-    const transcript = structuredClone(fixture.readTranscript());
-    const userRows = transcript?.filter(
-      (entry) =>
-        isRecord(entry) &&
-        entry.type === "message" &&
-        isRecord(entry.message) &&
-        entry.message.role === "user",
-    );
-    expect(userRows).toHaveLength(1);
-    const dispatches = dispatchInboundMessageMock.mock.calls.length;
-    expect(fixture.context.dedupe.has(`chat:${fixture.params.idempotencyKey}`)).toBe(true);
-    for (const cached of [true, false]) {
-      if (!cached) {
-        fixture.context.dedupe.delete(`chat:${fixture.params.idempotencyKey}`);
-      }
-      const replay = await fixture.send();
-      expect(replay.mock.calls[0]?.[0]).toBe(true);
-      expect(replay.mock.calls[0]?.[1]).toMatchObject({
-        runId: fixture.params.idempotencyKey,
-        status: "ok",
-        inputCompletion: "success",
-      });
-      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
-      expect(fixture.readTranscript()).toEqual(transcript);
-    }
-  } finally {
-    await fixture.cleanup();
-  }
 });
 
 it.for(["durable", "memory"] as const)(
