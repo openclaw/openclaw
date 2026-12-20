@@ -641,6 +641,87 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests.map(({ fields }) => fields.chat_id)).toEqual(["@fixture", "-100123"]);
   });
 
+  function observeTargetWriteback() {
+    const read = vi
+      .spyOn(configMutation, "readConfigFileSnapshotForWrite")
+      .mockRejectedValue(new Error("isolated"));
+    const load = vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({ version: 1, jobs: [] });
+    return { read, load };
+  }
+
+  it.each([
+    ["createForumTopic", "refused", /CHAT_WRITE_FORBIDDEN/],
+    ["createForumTopic", "response lost", /did not confirm topic creation/],
+    ["createForumTopic", "no ID", /did not confirm topic creation/],
+    ["createForumTopic", "accepted", undefined],
+    ["sendMessage", "refused", /CHAT_WRITE_FORBIDDEN/],
+    ["sendMessage", "no ID", /no message_id/],
+    ["sendMessage", "other topic", /expected topic 77/],
+    ["sendMessage", "multipart", undefined],
+    ["sendSticker", "accepted", undefined],
+  ] as const)(
+    "waits for named target confirmation on %s when %s",
+    async (method, outcome, error) => {
+      const { read, load } = observeTargetWriteback();
+      const beforeResponse: number[] = [];
+      fixture.handleRequest = (operation) => {
+        if (operation !== "getChat") {
+          beforeResponse.push(read.mock.calls.length);
+        }
+        return false;
+      };
+      fixture.responseFor = (operation) => {
+        if (operation === "getChat") {
+          return { id: -100123, type: "supergroup", title: "Resolved" };
+        }
+        if (outcome === "no ID") {
+          return {};
+        }
+        if (outcome === "other topic") {
+          return {
+            message_id: 5,
+            message_thread_id: 88,
+            chat: { id: -100123, type: "supergroup" },
+          };
+        }
+        return operation === "createForumTopic"
+          ? { message_thread_id: 77, name: "Planning", icon_color: 7322096 }
+          : undefined;
+      };
+      if (outcome === "refused" || outcome === "response lost") {
+        rejections.push(
+          "",
+          outcome === "refused" ? "Bad Request: CHAT_WRITE_FORBIDDEN" : { resetConnection: true },
+        );
+      }
+      const opts = { cfg, api: bot.api, gatewayClientScopes: ["operator.admin"] };
+      const sending =
+        method === "createForumTopic"
+          ? createForumTopicTelegram("@fixture", "Planning", opts)
+          : method === "sendSticker"
+            ? sendStickerTelegram("@fixture", "file-id", opts)
+            : sendMessageTelegram(
+                "@fixture:topic:77",
+                outcome === "multipart" ? "x".repeat(5000) : "Hello",
+                opts,
+              );
+      if (error) {
+        await expect(sending).rejects.toThrow(error);
+      } else {
+        await sending;
+      }
+      const multipart = outcome === "multipart";
+      expect(requests.map((request) => request.method)).toEqual([
+        "getChat",
+        method,
+        ...(multipart ? [method] : []),
+      ]);
+      expect(beforeResponse).toEqual(multipart ? [0, 1] : [0]);
+      expect(read).toHaveBeenCalledTimes(error ? 0 : 1);
+      expect(load).toHaveBeenCalledTimes(error ? 0 : 1);
+    },
+  );
+
   it.each([
     "veto",
     "abort",
@@ -649,10 +730,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
     "already deleted",
     "allowed",
   ] as const)("only persists a named destination on action success for %s", async (decision) => {
-    const read = vi
-      .spyOn(configMutation, "readConfigFileSnapshotForWrite")
-      .mockRejectedValue(new Error("isolated"));
-    const load = vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({ version: 1, jobs: [] });
+    const { read, load } = observeTargetWriteback();
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;
     const controller = new AbortController();
@@ -761,8 +839,10 @@ describe("Telegram physical send acceptance over HTTP", () => {
   });
 
   it("preserves captured forum-topic authority after awaited target preparation", async () => {
+    const { read, load } = observeTargetWriteback();
     let platformCurrent = true;
     const options = {
+      gatewayClientScopes: ["operator.admin"],
       cfg,
       api: bot.api,
       assertPlatformSendAuthorized: () => {
@@ -783,6 +863,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
       createForumTopicTelegram("@platformbound", "Bound topic", options),
     ).rejects.toThrow("Platform request authority revoked");
     expect(requests).toEqual([{ method: "getChat", fields: { chat_id: "@platformbound" } }]);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
   });
 
   it("matches private topic titles before editing a shared account session", async () => {
@@ -1044,6 +1126,10 @@ describe("Telegram physical send acceptance over HTTP", () => {
   it("validates forum names by code points rather than UTF-16 length", async () => {
     const opts = { cfg, api: bot.api };
     const name = "😀".repeat(128);
+    fixture.responseFor = (method) =>
+      method === "createForumTopic"
+        ? { message_thread_id: 78, name, icon_color: 7322096 }
+        : undefined;
     await createForumTopicTelegram("telegram:group:-100123:topic:77", name, opts);
     await editForumTopicTelegram("-100123", 77, { ...opts, name, iconCustomEmojiId: " 123 " });
     await sendTypingTelegram("-100123:topic:77", opts);

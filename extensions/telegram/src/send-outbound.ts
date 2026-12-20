@@ -47,6 +47,7 @@ type PreparedTelegramOutbound = {
     Parameters<typeof recordOutboundMessageForPromptContext>[0],
     "contextThread" | "successfulSendThread"
   >;
+  persistTarget: () => Promise<void>;
   threadParams: ReturnType<typeof buildTelegramThreadReplyParams>;
   request: ReturnType<typeof createTelegramRequestWithDiag>;
 };
@@ -163,6 +164,7 @@ export function buildTelegramProviderDeliveryResult(params: {
 
 export async function reportTelegramProviderDelivery(
   params: Parameters<typeof buildTelegramProviderDeliveryResult>[0] & {
+    persistTarget?: PreparedTelegramOutbound["persistTarget"];
     onPrepared?: (delivery: TelegramSendResult) => void;
     onDeliveryResult?: TelegramSendOpts["onDeliveryResult"];
   },
@@ -182,6 +184,7 @@ export async function reportTelegramProviderDelivery(
       visibleReplySent: true,
     });
   }
+  await params.persistTarget?.();
   return delivery;
 }
 
@@ -219,7 +222,9 @@ export async function prepareTelegramOutbound(params: {
     verbose: params.opts.verbose,
     gatewayClientScopes: params.opts.gatewayClientScopes,
   });
-  await persist();
+  // Chunks and album parts share a destination. Save it once, after
+  // Telegram confirms a delivery to the requested thread.
+  let writeback: Promise<void> | undefined;
   const threadParams = buildTelegramThreadReplyParams({
     ...params.thread,
     thread: threadSpec,
@@ -231,6 +236,10 @@ export async function prepareTelegramOutbound(params: {
     useApiErrorLogging: params.useApiErrorLogging,
   });
   return {
+    persistTarget: () => {
+      writeback ??= persist();
+      return writeback;
+    },
     requestedTo: rawTarget,
     requestedThreadId: params.thread?.messageThreadId,
     chatId,
@@ -250,7 +259,7 @@ export async function finalizeTelegramOutbound(params: {
   context: TelegramApiContext;
   prepared: Pick<
     PreparedTelegramOutbound,
-    "chatId" | "threadSpec" | "promptThread" | "requestedTo" | "requestedThreadId"
+    "chatId" | "threadSpec" | "promptThread" | "requestedTo" | "requestedThreadId" | "persistTarget"
   >;
   result: Parameters<typeof recordOutboundMessageForPromptContext>[0]["message"];
   resultContext: string;
@@ -270,6 +279,7 @@ export async function finalizeTelegramOutbound(params: {
     message: params.result,
     messageId,
     fallbackChatId: params.prepared.chatId,
+    persistTarget: params.prepared.persistTarget,
     requestedTo: params.prepared.requestedTo,
     requestedThreadId: params.prepared.requestedThreadId,
     successfulSendThread: params.prepared.threadSpec,
