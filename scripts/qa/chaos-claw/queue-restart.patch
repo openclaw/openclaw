@@ -261,293 +261,1153 @@ index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351
 +    throw error;
 +  }
 +}
-diff --git a/src/gateway/server-methods/chat-message-get-handler.test.ts b/src/gateway/server-methods/chat-message-get-handler.test.ts
-index 482305a57ddf3ddb11ef66048715611f14bc34b7..fab71e944bacb7b6495e945833f1d735e2ea41aa 100644
---- a/src/gateway/server-methods/chat-message-get-handler.test.ts
-+++ b/src/gateway/server-methods/chat-message-get-handler.test.ts
-@@ -429,0 +430,14 @@ it.each([
-+
-+it("searches observed text block boundaries for loss of exact terminal recovery", {timeout: 180_000, retry: 0}, async ({task,signal}) => {
-+  const { searchBlocks } = await import("./chat-message-get.block-search.test-support.js");
-+  const diagnostic: Record<string, unknown> = {};
-+  try {
-+    const observation = await searchBlocks(signal, diagnostic);
-+    expect(observation.history).toHaveLength(4);
-+    expect(observation.decisions.at(-1)?.open).toEqual([]);
-+    Object.assign(task.meta, {blockSearch01: observation});
-+  } catch {
-+    Object.assign(task.meta, {blockDiagnostic: diagnostic});
-+    throw new Error("unqualified block observation");
-+  }
-+});
-diff --git a/src/gateway/server-methods/chat-message-get.block-search.test-support.ts b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
+diff --git a/src/agents/embedded-agent-runner/run/attempt-prompt-submit.child-consumption.test-support.ts b/src/agents/embedded-agent-runner/run/attempt-prompt-submit.child-consumption.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..73a524d3191feb71f55486c23997e9137ec6150d
+index 0000000000000000000000000000000000000000..a8148fdd836e3915e93fadc824eff26856ce167d
 --- /dev/null
-+++ b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
-@@ -0,0 +1,265 @@
-+import assert from "node:assert/strict";
-+import { createHash, randomUUID } from "node:crypto";
++++ b/src/agents/embedded-agent-runner/run/attempt-prompt-submit.child-consumption.test-support.ts
+@@ -0,0 +1,512 @@
++import { randomUUID } from "node:crypto";
++import path from "node:path";
++import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
++import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 +import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
-+import { structuralCuts } from "../../../scripts/qa/chaos-claw/lineage-planner.js";
-+import { extractObserved } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
-+import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
-+import { appendTranscriptMessage, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
-+import { resolveSqliteTranscriptReadScope, toDatabaseOptions } from "../../config/sessions/session-accessor.sqlite-scope.js";
-+import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
-+import { closeOpenClawAgentDatabaseByPathAsync, resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
-+import { serializeGatewayFrame } from "../serialized-json.js";
-+import { historyRpc, seedHistorySession, withHistoryState } from "./chat-history-fixture.test-support.js";
-+import { createHistoryReadContext } from "./chat-history.test-helpers.js";
++import { loadTranscriptEventsFromDatabase, readTranscriptEventAtSeqInTransaction } from "../../../config/sessions/session-accessor.sqlite-read.js";
++import { resolveSqliteTranscriptScope } from "../../../config/sessions/session-accessor.sqlite-scope.js";
++import { readActiveTranscriptEntryAnchorInTransaction } from "../../../config/sessions/session-accessor.sqlite-transcript-anchor.js";
++import { sameTranscriptEntryAnchor } from "../../../config/sessions/transcript-entry-anchor.js";
++import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
++import { readMessageIdempotencyKey } from "../../../config/sessions/transcript-message-identity.js";
++import { prepareAgentRunUserTurn } from "../../../gateway/agent-turn/agent-run-user-turn.js";
++import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
++import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
++import { getCurrentSessionControllerClaim } from "../../../sessions/session-controller.context.js";
++import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
++import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
++import type { UserTurnTranscriptAdmissionReceipt, UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
++import { withFreshOpenClawAgentDatabaseReadOnly } from "../../../state/openclaw-agent-db-readonly-open.js";
++import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
++import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
++import { closeStateDatabaseForTest } from "../../../test-utils/database-cleanup.js";
++import type { OpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
++import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
++import { createAssistant, createAssistantResultStream, createTestSession, streamMocks } from "../../sessions/agent-session-loop-correctness.test-support.js";
++import { SessionManager } from "../../sessions/session-manager.js";
++import { reserveSubagentControllerSource } from "../../subagents/announce/subagent-announce-controller-source.js";
++import { mutateRequesterCompletionBatch } from "../../subagents/completion/subagent-completion-admission.store.js";
++import { subagentRuns } from "../../subagents/registry/subagent-registry-memory.js";
++import { assertSubagentRegistryWriteSourceCurrent } from "../../subagents/registry/subagent-registry-persistence.js";
++import { createSubagentStoreRunFixture, saveSubagentRegistryChangesToSqlite } from "../../subagents/registry/subagent-registry-state.fixture.test-support.js";
++import { readSubagentRun } from "../../subagents/registry/subagent-registry.store.sqlite.js";
++import { observeSubagentRequesterDelivery } from "../../subagents/registry/subagent-requester-delivery.js";
++import { buildRequesterSettleWakeIdentity, settledCompletions } from "../../subagents/registry/subagent-requester-settle-identity.js";
++import { isSameSubagentRunOwner } from "../../subagents/registry/subagent-run-generation.js";
++import { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
++import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 +
-+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
-+const stamp = (s: string) => ({bytes: Buffer.byteLength(s), digest: digest(s)});
-+function texts(message: unknown): string[] {
-+  const { content } = asRecord(message);
-+  assert(Array.isArray(content) && content.length && !Object.hasOwn(asRecord(message), "text"));
-+  return content.map((item: unknown) => {
-+    const b = asRecord(item);
-+    assert(b.type === "text" && typeof b.text === "string" && b.text.length > 0);
-+    return b.text;
-+  });
-+}
++type Firing = { rule: string; output: string; inputs: string[]; source: string };
++type ProofTrace = { epoch: string; goal: string; roots: string[]; firings: Firing[] };
++type Binding = { input: string; continuation: string };
++type Child = { child: string; parent: string; generation: number };
++type Counts = { entries: number; forwards: number; facts: number; writes: number; published: number };
++type Baseline = Counts & { stream: number; parentRows: number; consumed: boolean };
++type CurrentRow = {
++  parent: string; child: string; continuation: string; event: string; key: string; anchor: string;
++  generation: string; row: string; text: string; length: number; projection: string | null;
++};
++type Notification = Counts & { clean: boolean; incoming: string; atEntry: CurrentRow | null };
++type Prompt = { pendingKey: string; optionPresent: boolean; text: string; length: number };
++type Projected = {
++  currentKey: string | null; recordedKey: string; recordedText: string; sinkText: string;
++  length: number; userCount: number; isTail: boolean;
++};
++type Certificate = {
++  trace: ProofTrace;
++  baseline: Baseline;
++  beforePrompt: Baseline & { anchorAbsent: boolean };
++  notification: Notification;
++  prompt: Prompt;
++  projected: Projected;
++  reservation: Binding & Child;
++  foreground: Binding & { request: string };
++  stream: Binding & { parent: string; request: string; count: number };
++  observer: Binding & { receipt: string };
++  parentRow: CurrentRow;
++  receipt: Child & { continuation: string; receipt: string; state: "consumed" };
++};
 +
-+function edges(blocks: readonly string[]) {
-+  let pos = 0;
-+  return blocks.slice(0, -1).map((value) => {
-+    pos += value.length + 1;
-+    return pos - 1;
-+  });
-+}
-+
-+function project(text: string, keep: readonly number[]) {
-+  let i = 0;
-+  const blocks = [];
-+  for (const at of keep) {
-+    assert(at > i && text[at] === "\n");
-+    blocks.push(text.slice(i, at));
-+    i = at + 1;
++function need(condition: unknown, tag: string): asserts condition {
++  if (!condition) {
++    throw new Error(tag);
 +  }
-+  blocks.push(text.slice(i));
-+  return blocks;
 +}
 +
-+type Snapshot = Record<string, unknown>;
-+async function trial(blocks: string[], signal: AbortSignal, audit: Snapshot) {
-+  const wanted = blocks.join("\n");
-+  const execute = async (root: string) => {
-+    signal.throwIfAborted();
-+    await captureRuntimeConfigAsyncReader()();
-+    const scope = await seedHistorySession(randomUUID());
-+    const runId = randomUUID();
-+    const userKey = runId + ":user";
-+    const prompt = await appendTranscriptMessage(scope, {
-+      message: { role: "user", idempotencyKey: userKey, content: "Describe the scene." },
-+    });
-+    const answer = await appendTranscriptMessage(scope, {
-+      message: { role: "assistant", stopReason: "stop", __openclaw: {runId},
-+        content: blocks.map((text) => ({type: "text", text})) },
-+    });
-+    assert(prompt.appended && answer.appended);
-+    await closeOpenClawAgentDatabaseByPathAsync(resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))));
-+    clearSessionStoreCacheForTest();
-+    const events = (await loadTranscriptEvents(scope)).map((e) => asRecord(e));
-+    const headers = events.filter((e) => e.type === "session");
-+    const messages = events.filter((e) => e.type === "message");
-+    const [u, a] = messages;
-+    assert(headers.length === 1 && headers[0]?.id === scope.sessionId && messages.length === 2 && u && a);
-+    const id = a.id;
-+    const promptId = u.id;
-+    assert(typeof id === "string" && id === answer.messageId && a.parentId === u.id &&
-+      typeof u.id === "string" && u.id === prompt.messageId && asRecord(u.message).role === "user" &&
-+      asRecord(u.message).idempotencyKey === userKey && asRecord(a.message).role === "assistant" &&
-+      asRecord(a.message).stopReason === "stop" && asRecord(asRecord(a.message).__openclaw).runId === runId);
-+    const stored = texts(a.message);
-+    assert(stored.length === blocks.length && stored.every((s,i) => s === blocks[i]), "stored-shape");
-+    assert(stored.join("\n") === wanted, "stored-bytes");
-+    const ids = [root, scope.sessionId, runId, u.id, id].map(digest);
-+    assert.equal(new Set(ids).size, ids.length);
-+    Object.assign(audit, {ids, stored:stored.map(stamp)});
-+    const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
-+    const wire = async (method: "chat.history" | "chat.message.get", params: Record<string, unknown>) => {
-+      signal.throwIfAborted();
-+      const response = await rpc(method, params, {acceptsSerializedJson: true});
-+      const one = response.mock.calls[0];
-+      assert(one && response.mock.calls.length === 1);
-+      const [ok, payload, error] = one;
-+      const frame = asRecord(JSON.parse(serializeGatewayFrame({type:"res", id:"history-test", ok, payload, error}).toString()));
-+      assert(frame.ok === true && frame.error === undefined);
-+      return asRecord(frame.payload);
-+    };
-+    const bind = (message: Record<string,unknown>) => {
-+      const m = asRecord(message.__openclaw);
-+      assert(message.role === "assistant" && m.id === id && m.runId === runId);
-+      return m;
-+    };
-+    const point = (payload: Record<string,unknown>, label: "point" | "wide") => {
-+      const message = asRecord(payload.message);
-+      const meta = bind(message);
-+      assert(payload.ok === true && (meta.truncated === undefined || typeof meta.truncated === "boolean"));
-+      const fields = texts(message);
-+      const clipped = meta.truncated === true;
-+      audit[label] = {row:digest(id), clipped, fields:fields.map(stamp),
-+        reason:meta.reason === "display-cap" ? "display-cap" : meta.reason === undefined ? "absent" : "other"};
-+      return {message, data: {row: digest(id), clipped, fields: fields.map(stamp)}};
-+    };
-+    const pages: string[] = [];
-+    const observed: ReturnType<typeof point>[] = [];
-+    const callbacks: Record<string,unknown>[] = [];
-+    const methods: string[] = [];
-+    const output = await recoverTerminalReply({
-+      scope: {sessionId: scope.sessionId, sessionKey: scope.sessionKey}, runId, signal, result:{},
-+      request: async (method, params, active) => {
-+        active.throwIfAborted();
-+        methods.push(method);
-+        assert(params.sessionKey === scope.sessionKey && !Object.hasOwn(params, "maxChars") && !Object.hasOwn(params, "sessionId"));
-+        if (method === "chat.history") {
-+          const page = await wire(method, params);
-+          const rows = page.messages;
-+          assert(page.sessionId === scope.sessionId && Array.isArray(rows) && rows.length === 2);
-+          const user = asRecord(rows[0]);
-+          assert(user.role === "user" && asRecord(user.__openclaw).id === promptId &&
-+            asRecord(user.__openclaw).idempotencyKey === userKey);
-+          const meta = bind(asRecord(rows[1]));
-+          assert(meta.truncated === true && typeof meta.id === "string");
-+          audit.history = digest(meta.id);
-+          pages.push(meta.id);
-+          return page;
-+        }
-+        assert(method === "chat.message.get" && params.messageId === pages[0] && pages[0] === id);
-+        const payload = await wire(method, params);
-+        observed.push(point(payload,"point"));
-+        return payload;
-+      },
-+      onMessage: (row) => callbacks.push(row),
-+    });
-+    const callback = callbacks[0];
-+    Object.assign(audit, {count:callbacks.length, match:!!callback && callback === observed[0]?.message,
-+      output:typeof output.outputText === "string" ? stamp(output.outputText) : null,
-+      present:Object.hasOwn(output,"outputText"),
-+      unavailable:output.unavailable === undefined ? "absent" :
-+        output.unavailable === "full-message-unavailable" ? output.unavailable : "other"});
-+    assert.deepEqual(methods, ["chat.history","chat.message.get"]);
-+    const view = observed[0];
-+    assert(view && observed.length === 1 && pages.length === 1 && pages[0] === id);
-+    const lookup = {sessionKey: scope.sessionKey, sessionId: scope.sessionId, messageId: id};
-+    const wide = point(await wire("chat.message.get", {...lookup, maxChars: 8_000_000}), "wide");
-+    const same = (row: Record<string,unknown>) => {
-+      const content = texts(row);
-+      return content.length === stored.length && stored.every((v,i) => content[i] === v);
-+    };
-+    assert(!wide.data.clipped && same(wide.message), "wide-prerequisite");
-+    audit.status = "prediction-mismatch";
-+    assert(view.data.clipped ?
-+      asRecord(view.message.__openclaw).reason === "display-cap" && texts(view.message).join("\n") !== wanted :
-+      same(view.message), "point-projection");
-+    let consumed: number[] | null = null;
-+    if (output.outputText === wanted) {
-+      assert.deepEqual(Object.keys(output), ["outputText"]);
-+      assert(output.unavailable === undefined && !view.data.clipped && callbacks.length === 1 &&
-+        callback && callback === view.message);
-+      const actual = texts(callback);
-+      assert(same(callback), "callback-shape");
-+      consumed = edges(actual);
-+    } else {
-+      assert.deepEqual(Object.keys(output), ["unavailable"]);
-+      assert(view.data.clipped && output.outputText === undefined && callbacks.length === 0 &&
-+        output.unavailable === "full-message-unavailable");
-+    }
-+    signal.throwIfAborted();
-+    audit.status = "inconclusive";
-+    return {ids, stored: stored.map(stamp), history: digest(id), point: view.data, wide: wide.data,
-+      consumed, callback: callback ? digest(String(bind(callback).id)) : null,
-+      output: output.outputText === undefined ? null : stamp(output.outputText),
-+      unavailable: output.unavailable ?? null};
++function onlyText(message: unknown): string {
++  const m = asRecord(message);
++  const block = Array.isArray(m.content) && m.content.length === 1 ? asRecord(m.content[0]) : undefined;
++  const text = typeof m.content === "string" ? m.content : block?.type === "text" ? block.text : undefined;
++  need(m.role === "user" && typeof text === "string" && text.length > 0, "current-input");
++  return text;
++}
++
++type PhysicalPair = { first: readonly string[]; replay: readonly string[] };
++export function fingerprintPhysical(ids: readonly string[]) {
++  need(ids.length === 9 && ids.every((id) => typeof id === "string" && id.length > 0), "physical-count");
++  return ids.map((id) => sha256Hex(JSON.stringify(["child-physical-v1", id])));
++}
++
++export function auditPhysicalFreshness(pair: PhysicalPair, firstEpoch: string, replayEpoch: string) {
++  const both = [...pair.first, ...pair.replay];
++  need(pair.first.length === 9 && pair.replay.length === 9 && both.every((fp) => /^[0-9a-f]{64}$/.test(fp)) &&
++    pair.first[0] === sha256Hex(JSON.stringify(["child-physical-v1", firstEpoch])) &&
++    pair.replay[0] === sha256Hex(JSON.stringify(["child-physical-v1", replayEpoch])), "physical-binding");
++  need(new Set(both).size === both.length, "physical-reuse");
++}
++
++export function auditForegroundConsumption(c: Certificate) {
++  const { trace, reservation: r } = c;
++  const id = (role: string) => trace.epoch + ":" + role;
++  const token = (role: string, value: string) => {
++    const prefix = id(role + "-");
++    return typeof value === "string" && value.startsWith(prefix) && /^[0-9a-f]{64}$/.test(value.slice(prefix.length));
 +  };
-+  let observation: Awaited<ReturnType<typeof execute>> | undefined;
-+  await withHistoryState(async (state) => { observation = await execute(state.root); });
-+  assert(observation);
-+  return observation;
-+}
-+
-+type Result = Awaited<ReturnType<typeof trial>>;
-+const subset = (a: number[], b: number[]) => a.every((k) => b.includes(k));
-+function decide(axes: number[], history: { removed: number[]; result: Result }[]) {
-+  assert(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length);
-+  const domain = Array.from({length: 2 ** axes.length}, (_, mask) => axes.filter((_, i) => mask & (1 << i)));
-+  const open = domain.filter((v) => !history.some((h) => h.removed.length === v.length && subset(h.removed,v)));
-+  const terms = history.flatMap(({result}) => {
-+    if (result.consumed === null) return [];
-+    const epoch = digest(result.ids.join(""));
-+    const binding = epoch + ":binding";
-+    const roots = [binding, ...result.consumed.map((at) => epoch + ":edge-" + at)];
-+    const goal = epoch + ":exact";
-+    const proof = extractObserved({epoch, goal, roots, firings:[
-+      {rule:"callback", output:epoch+":selected", inputs:roots, source:epoch+":point"},
-+      {rule:"exact", output:goal, inputs:[epoch+":selected"], source:epoch+":output"},
-+    ]});
-+    const [term] = proof.supports;
-+    assert(term && proof.supports.length === 1 && term.members.includes(binding));
-+    return [term.members.filter((m) => m !== binding).map((m) => m.slice(epoch.length + 6))];
++  need(/^[a-z0-9-]{1,64}$/.test(trace.epoch), "trace-epoch");
++  for (const b of [c.baseline, c.beforePrompt]) {
++    need(b.stream === 0 && b.parentRows === 0 && b.consumed === false && b.entries === 0 &&
++      b.forwards === 0 && b.facts === 0 && b.writes === 0 && b.published === 0, "baseline");
++  }
++  need(c.beforePrompt.anchorAbsent === true, "baseline");
++  const n = c.notification;
++  need(n.entries === 1 && n.forwards === 1 && n.facts === 1 && n.writes === 1 && n.published === 1 &&
++    n.clean === true && n.incoming === r.continuation, "notification-cardinality");
++  const at = n.atEntry, end = c.parentRow;
++  need(at && token("anchor", at.anchor) && token("generation", at.generation) && token("generation", end.generation) &&
++    token("row", at.row) && at.anchor === end.anchor && at.row === end.row && at.event === end.event &&
++    at.key === end.key && at.parent === end.parent && at.child === end.child && at.continuation === end.continuation &&
++    at.text === end.text && at.length === end.length &&
++    (at.projection === null || at.projection === end.projection), "notification-anchor");
++  const u = c.projected;
++  need(c.prompt.optionPresent === false, "injected-prompt-option");
++  need(token("user-key", c.prompt.pendingKey) && token("text", c.prompt.text) && c.prompt.pendingKey === end.key &&
++    Number.isSafeInteger(c.prompt.length) && c.prompt.length > 0 && c.prompt.text === end.text &&
++    c.prompt.length === end.length && u.recordedKey === c.prompt.pendingKey &&
++    (u.currentKey === null || u.currentKey === c.prompt.pendingKey) && u.recordedText === end.projection &&
++    u.recordedText === c.prompt.text && u.sinkText === u.recordedText && u.length === c.prompt.length &&
++    u.userCount === 1 && u.isTail === true, "projected-input");
++  need(token("input", r.input) && token("continuation", r.continuation) && token("parent", r.parent) &&
++    token("child", r.child) && Number.isSafeInteger(r.generation), "reservation");
++  need(c.foreground.input === r.input && c.foreground.continuation === r.continuation &&
++    token("request", c.foreground.request) && c.stream.request === c.foreground.request, "request-object");
++  need(c.stream.count === 1 && c.stream.input === r.input && c.stream.continuation === r.continuation &&
++    c.stream.parent === r.parent, "stream-binding");
++  need(c.observer.input === r.input && c.observer.continuation === r.continuation, "observer-binding");
++  need(c.parentRow.parent === r.parent && c.parentRow.child === r.child &&
++    c.parentRow.continuation === r.continuation && token("event", c.parentRow.event), "parent-binding");
++  need(c.receipt.state === "consumed" && c.receipt.child === r.child && c.receipt.parent === r.parent &&
++    c.receipt.generation === r.generation && c.receipt.continuation === c.observer.continuation &&
++    token("receipt", c.observer.receipt) && c.receipt.receipt === c.observer.receipt, "durable-binding");
++  const rules = new Map<string, string[]>([
++    ["reserve-input", ["child-wake"]],
++    ["prepare-recorder", ["reserve-input"]],
++    ["persistence-notice", ["prepare-recorder"]],
++    ["foreground-request", ["prepare-recorder"]],
++    ["stream-entered", ["foreground-request"]],
++    ["parent-row-read", ["prepare-recorder"]],
++    ["durable-consumption-read", ["persistence-notice"]],
++    ["verify-join", ["stream-entered", "parent-row-read", "durable-consumption-read"]],
++  ]);
++  need(trace.roots.length === 1 && trace.roots[0] === id("child-wake") && trace.goal === id("verify-join") &&
++    trace.firings.length === rules.size, "trace-shape");
++  const seen = new Set(trace.roots);
++  const graph = trace.firings.map((f) => {
++    const deps = rules.get(f.rule);
++    need(deps && !seen.has(f.output) && f.output === id(f.rule) && f.source === id("source-" + f.rule) &&
++      deps.length === f.inputs.length && deps.every((v, i) => f.inputs[i] === id(v) && seen.has(id(v))), "trace-edge");
++    seen.add(f.output);
++    return [f.rule, ...deps];
 +  });
-+  const cuts = structuralCuts(terms,false).cuts.map((row) => row.map(Number).toSorted((a,b) => a-b));
-+  const challenges = open.filter((v) => cuts.some((c) => c.length === v.length && subset(c,v)));
-+  const next = (challenges.length ? challenges : open).toSorted((a,b) => a.length-b.length)[0] ?? null;
-+  const failures = history.filter((h) => h.result.consumed === null).map((h) => h.removed);
-+  const minimal = open.length ? null : failures.filter((v) => !failures.some((w) => w.length < v.length && subset(w,v)));
-+  const origin = next && history.find((h) => h.result.consumed !== null &&
-+    h.removed.length + 1 === next.length && subset(h.removed, next));
-+  const operation = next && origin ? {
-+    from: origin.result.callback, remove: next.filter((at) => origin.result.consumed?.includes(at)),
-+  } : null;
-+  return {open, cuts, next, operation, prediction: !next ? "complete" : challenges.length ? "challenge" : "audit",
-+    expectedExact: !next || !challenges.length ? null : false, minimal};
++  need(trace.firings.at(-1)?.output === trace.goal, "trace-goal");
++  return graph;
 +}
 +
-+export async function searchBlocks(signal: AbortSignal, diagnostic: Snapshot) {
-+  const seed = ["A","B","C"].map((suffix) => "A short sentence. ".repeat(22_000).slice(0,393_215) + suffix);
-+  const logical = seed.join("\n");
-+  const prefix: Snapshot[] = [];
-+  Object.assign(diagnostic, {status:"inconclusive", prefix, open:null});
-+  const measure = async (blocks: string[], removed: number[]) => {
-+    const audit: Snapshot = {status:"inconclusive",removed};
-+    prefix.push(audit);
++type Diagnostic = {
++  baseline: Baseline | null;
++  beforePrompt: Certificate["beforePrompt"] | null;
++  counts: Counts;
++  latched: string | null;
++  incoming: string | null;
++  atEntry: CurrentRow | null;
++  prompt: Prompt | null;
++  projected: Projected | null;
++};
++export async function observeForegroundConsumption(
++  state: OpenClawTestState, retainProbe?: (sample: () => Diagnostic) => void,
++) {
++  const epoch = randomUUID();
++  const target = { agentId: "main", sessionId: randomUUID(), sessionKey: "agent:main:fixture-" + randomUUID(),
++    storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite") };
++  const cfg = { session: { store: target.storePath } };
++  const entry = { sessionId: target.sessionId, updatedAt: 1 };
++  await upsertSessionEntryCore(target, entry);
++  const childRun = randomUUID();
++  const generation = 3;
++  const seed = createSubagentStoreRunFixture({ runId: childRun, childSessionKey: "agent:main:subagent:" + randomUUID(),
++    requesterAgentId: target.agentId, requesterSessionKey: target.sessionKey, requesterStorePath: target.storePath,
++    completionRequesterSessionId: target.sessionId, delivery: { status: "pending" },
++    requesterSettleWake: { status: "dispatching", attemptCount: 1, requesterYieldBatch: true,
++      rearmGeneration: generation, batchRunIds: [childRun] } });
++  const id = (role: string) => epoch + ":" + role;
++  const tag = (role: string, ...parts: string[]) => id(role + "-" + sha256Hex(JSON.stringify([epoch, role, ...parts])));
++  const trace: ProofTrace = { epoch, goal: id("verify-join"), roots: [id("child-wake")], firings: [] };
++  const fire = (rule: string, ...inputs: string[]) => {
++    const output = id(rule);
++    trace.firings.push({ rule, output, inputs, source: id("source-" + rule) });
++    return output;
++  };
++  const registryRead = () => readSubagentRun(openOpenClawStateDatabase(), childRun);
++  const dbOptions = { agentId: target.agentId, path: target.storePath };
++  need(registryRead() === null && !subagentRuns.has(childRun), "preexisting-child");
++  saveSubagentRegistryChangesToSqlite(new Map([[childRun, seed]]), [childRun]);
++  const selected = registryRead();
++  need(selected?.requesterSettleWake?.rearmGeneration === generation &&
++    selected.requesterSettleWake.batchRunIds?.length === 1 && selected.requesterSettleWake.batchRunIds[0] === childRun &&
++    selected.requesterSessionKey === target.sessionKey && selected.completionRequesterSessionId === target.sessionId &&
++    selected.childSessionKey === seed.childSessionKey, "child-store");
++  subagentRuns.set(childRun, selected);
++  try {
++    const owner = subagentRuns.get(childRun);
++    need(owner && owner.runId === childRun && owner.requesterSettleWake?.rearmGeneration === generation, "child-owner");
++    const wake = buildRequesterSettleWakeIdentity({ requesterSessionKey: owner.requesterSessionKey,
++      requesterAgentId: owner.requesterAgentId, batchRunIds: [owner.runId],
++      rearmGeneration: owner.requesterSettleWake.rearmGeneration, retainedWake: owner.requesterSettleWake });
++    const input = await reserveSubagentControllerSource(owner, wake.batchKey, wake.runId, undefined, {
++      requester: { cfg, entry, canonicalKey: target.sessionKey, agentId: target.agentId, storePath: target.storePath },
++    });
++    need(input, "no-reservation");
++    let pendingWrite: Promise<void> | undefined;
++    let failure: string | undefined;
++    const latch = (reason: string) => { failure ??= reason; };
++    const checkLatch = () => { if (failure) { throw new Error(failure); } };
 +    try {
-+      const result = await trial(blocks,signal,audit);
-+      audit.status = "measured";
-+      return result;
-+    } catch {
-+      diagnostic.status = audit.status;
-+      throw new Error("unqualified observation");
++      need(input.protocolRunId === wake.runId && input.sourceTurnId === wake.batchKey &&
++        input.target?.incarnation === target.sessionId && input.target.sessionKey === target.sessionKey &&
++        input.mailbox.entries.includes(input), "reservation-identity");
++      const reserved = fire("reserve-input", id("child-wake"));
++      const run = input.protocolRunId;
++      const userKey = run + ":user";
++      const stateContext = captureOpenClawStateWorkerContext();
++      const assertCurrent = () => {
++        assertSubagentRegistryWriteSourceCurrent(stateContext);
++        const current = subagentRuns.get(childRun);
++        need(current && isSameSubagentRunOwner(current, owner) && current.requesterSettleWake?.rearmGeneration === generation &&
++          current.requesterSessionKey === target.sessionKey && current.childSessionKey === selected.childSessionKey,
++          "stale-owner");
++        input.abortSignal.throwIfAborted();
++      };
++      const reservation = { input: tag("input", input.instance.id), continuation: tag("continuation", run),
++        parent: tag("parent", input.target.sessionKey, input.target.incarnation), child: tag("child", owner.runId, owner.childSessionKey),
++        generation: owner.requesterSettleWake.rearmGeneration };
++      const resolved = resolveSqliteTranscriptScope(target);
++      function readCurrentRow(anchor: UserTurnTranscriptAdmissionReceipt | undefined): CurrentRow {
++        need(anchor && anchor.agentId === target.agentId && anchor.sessionId === target.sessionId &&
++          anchor.sessionKey === target.sessionKey && anchor.role === "user" && anchor.idempotencyKey === userKey &&
++          anchor.logicalTurnId && anchor.generation && Number.isSafeInteger(anchor.rawSeq), "notification-anchor");
++        const found = withFreshOpenClawAgentDatabaseReadOnly((db) => {
++          const current = readActiveTranscriptEntryAnchorInTransaction({ database: db, resolved, entryId: anchor.entryId });
++          need(current && sameTranscriptEntryAnchor(anchor, current) && current.idempotencyKey === userKey, "notification-anchor");
++          const row = readTranscriptEventAtSeqInTransaction(db, target.sessionId, current.rawSeq);
++          const event = asRecord(row?.event), m = asRecord(event.message), meta = asRecord(m.__openclaw);
++          const completions = meta.subagentCompletions, key = readMessageIdempotencyKey(m);
++          const keyed = loadTranscriptEventsFromDatabase(db, target.sessionId).filter((e) =>
++            readMessageIdempotencyKey(asRecord(e).message) === userKey);
++          need(row?.seq === current.rawSeq && event.type === "message" && event.id === current.entryId &&
++            event.parentId === current.effectiveParentId && key === userKey && m.role === "user" &&
++            keyed.length === 1 && asRecord(keyed[0]).id === current.entryId && Array.isArray(completions) &&
++            completions.length === 1 && asRecord(completions[0]).runId === childRun &&
++            asRecord(completions[0]).sessionKey === owner.childSessionKey &&
++            asRecord(m.provenance).kind === "inter_session" && asRecord(m.provenance).sourceTool === "subagent_settle" &&
++            asRecord(m.provenance).sourceSessionKey === owner.childSessionKey, "parent-row");
++          const text = onlyText(m), projection = readModelPromptProjection(m);
++          const stableMeta = { ...meta };
++          delete stableMeta.modelPromptProjection;
++          return { parent: tag("parent", current.sessionKey, current.sessionId),
++            child: tag("child", String(asRecord(completions[0]).runId), String(asRecord(completions[0]).sessionKey)),
++            continuation: tag("continuation", key.slice(0, -":user".length)), event: tag("event", current.entryId),
++            key: tag("user-key", key), anchor: tag("anchor", current.agentId, current.sessionKey, current.sessionId,
++              anchor.logicalTurnId, current.entryId, String(current.rawSeq), JSON.stringify(current.effectiveParentId),
++              String(current.activeMessagePosition), key),
++            generation: tag("generation", current.generation),
++            row: tag("row", stableStringify({ ...event, message: { ...m, __openclaw: stableMeta } })),
++            text: tag("text", text), length: Buffer.byteLength(text), projection: projection === undefined ? null : tag("text", projection) };
++        }, dbOptions, { snapshot: true });
++        need(found.found, "parent-reopen");
++        return found.value;
++      }
++      let installedRecorder: UserTurnTranscriptRecorder | undefined;
++      let preparedNode: string | undefined;
++      let notice: { node: string; binding: Certificate["observer"] } | undefined;
++      let foreground: Certificate["foreground"] | undefined;
++      let submitted: { node: string; value: Certificate["stream"] } | undefined;
++      let calls = 0;
++      let notices = 0;
++      let entries = 0, forwards = 0, writes = 0, published = 0;
++      let entryRow: CurrentRow | null = null, incomingToken = "";
++      const counts = (): Counts => ({ entries, forwards, facts: notices, writes, published });
++      let prompt: Prompt | undefined, projected: Projected | undefined;
++      let initialSample: Baseline | null = null, stageSample: Certificate["beforePrompt"] | null = null;
++      retainProbe?.(() => ({ baseline: initialSample, beforePrompt: stageSample, counts: counts(),
++        latched: failure ?? null, incoming: incomingToken || null, atEntry: entryRow,
++        prompt: prompt ?? null, projected: projected ?? null }));
++      const progress = () => ({ submitted, notice, foreground, pendingWrite, calls, notices, prompt, projected });
++      const drainNotice = observeSubagentRequesterDelivery(input, (fact) => {
++        notices++;
++        need(fact.state === "consumed" && fact.runId === run && typeof fact.at === "number" && preparedNode && !notice, "unbound-notice");
++        notice = { node: fire("persistence-notice", preparedNode),
++          binding: { input: tag("input", input.instance.id), continuation: tag("continuation", fact.runId),
++            receipt: tag("receipt", owner.runId, fact.runId, String(fact.at)) } };
++        writes++;
++        pendingWrite = mutateRequesterCompletionBatch({
++          entries: [owner], operation: { kind: "requesterDelivery", fact }, context: stateContext, assertCurrent,
++        }).then((result) => {
++          need(result.applied === true && result.publication === "published", "unpublished-receipt");
++          published++;
++        });
++        return pendingWrite;
++      });
++      const original = input.onTranscriptCommitted;
++      need(original, "missing-observer");
++      input.onTranscriptCommitted = (incoming) => {
++        entries++;
++        try {
++          if (entries !== 1) { latch("duplicate-notification"); }
++          if (incoming !== input.protocolRunId || incoming !== run) { latch("notification-run"); }
++          if (entries === 1) { incomingToken = tag("continuation", incoming); }
++          assertCurrent();
++          const sampled = readCurrentRow(installedRecorder?.getAdmissionReceipt());
++          if (entries === 1) { entryRow = sampled; }
++        } catch (error) {
++          const label = error instanceof Error ? error.message : "";
++          latch(["duplicate-notification", "notification-run", "notification-anchor", "parent-row",
++            "parent-reopen"].includes(label) ? label : "notification-probe");
++        }
++        forwards++;
++        try {
++          const pending = original.call(input, incoming);
++          if (pending) {
++            void pending.catch(() => latch("stock-notification-rejected"));
++          }
++          return pending;
++        } catch (error) {
++          latch("stock-notification-rejected");
++          throw error;
++        }
++      };
++      const sampleBaseline = (): Baseline => {
++        const child = registryRead();
++        const initial = withFreshOpenClawAgentDatabaseReadOnly((db) =>
++          loadTranscriptEventsFromDatabase(db, target.sessionId).filter((e) =>
++            readMessageIdempotencyKey(asRecord(e).message) === userKey).length, dbOptions, { snapshot: true });
++        need(initial.found && child?.runId === childRun && child.requesterSettleWake?.rearmGeneration === generation &&
++          child.childSessionKey === selected.childSessionKey && child.requesterSessionKey === target.sessionKey &&
++          child.completionRequesterSessionId === target.sessionId, "missing-baseline");
++        const value = { ...counts(), stream: streamMocks.streamSimple.mock.calls.length, parentRows: initial.value,
++          consumed: child.delivery?.requesterDelivery?.state === "consumed" };
++        return value;
++      };
++      const emptyBaseline = (b: Baseline) => !b.consumed && b.stream === 0 && b.parentRows === 0 &&
++        b.entries === 0 && b.forwards === 0 && b.facts === 0 && b.writes === 0 && b.published === 0;
++      const baseline = sampleBaseline();
++      initialSample = baseline;
++      need(emptyBaseline(baseline), "nonempty-baseline");
++      const result = await withSessionTurn({ ...target, target: input.target, controllerInput: input }, async (operation, signal) => {
++        const claim = getCurrentSessionControllerClaim();
++        need(operation && claim?.inputs.length === 1 && claim.inputs[0] === input, "claim");
++        const source = { kind: "inter_session" as const, sourceTool: "subagent_settle", sourceSessionKey: owner.childSessionKey };
++        const message = "Report the settled fixture work.";
++        const request = { sessionKey: target.sessionKey, message, idempotencyKey: run, deliver: false, inputProvenance: source };
++        const turn = await prepareAgentRunUserTurn({
++          cfg, client: null, senderIsOwner: false, sessionEntry: entry, request, runId: run,
++          message, effectiveTranscriptInputText: message, images: [], offloadedRefs: [], inputProvenance: source,
++          subagentCompletions: settledCompletions([owner]), resolvedSessionKey: target.sessionKey,
++          admittedSessionId: target.sessionId, activeSessionAgentId: target.agentId, abortSignal: signal,
++          requestedPromptPersistenceSuppression: false, suppressVisibleSessionEffects: false, canUseInternalRuntimeHandoff: false,
++          settleWakeReplay: { sourceSessionKeys: [owner.childSessionKey], assertCurrent },
++          assertCurrent, onTranscriptCommitted: input.onTranscriptCommitted, onUserTurnMediaPersisted() {},
++          context: createContext([], () => cfg),
++        });
++        const recorder = turn.recorder;
++        installedRecorder = recorder;
++        try {
++          checkLatch();
++          const atStage = registryRead();
++          need(recorder && !Array.isArray(Reflect.get(request, "internalEvents")) && typeof input.onTranscriptCommitted === "function" &&
++            readMessageIdempotencyKey(recorder.getPendingInputMessage?.()) === userKey &&
++            !recorder.hasPersisted() && progress().notices === 0 && streamMocks.streamSimple.mock.calls.length === 0 &&
++            atStage?.runId === owner.runId && atStage.requesterSettleWake?.rearmGeneration === generation &&
++            atStage.delivery?.requesterDelivery?.state !== "consumed", "staging-is-not-consumption");
++          preparedNode = fire("prepare-recorder", reserved);
++          const manager = guardSessionManager(await SessionManager.openAsync(target, state.workspaceDir), {
++            runId: run, agentId: target.agentId, sessionKey: target.sessionKey,
++            inputProvenance: source, preparedUserTurnMessage: recorder.message, preparedUserTurnTranscriptRecorder: recorder,
++          });
++          const { session } = await createTestSession({ sessionManager: manager });
++          try {
++            const stagedBaseline = sampleBaseline();
++            const beforePrompt = { ...stagedBaseline, anchorAbsent: recorder.getAdmissionReceipt() === undefined };
++            stageSample = beforePrompt;
++            need(emptyBaseline(beforePrompt) && beforePrompt.anchorAbsent, "nonempty-baseline");
++            const seen = new WeakMap<object, { node: string; claim: typeof claim; request: string }>();
++            streamMocks.streamSimple.mockImplementation((model, context) => {
++              calls++;
++              const observed = seen.get(context);
++              const active = getCurrentSessionControllerClaim();
++              const [received] = active?.inputs ?? [];
++              need(observed && observed.claim === active && active === claim && received === input && received.target &&
++                received.protocolRunId === run && received.target?.incarnation === manager.getSessionId() &&
++                calls === 1, "unattributed-stream");
++              const passed = progress().prompt;
++              const tail = context.messages.at(-1);
++              const users = context.messages.filter((m) => m.role === "user");
++              const recorded = recorder.getPersistedMessage?.();
++              const expected = readModelPromptProjection(recorded);
++              need(passed && users.length === 1 && tail?.role === "user" && tail === users[0] &&
++                readMessageIdempotencyKey(recorded) === userKey && expected === turn.message && expected === message,
++                "projected-input");
++              const text = onlyText(tail);
++              const wire = asRecord(tail);
++              const hasKey = Object.hasOwn(wire, "idempotencyKey");
++              const key = hasKey ? wire.idempotencyKey : null;
++              need((!hasKey || key === userKey) && Buffer.from(text).equals(Buffer.from(expected)) &&
++                passed.optionPresent === false && passed.pendingKey === tag("user-key", userKey) && passed.text === tag("text", expected), "projected-input");
++              const canonicalKey = readMessageIdempotencyKey(recorded);
++              need(canonicalKey === userKey, "projected-input");
++              projected = { currentKey: hasKey ? tag("user-key", String(key)) : null,
++                recordedKey: tag("user-key", canonicalKey), recordedText: tag("text", expected), sinkText: tag("text", text),
++                length: Buffer.byteLength(text), userCount: users.length, isTail: true };
++              submitted = { node: fire("stream-entered", observed.node), value: {
++                input: tag("input", received.instance.id), continuation: tag("continuation", received.protocolRunId),
++                parent: tag("parent", received.target.sessionKey, manager.getSessionId()), request: observed.request, count: calls } };
++              return createAssistantResultStream(createAssistant(model, "Done."));
++            });
++            using lease = retainEmbeddedSessionPromptState(target.sessionId);
++            await submitEmbeddedAttemptPrompt({
++              attempt: { sessionId: target.sessionId, sessionKey: target.sessionKey, userTurnTranscriptRecorder: recorder,
++                abortSignal: signal }, activeSession: session, sessionPromptState: lease.state,
++              toolResultPromptProjectionState: lease.state.toolResults, contextTokenBudget: 8000,
++              toolResultMaxChars: 4000, toolResultAggregateMaxChars: 8000, images: [], runtimeOnly: false,
++              modelPrompt: turn.message, transcriptPrompt: turn.message, systemPrompt: "Fixture prompt",
++              trajectoryRecorder: null, persistToolResultProjections: async () => {}, onFinalPromptText() {},
++              onModelRequest: async (_model, context) => {
++                need(preparedNode && getCurrentSessionControllerClaim() === claim && !seen.has(context) &&
++                  manager.getSessionId() === target.sessionId && readMessageIdempotencyKey(recorder.message) === userKey,
++                  "foreground-owner");
++                const request = tag("request", randomUUID());
++                foreground = { request, input: tag("input", input.instance.id),
++                  continuation: tag("continuation", run) };
++                seen.set(context, { node: fire("foreground-request", preparedNode), claim, request });
++                return undefined;
++              },
++              promptActiveSession: (text, options) => {
++                need(options !== undefined, "missing-prompt-options");
++                const optionPresent = Object.hasOwn(options, "persistedUserIdempotencyKey");
++                need(!optionPresent && options.persistedUserIdempotencyKey === undefined, "injected-prompt-option");
++                const pending = recorder.getPendingInputMessage?.();
++                const key = pending?.idempotencyKey;
++                need(!prompt && !recorder.hasPersisted() && !recorder.getAdmissionReceipt() &&
++                  recorder.isPendingInputConsumed?.() === false && getCurrentSessionControllerClaim() === claim &&
++                  claim.inputs.length === 1 && claim.inputs[0] === input && input.protocolRunId === run &&
++                  typeof key === "string" && key === input.protocolRunId + ":user" && key === userKey &&
++                  text === turn.message && text === message, "prompt-key");
++                prompt = { pendingKey: tag("user-key", key), optionPresent, text: tag("text", text), length: Buffer.byteLength(text) };
++                return session.prompt(text, { ...options, expandPromptTemplates: false });
++              },
++            });
++            await recorder.waitForRuntimePersistence();
++            await drainNotice();
++            checkLatch();
++            const completed = progress();
++            need(completed.pendingWrite, "missing-publication");
++            await completed.pendingWrite;
++            checkLatch();
++            const anchor = recorder.getAdmissionReceipt();
++            need(completed.foreground && completed.submitted && completed.notice && completed.notices === 1 && completed.calls === 1 &&
++              streamMocks.streamSimple.mock.calls.length === 1 && anchor?.sessionId === target.sessionId &&
++              anchor.sessionKey === target.sessionKey && anchor.idempotencyKey === userKey, "missing-runtime-witness");
++            need(completed.prompt && completed.projected, "projected-input");
++            const parentRow = readCurrentRow(anchor);
++            const rowNode = fire("parent-row-read", preparedNode);
++            return { rowNode, parentRow, beforePrompt, prompt: completed.prompt, projected: completed.projected,
++              foreground: completed.foreground, submitted: completed.submitted, notice: completed.notice,
++              entryId: anchor.entryId };
++          } finally {
++            session.dispose();
++            streamMocks.streamSimple.mockReset();
++          }
++        } finally {
++          turn.releaseProcessingAbortObserver?.();
++          recorder?.releasePendingInput?.();
++        }
++      });
++      checkLatch();
++      await closeStateDatabaseForTest();
++      const stored = registryRead();
++      const fact = stored?.delivery?.requesterDelivery;
++      need(stored && stored.requesterSettleWake?.rearmGeneration === generation && stored.completionRequesterSessionId === target.sessionId &&
++        stored.requesterSessionKey === target.sessionKey && stored.childSessionKey === owner.childSessionKey &&
++        fact?.state === "consumed" && fact.runId === run && typeof fact.at === "number", "registry-reopen");
++      const receipt: Certificate["receipt"] = { state: fact.state,
++        receipt: tag("receipt", stored.runId, fact.runId, String(fact.at)), child: tag("child", stored.runId, stored.childSessionKey),
++        parent: tag("parent", stored.requesterSessionKey, stored.completionRequesterSessionId),
++        continuation: tag("continuation", fact.runId), generation: stored.requesterSettleWake.rearmGeneration };
++      const readNode = fire("durable-consumption-read", result.notice.node);
++      fire("verify-join", result.submitted.node, result.rowNode, readNode);
++      checkLatch();
++      const notification: Notification = { ...counts(), clean: failure === undefined, incoming: incomingToken, atEntry: entryRow };
++      const certificate: Certificate = { trace, baseline, beforePrompt: result.beforePrompt, notification,
++        prompt: result.prompt, projected: result.projected, reservation, foreground: result.foreground, stream: result.submitted.value,
++        observer: result.notice.binding, parentRow: result.parentRow, receipt };
++      auditForegroundConsumption(certificate);
++      return { certificate, identities: [epoch, childRun, owner.childSessionKey, target.sessionId,
++        target.sessionKey, input.instance.id, run, result.entryId, sha256Hex(state.root)] };
++    } finally {
++      try {
++        await pendingWrite;
++        checkLatch();
++      } finally { retireSessionControllerInput(input); }
++    }
++  } finally {
++    subagentRuns.delete(childRun);
++  }
++}
+diff --git a/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts b/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts
+index 18085f5ea330eacdc4092fba12fef5b1e83bf394..6d3520f8dbc564de3e93afea5ed978c0c6b23bfa 100644
+--- a/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts
++++ b/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts
+@@ -694,0 +695,78 @@ describe("provider retry and cold history", () => {
++
++it("joins one reserved child wake to foreground stream entry and reopened consumption without conflating them", async ({ task }) => {
++  const { auditForegroundConsumption, auditPhysicalFreshness, fingerprintPhysical, observeForegroundConsumption } =
++    await import("./attempt-prompt-submit.child-consumption.test-support.js");
++  const observe = async (which: "first" | "replay") => {
++    let sample: Parameters<NonNullable<Parameters<typeof observeForegroundConsumption>[1]>>[0] | undefined;
++    try {
++      return await withOpenClawTestState({ label: "foreground-child-consumption" }, (state) =>
++        observeForegroundConsumption(state, (probe) => { sample = probe; }));
++    } catch (error) {
++      const reason = error instanceof Error && /^(?:notification-probe|notification-run|notification-anchor|duplicate-notification|stock-notification-rejected|missing-prompt-options|injected-prompt-option|prompt-key|projected-input|current-input|parent-binding|notification-cardinality|missing-publication|missing-runtime-witness|unattributed-stream|foreground-owner|parent-row|parent-reopen|registry-reopen|staging-is-not-consumption|baseline|nonempty-baseline|missing-baseline|unpublished-receipt|unbound-notice|claim)$/.test(error.message)
++        ? error.message : "fixture-unqualified";
++      Object.assign(task.meta, { childConsumed03: { version: 3, status: "unobserved", which, reason, diagnostic: sample?.() ?? null } });
++      throw new Error("Unobserved foreground-consumption boundary: " + reason);
 +    }
 +  };
-+  const control = await measure(seed, []);
-+  const axes = control.consumed;
-+  assert(axes && axes.length === seed.length - 1);
-+  const history: { removed: number[]; result: Result }[] = [{removed:[], result:control}];
-+  const decisions = [decide(axes, history)];
-+  const identities = new Set(control.ids);
-+  while (history.length <= 2 ** axes.length) {
-+    const before = decisions.at(-1);
-+    assert(before);
-+    diagnostic.open = before.open;
-+    const removed = before.next;
-+    if (!removed) break;
-+    const op = before.operation;
-+    const origin = op && history.find((v) => v.result.callback === op.from);
-+    assert(op && origin?.result.consumed && op.remove.length === 1);
-+    const remaining = origin.result.consumed.filter((at) => !op.remove.includes(at));
-+    assert.deepEqual(remaining, axes.filter((at) => !removed.includes(at)));
-+    const result = await measure(project(logical, remaining),removed);
-+    assert(result.ids.every((v) => !identities.has(v)));
-+    for (const v of result.ids) identities.add(v);
-+    if (result.consumed !== null) assert.deepEqual(result.consumed,remaining);
-+    history.push({removed, result});
-+    decisions.push(decide(axes,history));
++  const first = await observe("first");
++  const replay = await observe("replay");
++  expect(first.identities.every((id) => !replay.identities.includes(id))).toBe(true);
++  const identities = { first: fingerprintPhysical(first.identities), replay: fingerprintPhysical(replay.identities) };
++  auditPhysicalFreshness(identities, first.certificate.trace.epoch, replay.certificate.trace.epoch);
++  const reused = structuredClone(identities);
++  const earlierChild = reused.first[1];
++  if (!earlierChild) { throw new Error("missing-physical-control"); }
++  reused.replay[5] = earlierChild;
++  expect(() => auditPhysicalFreshness(reused, first.certificate.trace.epoch, replay.certificate.trace.epoch))
++    .toThrow("physical-reuse");
++  expect(auditForegroundConsumption(replay.certificate)).toEqual(auditForegroundConsumption(first.certificate));
++  const duplicate = structuredClone(first.certificate);
++  duplicate.notification.entries++;
++  duplicate.notification.forwards++;
++  expect(() => auditForegroundConsumption(duplicate)).toThrow("notification-cardinality");
++  const extraWrite = structuredClone(first.certificate);
++  extraWrite.notification.writes++;
++  expect(() => auditForegroundConsumption(extraWrite)).toThrow("notification-cardinality");
++  const anchorless = structuredClone(first.certificate);
++  anchorless.notification.atEntry = null;
++  expect(() => auditForegroundConsumption(anchorless)).toThrow("notification-anchor");
++  const substituted = structuredClone(replay.certificate);
++  const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
++  const wrong = "x".repeat(substituted.projected.length);
++  const epoch = substituted.trace.epoch;
++  substituted.projected.sinkText = epoch + ":text-" + sha256Hex(JSON.stringify([epoch, "text", wrong]));
++  expect(() => auditForegroundConsumption(substituted)).toThrow("projected-input");
++  const wrongKey = structuredClone(replay.certificate);
++  wrongKey.prompt.pendingKey = epoch + ":user-key-" + sha256Hex(JSON.stringify([epoch, "user-key", "other:user"]));
++  expect(() => auditForegroundConsumption(wrongKey)).toThrow("projected-input");
++  const injected = structuredClone(replay.certificate);
++  injected.prompt.optionPresent = true;
++  expect(() => auditForegroundConsumption(injected)).toThrow("injected-prompt-option");
++  const spliced = structuredClone(replay.certificate);
++  spliced.receipt = structuredClone(first.certificate.receipt);
++  expect(() => auditForegroundConsumption(spliced)).toThrow("durable-binding");
++  const inferred = structuredClone(first.certificate);
++  const read = inferred.trace.firings.find((f) => f.rule === "durable-consumption-read");
++  if (!read) {
++    throw new Error("missing-control-read");
 +  }
-+  const end = decisions.at(-1);
-+  assert(end && !end.next && !end.open.length && history.length === 2 ** axes.length);
-+  signal.throwIfAborted();
-+  return {version:1, logical:stamp(logical), axes, history, decisions};
++  read.inputs = [inferred.trace.epoch + ":stream-entered"];
++  expect(() => auditForegroundConsumption(inferred)).toThrow("trace-edge");
++  const { extractObserved, verifyFreshTrace } = await import("../../../../scripts/qa/chaos-claw/observed-lineage.js");
++  const left = first.certificate.trace;
++  const right = replay.certificate.trace;
++  expect(verifyFreshTrace(left, right)).toBe(true);
++  const foreignTrace = { ...right, firings: [...left.firings.slice(0, 1), ...right.firings.slice(1)] };
++  expect(verifyFreshTrace(left, foreignTrace)).toBe(false);
++  for (const trace of [left, right]) {
++    const proof = extractObserved(trace);
++    const local = (s: string) => s.slice(trace.epoch.length + 1);
++    const normalize = (rows: readonly (readonly string[])[]) =>
++      rows.map((row) => JSON.stringify(row.map(local).toSorted())).toSorted();
++    expect(proof.structure.scope).toBe("known-only");
++    const one = [JSON.stringify(["child-wake"])];
++    expect(normalize(proof.supports.map((s) => s.members))).toEqual(one);
++    expect(normalize(proof.structure.cuts)).toEqual(one);
++  }
++  Object.assign(task.meta, { childConsumed03: { version: 3, first: first.certificate, replay: replay.certificate, identities } });
++}, 120_000);
+diff --git a/src/config/sessions/session-accessor.collected-event.test-support.ts b/src/config/sessions/session-accessor.collected-event.test-support.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864cca31b9e3
+--- /dev/null
++++ b/src/config/sessions/session-accessor.collected-event.test-support.ts
+@@ -0,0 +1,448 @@
++import { randomUUID } from "node:crypto";
++import path from "node:path";
++import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
++import { asRecord } from "@openclaw/normalization-core/record-coerce";
++import { vi } from "vitest";
++import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
++import { createCollectUserTurnTranscriptRecorder } from "../../auto-reply/reply/queue/envelope.js";
++import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
++import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
++import { createUserTurnTranscriptRecorder, type UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
++import * as chatContent from "../../shared/chat-content.js";
++import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
++import { openOpenClawAgentDatabase, type OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
++import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
++import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
++import { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
++import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
++import { resolveSqliteTranscriptScope, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
++import { readIdempotencyKeyOwner, readTranscriptMessageByEventId } from "./session-accessor.sqlite-transcript-identity.js";
++import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
++import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
++import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
++
++type Firing = { rule: string; output: string; inputs: string[]; source: string };
++type ProofTrace = { epoch: string; goal: string; roots: string[]; firings: Firing[] };
++type Scope = { sessionId: string; sessionKey: string; agentId: string; storePath: string };
++type Tag = (kind: string, ...values: string[]) => string;
++type Row = { session: string; event: string; key: string; text: string; message: string; length: number };
++type Alias = "a" | "b";
++type Source = { alias: Alias; run: string; input: string; key: string; seq: number; consumedBy: string };
++type Receipt = { run: string; consumedBy: string };
++type BodyRead = {
++  alias: Alias; run: string; sourceKey: string; returnedText: string; extractedText: string;
++  initialGets: number; resolutionGets: number; resolves: number; extractions: number;
++  fromReturnedContent: boolean; offset: number; fallbackAbsent: boolean;
++};
++type QueueFields = { alias: Alias; messageId: string; enqueuedAt: number; transcriptPrompt: string; prompt: string };
++type ProducerFacts = {
++  render: { occurrence: string; expected: string; output: string; parts: BodyRead[] };
++  identity: { occurrence: string; fields: QueueFields[]; digest: string; key: string };
++};
++type Certificate = {
++  trace: ProofTrace; collection: { session: string; key: string; event: string };
++  sources: Source[]; receipts: Receipt[]; oracle: Row; decoy: Row; producer: ProducerFacts;
++  point: { run: string; argument: string; row: Row };
++  index: { argument: string; resultId: string; resultSeq: number; soughtSeq: number; returnedSeq: number; row: Row };
++};
++
++function need(value: unknown, reason: string): asserts value {
++  if (!value) {
++    throw new Error(reason);
++  }
 +}
++
++function userText(message: unknown) {
++  const m = asRecord(message);
++  const block = Array.isArray(m.content) && m.content.length === 1 ? asRecord(m.content[0]) : undefined;
++  const text = typeof m.content === "string" ? m.content : block?.type === "text" ? block.text : undefined;
++  need(m.role === "user" && typeof text === "string" && text.length > 0, "user-bytes");
++  return text;
++}
++
++function rowView(tag: Tag, scope: Scope, event: string, message: unknown): Row {
++  const key = readMessageIdempotencyKey(message);
++  need(key && event && message, "unkeyed-row");
++  const text = userText(message);
++  return { session: tag("session", scope.agentId, scope.storePath, scope.sessionKey, scope.sessionId),
++    event: tag("event", scope.sessionId, event), key: tag("key", key),
++    text: tag("text", text), message: tag("message", JSON.stringify(message)), length: Buffer.byteLength(text, "utf8") };
++}
++
++function tap<A extends unknown[], R>(stock: (...args: A) => R, returned: (args: A, value: R) => void,
++  invoked?: (args: A) => void) {
++  return (...args: A): R => {
++    invoked?.(args);
++    const value = stock(...args);
++    returned(args, value);
++    return value;
++  };
++}
++
++function readViews(db: OpenClawAgentDatabase, scope: Scope, resolved: ResolvedTranscriptScope,
++  a: string, b: string, producerKey: string, lineage: {
++    root: (role: string) => string;
++    fire: (rule: string, role: string, ...inputs: string[]) => string;
++    sources: ReadonlyMap<string, { alias: Alias; node: string }>;
++    produced: string; committed: string;
++  }) {
++  const nodes = new WeakMap<object, string>();
++  const { root, fire, committed, produced } = lineage;
++  const receipts = tap(listSessionPendingInputReceipts, (call, page) => {
++    const invocation = nodes.get(call);
++    need(invocation && page.length === 2, "receipt-request-binding");
++    for (const row of page) {
++      const source = lineage.sources.get(row.runId);
++      need(source && row.state === "consumed", "no-source-pointer");
++      nodes.set(row, fire("read-receipt", "receipt-" + source.alias, invocation, committed, source.node));
++    }
++  }, (call) => {
++    const [target, query] = call;
++    need(target === scope && query.runIds.length === 2 && query.runIds[0] === a && query.runIds[1] === b,
++      "receipt-request-binding");
++    nodes.set(call, root("receipt-request"));
++  })(scope, { runIds: [a, b] });
++  const receipt = receipts.find((row) => row.runId === a);
++  need(receipt?.state === "consumed", "missing-a-receipt");
++  const args = { point: "", key: "", seq: -1 };
++  const point = tap(readTranscriptMessageByEventId, ([database, target, argument], row) => {
++    const from = nodes.get(receipt);
++    need(from && database === db && target === resolved && argument === receipt.consumedByEventId && row,
++      "unbound-point-read");
++    args.point = argument;
++    nodes.set(row, fire("point-read", "point-row", from, committed));
++  })(db, resolved, receipt.consumedByEventId);
++
++  const identity = tap(readIdempotencyKeyOwner, (call, owner) => {
++    const invocation = nodes.get(call);
++    need(invocation && owner, "unbound-key-read");
++    nodes.set(owner, fire("read-key-owner", "indexed-owner", invocation, produced, committed));
++  }, (call) => {
++    const [database, sessionId, argument] = call;
++    need(database === db && sessionId === scope.sessionId && argument === producerKey, "unbound-key-read");
++    args.key = argument;
++    nodes.set(call, root("key-request"));
++  })(db, scope.sessionId, producerKey);
++  need(identity, "no-index-owner");
++  const payload = tap(readTranscriptEventAtSeqInTransaction, ([database, sessionId, seq], row) => {
++    const from = nodes.get(identity);
++    need(from && database === db && sessionId === scope.sessionId && seq === identity.seq &&
++      row && row.seq === seq && asRecord(row.event).id === identity.eventId, "unbound-indexed-row");
++    args.seq = seq;
++    nodes.set(row, fire("read-sequence", "indexed-row", from, committed));
++  })(db, scope.sessionId, identity.seq);
++  need(point && payload, "missing-stock-row");
++  const pointNode = nodes.get(point), indexedRow = nodes.get(payload);
++  const event = asRecord(payload.event);
++  need(pointNode && indexedRow && event.type === "message" && typeof event.id === "string", "call-return-binding");
++  return { receipts, receipt, pointArg: args.point, point, indexArg: args.key, identity, sought: args.seq,
++    payload, event, pointNode, indexedRow };
++}
++
++export function auditCollectedEvent(c: Certificate) {
++  const { trace, collection, sources, receipts, point, index, oracle, decoy } = c;
++  const local = (key: string) => {
++    const prefix = trace.epoch + ":";
++    need(key.startsWith(prefix) && /^[a-z][a-z0-9-]*$/.test(key.slice(prefix.length)), "foreign-epoch");
++    return key.slice(prefix.length);
++  };
++  const opaque = (kind: string, value: string) => {
++    const prefix = trace.epoch + ":" + kind + "-";
++    return typeof value === "string" && value.startsWith(prefix) && /^[0-9a-f]{64}$/.test(value.slice(prefix.length));
++  };
++  need(/^[a-z0-9-]{1,64}$/.test(trace.epoch) && opaque("session", collection.session) &&
++    opaque("event", collection.event) && opaque("key", collection.key) && opaque("event", decoy.event) &&
++    opaque("key", decoy.key) && opaque("text", oracle.text) && opaque("message", oracle.message) &&
++    Number.isSafeInteger(oracle.length) && oracle.length > 0 && sources.every((s) =>
++      opaque("run", s.run) && opaque("event", s.input) && opaque("key", s.key) && Number.isSafeInteger(s.seq)),
++    "certificate-shape");
++  const [a, b] = sources, [ar, br] = receipts;
++  need(a && b && ar && br && sources.length === 2 && receipts.length === 2 &&
++    a.alias === "a" && b.alias === "b" && a.run !== b.run && a.input !== b.input &&
++    a.key !== b.key && a.seq < b.seq && a.input !== collection.event && b.input !== collection.event,
++    "source-identities");
++  const { render, identity } = c.producer;
++  need(opaque("return", render.occurrence) && render.occurrence === identity.occurrence, "producer-return");
++  const [pa, pb] = render.parts, [qa, qb] = identity.fields;
++  need(pa && pb && qa && qb && render.parts.length === 2 && identity.fields.length === 2 &&
++    pa.alias === a.alias && pb.alias === b.alias && pa.run === a.run && pb.run === b.run &&
++    pa.sourceKey === a.key && pb.sourceKey === b.key && pa.returnedText !== pb.returnedText &&
++    pa.offset >= 0 && Number.isSafeInteger(pa.offset) && pb.offset > pa.offset && Number.isSafeInteger(pb.offset),
++    "body-binding");
++  for (const part of render.parts) {
++    need(part.initialGets === 1 && part.resolutionGets === 0, "getter-fallback");
++    need(part.resolves === 1 && part.extractions === 1 && part.fromReturnedContent === true &&
++      part.fallbackAbsent === true && opaque("text", part.returnedText) &&
++      part.extractedText === part.returnedText, "body-consumption");
++  }
++  need(render.output === render.expected && render.output === oracle.text, "rendered-content");
++  need(qa.alias === "a" && qb.alias === "b" && qa.messageId !== qb.messageId &&
++    new Set(identity.fields.flatMap((q) => [q.prompt, q.transcriptPrompt])).size === 4 &&
++    identity.fields.every((q) => opaque("queue-message", q.messageId) && Number.isSafeInteger(q.enqueuedAt) &&
++      opaque("fallback-prompt", q.prompt) && opaque("fallback-transcript", q.transcriptPrompt)), "queue-fields");
++  const tuples = identity.fields.map((q) => [q.messageId, q.enqueuedAt, q.transcriptPrompt]);
++  need(identity.digest === sha256Hex(JSON.stringify(tuples)) && identity.key === collection.key, "queue-key-preimage");
++  need(ar.run === a.run && br.run === b.run && a.consumedBy === ar.consumedBy && b.consumedBy === br.consumedBy &&
++    ar.consumedBy === oracle.event && br.consumedBy === oracle.event &&
++    point.run === ar.run && point.argument === ar.consumedBy, "source-receipt");
++  need(oracle.session === collection.session && oracle.event === collection.event && oracle.key === collection.key &&
++    decoy.session === oracle.session && decoy.event !== oracle.event && decoy.key !== oracle.key &&
++    decoy.text === oracle.text && decoy.length === oracle.length, "oracle");
++  need(index.argument === collection.key && index.resultId === oracle.event &&
++    Number.isSafeInteger(index.resultSeq) && index.resultSeq === index.soughtSeq && index.soughtSeq === index.returnedSeq,
++    "index-binding");
++  for (const view of [point.row, index.row]) {
++    need(view.event === oracle.event && view.session === oracle.session && view.key === oracle.key &&
++      view.message === oracle.message && view.text === oracle.text && view.length === oracle.length, "wrong-event");
++  }
++  const roots = trace.roots.map(local);
++  need(new Set(roots).size === roots.length && roots.join("/") === "physical-session/input-a/input-b/queue-item-a/queue-item-b/receipt-request/key-request" &&
++    local(trace.goal) === "aggregate-readable", "trace-scope");
++  const steps = [
++    ["stage-source", "staged-a", ["physical-session", "input-a"]],
++    ["stage-source", "staged-b", ["physical-session", "input-b"]],
++    ["render-returned-content", "producer-text", ["staged-a", "staged-b"]],
++    ["derive-queue-key", "producer-key", ["queue-item-a", "queue-item-b", "physical-session"]],
++    ["promote", "committed-aggregate", ["producer-text", "producer-key", "physical-session"]],
++    ["read-receipt", "receipt-a", ["receipt-request", "committed-aggregate", "staged-a"]],
++    ["read-receipt", "receipt-b", ["receipt-request", "committed-aggregate", "staged-b"]],
++    ["point-read", "point-row", ["receipt-a", "committed-aggregate"]],
++    ["read-key-owner", "indexed-owner", ["key-request", "producer-key", "committed-aggregate"]],
++    ["read-sequence", "indexed-row", ["indexed-owner", "committed-aggregate"]],
++    ["read-raw-transcript", "raw-event", ["physical-session", "committed-aggregate"]],
++    ["verify-event", "aggregate-readable", ["point-row", "raw-event"]],
++    ["verify-event", "aggregate-readable", ["indexed-row", "raw-event"]],
++  ] as const;
++  need(trace.firings.length === steps.length, "firing-count");
++  const seen = new Set(roots), locators = new Set<string>();
++  return trace.firings.map((f, i) => {
++    const step = steps[i];
++    const output = local(f.output), source = local(f.source), inputs = f.inputs.map(local);
++    need(step && f.rule === step[0] && output === step[1] && inputs.length === step[2].length &&
++      step[2].every((dep, j) => dep === inputs[j] && seen.has(dep)) &&
++      source === "observed-" + i && !locators.has(source), "firing-binding");
++    seen.add(output);
++    locators.add(source);
++    return [f.rule, output, inputs, source];
++  });
++}
++
++export async function observeCollectedEvent(state: OpenClawTestState) {
++  const epoch = randomUUID();
++  const scope = { agentId: "main", sessionId: randomUUID(), sessionKey: "agent:main:fixture-" + randomUUID(),
++    storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite") };
++  const id = (role: string) => epoch + ":" + role;
++  const tag: Tag = (kind, ...values) => id(kind + "-" + sha256Hex(JSON.stringify([epoch, kind, ...values])));
++  const trace: ProofTrace = { epoch, goal: id("aggregate-readable"), roots: [], firings: [] };
++  const root = (role: string) => { const k = id(role); trace.roots.push(k); return k; };
++  const fire = (rule: string, role: string, ...inputs: string[]) => {
++    const output = id(role);
++    trace.firings.push({ rule, output, inputs, source: id("observed-" + trace.firings.length) });
++    return output;
++  };
++  const cfg = { session: { store: scope.storePath } };
++  const entry = { sessionId: scope.sessionId, updatedAt: 1 };
++  await upsertSessionEntryCore(scope, entry);
++  const resolved = resolveSqliteTranscriptScope(scope);
++  const db = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
++  need(resolved.sessionId === scope.sessionId && resolved.path === db.path && resolved.sessionKey === scope.sessionKey,
++    "physical-scope");
++  const session = root("physical-session");
++  const owners: UserTurnTranscriptRecorder[] = [];
++  const restore: (() => void)[] = [];
++  try {
++    let resolving = false;
++    type Field = "messageId" | "enqueuedAt" | "transcriptPrompt";
++    const keyReads: { alias: Alias; field: Field; value: unknown }[] = [];
++    const stage = async (alias: Alias, text: string, time: number) => {
++      const run = randomUUID(), key = run + ":user";
++      const request = root("input-" + alias);
++      const recorder = createUserTurnTranscriptRecorder({
++        message: { role: "user", content: [{ type: "text", text }], timestamp: time, idempotencyKey: key },
++        target: { ...scope, cwd: state.workspaceDir, sessionEntry: entry, config: cfg },
++      });
++      owners.push(recorder);
++      need(await recorder.stageApproved?.({ runId: run, assertCurrent() {} }), "not-staged");
++      const receipt = getUserTurnTranscriptAdmissionOwner(recorder)?.pendingInput();
++      need(receipt?.state === "queued" && receipt.inputId && readMessageIdempotencyKey(receipt.message) === key &&
++        userText(receipt.message) === text, "staged-binding");
++      const read = vi.spyOn(recorder, "resolveMessage");
++      restore.push(() => read.mockRestore());
++      const getter = vi.spyOn(recorder, "message", "get");
++      restore.push(() => getter.mockRestore());
++      const fields = { alias, prompt: tag("fallback-prompt", alias), transcriptPrompt: tag("fallback-transcript", alias),
++        messageId: tag("queue-message", run), enqueuedAt: time };
++      const plain = createQueueTestRun({ prompt: fields.prompt, transcriptPrompt: fields.transcriptPrompt,
++        messageId: fields.messageId, enqueuedAt: fields.enqueuedAt,
++        userTurnTranscriptRecorder: recorder }, { agentId: scope.agentId, sessionId: scope.sessionId,
++        sessionKey: scope.sessionKey, config: cfg, agentDir: state.agentDir("main"), workspaceDir: state.workspaceDir });
++      const item = new Proxy(plain, {
++        get(target, field, receiver) {
++          const value: unknown = Reflect.get(target, field, receiver);
++          if (resolving && (field === "messageId" || field === "enqueuedAt" || field === "transcriptPrompt")) {
++            keyReads.push({ alias, field, value });
++          }
++          return value;
++        },
++      });
++      return { alias, run, key, text, input: receipt.inputId, item, read, getter, fields, node: fire("stage-source", "staged-" + alias, session, request) };
++    };
++    const a = await stage("a", "First café", 1);
++    const b = await stage("b", "Second entrée", 2);
++    need(a.run !== b.run && a.input !== b.input, "not-two-sources");
++    const sources = [a, b];
++    const pendingCensus = (connection: Pick<OpenClawAgentDatabase, "db">) => connection.db.prepare(
++      "SELECT input_id, run_id, idempotency_key, seq, state, consumed_event_id FROM session_pending_inputs WHERE session_id = ? AND session_key = ? ORDER BY seq",
++    ).all(scope.sessionId, scope.sessionKey);
++    const initial = pendingCensus(db);
++    need(initial.length === 2 && sources.every((s, i) => {
++      const r = initial[i];
++      return r && r.input_id === s.input && r.run_id === s.run && r.idempotency_key === s.key &&
++        r.state === "queued" && r.consumed_event_id === null && typeof r.seq === "number";
++    }), "unbound-staging");
++    const extractor = vi.spyOn(chatContent, "extractTextFromChatContent");
++    restore.push(() => extractor.mockRestore());
++    const producer = createCollectUserTurnTranscriptRecorder(sources.map((s) => s.item));
++    need(producer, "missing-producer");
++    owners.push(producer);
++    const initialGets = sources.map((s) => s.getter.mock.calls.length);
++    need(initialGets.every((count) => count === 1), "construction-getter");
++    const start = extractor.mock.calls.length;
++    resolving = true;
++    const message = await producer.resolveMessage().finally(() => { resolving = false; });
++    const end = extractor.mock.calls.length;
++    const resolutionGets = sources.map((s, i) => s.getter.mock.calls.length - (initialGets[i] ?? -1));
++    need(resolutionGets.every((count) => count === 0), "getter-fallback");
++    const producerKey = readMessageIdempotencyKey(message);
++    need(message && producerKey, "not-producer-key");
++    const joinedText = userText(message);
++    const parts: BodyRead[] = [];
++    const renderedBodies: string[] = [];
++    let lastExtraction = -1;
++    for (const [i, s] of sources.entries()) {
++      const result = s.read.mock.results[0];
++      need(s.read.mock.calls.length === 1 && result?.type === "return", "source-not-consumed");
++      const consumed = await result.value;
++      need(consumed && Array.isArray(consumed.content) && readMessageIdempotencyKey(consumed) === s.key &&
++        userText(consumed) === s.text, "wrong-collect-source");
++      const hits = extractor.mock.calls.slice(start, end).flatMap((args, j) =>
++        args[0] === consumed.content ? [start + j] : []);
++      const [hit] = hits;
++      need(hits.length === 1 && hit !== undefined && hit > lastExtraction, "body-consumption");
++      lastExtraction = hit;
++      const readout = extractor.mock.results[hit];
++      need(readout?.type === "return" && readout.value === s.text, "body-consumption");
++      renderedBodies.push(readout.value);
++      const offset = joinedText.indexOf(readout.value);
++      const fallbackAbsent = !joinedText.includes(s.fields.prompt) && !joinedText.includes(s.fields.transcriptPrompt);
++      need(offset >= 0 && joinedText.split(readout.value).length === 2 && fallbackAbsent, "rendered-content");
++      parts.push({ alias: s.alias, run: tag("run", s.run), sourceKey: tag("key", s.key),
++        returnedText: tag("text", userText(consumed)), extractedText: tag("text", readout.value),
++        initialGets: initialGets[i] ?? -1, resolutionGets: resolutionGets[i] ?? -1, resolves: s.read.mock.calls.length,
++        extractions: hits.length, fromReturnedContent: extractor.mock.calls[hit]?.[0] === consumed.content,
++        offset, fallbackAbsent });
++    }
++    const expectedText = ["[Queued messages while agent was busy]", ...renderedBodies.map((body, i) =>
++      "---\nQueued #" + (i + 1) + "\n" + body)].join("\n\n");
++    need(Buffer.from(joinedText).equals(Buffer.from(expectedText)), "rendered-content");
++    const rendered = fire("render-returned-content", "producer-text", a.node, b.node);
++
++    const fields = sources.map((s, i): QueueFields => {
++      const [mid, at, tp] = keyReads.slice(-6).slice(i * 3, i * 3 + 3);
++      need(mid && at && tp && [mid, at, tp].every((e) => e.alias === s.alias) &&
++        mid.field === "messageId" && typeof mid.value === "string" && mid.value === s.fields.messageId &&
++        at.field === "enqueuedAt" && typeof at.value === "number" && at.value === s.fields.enqueuedAt &&
++        tp.field === "transcriptPrompt" && typeof tp.value === "string" && tp.value === s.fields.transcriptPrompt,
++        "queue-fields");
++      return { alias: s.alias, messageId: mid.value, enqueuedAt: at.value, transcriptPrompt: tp.value, prompt: s.fields.prompt };
++    });
++    const digest = sha256Hex(JSON.stringify(fields.map((q) => [q.messageId, q.enqueuedAt, q.transcriptPrompt])));
++    const prefix = "followup-collect:" + scope.sessionId + ":";
++    need(producerKey === prefix + digest, "queue-key-preimage");
++    const produced = fire("derive-queue-key", "producer-key", ...fields.map((q) => root("queue-item-" + q.alias)), session);
++    const occurrence = tag("return", randomUUID());
++    const producerFacts: ProducerFacts = {
++      render: { occurrence, expected: tag("text", expectedText), output: tag("text", joinedText), parts },
++      identity: { occurrence, fields, digest: producerKey.slice(prefix.length), key: tag("key", producerKey) },
++    };
++    const decoyKey = "decoy-" + randomUUID();
++    const decoyWrite = await appendTranscriptMessage(scope, { message: { ...message, idempotencyKey: decoyKey } });
++    need(decoyWrite?.appended === true, "decoy-append");
++    const promotion = await producer.persistApproved();
++    await producer.waitForRuntimePersistence();
++    need(promotion?.appended === true && promotion.messageId === promotion.admission.entryId &&
++      promotion.admission.sessionId === scope.sessionId && promotion.admission.sessionKey === scope.sessionKey &&
++      promotion.admission.idempotencyKey === producerKey && promotion.messageId !== decoyWrite.messageId &&
++      promotion.messageId !== a.input && promotion.messageId !== b.input &&
++      readMessageIdempotencyKey(promotion.message) === producerKey, "promotion");
++    const committed = fire("promote", "committed-aggregate", rendered, produced, session);
++
++    need(a.item.userTurnTranscriptRecorder?.isPendingInputConsumed?.() === true &&
++      b.item.userTurnTranscriptRecorder?.isPendingInputConsumed?.() === true, "source-promotion");
++    const { before, observed } = runSqliteReadSnapshotSync(db.db, () => ({
++      before: readTranscriptContextVersionInTransaction(db, scope.sessionId),
++      observed: readViews(db, scope, resolved, a.run, b.run, producerKey, {
++        root, fire, committed, produced, sources: new Map(sources.map((s) => [s.run, s] as const)),
++      }),
++    }));
++    const check = withFreshOpenClawAgentDatabaseReadOnly((reader) => {
++      const events = loadTranscriptEventsFromDatabase(reader, scope.sessionId).map(asRecord);
++      const only = (eventId: string) => {
++        const matches = events.filter((e) => e.type === "message" && e.id === eventId);
++        const [one] = matches;
++        need(matches.length === 1 && one && typeof one.id === "string", "ambiguous-raw-event");
++        return { id: one.id, message: one.message };
++      };
++      const e = only(promotion.messageId), d = only(decoyWrite.messageId);
++      need(events.filter((v) => readMessageIdempotencyKey(v.message) === producerKey).length === 1 &&
++        readMessageIdempotencyKey(e.message) === producerKey && readMessageIdempotencyKey(d.message) === decoyKey &&
++        userText(e.message) === userText(d.message) && userText(e.message) === userText(message), "raw-oracle");
++      for (const row of [observed.point, { messageId: observed.event.id, message: observed.event.message }]) {
++        need(row.messageId === e.id && readMessageIdempotencyKey(row.message) === producerKey &&
++          Buffer.from(userText(row.message)).equals(Buffer.from(userText(e.message))) &&
++          Buffer.from(JSON.stringify(row.message)).equals(Buffer.from(JSON.stringify(e.message))), "wrong-event");
++      }
++      const saved = pendingCensus(reader);
++      need(saved.length === 2 && observed.receipts.length === 2 &&
++        events.every((v) => !sources.some((s) => readMessageIdempotencyKey(v.message) === s.key)), "source-census");
++      const persisted = sources.map((s, i) => {
++        const r = saved[i];
++        need(r && r.input_id === s.input && r.run_id === s.run && r.idempotency_key === s.key &&
++          typeof r.seq === "number" && r.seq === initial[i]?.seq && r.state === "queued" && r.consumed_event_id === e.id, "source-pointer");
++        return { alias: s.alias, run: tag("run", r.run_id), input: tag("event", scope.sessionId, r.input_id),
++          key: tag("key", r.idempotency_key), seq: r.seq, consumedBy: tag("event", scope.sessionId, r.consumed_event_id) };
++      });
++      const after = readTranscriptContextVersionInTransaction(reader, scope.sessionId);
++      need(before.generation != null && Number.isSafeInteger(before.rawSeq) && before.generation === after.generation && before.rawSeq === after.rawSeq &&
++        before.updatedAt === after.updatedAt, "changed-transcript");
++      return { persisted, oracle: rowView(tag, scope, e.id, e.message), decoy: rowView(tag, scope, d.id, d.message) };
++    }, { agentId: scope.agentId, path: db.path }, { snapshot: true });
++    need(check.found, "missing-readback");
++    const raw = fire("read-raw-transcript", "raw-event", session, committed);
++    fire("verify-event", "aggregate-readable", observed.pointNode, raw);
++    fire("verify-event", "aggregate-readable", observed.indexedRow, raw);
++    const certificate: Certificate = {
++      trace, producer: producerFacts, collection: { session: tag("session", scope.agentId, scope.storePath, scope.sessionKey, scope.sessionId),
++        key: tag("key", producerKey), event: tag("event", scope.sessionId, promotion.messageId) },
++      sources: check.value.persisted, receipts: observed.receipts.map((r) => {
++        need(r.state === "consumed", "missing-receipt");
++        return { run: tag("run", r.runId), consumedBy: tag("event", scope.sessionId, r.consumedByEventId) };
++      }),
++      oracle: check.value.oracle, decoy: check.value.decoy,
++      point: { run: tag("run", observed.receipt.runId), argument: tag("event", scope.sessionId, observed.pointArg),
++        row: rowView(tag, scope, observed.point.messageId, observed.point.message) },
++      index: { argument: tag("key", observed.indexArg), resultId: tag("event", scope.sessionId, observed.identity.eventId),
++        resultSeq: observed.identity.seq, soughtSeq: observed.sought, returnedSeq: observed.payload.seq,
++        row: rowView(tag, scope, String(observed.event.id), observed.event.message) },
++    };
++    auditCollectedEvent(certificate);
++    return { certificate, identities: [epoch, scope.sessionId, scope.sessionKey, sha256Hex(state.root),
++      a.run, a.input, b.run, b.input, producerKey, promotion.messageId, decoyWrite.messageId] };
++  } finally {
++    for (const undo of restore.toReversed()) { undo(); }
++    for (const recorder of owners.toReversed()) {
++      recorder.releasePendingInput?.();
++      await recorder.waitForPendingInputSettlement?.();
++    }
++  }
++}
+diff --git a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
+index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..b86be212bbf5d56a3a9ac8950c241a25f14538af 100644
+--- a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
++++ b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
+@@ -909,0 +910,90 @@ it("publishes a legacy output retirement through ordinary transcript notificatio
++
++it("reads the same collected event through a source receipt and the aggregate key", async ({ task }) => {
++  const { auditCollectedEvent, observeCollectedEvent } = await import("./session-accessor.collected-event.test-support.js");
++  const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
++  async function trial(which: "first" | "replay") {
++    try {
++      return await withOpenClawTestState({ label: "collected-event-read" }, observeCollectedEvent);
++    } catch (error) {
++      const known = ["construction-getter", "getter-fallback", "body-binding", "body-consumption", "rendered-content",
++        "queue-fields", "queue-key-preimage", "producer-return", "not-staged", "staged-binding", "not-two-sources", "not-producer-key", "source-not-consumed",
++        "wrong-collect-source", "decoy-append", "promotion", "source-promotion", "no-source-pointer",
++        "missing-a-receipt", "unbound-point-read", "unbound-key-read", "unbound-indexed-row",
++        "ambiguous-raw-event", "raw-oracle", "source-census", "source-pointer", "changed-transcript",
++        "wrong-event", "missing-readback"];
++      const reason = error instanceof Error && known.includes(error.message) ? error.message : "fixture-unqualified";
++      Object.assign(task.meta, { queueEvent02: { version: 2, status: "unobserved", which, reason } });
++      throw new Error("Unobserved collected-event boundary: " + reason);
++    }
++  }
++  const first = await trial("first"), replay = await trial("replay");
++  expect(first.identities.every((v) => !replay.identities.includes(v))).toBe(true);
++  expect(auditCollectedEvent(replay.certificate)).toEqual(auditCollectedEvent(first.certificate));
++  const foreign = structuredClone(replay.certificate);
++  const [earlier] = first.certificate.receipts;
++  const [a, b] = replay.certificate.receipts;
++  if (!earlier || !a || !b) {
++    throw new Error("missing-control-receipt");
++  }
++  foreign.receipts[0] = structuredClone(earlier);
++  expect(() => auditCollectedEvent(foreign)).toThrow("source-receipt");
++  const swapped = structuredClone(replay.certificate);
++  swapped.point.run = b.run;
++  expect(a.consumedBy === b.consumedBy).toBe(true);
++  expect(() => auditCollectedEvent(swapped)).toThrow("source-receipt");
++  const oracleShortcut = structuredClone(replay.certificate);
++  oracleShortcut.index.argument = oracleShortcut.oracle.event;
++  expect(() => auditCollectedEvent(oracleShortcut)).toThrow("index-binding");
++  const decoy = structuredClone(replay.certificate);
++  decoy.point.row = structuredClone(decoy.decoy);
++  expect(() => auditCollectedEvent(decoy)).toThrow("wrong-event");
++  const getter = structuredClone(replay.certificate);
++  const [firstBody] = getter.producer.render.parts;
++  if (!firstBody) { throw new Error("missing-body-control"); }
++  firstBody.resolutionGets++;
++  expect(() => auditCollectedEvent(getter)).toThrow("getter-fallback");
++  const fallback = structuredClone(replay.certificate);
++  const [body] = fallback.producer.render.parts;
++  const [item] = fallback.producer.identity.fields;
++  if (!body || !item) { throw new Error("missing-body-control"); }
++  const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
++  body.extractedText = fallback.trace.epoch + ":text-" +
++    sha256Hex(JSON.stringify([fallback.trace.epoch, "text", item.transcriptPrompt]));
++  expect(() => auditCollectedEvent(fallback)).toThrow("body-consumption");
++  const changed = structuredClone(replay.certificate);
++  const [tuple] = changed.producer.identity.fields;
++  if (!tuple) { throw new Error("missing-key-control"); }
++  tuple.enqueuedAt++;
++  expect(() => auditCollectedEvent(changed)).toThrow("queue-key-preimage");
++  const crossed = structuredClone(replay.certificate);
++  crossed.producer.identity.occurrence = first.certificate.producer.identity.occurrence;
++  expect(() => auditCollectedEvent(crossed)).toThrow("producer-return");
++  const { extractObserved, verifyFreshTrace } = await import("../../../scripts/qa/chaos-claw/observed-lineage.js");
++  const left = first.certificate.trace;
++  const right = replay.certificate.trace;
++  expect(verifyFreshTrace(left, right)).toBe(true);
++  const foreignTrace = { ...right, firings: [...left.firings.slice(0, 1), ...right.firings.slice(1)] };
++  expect(verifyFreshTrace(left, foreignTrace)).toBe(false);
++  for (const trace of [left, right]) {
++    const proof = extractObserved(trace);
++    const local = (s: string) => s.slice(trace.epoch.length + 1);
++    const normalize = (rows: readonly (readonly string[])[]) =>
++      rows.map((row) => JSON.stringify(row.map(local).toSorted())).toSorted();
++    expect(proof.structure.scope).toBe("known-only");
++    const common = ["physical-session", "input-a", "input-b", "queue-item-a", "queue-item-b"];
++    const routes = ["receipt-request", "key-request"];
++    const expected = routes.map((r) => JSON.stringify([...common, r].toSorted())).toSorted();
++    expect(normalize(proof.supports.map((s) => s.members))).toEqual(expected);
++    const expectedCuts = [...common.map((root) => [root]), routes.toSorted()];
++    expect(normalize(proof.structure.cuts)).toEqual(expectedCuts.map((cut) => JSON.stringify(cut)).toSorted());
++    const prefix = extractObserved({ ...trace, firings: trace.firings.slice(0, -1) });
++    expect(normalize(prefix.supports.map((s) => s.members))).toEqual([
++      JSON.stringify([...common, "receipt-request"].toSorted()),
++    ]);
++  }
++  const fingerprints = (ids: readonly string[]) =>
++    ids.map((v) => sha256Hex(JSON.stringify(["queue-physical-v1", v])));
++  const identities = { first: fingerprints(first.identities), replay: fingerprints(replay.identities) };
++  expect(new Set([...identities.first, ...identities.replay]).size).toBe(22);
++  Object.assign(task.meta, { queueEvent02: { version: 2, first: first.certificate, replay: replay.certificate, identities } });
++}, 120_000);
