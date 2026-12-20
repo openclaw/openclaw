@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct RootEventSubscriptionTests {
-    @Test func logVerbosityChangesKeepModelCatalogs() throws {
+    @Test func `log verbosity changes keep model catalogs`() throws {
         let cases: [(String, Bool)] = [
             (#"{"changedPaths":["logging.level"]}"#, false),
             (#"{"changedPaths":["logging.consoleLevel"]}"#, false),
@@ -46,7 +46,7 @@ struct RootEventSubscriptionTests {
         }
         let expectedEvents = operatorEvents
             ? [
-                "config.changed", "users.prefs.changed", "voicewake.changed", "talk.mode",
+                "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed", "talk.mode",
                 "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                 "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved",
             ]
