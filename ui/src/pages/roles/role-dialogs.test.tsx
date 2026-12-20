@@ -52,26 +52,35 @@ function mountDialog(dialog: RoleDialog) {
   return { ...view, setPeople, reloadPeople };
 }
 
+function linkedPeople(designRole = "reader") {
+  return ["jordan-design", "jordan-infra", "maya"].map((login) => ({
+    id: "profile-" + login,
+    displayName: login === "maya" ? "Maya Chen" : "Jordan Lee",
+    avatarMime: null,
+    mergedInto: null,
+    createdAt: 1,
+    updatedAt: 1,
+    emails: [],
+    githubIdentity: {
+      login,
+      profileUrl: "https://example.test/" + login,
+      avatarUrl: "https://example.test/avatar/" + login,
+    },
+    hasAvatar: false,
+    effectiveRole: login === "jordan-design" ? designRole : "reader",
+  }));
+}
+
+it("qualifies a duplicate name even if only one person can move to the copy", () => {
+  const view = mountDialog({ kind: "duplicate", role: "writer" });
+  view.setPeople(linkedPeople("writer"));
+  flush();
+  expect(view.getByRole("checkbox").closest("label")?.textContent).toContain("@jordan-design");
+});
+
 it("keeps same-name accounts identifiable through role selection and search", () => {
   const view = mountDialog({ kind: "assign", role: "writer" });
-  view.setPeople(
-    ["jordan-design", "jordan-infra", "maya"].map((login) => ({
-      id: "profile-" + login,
-      displayName: login === "maya" ? "Maya Chen" : "Jordan Lee",
-      avatarMime: null,
-      mergedInto: null,
-      createdAt: 1,
-      updatedAt: 1,
-      emails: [],
-      githubIdentity: {
-        login,
-        profileUrl: "https://example.test/" + login,
-        avatarUrl: "https://example.test/avatar/" + login,
-      },
-      hasAvatar: false,
-      effectiveRole: "reader",
-    })),
-  );
+  view.setPeople(linkedPeople());
   flush();
   const search = view.getByRole<HTMLInputElement>("searchbox");
   const filter = (value: string) => {

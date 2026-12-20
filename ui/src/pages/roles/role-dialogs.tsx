@@ -319,7 +319,7 @@ function DuplicateRoleDialog(props: DialogProps) {
   const definition = () =>
     props.roles.catalog().roles.find((role) => role.name === props.role)?.definition;
   const people = () => props.roles.people().get(props.role) ?? [];
-  const detail = usePickerDetail(people);
+  const detail = usePickerDetail(() => props.roles.profiles());
   const move = selection();
   return (
     <Frame
