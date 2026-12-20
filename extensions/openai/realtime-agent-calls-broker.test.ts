@@ -56,12 +56,20 @@ it("routes a spoken stop once and keeps the router call usable after host cancel
     expect(handleDelegationInput).toHaveBeenCalledTimes(2);
     expect(runAgentConsult).toHaveBeenCalledOnce();
     expect(socket.closed).toBe(false);
+    const canceled = {
+      type: "delegation.result",
+      request_id: "one",
+      text: "The request was canceled.",
+    };
+    expect(parseSent(socket)).toContainEqual(canceled);
     delegate("one", "Long task");
     delegate("three", "Next task");
     await nextEventLoopTurn();
     expect(runAgentConsult).toHaveBeenCalledTimes(2);
     expect(parseSent(socket)).toEqual([
       { type: "delegation.result", request_id: "two", text: "Stopped." },
+      canceled,
+      canceled,
       { type: "delegation.result", request_id: "three", text: "Next answer" },
     ]);
   } finally {

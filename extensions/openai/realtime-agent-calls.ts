@@ -277,6 +277,7 @@ export function attachAgentCallControl(params: {
                 ) {
                   throw error;
                 }
+                respond("The request was canceled.");
               }
             })
             .catch(fail);
