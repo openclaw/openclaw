@@ -74,9 +74,10 @@ while `diagnostics.otel.captureContent` is unset (see
 session keys (for example starting with
 `agent:`) are replaced with `unknown` on low-cardinality attributes. OTLP log
 records keep severity, logger, available code locations, trusted trace context, and
-sanitized attributes by default; the raw log message body is exported only
-when `diagnostics.otel.captureContent` is `true`. Subsystem `info` records omit code
-locations to avoid capturing a stack for each routine message. Talk metrics export only
+sanitized attributes by default. Sender-id and session-key attributes, including
+child session keys, are omitted even when content capture is enabled. The raw log
+message body is exported only when `diagnostics.otel.captureContent` is `true`.
+Subsystem `info` records omit code locations to avoid capturing a stack for each routine message. Talk metrics export only
 bounded event metadata (mode, transport, provider, event type) - no
 transcripts, audio payloads, session ids, turn ids, call ids, room ids, or
 handoff tokens.
