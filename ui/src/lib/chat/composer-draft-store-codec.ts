@@ -11,10 +11,14 @@ import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" | "attachments"> &
+export type StoredDurableComposerDraft = Omit<
+  DurableComposerDraft,
+  "goalMode" | "attachments" | "goalAttachments"
+> &
   StoredGoalDraft &
   DurableComposerDraftScope & {
     attachments: StoredAttachment[];
+    goalAttachments?: StoredAttachment[];
     key: string;
     ownerKey: string;
     updatedAt: number;
@@ -83,6 +87,9 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     record.revision < 0 ||
     !Array.isArray(record.attachments) ||
     !record.attachments.every(isStoredAttachment) ||
+    (record.goalAttachments !== undefined &&
+      (!Array.isArray(record.goalAttachments) ||
+        !record.goalAttachments.every(isStoredAttachment))) ||
     (record.questionDrafts !== undefined &&
       (!Array.isArray(record.questionDrafts) || !record.questionDrafts.every(isQuestionDraft))) ||
     (record.selectionAnnotations !== undefined &&

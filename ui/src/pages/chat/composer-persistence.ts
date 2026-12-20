@@ -16,7 +16,11 @@ import {
   markChatComposerEdit,
   persistCapturedChatComposerStateResult,
 } from "./composer-draft-storage.ts";
-import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
+import {
+  chatAttachmentDraftSignature,
+  goalEditDrafts,
+  normalizeChatComposerDraft,
+} from "./composer-draft.ts";
 import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import { captureChatComposerDraftSnapshot } from "./composer-persistence-snapshot.ts";
 import {
@@ -695,6 +699,19 @@ export class ChatComposerPersistence {
           }
           state.chatGoalDraftMode = draft.goalMode ?? null;
           state.chatReplyTarget = draft.replyTarget ?? null;
+        }
+        const goalMode = state.chatGoalDraftMode;
+        if (
+          goalMode?.action === "edit" &&
+          draft.goalMode?.action === "edit" &&
+          draft.goalMode.goalId === goalMode.goalId &&
+          draft.goalAttachments.length > 0 &&
+          !goalEditDrafts.has(goalMode)
+        ) {
+          goalEditDrafts.set(goalMode, {
+            ...goalMode.previousDraft,
+            chatAttachments: draft.goalAttachments,
+          });
         }
         state.chatAttachments = draft.attachments;
         releaseChatAttachmentPayloads(displaced);

@@ -4,7 +4,11 @@ import {
   resolveUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
-import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
+import {
+  chatAttachmentDraftSignature,
+  goalEditDrafts,
+  normalizeChatComposerDraft,
+} from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -42,6 +46,7 @@ export function captureChatComposerDraftSnapshot(
     replyTarget: state.chatReplyTarget ?? undefined,
   };
   const attachments = state.chatAttachments ?? [];
+  const goalAttachments = input.goalMode && goalEditDrafts.get(input.goalMode)?.chatAttachments;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {
@@ -60,6 +65,9 @@ export function captureChatComposerDraftSnapshot(
         text,
         ...input,
         storedAttachments: captureDurableChatAttachments(attachments),
+        ...(goalAttachments?.length
+          ? { storedGoalAttachments: captureDurableChatAttachments(goalAttachments) }
+          : {}),
         writeId,
       }
     : undefined;
