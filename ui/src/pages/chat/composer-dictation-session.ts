@@ -51,6 +51,28 @@ function eventPayload(frame: GatewayEventFrame) {
   return asOptionalObjectRecord(frame.payload) ?? null;
 }
 
+function applyTranscriptEvent(
+  finalTranscripts: string[],
+  currentPartial: string,
+  payload: Record<string, unknown>,
+): string | undefined {
+  if (
+    (payload.type !== "transcript" && payload.type !== "partial") ||
+    typeof payload.text !== "string"
+  ) {
+    return undefined;
+  }
+  const text = payload.text.trim();
+  if (payload.type === "partial" || payload.final !== true) {
+    return text;
+  }
+  if (text) {
+    finalTranscripts.push(text);
+    return "";
+  }
+  return currentPartial;
+}
+
 function formatDictationError(error: unknown): string {
   if (error instanceof DOMException) {
     return describeRealtimeTalkInputError(error);
@@ -278,17 +300,9 @@ export class ComposerDictationSession {
       ) {
         return;
       }
-      if (
-        (payload.type === "transcript" || payload.type === "partial") &&
-        typeof payload.text === "string"
-      ) {
-        const text = payload.text.trim();
-        if (payload.type === "partial" || payload.final !== true) {
-          this.currentPartial = text;
-        } else if (text) {
-          this.finalTranscripts.push(text);
-          this.currentPartial = "";
-        }
+      const nextPartial = applyTranscriptEvent(this.finalTranscripts, this.currentPartial, payload);
+      if (nextPartial !== undefined) {
+        this.currentPartial = nextPartial;
         this.callbacks.onTranscriptChange();
         return;
       }
@@ -558,15 +572,12 @@ export class ComposerDictationSession {
         if (!payload || payload.transcriptionSessionId !== this.transcriptionSessionId) {
           return;
         }
-        if (
-          payload.type === "transcript" &&
-          payload.final === true &&
-          typeof payload.text === "string" &&
-          payload.text.trim()
-        ) {
-          transcripts.push(payload.text.trim());
-          partial = "";
-        } else if (payload.type === "error" || payload.type === "close") {
+        const nextPartial = applyTranscriptEvent(transcripts, partial, payload);
+        if (nextPartial !== undefined) {
+          partial = nextPartial;
+          return;
+        }
+        if (payload.type === "error" || payload.type === "close") {
           if (payload.type === "error" || payload.reason === "error") {
             this.reportFailure(
               formatUiExternalText(
