@@ -9798,7 +9798,7 @@ index 5f841ac03e1e51f79879f840f42c88d982a28c71..dd40d95614e3334058b12cb4745b8e46
 @@ -492,0 +626 @@ def publish_result(job):
 +            if time.monotonic() >= min(job.io_end,job.clock.end()):return 2
 diff --git a/scripts/qa/fresh-worker-answer/checker.mjs b/scripts/qa/fresh-worker-answer/checker.mjs
-index 11defeb99f4ead09bc5c4ae03027e8c8951f0674..8581bb379605d4a1d6dcb991794783460ff0e358 100644
+index 11defeb99f4ead09bc5c4ae03027e8c8951f0674..df14d24f3ac9129cd7c68c7544b539f908f780fd 100644
 --- a/scripts/qa/fresh-worker-answer/checker.mjs
 +++ b/scripts/qa/fresh-worker-answer/checker.mjs
 @@ -48 +48,3 @@ function req(condition, id) {
@@ -9811,6 +9811,9 @@ index 11defeb99f4ead09bc5c4ae03027e8c8951f0674..8581bb379605d4a1d6dcb99179478346
 +  if (!condition) {
 +    stop("REJECTED_EXPORT", id);
 +  }
+@@ -57 +61 @@ function parsed(s, id) {
+-    stop("INCONCLUSIVE", id);
++    return stop("INCONCLUSIVE", id);
 @@ -96 +100 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
 -    for (let i = 0; i < es.length; i++)
 +    for (let i = 0; i < es.length; i++) {
@@ -9864,9 +9867,11 @@ index 11defeb99f4ead09bc5c4ae03027e8c8951f0674..8581bb379605d4a1d6dcb99179478346
 +        target: o.target,
 +      });
 +    }
-@@ -423 +451 @@ export function reviewPair(planText, expectedHash, controlText, replacementText)
+@@ -422,2 +450,2 @@ export function reviewPair(planText, expectedHash, controlText, replacementText)
+-  const ok = ["SYNTHETIC_CONSISTENT", "CONSISTENT_EXPORT_ONLY"];
 -  if (!ok.includes(a.status) || !ok.includes(b.status))
-+  if (!ok.includes(a.status) || !ok.includes(b.status)) {
++  const ok = new Set(["SYNTHETIC_CONSISTENT", "CONSISTENT_EXPORT_ONLY"]);
++  if (!ok.has(a.status) || !ok.has(b.status)) {
 @@ -429,0 +458 @@ export function reviewPair(planText, expectedHash, controlText, replacementText)
 +  }
 @@ -433 +462 @@ export function reviewPair(planText, expectedHash, controlText, replacementText)
@@ -10181,7 +10186,7 @@ index 1402ebb7111dda23b56490427397b7078eaeb7b7..657562f441bc48e5572c67464b8ca8c6
 +    type: "missing-B-terminal" | "wrong-B-terminal-answer" | "wrong-B-active-answer";
 +    rowCount?: 0;
 diff --git a/scripts/qa/fresh-worker-answer/verify.mjs b/scripts/qa/fresh-worker-answer/verify.mjs
-index 2e01ed7080a2a98422b8aa2ef77bc281ee16fc15..7479743af85c98b7632c4727b2a80e7e7e33adf5 100644
+index 2e01ed7080a2a98422b8aa2ef77bc281ee16fc15..a6409ec9fb8536d2aff4bbae593d1eb04a76ecd4 100644
 --- a/scripts/qa/fresh-worker-answer/verify.mjs
 +++ b/scripts/qa/fresh-worker-answer/verify.mjs
 @@ -19 +19,3 @@ function requireEvidence(condition, reason) {
@@ -10211,7 +10216,7 @@ index 2e01ed7080a2a98422b8aa2ef77bc281ee16fc15..7479743af85c98b7632c4727b2a80e7e
 +    if (r[name] !== 0) {
 +      return { ...incomplete("unqualified-exit:" + name), actual: r[name] };
 +    }
-@@ -118,2 +128,6 @@ function checkRunner(r) {
+@@ -118,2 +128,7 @@ function checkRunner(r) {
 -  if (r.finalExists.exit === 0) return incomplete("container-still-present");
 -  if (r.finalExists.exit !== 1) return incomplete("unknown-final-absence");
 +  if (r.finalExists.exit === 0) {
@@ -10220,31 +10225,33 @@ index 2e01ed7080a2a98422b8aa2ef77bc281ee16fc15..7479743af85c98b7632c4727b2a80e7e
 +  if (r.finalExists.exit !== 1) {
 +    return incomplete("unknown-final-absence");
 +  }
-@@ -127 +141,3 @@ export function reviewFreshWorkerAnswerFiles(control, replacement) {
++  return undefined;
+@@ -127 +142,3 @@ export function reviewFreshWorkerAnswerFiles(control, replacement) {
 -    if (pair.status === "REJECTED_EXPORT") return { ...pair, exitCode: 1 };
 +    if (pair.status === "REJECTED_EXPORT") {
 +      return { ...pair, exitCode: 1 };
 +    }
-@@ -149 +165 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
+@@ -149 +166 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
 -  )
 +  ) {
-@@ -150,0 +167 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
+@@ -150,0 +168 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
 +  }
-@@ -163 +180,3 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
+@@ -163 +181,3 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
 -      ["wrong-B-terminal-answer", "wrong-B-active-answer"].includes(a.detail?.type);
 +      ["missing-B-terminal", "wrong-B-terminal-answer", "wrong-B-active-answer"].includes(
 +        a.detail?.type,
 +      );
-@@ -195 +214,3 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
+@@ -195 +215,3 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
 -  if (observations.exitCode !== 0) return { ...observations, ...(runtime && { runtime }) };
 +  if (observations.exitCode !== 0) {
 +    return { ...observations, ...(runtime && { runtime }) };
 +  }
 diff --git a/scripts/qa/fresh-worker-answer/verify.test.mjs b/scripts/qa/fresh-worker-answer/verify.test.mjs
-index 6cb78526096b07c0beedf930ae98bd99e1a3b622..40bbd90ae59e9be42af7ad0448e5284ac6ec521a 100644
+index 6cb78526096b07c0beedf930ae98bd99e1a3b622..34ac50dc228b13edf657f8066553602ba6762c34 100644
 --- a/scripts/qa/fresh-worker-answer/verify.test.mjs
 +++ b/scripts/qa/fresh-worker-answer/verify.test.mjs
-@@ -98,7 +97,0 @@ for (const [name, reason, change] of [
+@@ -97,8 +97 @@ test("selector consistency and receipt qualification are separate", () => {
+-for (const [name, reason, change] of [
 -  [
 -    "missing keyed B row",
 -    "row-count:B",
@@ -10252,6 +10259,10 @@ index 6cb78526096b07c0beedf930ae98bd99e1a3b622..40bbd90ae59e9be42af7ad0448e5284a
 -      event(x, "B.terminal.end").v.rows = [];
 -    },
 -  ],
++for (const [name, reason, change] of /** @type {const} */ ([
+@@ -165 +158 @@ for (const [name, reason, change] of [
+-]) {
++])) {
 @@ -192 +185 @@ test("second-stage review rejects synthetic examples and crossed freeze/cleanup
 -  ])
 +  ]) {
