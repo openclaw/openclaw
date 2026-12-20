@@ -1,5 +1,3 @@
-// Source reply mirroring records successful same-conversation message-tool
-// sends back into the owning session transcript.
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -19,12 +17,19 @@ import type { InternalChannelThreadingToolContext } from "../../channels/threadi
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions.js";
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { normalizeAccountId } from "../../routing/session-key.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
-import { runInAgentRunWriteContext } from "../agent-run-terminal-writes.js";
 import { resolveImplicitMessageActionTarget } from "./message-action-normalization.js";
 import { createOutboundPayloadPlan, projectOutboundPayloadPlanForMirror } from "./payloads.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
+
+const loadManagedMedia = createLazyRuntimeModule(
+  () => import("../../gateway/managed-image-attachments.js"),
+);
 
 type SourceReplyTranscriptMirrorParams = {
   action: string;
@@ -41,10 +46,10 @@ type SourceReplyTranscriptMirrorParams = {
   sourceReplyFinal?: boolean;
   toolCallId?: string;
   deliveredPayload?: unknown;
-  /** Actual local delivery content; absent for legacy Gateway request projections. */
   deliveredPayloads?: readonly ReplyPayload[];
+  mediaAccess?: OutboundMediaAccess;
+  abortSignal?: AbortSignal;
   replyToIsExplicit?: boolean;
-  /** The agent run whose message tool made this delivery. */
   runId?: string;
 };
 
@@ -160,9 +165,6 @@ function matchesCurrentSourceTarget(
     if (!deliveryTarget) {
       return false;
     }
-    // An address-threaded reply can leave its inbound message in the parent.
-    // Keep that native resource context out of delivery equality, including the
-    // plugin matcher. Direct chats still need native channel/recipient aliases.
     toolContext = {
       ...toolContext,
       currentChannelId: deliveryTarget,
@@ -232,9 +234,6 @@ function matchesDeliveredSourceTargets(
   params: SourceReplyTranscriptMirrorParams,
   delivery: ReturnType<typeof projectPluginMessageDeliveryFact>,
 ): boolean {
-  // Requested routes cannot override contradictory transport facts. Match each
-  // reported recipient independently, without inheriting requested thread aliases.
-  // Aggregate metadata cannot hide a physical message delivered to another topic.
   const receipt = resolveDeliveryReceipt(params);
   const deliveredThreadId = normalizeOptionalString(receipt?.threadId);
   const currentThreadId = normalizeOptionalString(params.toolContext?.currentThreadTs);
@@ -265,8 +264,6 @@ function isCurrentSourceConversation(
   params: SourceReplyTranscriptMirrorParams,
   requireExactThread = false,
 ): params is MirrorableSourceReplyTranscriptParams {
-  // Polls share the send target contract. Transcript mirroring stays send-only
-  // because poll params carry no message text to mirror.
   if ((params.action !== "send" && params.action !== "poll") || !hasCurrentSourceContext(params)) {
     return false;
   }
@@ -369,7 +366,6 @@ function resolveDeliveredCurrentSourceReply(
     case "thread-reply":
       return resolveDeliveredThreadPlacementSourceReply(params, allowAsync);
     default:
-      // Send variants share destination proof; transcript mirroring stays send-only.
       return (
         (isMessageToolSendActionName(params.action) || params.action === "poll") &&
         isCurrentSourceConversation({ ...params, action: "send" }, true)
@@ -377,12 +373,10 @@ function resolveDeliveredCurrentSourceReply(
   }
 }
 
-/** Synchronous classification for send-only consumers and legacy owner callbacks. */
 export function isDeliveredCurrentSourceReply(params: SourceReplyTranscriptMirrorParams): boolean {
   return resolveDeliveredCurrentSourceReply(params, false) === true;
 }
 
-/** Confirms delivered source replies, awaiting bundled thread-alias proof when needed. */
 export async function isDeliveredCurrentSourceReplyAsync(
   params: SourceReplyTranscriptMirrorParams,
 ): Promise<boolean> {
@@ -397,21 +391,11 @@ function normalizeMessageIdValue(value: unknown): string | undefined {
   return normalizeOptionalString(value);
 }
 
-/**
- * Confirms a reply or explicitly terminal reaction addressed the message that triggered
- * the current run. Reply actions resolve their conversation from the replied-to message,
- * so target matching cannot apply; replying to the run's own inbound message is the
- * one implicit route that provably lands in the current source conversation.
- */
 function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirrorParams): boolean {
   const toolContext = params.toolContext;
   if (!toolContext || !hasCurrentSourceContext(params)) {
     return false;
   }
-  // Target params on reply actions are either agent-explicit or runner-resolved
-  // from the tool context; both must still address the current conversation.
-  // Delegate equivalence to the channel plugin first so provider-normalized
-  // forms (for example `C123` vs `channel:C123`) are recognized like sends.
   const requestedTarget = resolveSourceReplyTarget(params.actionParams);
   if (requestedTarget && !matchesCurrentSourceTarget(params, "match", "reply")) {
     return false;
@@ -425,22 +409,31 @@ function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirror
   return Boolean(repliedToMessageId && currentMessageId && repliedToMessageId === currentMessageId);
 }
 
-/** Mirrors successful outbound source replies into the owning session transcript. */
+function isEligibleSourceReplyTranscriptMirror(
+  params: SourceReplyTranscriptMirrorParams,
+  deliveryFact: ReturnType<typeof projectPluginMessageDeliveryFact>,
+): params is MirrorableSourceReplyTranscriptParams {
+  return (
+    !(deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) &&
+    matchesDeliveredSourceTargets(params, deliveryFact) &&
+    isCurrentSourceConversation(params, params.sourceReplyFinal === true)
+  );
+}
+
+export function shouldMirrorDeliveredSourceReplyToTranscript(
+  params: SourceReplyTranscriptMirrorParams,
+): boolean {
+  return isEligibleSourceReplyTranscriptMirror(
+    params,
+    projectPluginMessageDeliveryFact(params.deliveredPayload),
+  );
+}
+
 export async function mirrorDeliveredSourceReplyToTranscript(
   params: SourceReplyTranscriptMirrorParams,
 ): Promise<boolean> {
-  // The run's own reply: its CLI history writer must cover the row, or the gap refuses saved
-  // history to the next fresh CLI session.
-  return await runInAgentRunWriteContext(params.runId, () => mirrorSourceReply(params));
-}
-
-async function mirrorSourceReply(params: SourceReplyTranscriptMirrorParams): Promise<boolean> {
   const deliveryFact = projectPluginMessageDeliveryFact(params.deliveredPayload);
-  if (
-    (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
-    !matchesDeliveredSourceTargets(params, deliveryFact) ||
-    !isCurrentSourceConversation(params, params.sourceReplyFinal === true)
-  ) {
+  if (!isEligibleSourceReplyTranscriptMirror(params, deliveryFact)) {
     return false;
   }
 
@@ -464,6 +457,7 @@ async function mirrorSourceReply(params: SourceReplyTranscriptMirrorParams): Pro
         location: normalizeOutboundLocation(params.actionParams.location),
       },
     ],
+    { cfg: params.cfg, surface: params.channel },
   );
   const mirror = projectOutboundPayloadPlanForMirror(plan);
   if (!mirror.text && mirror.mediaUrls.length === 0) {
@@ -471,33 +465,99 @@ async function mirrorSourceReply(params: SourceReplyTranscriptMirrorParams): Pro
   }
   const sourceTurnId = normalizeOptionalString(params.toolContext?.currentSourceTurnId);
   const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
-  const result = await appendAssistantMessageToSessionTranscript({
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    ...(params.sessionId ? { expectedSessionId: params.sessionId } : {}),
-    ...(writerFence?.expectedLifecycleRevision !== undefined
-      ? { expectedLifecycleRevision: writerFence.expectedLifecycleRevision }
-      : {}),
-    ...(writerFence ? { expectedWriterRunId: writerFence.expectedWriterRunId } : {}),
-    text: mirror.text,
-    mediaUrls: mirror.mediaUrls.length ? mirror.mediaUrls : undefined,
-    // Progress and terminal mirrors may share provider idempotency. Keep their transcript
-    // receipts distinct so a progress row cannot mask the terminal marker.
-    idempotencyKey:
-      params.sourceReplyFinal === true && params.idempotencyKey && sourceTurnId
-        ? `${params.idempotencyKey}:terminal-receipt:${sourceTurnId}`
-        : params.idempotencyKey,
-    ...(params.sourceReplyFinal !== undefined
-      ? {
-          deliveryMirror: {
-            kind: "message-tool-source-reply" as const,
-            final: params.sourceReplyFinal,
-            ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
-            ...(sourceTurnId ? { sourceTurnId } : {}),
-          },
+  const mediaRuntime =
+    params.mediaAccess && mirror.mediaUrls.length ? await loadManagedMedia() : undefined;
+  const contentRuntime = mediaRuntime
+    ? await import("../../gateway/server-methods/chat-assistant-content.js")
+    : undefined;
+  let preparedBlocks: Record<string, unknown>[] = [];
+  let committed = false;
+  return await withChannelReadAuthority(
+    mediaRuntime ? () => params.abortSignal?.throwIfAborted() : undefined,
+    async () => {
+      try {
+        const result = await appendAssistantMessageToSessionTranscript({
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          ...(params.sessionId ? { expectedSessionId: params.sessionId } : {}),
+          ...(writerFence?.expectedLifecycleRevision !== undefined
+            ? { expectedLifecycleRevision: writerFence.expectedLifecycleRevision }
+            : {}),
+          ...(writerFence ? { expectedWriterRunId: writerFence.expectedWriterRunId } : {}),
+          text: mirror.text,
+          mediaUrls: mirror.mediaUrls.length ? mirror.mediaUrls : undefined,
+          idempotencyKey:
+            params.sourceReplyFinal === true && params.idempotencyKey && sourceTurnId
+              ? `${params.idempotencyKey}:terminal-receipt:${sourceTurnId}`
+              : params.idempotencyKey,
+          ...(params.sourceReplyFinal !== undefined
+            ? {
+                deliveryMirror: {
+                  kind: "message-tool-source-reply" as const,
+                  final: params.sourceReplyFinal,
+                  ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
+                  ...(sourceTurnId ? { sourceTurnId } : {}),
+                },
+              }
+            : {}),
+          config: params.cfg,
+          ...(mediaRuntime && contentRuntime
+            ? {
+                assertCurrent: () => params.abortSignal?.throwIfAborted(),
+                prepareDisplayContent: async () => {
+                  const { assistantContent } = await contentRuntime.buildAssistantReplyContent({
+                    sessionKey: params.sessionKey,
+                    agentId: params.agentId,
+                    payloads: plan.map(({ payload }) => payload),
+                    mediaAccess: params.mediaAccess,
+                    assertCurrent: () => params.abortSignal?.throwIfAborted(),
+                    abortSignal: params.abortSignal,
+                    includeSensitiveMedia: false,
+                  });
+                  preparedBlocks = assistantContent ?? [];
+                  if (
+                    deliveryFact?.primaryPlatformMessageId &&
+                    assistantContent?.some((block) => block.type === "attachment_error")
+                  ) {
+                    return [
+                      ...assistantContent.filter((block) => block.type !== "attachment_error"),
+                      {
+                        type: "text",
+                        text: "Attachment sent to the channel. Preview unavailable in chat history.",
+                      },
+                    ];
+                  }
+                  return assistantContent;
+                },
+                onMessageCommitted: (message, acceptCompletion) => {
+                  committed = message.appended;
+                  const blocks = readAssistantDisplayContent(message.message);
+                  if (contentRuntime.hasManagedOutgoingAssistantContent(blocks)) {
+                    acceptCompletion(async () => {
+                      if (
+                        !(await mediaRuntime.attachManagedOutgoingMediaToMessage({
+                          messageId: message.messageId,
+                          blocks,
+                        }))
+                      ) {
+                        throw new Error("Source reply media ownership could not be persisted");
+                      }
+                    });
+                  }
+                },
+              }
+            : {}),
+        });
+        return result.ok;
+      } finally {
+        if (!committed && preparedBlocks.length && mediaRuntime) {
+          await mediaRuntime.removeManagedOutgoingMediaBlocks({
+            blocks: preparedBlocks,
+            messageId: null,
+          });
         }
-      : {}),
-    config: params.cfg,
-  });
-  return result.ok;
+      }
+    },
+    mediaRuntime ? params.abortSignal : undefined,
+  );
 }

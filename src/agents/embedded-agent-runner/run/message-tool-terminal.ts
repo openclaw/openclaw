@@ -8,6 +8,8 @@ import {
   resolveAgentAssistantTurnId,
 } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-options.types.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
+import { markOriginalSourceReplyDelivered } from "../../../sessions/session-controller.original-reply.js";
 import {
   isDeliveredMessageToolOnlySourceReplyResult,
   resolveMessageToolSourceReplyFinal,
@@ -22,7 +24,11 @@ import { captureToolAuthoredSourceReply } from "../../embedded-agent-tool-author
 import type { AfterToolCallContext, AfterToolCallResult, Agent } from "../../runtime/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy-shared.js";
 import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
-import { createSourceReplyBatchCompletion } from "../../tool-source-reply-completion.js";
+import {
+  consumeSavedProgressCard,
+  createSourceReplyBatchCompletion,
+} from "../../tool-source-reply-completion.js";
+import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
 
 type MessageToolTerminalRoute = Omit<
   Parameters<typeof isDeliveredMessagingToolSendToCurrentSource>[0],
@@ -39,12 +45,6 @@ function argsRecordForToolCall(context: AfterToolCallContext): Record<string, un
   return asOptionalRecord(context.args) ?? asOptionalRecord(context.toolCall.arguments) ?? {};
 }
 
-/**
- * Admits a complete batch of direct tool-authored replies from the finalized
- * message results, after message_end extensions and persistence have settled.
- * Any failed or unhandled sibling leaves the entire batch with the model; no
- * partial reply is queued that could hide the continuation or its failure.
- */
 export function installToolAuthoredSourceReplyTerminalHook(params: {
   agent: Agent;
   sourceReplyCapableToolNames?: ReadonlySet<string>;
@@ -104,29 +104,56 @@ export function installMessageToolTerminalHook(
   params: MessageToolTerminalRoute & {
     agent: Agent;
     onDeliveredSourceReply?: () => void;
+    progressCardRefreshOperation?: ReplyOperation;
+    isOptionalSettleWake?: () => boolean;
   },
 ): void {
   const finalReplyInputs = new Set<object>();
+  const deliveredReplyInputs = new WeakSet<object>();
+  const openInputs = new Set<object>();
+  const answeredInputs = new WeakSet<object>();
+  const completeInput = (input: object): boolean => {
+    const answered = openInputs.has(input) ? input : openInputs.values().next().value;
+    if (answered) {
+      openInputs.delete(answered);
+      answeredInputs.add(answered);
+    }
+    return openInputs.size === 0;
+  };
   const nestedCompletion = createSourceReplyBatchCompletion();
   const previousCompletion = getInternalToolTurnCompletion(params.agent);
-  // Let sibling tools settle, then finish without another model request.
   setInternalToolTurnCompletion(params.agent, (context) => {
-    const completed = nestedCompletion.complete(
-      context.toolResults,
-      finalReplyInputs.has(context.inputScope),
-      context.inputScope,
-    );
+    const directFinal = finalReplyInputs.has(context.inputScope);
+    const batch = nestedCompletion.complete(context.toolResults, directFinal, context.inputScope);
     finalReplyInputs.clear();
-    return previousCompletion?.(context) === true || completed;
+    const saved = consumeSavedProgressCard(
+      context.inputScope,
+      batch.inputSettled,
+      context.toolResults,
+    );
+    const completed =
+      (saved &&
+        params.progressCardRefreshOperation &&
+        markOriginalSourceReplyDelivered(params.progressCardRefreshOperation)) ||
+      batch.delivered;
+    return (
+      previousCompletion?.(context) === true ||
+      (completed && (directFinal || completeInput(context.inputScope)))
+    );
   });
   const previousAfterToolCall = params.agent.afterToolCall?.bind(params.agent);
   params.agent.afterToolCall = async (context, signal) => {
     const inputScope = getAgentToolInputScope(context);
-    // Capture private cell identity before presentation can replace or reject its result.
+    if (inputScope && !answeredInputs.has(inputScope)) {
+      openInputs.add(inputScope);
+    }
     nestedCompletion.observe(context.result);
     const toolName = context.toolCall.name;
     const toolArgs = argsRecordForToolCall(context);
-    const final = resolveMessageToolSourceReplyFinal(toolArgs, params.messageToolFinalByDefault);
+    const final = resolveMessageToolSourceReplyFinal(toolArgs, params.messageToolFinalByDefault, {
+      assistantMessage: context.assistantMessage,
+      toolCallId: context.toolCall.id,
+    });
     const extractionArgs =
       toolName === "message" &&
       params.currentProvider &&
@@ -143,7 +170,6 @@ export function installMessageToolTerminalHook(
         toolName,
         args: toolArgs,
         result: hookResult ?? context.result,
-        // Middleware may retain a delivery summary while redacting its source receipt.
         hookResult: context.result,
         isError: hookResult?.isError ?? context.isError,
         allowExplicitSourceRoute: isDeliveredMessagingToolSendToCurrentSource({
@@ -152,20 +178,32 @@ export function installMessageToolTerminalHook(
           deliveredPayload: context.result,
         }),
       });
-    // Presentation hooks cannot revoke delivery or finality already committed by the tool.
     let delivered = isDelivered();
     let hookResult: AfterToolCallResult | undefined;
+    let endsRun = false;
     try {
       hookResult = await previousAfterToolCall?.(context, signal);
     } finally {
       delivered ||= isDelivered(hookResult);
       if (delivered) {
-        if (final && inputScope) {
+        if (inputScope) {
+          deliveredReplyInputs.add(inputScope);
+        }
+        endsRun = final && (!inputScope || completeInput(inputScope));
+        if (endsRun && inputScope) {
           finalReplyInputs.add(inputScope);
         }
         params.onDeliveredSourceReply?.();
       }
     }
-    return delivered && final ? { ...hookResult, terminate: true } : hookResult;
+    const endsAfterPendingYield =
+      inputScope !== undefined &&
+      !context.isError &&
+      isResumingAlreadyPendingSessionsYieldResult(toolName, context.result) &&
+      (deliveredReplyInputs.has(inputScope) || params.isOptionalSettleWake?.() === true);
+    if (endsAfterPendingYield) {
+      finalReplyInputs.add(inputScope);
+    }
+    return endsRun || endsAfterPendingYield ? { ...hookResult, terminate: true } : hookResult;
   };
 }

@@ -1,9 +1,3 @@
-// Built Gateway with streaming chats, foreground exec, pending WS RPCs, cron, and restart readback.
-// TMPDIR=<btrfs-temp> node --import ./scripts/tsx.mjs scripts/perf/shutdown-loaded-measure.ts \
-//   --output <new-dir> --fixture <shutdown-fixture-root> --pressure-directory <btrfs-writer-dir>
-// Use shutdown-loaded-fixture.mjs to prepare the synthetic shape; run each built revision serially.
-// A process-only 90s stop watchdog is enforced; this does not emulate systemd or a production block device.
-// CPU/allocation samples cover the Gateway main thread/heap, not its child processes.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -51,6 +45,7 @@ const { values } = parseArgs({
     allocation: { type: "boolean" },
     "cpu-profile": { type: "boolean" },
     "seeded-history": { type: "boolean" },
+    "channel-transports": { type: "boolean" },
   },
 });
 assert(values.output);
@@ -95,7 +90,6 @@ const turnCount = count + toolCount;
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 const output = path.resolve(values.output);
 await mkdir(output);
-// Linux child custody requires a built owner without compiler-loader children.
 registerSealedRuntimeProcessEntrypoints(
   "serviceChildRelay",
   await prepareGatewayMatrixProcessOwner(path.resolve(values.checkout), output),
@@ -249,6 +243,7 @@ const instance = await createOpenClawTestInstance({
   gracefulShutdownTimeoutMs: 90_000,
   env: {
     ...restartEnv,
+    OPENCLAW_SKIP_CHANNELS: values["channel-transports"] ? undefined : "1",
     OPENCLAW_SKIP_CRON: undefined,
     OPENCLAW_NO_RESPAWN: "1",
     OPENCLAW_GATEWAY_RESTART_TRACE: "1",
@@ -347,7 +342,6 @@ try {
         mode: constants.COPYFILE_FICLONE,
       });
     }
-    // A copied database needs its own verification seal before modeling a warm Gateway.
     const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesAsync } =
       await import("../../src/state/openclaw-agent-db.js");
     const { closeOpenClawStateDatabaseAsync } =
@@ -363,14 +357,36 @@ try {
     await closeOpenClawStateDatabaseAsync();
   }
   const pluginDir = instance.state.path("slow-cron-finalizer");
+  const channelIds = values["channel-transports"] ? ["discord", "slack", "clickclack", "x"] : [];
   await writeRestartPlugin(
     pluginDir,
     {
       id: "slow-cron-finalizer",
       activation: { onStartup: true },
       configSchema: { type: "object", properties: {} },
+      channels: channelIds,
+      channelConfigs: Object.fromEntries(
+        channelIds.map((id) => [
+          id,
+          {
+            schema: { type: "object", properties: { enabled: { type: "boolean" } } },
+          },
+        ]),
+      ),
     },
     `export default { id: "slow-cron-finalizer", register(api) {
+      for (const id of ${JSON.stringify(channelIds)}) api.registerChannel({ plugin: {
+        id, meta: { id, label: id, selectionLabel: id, docsPath: "/channels/" + id, blurb: "Synthetic shutdown transport" },
+        capabilities: { chatTypes: ["direct"] },
+        config: { listAccountIds: () => ["default"], resolveAccount: () => ({ accountId: "default", enabled: true }) },
+        gateway: {
+          startAccount: ({ abortSignal }) => new Promise(resolve => {
+            console.log("[shutdown-fixture] transport-ready " + id);
+            abortSignal.addEventListener("abort", resolve, { once: true });
+          }),
+          stopAccount: async () => console.log("[shutdown-fixture] transport-stopped " + id),
+        },
+      }});
       api.on("agent_end", async (event, ctx) => {
         if (!event.success && ctx.sessionKey?.includes(":cron:"))
           await fetch("http://127.0.0.1:${reservation.claim.port}/finalize", { method: "POST", body: "{}" });
@@ -383,8 +399,14 @@ try {
     allow: ["openai", "slow-cron-finalizer"],
     slots: { memory: "none" },
     load: { paths: [pluginDir] },
-    entries: { "slow-cron-finalizer": { enabled: true, hooks: { allowConversationAccess: true } } },
+    entries: {
+      ...Object.fromEntries(channelIds.map((id) => [id, { enabled: false }])),
+      "slow-cron-finalizer": { enabled: true, hooks: { allowConversationAccess: true } },
+    },
   };
+  if (channelIds.length) {
+    config.channels = Object.fromEntries(channelIds.map((id) => [id, { enabled: true }]));
+  }
   await instance.state.writeConfig(config);
   await instance.startGateway();
   console.log("gateway ready");
@@ -508,7 +530,6 @@ try {
   await Promise.all(clients.map((connection) => connection.stopAndWait()));
   await Promise.all(waits);
   if (pressure) {
-    // fio writes a signal notice before its JSON when we stop the bounded workload.
     const raw = await readFile(path.join(output, "pressure.json"), "utf8");
     const { jobs: writers }: { jobs: Array<{ error: number; sync: { total_ios: number } }> } =
       JSON.parse(raw.slice(raw.indexOf("{")));
@@ -543,6 +564,10 @@ try {
     result.agentDatabaseBytes = (await stat(databasePath)).size;
   }
   const stopLog = instance.logs();
+  for (const id of channelIds) {
+    assert(stopLog.includes(`[shutdown-fixture] transport-ready ${id}`), `${id} did not start`);
+    assert(stopLog.includes(`[shutdown-fixture] transport-stopped ${id}`), `${id} did not stop`);
+  }
   result.shutdownSteps = Object.fromEntries(
     [...stopLog.matchAll(/restart trace: ((?:restart\.close|shutdown)\.[\w.-]+) ([\d.]+)ms/g)]
       .filter((match) => !match[1]!.endsWith(".begin"))

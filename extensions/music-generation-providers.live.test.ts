@@ -1,4 +1,3 @@
-// Music Generation Providers.Live.Test.Ts tests cover music generation providers plugin behavior.
 import {
   resolveApiKeyForProvider,
   resolveDefaultAgentDir,
@@ -261,7 +260,8 @@ describeLive("music generation provider live", () => {
           continue;
         }
 
-        if (!provider.capabilities.edit?.enabled) {
+        const edit = provider.capabilities.edit;
+        if (!edit?.enabled || edit.maxInputImagesByModel?.[providerModel] === 0) {
           continue;
         }
 

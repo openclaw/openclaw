@@ -37,7 +37,6 @@ export function requireWorkerProfile(value: unknown): WorkerProfile {
   return value as WorkerProfile;
 }
 
-/** Allocation and prepared-worker retention compare the same admitted profile fields. */
 export function snapshotWorkerAllocationProfile(profile: CloudWorkerProfileConfig): WorkerProfile {
   return {
     install: profile.install ?? "bundle",
@@ -185,6 +184,16 @@ export function requireWorkerLeaseStatus(value: unknown): WorkerLeaseStatus {
   return { status, ...receipt };
 }
 
+export function requiresWorkerNodeLease(
+  provider: WorkerProvider | undefined,
+  executionMode: unknown,
+): boolean {
+  return (
+    executionMode === "worker-turn" ||
+    provider?.supportedExecutionModes?.includes("remote-exec") === false
+  );
+}
+
 export function resolveWorkerLeaseTransportError(
   provider: WorkerProvider,
   transport: "node" | "ssh",
@@ -198,10 +207,7 @@ export function resolveWorkerLeaseTransportError(
   ) {
     return new WorkerProviderError("Worker environment has an invalid placement execution mode");
   }
-  if (
-    transport === "ssh" &&
-    (executionMode === "worker-turn" || (modes !== undefined && !modes.includes("remote-exec")))
-  ) {
+  if (transport === "ssh" && requiresWorkerNodeLease(provider, executionMode)) {
     return new WorkerProviderError("worker-turn providers must return a node lease");
   }
   if (executionMode !== undefined && !modes?.includes(executionMode)) {

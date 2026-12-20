@@ -4,7 +4,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
 import type { PluginLogger, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  assertRealtimeVoiceAgentConsultModelSelectionUnlocked,
+  assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync,
   consultRealtimeVoiceAgent,
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   resolveRealtimeVoiceAgentConsultToolsAllow,
@@ -15,6 +15,12 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginApi } from "../api.js";
 import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
+import {
+  ensureRequiredCallSession,
+  readCallSessionCreation,
+  resolveCallSessionCreation,
+} from "./call-session-creation.js";
+import { readCallToolPolicyCeilingSessionKey } from "./call-tool-policy-ceiling.js";
 import type { VoiceCallConfig } from "./config.js";
 import {
   resolveVoiceCallEffectiveConfig,
@@ -27,7 +33,10 @@ import { CallManager } from "./manager.js";
 import type { VoiceCallProvider } from "./providers/base.js";
 import type { TwilioProvider } from "./providers/twilio.js";
 import { buildRealtimeVoiceInstructions } from "./realtime-agent-context.js";
-import { resolveVoiceCallRealtimeTools } from "./realtime-call-control.js";
+import {
+  realtimeConversationUnavailableReason,
+  resolveVoiceCallRealtimeTools,
+} from "./realtime-call-control.js";
 import { resolveCallAgentId, resolveVoiceCallAgentId } from "./resolve-call-agent-id.js";
 import { resolveVoiceResponseModel } from "./response-model.js";
 import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
@@ -84,16 +93,9 @@ async function resolveProvider(config: VoiceCallConfig): Promise<VoiceCallProvid
   switch (config.provider) {
     case "telnyx": {
       const { TelnyxProvider } = await import("./providers/telnyx.js");
-      return new TelnyxProvider(
-        {
-          apiKey: config.telnyx?.apiKey,
-          connectionId: config.telnyx?.connectionId,
-          publicKey: config.telnyx?.publicKey,
-        },
-        {
-          skipVerification: config.skipSignatureVerification,
-        },
-      );
+      return new TelnyxProvider(config.telnyx ?? {}, {
+        skipVerification: config.skipSignatureVerification,
+      });
     }
     case "twilio": {
       const { TwilioProvider } = await import("./providers/twilio.js");
@@ -252,11 +254,9 @@ export async function createVoiceCallRuntime(params: {
       ...config.realtime,
       tools: resolveVoiceCallRealtimeTools(config.realtime.toolPolicy, config.realtime.tools),
     };
-    const resolveCallRegistration = async (call: CallRecord) => {
-      const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
+    const resolveCallProvider = (agentId: string, numberRouteKey?: string) => {
       const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
-      const agentId = resolveCallAgentId(call);
-      const resolved = await realtimeVoiceRuntime.resolveConfiguredRealtimeVoiceProviderAsync({
+      return realtimeVoiceRuntime.resolveConfiguredRealtimeVoiceProviderAsync({
         configuredProviderId: effectiveConfig.realtime.provider,
         providerConfigs: effectiveConfig.realtime.providers,
         cfg,
@@ -264,6 +264,19 @@ export async function createVoiceCallRuntime(params: {
         surface: "gateway-relay",
         useProviderDefaultModel: true,
       });
+    };
+    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening) =>
+      realtimeConversationUnavailableReason(
+        (await resolveCallProvider(agentId)).capabilities,
+        hasOpening,
+        config.realtime.consultPolicy,
+      );
+    const resolveCallRegistration = async (call: CallRecord) => {
+      const agentId = resolveCallAgentId(call);
+      const resolved = await resolveCallProvider(
+        agentId,
+        resolveVoiceCallNumberRouteKeyForCall(call),
+      );
       return {
         agentId,
         provider: resolved.provider,
@@ -304,6 +317,12 @@ export async function createVoiceCallRuntime(params: {
             typeof call.metadata?.requesterSessionKey === "string"
               ? call.metadata.requesterSessionKey
               : undefined;
+          const assertCallCurrent = () => {
+            handlerContext.abortSignal?.throwIfAborted();
+            if (manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
+              throw new Error(`Call "${callId}" is no longer active`);
+            }
+          };
           const modelLockParams = {
             cfg,
             agentRuntime,
@@ -311,7 +330,25 @@ export async function createVoiceCallRuntime(params: {
             sessionKey,
             spawnedBy: requesterSessionKey,
           };
-          assertRealtimeVoiceAgentConsultModelSelectionUnlocked(modelLockParams);
+          await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
+          assertCallCurrent();
+          const sessionCreation = readCallSessionCreation(call);
+          if (sessionCreation) {
+            await ensureRequiredCallSession({
+              agentRuntime,
+              agentId,
+              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+              sessionKey,
+              creation: sessionCreation,
+              createMissing: !(await resolveCallSessionCreation({
+                cfg,
+                agentRuntime,
+                agentId,
+                requesterSessionKey,
+              })),
+            });
+            assertCallCurrent();
+          }
           const fastContext = await resolveRealtimeVoiceFastContextConsult({
             cfg,
             agentId,
@@ -323,68 +360,67 @@ export async function createVoiceCallRuntime(params: {
               audienceLabel: "caller",
               contextName: "OpenClaw memory or session context",
             },
-            // Memory reads for this caller stay bound to the consult and its live call.
             liveness: {
               signal: handlerContext.abortSignal,
-              assertCurrent() {
-                if (manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
-                  throw new Error(`Call "${callId}" is no longer active`);
-                }
-              },
+              assertCurrent: assertCallCurrent,
             },
           });
-          handlerContext.abortSignal?.throwIfAborted();
+          assertCallCurrent();
           if (fastContext.handled) {
-            assertRealtimeVoiceAgentConsultModelSelectionUnlocked(modelLockParams);
+            await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
+            assertCallCurrent();
             return fastContext.result;
           }
-          const { provider: agentProvider, model } = resolveVoiceResponseModel({
-            cfg,
-            agentId,
-            voiceConfig: effectiveConfig,
-            agentRuntime,
-          });
-          const thinkLevel =
-            effectiveConfig.realtime.consultThinkingLevel ??
-            agentRuntime.resolveThinkingDefault({
+          const responseModel = effectiveConfig.responseModel
+            ? resolveVoiceResponseModel({
+                cfg,
+                agentId,
+                voiceConfig: effectiveConfig,
+                agentRuntime,
+              })
+            : undefined;
+          const toolPolicyCeilingSessionKey = readCallToolPolicyCeilingSessionKey(call);
+          const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
+          return await runInServiceContext(() =>
+            consultRealtimeVoiceAgent({
               cfg,
-              provider: agentProvider,
-              model,
-            });
-          return await consultRealtimeVoiceAgent({
-            cfg,
-            agentRuntime,
-            logger: log,
-            agentId,
-            sessionKey,
-            messageProvider: "voice",
-            lane: "voice",
-            runIdPrefix: `voice-realtime-consult:${callId}`,
-            args,
-            transcript: mapVoiceCallConsultTranscript(call, handlerContext),
-            surface: "a live phone call",
-            userLabel: "Caller",
-            assistantLabel: "Agent",
-            questionSourceLabel: "caller",
-            provider: agentProvider,
-            model,
-            thinkLevel,
-            fastMode: effectiveConfig.realtime.consultFastMode,
-            timeoutMs: effectiveConfig.responseTimeoutMs,
-            spawnedBy: requesterSessionKey,
-            contextMode: requesterSessionKey ? "fork" : undefined,
-            toolsAllow: (() => {
-              const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
-                effectiveConfig.realtime.toolPolicy,
-              );
-              return allowed?.length ? [...allowed, "voice_call"] : allowed;
-            })(),
-            toolBindings: {
-              voice_call: { kind: "active-call", callId: call.callId },
-            },
-            extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
-            abortSignal: handlerContext.abortSignal,
-          });
+              agentRuntime,
+              logger: log,
+              agentId,
+              sessionKey,
+              messageProvider: "voice",
+              senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+              senderIsOwner: false,
+              lane: "voice",
+              runIdPrefix: `voice-realtime-consult:${callId}`,
+              args,
+              transcript: mapVoiceCallConsultTranscript(call, handlerContext),
+              surface: "a live phone call",
+              userLabel: "Caller",
+              assistantLabel: "Agent",
+              questionSourceLabel: "caller",
+              runner: "agent-turn",
+              provider: responseModel?.provider,
+              model: responseModel?.model,
+              thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
+              fastMode: effectiveConfig.realtime.consultFastMode,
+              timeoutMs: effectiveConfig.responseTimeoutMs,
+              spawnedBy: requesterSessionKey,
+              toolPolicyCeilingSessionKey,
+              contextMode: requesterSessionKey ? "fork" : undefined,
+              toolsAllow: (() => {
+                const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
+                  effectiveConfig.realtime.toolPolicy,
+                );
+                return allowed?.length ? [...allowed, "voice_call"] : allowed;
+              })(),
+              toolBindings: {
+                voice_call: { kind: "active-call", callId: call.callId },
+              },
+              extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
+              abortSignal: handlerContext.abortSignal,
+            }),
+          );
         },
       );
     }
@@ -441,12 +477,7 @@ export async function createVoiceCallRuntime(params: {
 
   const localUrl = await webhookServer.start();
 
-  // Wrap remaining initialization in try/catch so the webhook server is
-  // properly stopped if any subsequent step fails.  Without this, the server
-  // keeps the port bound while the runtime promise rejects, causing
-  // EADDRINUSE on the next attempt.  See: #32387
   try {
-    // Determine public URL - priority: config.publicUrl > tunnel > legacy tailscale
     let publicUrl: string | null = config.publicUrl ?? null;
 
     if (!publicUrl && config.tunnel?.provider && config.tunnel.provider !== "none") {

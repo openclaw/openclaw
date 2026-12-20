@@ -75,21 +75,26 @@ Use an `openclaw-node://` invitation from the Gateway owner's browser to enroll
 without an account on the node or a Gateway token:
 
 ```bash
-openclaw node join "openclaw-node://join#<invitation>" \
-  --discovery-url https://discovery.example --display-name "Build Node"
+openclaw node join "openclaw-node://join#<invitation>" --display-name "Build Node"
 ```
 
 Keep the full link quoted: its fragment contains a single-use secret. The node
 generates its own private key locally, submits a signed description of its name,
-platform, commands, and capabilities, and waits for approval. Compare **all six
-digits** shown in the terminal with the owner's approval dialog. The owner must
+platform, commands, and capabilities, and waits for approval. Compare the **entire code**
+shown in the terminal with the owner's approval dialog: two groups of four characters
+on v2, or six digits on v1. The owner must
 review the advertised surface and explicitly click **Approve**. Deny the request
 if the codes differ; opening the dialog alone does not approve anything.
 
-Pairing assumes the invitation remains secret. The six-digit comparison does not
+Pairing assumes the invitation remains secret. The comparison code does not
 protect against wrong-node approval when an attacker has stolen the invitation
 and can observe and control Discovery's pairing-message delivery. If the link
 is exposed, do not approve requests made with that invitation.
+
+A v2 node stores separate signing and connection keys. It can run only approved
+node tools, not open an operator session. If you lose the keys or the owner
+resets remote access, request a new invitation. A v1 enrollment cannot open a
+v2 connection.
 
 After approval, the node verifies and saves the OpenClaw ID target and runs in
 the foreground. Add `--service` to install and run it as a user service instead.
@@ -101,9 +106,13 @@ the owner removes the node on the Access page and sends a new link.
 Options:
 
 - `--service`: Install and run the node host as an OS service after approval.
-- `--discovery-url <url>`: Discovery API origin, separate from the invitation.
-  An explicit value overrides the saved target's Discovery origin. There is no
-  default origin; provide this flag when none is saved. Use HTTPS (HTTP is
+- `--discovery-url <url>`: Discovery API origin. For a v2 link, the node uses
+  this override, the configured Discovery URL, or the claw's loader configuration.
+  The relay URL comes from the node's configuration or the loader. V1 invitations from a Gateway with
+  a configured Discovery origin carry it, so the flag is usually unnecessary.
+  The node uses this flag first, then the invitation's origin, then the saved
+  target's origin. There is no default origin; provide this flag when none of
+  those exists. Use HTTPS (HTTP is
   permitted only for localhost testbeds), without credentials, path, query, or
   fragment. OpenClaw never infers Discovery from the claw hostname or relay URL.
 - `--display-name <name>`: Set the self-reported node name shown during approval.
@@ -149,7 +158,7 @@ Options:
 - `--tls`: Use TLS for the gateway connection
 - `--no-tls`: Force a plaintext Gateway connection even when the local Gateway config enables TLS
 - `--tls-fingerprint <sha256>`: Expected TLS certificate fingerprint (sha256)
-- `--node-id <id>`: Override the client instance ID stored in shared SQLite state (does not reset pairing)
+- `--node-id <id>`: Override the client instance ID stored in the node's shared-state store (does not reset pairing)
 - `--display-name <name>`: Override the node display name
 - `--session-host`: Host worker sessions for this foreground process without changing the saved worker-hosting preference
 - `--auth-from-env`: Explicitly use environment Gateway credentials instead of the saved paired credential
@@ -253,7 +262,7 @@ Options:
 - `--tls`: Use TLS for the gateway connection
 - `--no-tls`: Force a plaintext Gateway connection even when the local Gateway config enables TLS
 - `--tls-fingerprint <sha256>`: Expected TLS certificate fingerprint (sha256)
-- `--node-id <id>`: Override the client instance ID stored in shared SQLite state (does not reset pairing)
+- `--node-id <id>`: Override the client instance ID stored in the node's shared-state store (does not reset pairing)
 - `--display-name <name>`: Override the node display name
 - `--commands <ids>`: Persist the command allowlist for the installed service (repeatable), with the same restrictions as `node run`.
 - `--all-commands`: Advertise the full default command surface and forget any saved `--commands` allowlist. Cannot be combined with `--commands`.
@@ -320,13 +329,16 @@ restart it with fresh config and credentials. While device pairing is pending,
 the node keeps reconnecting with exponential backoff capped at 30 seconds and
 connects automatically after approval. Startup failures, such as an expired
 setup code or an unavailable Gateway credential, print a redacted
-`[openclaw] Reason:` without requiring debug mode, including in service logs.
+`[openclaw] Reason:` in terminals and service logs by default.
 Set `OPENCLAW_DEBUG=1` to include stack traces.
+
+If the database schema is too new, `node run` exits with `78`.
+OpenClaw’s default systemd unit skips retries. Install a compatible build before restarting.
 
 ## Automatic updates
 
 Long-running packaged `node run` processes and installed node services check
-hourly for updates by default. A new version is prepared in a separate node
+hourly for updates by default, and again whenever they reconnect to the Gateway. A new version is prepared in a separate node
 runtime, leaving the global CLI package and a co-located Gateway in place.
 Activation waits until commands, terminals, workers, plugin work, pending output,
 and cleanup are idle. The node then restarts with its existing identity, pairing,
@@ -427,13 +439,14 @@ Run `openclaw devices list` again before approval.
 ### Identity and pairing state
 
 The headless node separates its client instance ID from the signed device
-identity that the Gateway uses for pairing and routing. This state lives in the
-OpenClaw state directory (`~/.openclaw` by default, or `$OPENCLAW_STATE_DIR`
-when set):
+identity that the Gateway uses for pairing and routing. The node saves
+connection metadata in its configured shared-state store. With SQLite, that
+store is `state/openclaw.sqlite` under `$OPENCLAW_STATE_DIR` (default
+`~/.openclaw`). Credential paths below are relative to the local client root.
 
 | State                                                                              | Purpose                                                                                                                          |
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `state/openclaw.sqlite` (`config_machine_state`, key `nodeHost.config`)            | Client instance ID, display name, and Gateway connection metadata. The client sends this ID as `instanceId`.                     |
+| Shared state (`config_machine_state`, key `nodeHost.config`)                       | Client instance ID, display name, and Gateway connection metadata. The client sends this ID as `instanceId`.                     |
 | `client/credentials.sqlite` (`device_identities`, `primary`)                       | Signed Ed25519 keypair and derived device ID. For signed connections, this device ID is the routed node ID and pairing identity. |
 | `client/credentials.sqlite` (`device_auth_tokens`, `gateway_origin_device_tokens`) | Paired device tokens, keyed by cryptographic device ID, role, and Gateway scope.                                                 |
 
@@ -442,7 +455,7 @@ primary device identity in the Gateway's state directory. Overriding `--node-id`
 does not change it. A node with its own state directory and key is separate, even
 on the same machine. Listing or describing nodes does not create identity credentials.
 
-`--node-id` changes only the client instance ID in shared SQLite state. It does
+`--node-id` changes only the client instance ID in the node's shared-state store. It does
 not change the cryptographic device ID or clear pairing auth. Migrating a retired
 `node.json` with `openclaw doctor --fix` likewise does not reset pairing. To
 revoke and re-pair a node:
@@ -475,8 +488,10 @@ the existing keypair and pairing tokens. Retained credential JSON stays consumed
 even if an older release recreates it; an existing valid stored identity remains
 authoritative. Malformed or conflicting sources remain unchanged and require the
 repair described in the diagnostic. Keep `client/credentials.sqlite` private;
-it contains the device keypair and auth tokens. Other retired node state remains
-part of `openclaw doctor --fix`.
+it contains the device keypair and auth tokens. A retired setting in
+`openclaw.json` is repaired at node startup when
+[Doctor's migration](/gateway/doctor/config-migrations) allows it. Other retired
+node state remains part of `openclaw doctor --fix`.
 
 Retired `node.json` and interrupted Doctor claims must contain valid UTF-8.
 Doctor reports malformed text as a recoverable warning and preserves its bytes
@@ -485,14 +500,11 @@ file, then rerun `openclaw doctor --fix` before starting the node host.
 
 ## Exec approvals
 
-`system.run` is gated by local exec approvals:
-
-- `$OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config`, or
-  `~/.openclaw/state/openclaw.sqlite#exec_approvals_config` when the variable is unset
-- [Exec approvals](/tools/exec-approvals)
-- From the Gateway, inspect with `openclaw approvals get --node <id|name|ip>` or
-  replace with `openclaw approvals set --node <id|name|ip> --file <path>`; see the
-  [Approvals CLI](/cli/approvals).
+The node enforces its [exec approvals](/tools/exec-approvals) policy from
+`exec_approvals_config` in its configured shared-state store. From the Gateway,
+inspect the policy with `openclaw approvals get --node <id|name|ip>` or replace
+it with `openclaw approvals set --node <id|name|ip> --file <path>`. See the
+[Approvals CLI](/cli/approvals).
 
 For approved async node exec, OpenClaw prepares a `systemRunPlan`
 before prompting. The later approved `system.run` forward reuses that stored
@@ -531,7 +543,8 @@ API origin for enrollment and descriptor refresh. A preview target saved without
 it does not connect: ask the owner to remove the node on the Access page, then re-join
 with a new link and `--discovery-url`, which keeps the target's verified trust. The origin is never inferred from
 the claw hostname or relay URL. Enrollment saves the selected origin; an explicit
-`--discovery-url` overrides a saved origin. There is no default Discovery origin.
+`--discovery-url` overrides the invitation's origin, which overrides a saved origin.
+There is no default Discovery origin.
 The origin must use HTTPS (HTTP is allowed
 only for localhost testbeds), without credentials, a path, query, or fragment.
 

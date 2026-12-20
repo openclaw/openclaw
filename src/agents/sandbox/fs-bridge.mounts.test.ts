@@ -9,7 +9,7 @@ import { createCanonicalFixtureSkill } from "../../skills/test-support/test-help
 import { bindHostSkillCatalog } from "../harness/host-skills.js";
 import { readInstalledSkill } from "../installed-skill-catalog.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
-import { resolveSandboxFileIdentity } from "./file-mutation-identity.js";
+import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { SandboxFsPathGuard } from "./fs-bridge-path-safety.js";
 import {
   createSandbox,
@@ -40,6 +40,33 @@ function mountedSandbox(
 
 describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
+
+  it.runIf(process.platform !== "win32")(
+    "filters OpenClaw ID keys in the mounted directory reached by an alias",
+    async () => {
+      await withTempDir("openclaw-id-mount-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const keys = path.join(root, "openclaw-id");
+        await fs.mkdir(path.join(workspace, "cache"), { recursive: true });
+        await fs.mkdir(keys);
+        await fs.symlink("cache", path.join(workspace, "alias"));
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(workspace, { binds: [`${keys}:/workspace/cache:ro`] }),
+        });
+        mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/cache" });
+        const run = mockedExecDockerRaw.getMockImplementation()!;
+        const ordinary = { name: "status.json", isDirectory: false };
+        mockedExecDockerRaw.mockImplementation(async (args, options) =>
+          getDockerArg(args, 1) === "readdir"
+            ? dockerExecResult(
+                JSON.stringify([ordinary, { name: "gateway-v2.key", isDirectory: false }]),
+              )
+            : run(args, options),
+        );
+        await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([ordinary]);
+      });
+    },
+  );
 
   it("binds skill instructions to the source of the guarded workspace read", async () => {
     await withTempDir("openclaw-skill-source-", async (root) => {
@@ -209,8 +236,8 @@ describe("sandbox effective filesystem mounts", () => {
         for (const filePath of ["alias", "absolute-alias", "/workspace/cache/hop", "/data/hop"]) {
           expect((await bridge.readFile({ filePath })).toString()).toBe("B");
           await expect(bridge.stat({ filePath })).resolves.not.toBeNull();
-          expect(await resolveSandboxFileIdentity({ bridge, filePath })).toBe(
-            path.join(replacement, "hop"),
+          expect(await resolveSandboxFileMutationQueueKey({ bridge, root: "r", filePath })).toBe(
+            `r\0${path.join(replacement, "hop")}`,
           );
         }
         expect(await bridge.resolveReadPolicyPath!({ filePath: "alias" })).toBe(
@@ -273,7 +300,7 @@ describe("sandbox effective filesystem mounts", () => {
         const open = mockedOpenRootFile.getMockImplementation()!;
         let fd: number | undefined;
         let closeCallOffset = 0;
-        using close = vi.spyOn(fsSync, "closeSync");
+        using close = vi.spyOn(fsSync, "close");
 
         mockedOpenRootFile.mockImplementationOnce(async (request) => {
           await fs.unlink(path.join(workspaceDir, target));
@@ -289,7 +316,6 @@ describe("sandbox effective filesystem mounts", () => {
           bridge.readFile({ filePath: path.join(workspaceDir, target) }),
         ).rejects.toThrow("hidden by another mount");
         expect(fd).toBeDefined();
-        // A released descriptor number can already identify another resource.
         const closeIndex = close.mock.calls.findIndex(
           ([descriptor], index) => index >= closeCallOffset && descriptor === fd,
         );
@@ -340,9 +366,9 @@ describe("sandbox effective filesystem mounts", () => {
           sandbox: mountedSandbox(workspaceDir),
         });
         expect((await bridge.readFile({ filePath: "marker" })).toString()).toBe("LITERAL_ROOT");
-        expect(await resolveSandboxFileIdentity({ bridge, filePath: "marker" })).toBe(
-          path.join(workspaceDir, "marker"),
-        );
+        expect(
+          await resolveSandboxFileMutationQueueKey({ bridge, root: "r", filePath: "marker" }),
+        ).toBe(`r\0${path.join(workspaceDir, "marker")}`);
         expect(await fs.readFile(path.join(decoy, "marker"), "utf8")).toBe("SLASH_ROOT_DECOY");
       });
     },
@@ -385,8 +411,8 @@ describe("sandbox effective filesystem mounts", () => {
         ["alias", "/workspace/cache/value"],
         ["outside", "/outside/value"],
       ] as const) {
-        expect(await resolveSandboxFileIdentity({ bridge, filePath })).toBe(
-          `container:${canonical}`,
+        expect(await resolveSandboxFileMutationQueueKey({ bridge, root: "r", filePath })).toBe(
+          `r\0container:${canonical}`,
         );
         await expect(bridge.readFile({ filePath })).rejects.toThrow(
           /container-only|escapes allowed mounts/,

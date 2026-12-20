@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import {
   embeddedAgentLog,
   formatErrorMessage,
@@ -8,6 +9,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { withCodexSessionTranscriptMirrorWrite } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import {
   composeSessionTranscriptWriteAssertion,
   publishSessionTranscriptUpdateByIdentity,
@@ -15,7 +17,10 @@ import {
   type SessionTranscriptTargetParams,
   type SessionTranscriptWriteLockParams,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexAsyncQuestions } from "./async-questions.js";
 import type { AttemptSettlementWarning } from "./attempt-terminal.js";
 import {
@@ -45,6 +50,8 @@ export type CodexAppServerTranscriptMirrorResult = {
   assistantMirrorIdentitiesOwned: string[];
   anchorsByMirrorIdentity: Map<string, TranscriptEntryAnchor>;
   messagesPresent: MirroredAgentMessage[];
+  unreadableMirrorIdentities?: Set<string>;
+  omittedMirrorIdentities?: ReadonlySet<string>;
   userMessageReceipts: MirroredUserMessageReceipt[];
 };
 
@@ -57,7 +64,42 @@ export function readMirroredAssistantText(
     : undefined;
 }
 
-export async function mirror(params: {
+const MAX_MIRROR_BATCH_BYTES = 8 * 1024 * 1024;
+const MAX_MIRROR_MESSAGE_BYTES = 32 * 1024 * 1024;
+const MAX_MIRROR_READ_BYTES = 64 * 1024 * 1024;
+const MAX_MIRROR_BATCH_MESSAGES = 32;
+
+class CodexMirrorPayloadTooLargeError extends Error {}
+
+function readMirrorCapacityFailure(error: unknown): "worker-oom" | "too-large" | undefined {
+  const candidates = collectErrorGraphCandidates(error, ({ cause, errors }) =>
+    Array.isArray(errors) ? [cause, ...errors] : [cause],
+  );
+  for (const cause of candidates) {
+    const fields = asOptionalRecord(cause);
+    if (
+      cause instanceof CodexMirrorPayloadTooLargeError ||
+      fields?.code === "TRANSCRIPT_MIRROR_READ_TOO_LARGE" ||
+      fields?.code === "SQLITE_TOOBIG" ||
+      fields?.errcode === 18 ||
+      (cause instanceof RangeError && cause.message === "Invalid string length")
+    ) {
+      return "too-large";
+    }
+    if (fields?.code === "ERR_WORKER_OUT_OF_MEMORY") {
+      return "worker-oom";
+    }
+  }
+  return undefined;
+}
+
+export type CodexCheckpointMirrorState = {
+  tainted: boolean;
+  maxBatchMessages?: number;
+  retryingSingleton?: boolean;
+};
+
+type MirrorParams = {
   assertCurrent?: () => void;
   assertWriteCurrent?: () => void;
   sessionId: string;
@@ -78,17 +120,151 @@ export async function mirror(params: {
   prepareAssistantTranscriptMessage?: EmbeddedRunAttemptParams["prepareAssistantTranscriptMessage"];
   config?: SessionTranscriptWriteLockParams["config"];
   skipBeforeMessageWriteHooks?: boolean;
-}): Promise<CodexAppServerTranscriptMirrorResult> {
-  const messages = params.messages.filter(isMirroredAgentMessage);
-  if (messages.length === 0) {
-    return {
-      assistantMirrorIdentitiesOwned: [],
-      anchorsByMirrorIdentity: new Map(),
-      messagesPresent: [],
-      userMessageReceipts: [],
-    };
-  }
+  omittedMirrorIdentities?: Set<string>;
+  checkpoint?: {
+    state: CodexCheckpointMirrorState;
+    advance: (count: number) => void;
+  };
+};
 
+export async function mirror(params: MirrorParams): Promise<CodexAppServerTranscriptMirrorResult> {
+  const owned = new Set<string>();
+  const result: CodexAppServerTranscriptMirrorResult = {
+    assistantMirrorIdentitiesOwned: [],
+    anchorsByMirrorIdentity: new Map(),
+    messagesPresent: [],
+    userMessageReceipts: [],
+  };
+  const state: CodexCheckpointMirrorState = params.checkpoint?.state ?? { tainted: false };
+  const omittedMirrorIdentities = params.omittedMirrorIdentities ?? new Set<string>();
+  let omitted = 0;
+  const advanceOmission = (message: MirroredAgentMessage) => {
+    applyCodexTranscriptTaint(message, state);
+    state.retryingSingleton = false;
+    params.checkpoint?.advance(1);
+  };
+  const skip = (message: MirroredAgentMessage) => {
+    const identity = readMirrorIdentity(message);
+    if (identity) {
+      omittedMirrorIdentities.add(identity);
+    }
+    omitted++;
+    advanceOmission(message);
+  };
+  const write = async (batch: MirroredAgentMessage[]): Promise<void> => {
+    const [first] = batch;
+    if (!first) {
+      return;
+    }
+    const limit = state.maxBatchMessages ?? MAX_MIRROR_BATCH_MESSAGES;
+    if (batch.length > limit) {
+      await write(batch.slice(0, limit));
+      await write(batch.slice(limit));
+      return;
+    }
+    const nextTaint = { tainted: state.tainted };
+    let committed: CodexAppServerTranscriptMirrorResult;
+    try {
+      committed = await mirrorBatch(params, batch, nextTaint);
+    } catch (error) {
+      const failure = readMirrorCapacityFailure(error);
+      if (!failure) {
+        throw error;
+      }
+      if (batch.length === 1) {
+        if (failure === "worker-oom" && !state.retryingSingleton) {
+          state.retryingSingleton = true;
+          state.maxBatchMessages = 1;
+          await write(batch);
+          return;
+        }
+        skip(first);
+        return;
+      }
+      state.maxBatchMessages = Math.floor(batch.length / 2);
+      await write(batch);
+      return;
+    }
+    state.tainted = nextTaint.tainted;
+    state.retryingSingleton = false;
+    if (params.checkpoint) {
+      params.checkpoint.advance(batch.length);
+    } else {
+      for (const identity of committed.assistantMirrorIdentitiesOwned) {
+        owned.add(identity);
+      }
+      for (const [identity, anchor] of committed.anchorsByMirrorIdentity) {
+        result.anchorsByMirrorIdentity.set(identity, anchor);
+      }
+      result.messagesPresent.push(...committed.messagesPresent);
+      if (committed.unreadableMirrorIdentities) {
+        result.unreadableMirrorIdentities ??= new Set();
+        for (const identity of committed.unreadableMirrorIdentities) {
+          result.unreadableMirrorIdentities.add(identity);
+        }
+      }
+      result.userMessageReceipts.push(...committed.userMessageReceipts);
+    }
+  };
+
+  let batch: MirroredAgentMessage[] = [];
+  let batchBytes = 0;
+  const flush = async () => {
+    await write(batch);
+    batch = [];
+    batchBytes = 0;
+  };
+  try {
+    for (const message of params.messages) {
+      if (!isMirroredAgentMessage(message)) {
+        continue;
+      }
+      const identity = readMirrorIdentity(message);
+      if (identity && omittedMirrorIdentities.has(identity)) {
+        await flush();
+        advanceOmission(message);
+        continue;
+      }
+      let bytes: number;
+      try {
+        bytes = Buffer.byteLength(JSON.stringify(message), "utf8");
+      } catch (error) {
+        if (readMirrorCapacityFailure(error) !== "too-large") {
+          throw error;
+        }
+        bytes = Infinity;
+      }
+      if (
+        batch.length >= (state.maxBatchMessages ?? MAX_MIRROR_BATCH_MESSAGES) ||
+        batchBytes + bytes > MAX_MIRROR_BATCH_BYTES
+      ) {
+        await flush();
+      }
+      batch.push(message);
+      batchBytes += bytes;
+    }
+    await write(batch);
+  } finally {
+    if (omitted > 0) {
+      embeddedAgentLog.warn("omitted oversized codex app-server transcript messages", {
+        runId: params.runId,
+        sessionId: params.sessionId,
+        omitted,
+      });
+    }
+  }
+  result.assistantMirrorIdentitiesOwned = [...owned];
+  if (omittedMirrorIdentities.size > 0) {
+    result.omittedMirrorIdentities = omittedMirrorIdentities;
+  }
+  return result;
+}
+
+async function mirrorBatch(
+  params: MirrorParams,
+  messages: MirroredAgentMessage[],
+  taint: { tainted: boolean },
+): Promise<CodexAppServerTranscriptMirrorResult> {
   const candidates = messages.map((source) => {
     const message = { ...source };
     const assistantItemIds = takeCodexAssistantItemIds(message);
@@ -98,8 +274,6 @@ export async function mirror(params: {
       message.role === "user"
         ? normalizeOptionalString("idempotencyKey" in message ? message.idempotencyKey : undefined)
         : undefined;
-    // Gateway-owned user keys keep optimistic client rows stable. Other rows use
-    // the provider mirror identity so retries find the exact logical message.
     const idempotencyKey =
       sourceUserIdempotencyKey ??
       (params.idempotencyScope
@@ -119,7 +293,6 @@ export async function mirror(params: {
     assistantItemIds?: readonly string[];
   }) => {
     try {
-      // Commentary and tool rows share the turn but cannot claim terminal ownership.
       const terminalOwner = params.terminalAssistantOwner;
       const terminalRunId =
         update.message.role === "assistant" &&
@@ -137,14 +310,11 @@ export async function mirror(params: {
         },
       });
     } catch (error) {
-      // A failed notification cannot turn a committed row into a retryable write.
       embeddedAgentLog.warn("failed to publish codex app-server transcript update", {
         error: formatErrorMessage(error),
       });
     }
   };
-  // A queued terminal must still match its prepared outcome before committing.
-  // Publication may trigger Stop afterward; that cannot erase a committed receipt.
   const assertWritable = composeSessionTranscriptWriteAssertion([
     params.assertCurrent,
     params.assertWriteCurrent,
@@ -167,12 +337,13 @@ export async function mirror(params: {
       };
       const nextAnchorsByMirrorIdentity = new Map<string, TranscriptEntryAnchor>();
       const nextMessagesPresent: MirroredAgentMessage[] = [];
+      const unreadableMirrorIdentities = new Set<string>();
       const nextUserMessageReceipts: MirroredUserMessageReceipt[] = [];
       const mirrorFacts = await transcript.readMessageFacts({
         idempotencyKeys: candidateIdempotencyKeys,
+        maxMessageBytes: MAX_MIRROR_READ_BYTES,
       });
       assertWritable();
-      const taint = { tainted: false };
       for (const {
         dedupeIdentity,
         idempotencyKey,
@@ -208,6 +379,9 @@ export async function mirror(params: {
         if (idempotencyKey && mirrorFacts.existingIdempotencyKeys.has(idempotencyKey)) {
           const persistedMessage = mirrorFacts.messagesByIdempotencyKey.get(idempotencyKey);
           const persistedAnchor = mirrorFacts.anchorsByIdempotencyKey.get(idempotencyKey);
+          if (persistedMessage === undefined) {
+            unreadableMirrorIdentities.add(dedupeIdentity);
+          }
           if (persistedMessage && isMirroredAgentMessage(persistedMessage)) {
             nextMessagesPresent.push(persistedMessage);
             if (
@@ -247,7 +421,6 @@ export async function mirror(params: {
               }
             : undefined;
         if (preparedUserMessage?.["__openclaw"].humanMentions !== undefined) {
-          // Hooks cannot move a selection by mutating the original text or spans in place.
           preparedUserMessage.content = structuredClone(preparedUserMessage.content);
           preparedUserMessage["__openclaw"].humanMentions = structuredClone(
             preparedUserMessage["__openclaw"].humanMentions,
@@ -262,16 +435,12 @@ export async function mirror(params: {
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           skipBeforeMessageWriteHooks: params.skipBeforeMessageWriteHooks,
-          // Only this turn's terminal row belongs to the outer attachment dispatcher.
           prepareAssistantTranscriptMessage: ownsTerminal
             ? params.prepareAssistantTranscriptMessage
             : undefined,
         });
         if (!nextMessage) {
           if (message.role === "assistant") {
-            // A transcript hook deliberately blocked this logical assistant row.
-            // Treat that as an authoritative persistence decision so delivery
-            // does not bypass the hook with a fallback mirror.
             recordAssistantOwnership(dedupeIdentity);
           }
           continue;
@@ -282,15 +451,10 @@ export async function mirror(params: {
         });
         let messageToAppend = withAttestation(restoredMessage);
         if (mirrorIdentity) {
-          // Hooks may replace the whole message. Restore the provider-owned
-          // identity so retries cannot turn a stale idempotency hit into evidence.
           messageToAppend = attachCodexMirrorIdentity(messageToAppend, mirrorIdentity);
         }
         messageToAppend = withRunOwnership(messageToAppend);
         if (message.role === "assistant" && message.openclawAsyncDelivery) {
-          // Async delivery ownership is provider-authored. Whole-message hooks may
-          // rewrite content, but must not turn the durable row into a terminal answer.
-          // Controls must not re-expose source text that a hook rewrote or redacted.
           const questions =
             isMirroredAgentMessage(messageToAppend) &&
             readMirroredAssistantText(messageToAppend) === asyncSourceText
@@ -303,12 +467,14 @@ export async function mirror(params: {
             },
           });
         }
-        // Whole-message hooks can replace metadata, but cannot erase source-owned taint.
         messageToAppend = applyCodexTranscriptTaint(messageToAppend, taint);
         messageToAppend = projectAgentHarnessTranscriptMessageForDisplay({
           hidden: message.display === false,
           message: messageToAppend,
         });
+        if (Buffer.byteLength(JSON.stringify(messageToAppend), "utf8") > MAX_MIRROR_MESSAGE_BYTES) {
+          throw new CodexMirrorPayloadTooLargeError();
+        }
         assertWritable();
         const {
           lifecycleRevision,
@@ -316,12 +482,9 @@ export async function mirror(params: {
           result: appended,
         } = await transcript.appendMessageWithMessageSequence({
           message: messageToAppend,
-          // Preliminary facts avoid hooks and payload work on normal retries.
-          // SQLite repeats this lookup under BEGIN IMMEDIATE for cross-process safety.
           idempotencyLookup: "scan",
           cwd: params.cwd,
         });
-        // A committed candidate remains owned even if the post-write authority check fails.
         if (appended && message.role === "assistant") {
           recordAssistantOwnership(dedupeIdentity);
         }
@@ -372,6 +535,7 @@ export async function mirror(params: {
         assistantMirrorIdentitiesOwned: [...nextAssistantMirrorIdentitiesOwned],
         anchorsByMirrorIdentity: nextAnchorsByMirrorIdentity,
         messagesPresent: nextMessagesPresent,
+        ...(unreadableMirrorIdentities.size > 0 ? { unreadableMirrorIdentities } : {}),
         userMessageReceipts: nextUserMessageReceipts,
       };
     },

@@ -3,18 +3,9 @@
   --segmented-surface: color-mix(in srgb, var(--bg) 80%, var(--bg-elevated) 20%);
   --segmented-selected: var(--bg-elevated);
   --segmented-border: color-mix(in srgb, var(--border) 50%, transparent);
-  /* Segments sit 3px (2px pad + 1px border) inside the field-radius track. */
   --segmented-item-radius: calc(var(--field-radius) - 3px);
 }
 
-/* Settings controls also appear outside the settings workspace: the login
-   gate, chat board controls, and the chat MCP form all use these primitives. */
-
-/* Shared rows and disclosures also render in cold chat dialogs. Keep their
-   structure with the shared controls, never behind the Settings route. */
-/* Section rhythm for embedded surfaces (tab panels, split layouts) that host
-   settings sections without .settings-page's centered column. Sections crammed
-   into a plain wrapper collapse to zero separation. */
 .settings-stack {
   display: flex;
   flex-direction: column;
@@ -39,14 +30,11 @@
   margin-top: var(--space-8);
 }
 
-/* A row's own details chevron: the quiet disclosure's glyph, as a button after the row's action. */
 .settings-details-toggle[aria-expanded="true"] svg {
   transform: rotate(90deg);
 }
 
-/* At the row's end, the glyph lines up with the other rows' chevrons, also when the control
-   wraps under the title on phones. The tooltip host is display: contents. */
-.settings-row__control > openclaw-tooltip:last-child > .settings-details-toggle {
+.settings-row__control > .settings-details-toggle:last-child {
   margin-inline: auto -6px;
 }
 
@@ -100,9 +88,6 @@
 
 .settings-row__control {
   display: flex;
-  /* No wrap here: Chromium sizes a wrappable shrink-to-fit flex container to
-     its widest item, collapsing multi-control clusters. The <=640px block
-     gives the cluster a definite width and enables wrapping there. */
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
@@ -122,7 +107,6 @@
   transition: background var(--duration-fast) var(--ease-out);
 }
 
-/* A disclosure that opens whole sections is its own one-row group. */
 .settings-row--nav.settings-group {
   border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   background: var(--card);
@@ -132,15 +116,16 @@
   background: var(--surface-hover);
 }
 
-/* Fully-inset ring: the group clips overflow, so an outer ring would vanish. */
+.settings-row[tabindex="-1"]:focus-visible {
+  outline-offset: -2px;
+}
+
 .settings-row--nav:focus-visible {
   outline: 2px solid transparent;
   outline-offset: -2px;
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ring) 80%, transparent);
 }
 
-/* The group clips row fills, but a focus ring is a line: flush rows round it to
-   the group's inner corner so it doesn't break at the curve. */
 .settings-group > .settings-row--nav:first-child:focus-visible,
 .settings-group
   > .provider-list
@@ -173,8 +158,6 @@
 .settings-row__chevron .session-css-icon {
   width: var(--list-row-icon-size);
   height: var(--list-row-icon-size);
-  /* Icons rely on currentColor; without this the SVG falls back to black fill
-     and disappears in dark mode. */
   stroke: currentColor;
   fill: none;
   stroke-width: var(--list-row-icon-stroke);
@@ -192,13 +175,11 @@
   }
 
   .settings-row__control {
-    /* Definite width makes flex-wrap size lines correctly (see desktop note). */
     width: 100%;
     max-width: 100%;
     flex-wrap: wrap;
   }
 
-  /* Navigation, toggle, and object-summary controls stay beside their labels. */
   .settings-row:is(.settings-row--nav, .settings-row--toggle, .cfg-object__summary) {
     flex-wrap: nowrap;
   }
@@ -211,9 +192,6 @@
   }
 }
 
-/* One control height inside settings clusters. Buttons, inputs, selects, and
-   segmented controls share 32px so mixed rows never show ragged heights.
-   Multi-select list boxes and textareas keep their natural height. */
 .settings-row__control .btn,
 .settings-section__actions .btn,
 .agents-toolbar-actions .btn,
@@ -243,17 +221,10 @@ select.settings-select:not([multiple]) {
   height: 16px;
 }
 
-/* A section with only actions keeps them on the trailing edge. */
 .settings-section__actions:only-child {
   margin-inline-start: auto;
 }
 
-/* One segmented control. Its height is the surrounding control height, so it
-   always matches the inputs and buttons beside it, and so is its radius; --compact
-   is the only other size, for dense menu rows. The surface keeps its 2px inset.
-   Many-option enums move whole segments to a new row, and labels only break between
-   words. Segments share any spare width, so a stretched or wrapped track never shows
-   an empty run. */
 .settings-segmented {
   min-height: var(--settings-control-height);
   align-items: stretch;
@@ -273,7 +244,6 @@ select.settings-select:not([multiple]) {
   flex-wrap: nowrap;
 }
 
-/* The parent selector also wins over the shared .btn hover/active chrome. */
 .settings-segmented > .settings-segmented__btn {
   display: inline-flex;
   flex: 1 1 auto;
@@ -326,7 +296,6 @@ select.settings-select:not([multiple]) {
   cursor: not-allowed;
 }
 
-/* Tab semantics, same control: the plugin settings tabs wear the segmented surface. */
 .hub-tabs.oc-segmented {
   min-height: var(--settings-control-height);
   align-items: stretch;
@@ -407,7 +376,6 @@ select.settings-select:not([multiple]) {
   font-size: var(--field-font-size);
 }
 
-/* Native controls own their box. */
 .settings-input,
 select.settings-select {
   border: 1px solid var(--field-border);
@@ -417,8 +385,6 @@ select.settings-select {
   padding: 7px var(--field-padding-inline);
 }
 
-/* Secret inputs also appear in the startup login gate. Keep these selectors
-   unscoped so the gate's mobile sizing rules retain higher specificity. */
 .settings-secret {
   position: relative;
   display: inline-flex;
@@ -456,7 +422,6 @@ select.settings-select {
 }
 
 @media (forced-colors: active) {
-  /* Forced colors suppress the shadow that marks keyboard focus above. */
   .settings-secret__toggle:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
@@ -469,7 +434,6 @@ select.settings-select {
   stroke-width: var(--chrome-icon-stroke);
 }
 
-/* Quiet count badge used by settings pages and the Skill Workshop. */
 .settings-count {
   display: inline-flex;
   align-items: center;
@@ -489,8 +453,6 @@ select.settings-select {
   }
 }
 
-/* One height per control at phone width. Search, filter, segmented, refresh, select and page
-   actions share the field height; a row's action is one step down, on the composer's 32px. */
 @media (max-width: 640px) {
   :root {
     --row-action-size: 32px;
@@ -500,12 +462,6 @@ select.settings-select {
   :root .transcripts-filters__trigger,
   :root .transcripts-page-menu__trigger {
     --settings-control-height: var(--settings-touch-control-height);
-  }
-
-  :root select.data-table-pagination__size {
-    --settings-control-height: var(--settings-touch-control-height);
-
-    height: var(--settings-control-height);
   }
 
   .data-table-pagination__controls button {
@@ -530,7 +486,6 @@ select.settings-select {
     min-height: var(--settings-control-height);
   }
 
-  /* Holds the chooser's height before it arrives, so the page doesn't shift. */
   :root openclaw-sessions-page .hub-page-header__actions {
     min-block-size: var(--settings-control-height);
   }
@@ -540,8 +495,7 @@ select.settings-select {
     --oc-icon-button-size: var(--settings-control-height);
   }
 
-  :root .settings-section .settings-section__actions .btn.btn--xs.btn--icon.channels-refresh,
-  :root .settings-section__actions .sessions-toolbar__new-session.btn--icon.btn--xs {
+  :root .settings-section .settings-section__actions .btn.btn--xs.btn--icon.channels-refresh {
     width: var(--settings-control-height);
     min-width: var(--settings-control-height);
     height: var(--settings-control-height);
@@ -550,8 +504,7 @@ select.settings-select {
 
   :root .cron-job-menu__trigger,
   :root .btn.secrets-store__menu-trigger,
-  :root .plugin-editor__menu .oc-icon-button,
-  :root openclaw-sessions-page td .session-row-menu-trigger {
+  :root .plugin-editor__menu .oc-icon-button {
     width: var(--row-action-size);
     min-width: var(--row-action-size);
     height: var(--row-action-size);

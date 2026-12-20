@@ -277,7 +277,7 @@ it("waits until minChars before idle flush", async () => {
 });
 
 const mediaUrls = ["https://example.com/a.png"];
-type FlushCase = [string, ReplyPayload[], ReplyPayload[]?, Partial<BlockStreamingCoalescing>?];
+type FlushCase = [string, ReplyPayload[], Partial<BlockStreamingCoalescing>?];
 it.each<FlushCase>([
   [
     "preserves notice markers",
@@ -285,18 +285,17 @@ it.each<FlushCase>([
       { text: "Compacting context...", isCompactionNotice: true },
       { text: "Model Fallback: openai/gpt-5.5", isFallbackNotice: true },
     ],
-    undefined,
     { joiner: "\n\n" },
   ],
   [
     "separates changed reply targets",
     [{ text: "Unthreaded caption" }, { mediaUrls, replyToId: "thread-2" }],
   ],
-])("%s", async (_name, payloads, expected, config) => {
+])("%s", async (_name, payloads, config) => {
   const { flushes, coalescer } = createCoalescer(config);
   payloads.forEach((payload) => coalescer.enqueue(structuredClone(payload)));
   await coalescer.flush({ force: true });
-  expect(flushes).toEqual(expected ?? payloads);
+  expect(flushes).toEqual(payloads);
   coalescer.stop();
 });
 
@@ -335,6 +334,58 @@ it("strips a malformed leading reply prefix without claiming reply intent", () =
 
 it("preserves split malformed fenced code", () => {
   const chunks = ["```text\n[[reply_to_", "current]\n```"];
+  const accumulator = createStreamingDirectiveAccumulator();
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));
+});
+
+it("keeps repeated final-tag examples in reasoning without leaking or rescanning the reply", () => {
+  const stream = createStreamingDirectiveAccumulator();
+  const sample = " consider <final> again";
+  stream.consume("<think>");
+  expect(stream.sourceText).toBe("<think>");
+  const started = performance.now();
+  for (let index = 0; index < 3_000; index++) {
+    stream.consume(sample);
+  }
+  stream.consume("</think><fi");
+  stream.consume("nal>NO_");
+  expect(stream.sourceText.endsWith("NO_")).toBe(false);
+  stream.consume("REPLY</final>", { final: true });
+  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(stream.sourceText).toBe("<think>" + sample.repeat(3_000) + "</think><final></final>");
+});
+
+it("reports the appended source only for chunks appended verbatim", () => {
+  const held = createStreamingDirectiveAccumulator();
+  held.consume("N");
+  expect([held.sourceText, held.sourceAppend]).toEqual(["", ""]);
+  held.consume("ot silent");
+  expect([held.sourceText, held.sourceAppend]).toEqual(["Not silent", undefined]);
+  held.consume(" and more");
+  expect([held.sourceText, held.sourceAppend]).toEqual(["Not silent and more", " and more"]);
+
+  for (const chunks of [
+    ["N", "O_RE", "PLY", "\n", "Checking."],
+    [" <th", "ink>Hidden</think>\n", "<fin", "al>NO_", "REPLY", "</final>"],
+    ["<think>plan</think><fin", "al>Visible", " reply", "</final>"],
+    ["Checking [", "[audio_", "as_voice]] ", "[[reply", "_to_current]]", " now."],
+    ["Checking\nM", "EDI", "A: ./fixture.txt", "\nnext"],
+  ]) {
+    const stream = createStreamingDirectiveAccumulator();
+    for (const [index, chunk] of chunks.entries()) {
+      const previous = stream.sourceText;
+      stream.consume(chunk, { final: index === chunks.length - 1 });
+      expect(stream.sourceText.startsWith(previous)).toBe(true);
+      if (stream.sourceAppend !== undefined) {
+        expect(stream.sourceAppend).toBe(stream.sourceText.slice(previous.length));
+      }
+    }
+  }
+});
+
+it("streams whitespace-only chunks after visible text", () => {
+  const chunks = ["X", "\n\n", "```text", "\n", "a b", "\n", "```", " ", "done", "\n"];
   const accumulator = createStreamingDirectiveAccumulator();
   const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
   expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));

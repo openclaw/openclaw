@@ -1,10 +1,11 @@
 import type { ProgressCard } from "@openclaw/gateway-protocol";
 import { createComponent, createSignal, merge } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubResizeObserver } from "../../../test-helpers/resize-observer.ts";
+import { createActiveSessionPlacement } from "../../../test-helpers/session-placement.ts";
 import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { captureChatDetailsSnapshot } from "../chat-details-snapshot.ts";
@@ -14,6 +15,7 @@ import {
   type ChatMessageCache,
 } from "../session-message-cache.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
+import { loadChatDetailsEnvironmentBody } from "./chat-details-desktop-loader.ts";
 import type { ChatDetailsSession } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatDetails, type ChatDetailsViewProps } from "./chat-details.tsx";
@@ -140,6 +142,117 @@ afterEach(() => {
 });
 
 describe("chat Details presentation", () => {
+  it.each(["machine", "People"] as const)(
+    "shows known %s in automatically docked Details while history is pending",
+    async (section) => {
+      await page.viewport(1700, 900);
+      const { panel } = await fixture(
+        props({
+          progressCard: undefined,
+          desktopPresentation: {
+            peopleLabel: "People",
+            outputsLabel: "Outputs",
+            subagentsWorkingLabel: "Working",
+          },
+          selectedSession: {
+            key: card.sessionKey,
+            kind: "direct",
+            ...(section === "machine"
+              ? {
+                  placement: createActiveSessionPlacement({
+                    runner: { kind: "device", status: "offline" },
+                  }),
+                }
+              : {
+                  participants: [
+                    { identity: { type: "profile", id: "alex" }, label: "Alex" },
+                    { identity: { type: "profile", id: "sam" }, label: "Sam" },
+                  ],
+                }),
+          },
+        }),
+        1320,
+        false,
+        "desktop",
+        true,
+      );
+
+      await expect.poll(() => panel.classList.contains("chat-details--docked")).toBe(true);
+      if (section === "machine") {
+        await loadChatDetailsEnvironmentBody();
+      }
+      const selector =
+        section === "machine"
+          ? ".chat-environment__row"
+          : '[data-details-group="people"] > summary';
+      await expect
+        .poll(() => panel.querySelector(selector)?.textContent ?? "")
+        .toContain(section === "machine" ? "worker:device" : "People: 2.");
+      expect(getComputedStyle(panel).visibility).toBe("visible");
+    },
+  );
+
+  it("opens a read-only machine row while session content is pending", async () => {
+    const view = await fixture(
+      props({
+        progressCard: undefined,
+        selectedSession: {
+          key: card.sessionKey,
+          kind: "direct",
+          placement: createActiveSessionPlacement({
+            runner: { kind: "device", status: "offline" },
+          }),
+        },
+      }),
+      600,
+      false,
+      "desktop",
+      true,
+    );
+
+    expect(view.trigger.hidden).toBe(false);
+    view.trigger.click();
+    await expect.element(page.getByText("worker:device", { exact: true })).toBeVisible();
+  });
+
+  it("starts discovery without rendering an error in empty desktop Details", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    onTestFinished(() => {
+      visibility.mockRestore();
+    });
+    const idle =
+      typeof window.requestIdleCallback === "function"
+        ? vi.spyOn(window, "requestIdleCallback").mockReturnValue(1)
+        : undefined;
+    if (idle) {
+      const cancelIdle = vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
+      onTestFinished(() => {
+        idle.mockRestore();
+        cancelIdle.mockRestore();
+      });
+    }
+    const started = Promise.withResolvers<void>();
+    const observe = vi.fn(() => started.resolve());
+    const { element } = await fixture(
+      props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
+      600,
+      false,
+      "desktop",
+    );
+    if (idle) {
+      const start = idle.mock.calls[0]?.[0];
+      if (!start) {
+        throw new Error("Expected Chat Details discovery to schedule an idle callback");
+      }
+      expect(observe).not.toHaveBeenCalled();
+      start({ didTimeout: false, timeRemaining: () => 10 });
+    }
+    await started.promise;
+    flush();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(element.querySelector(".lazy-view-error")).toBeNull();
+  });
+
   it("retains docking after connection admits geometry measured while offline", async () => {
     await page.viewport(1700, 900);
     stubResizeObserver();
@@ -296,9 +409,8 @@ describe("chat Details presentation", () => {
   );
 
   it.each(["transcript paint", "explicit open"] as const)(
-    "holds automatic content until %s and retains it through later hydration",
+    "keeps automatic Details quiet until %s and retains it through later hydration",
     async (release) => {
-      // A cold lazy import must not accidentally satisfy the initial hold assertion.
       await import("./chat-details-session.tsx");
       await page.viewport(1700, 900);
       const { update, open, conversation, trigger, panel } = await fixture(
@@ -314,20 +426,78 @@ describe("chat Details presentation", () => {
         panel.getBoundingClientRect().left,
       );
       expect(panel.querySelector(".chat-details-session")).toBeNull();
+      expect(getComputedStyle(panel).visibility).toBe("hidden");
+      expect(getComputedStyle(panel).opacity).toBe("0");
 
       if (release === "transcript paint") {
         update({ contentPending: false });
       } else {
         open(trigger);
       }
+      flush();
+      const fade = panel
+        .getAnimations()
+        .find(
+          (animation) =>
+            animation instanceof CSSTransition && animation.transitionProperty === "opacity",
+        );
+      expect(fade).toBeDefined();
+      fade!.pause();
+      fade!.currentTime = Number(fade!.effect!.getTiming().duration) / 2;
+      expect(Number(getComputedStyle(panel).opacity)).toBeGreaterThan(0);
+      expect(Number(getComputedStyle(panel).opacity)).toBeLessThan(1);
+      fade!.finish();
       await expect.poll(() => panel.querySelector(".chat-details-session")).not.toBeNull();
+      expect(getComputedStyle(panel).visibility).toBe("visible");
       const session = panel.querySelector(".chat-details-session");
       update({ contentPending: true });
       flush();
       expect(panel.querySelector(".chat-details-session")).toBe(session);
+      expect(getComputedStyle(panel).visibility).toBe("visible");
       expect(panel.querySelector("openclaw-panel-loading-skeleton")).toBeNull();
     },
   );
+
+  it("keeps same-pane tools independent while retaining outside and toast dismissal rules", async () => {
+    const { pane, conversation, trigger, panel } = await fixture();
+    const tools = document.createElement("div");
+    tools.className = "sidebar-region__right-runtime";
+    const closeTool = document.createElement("button");
+    tools.append(closeTool);
+    pane.append(tools);
+    const point = (target: EventTarget) => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true }));
+      flush();
+    };
+
+    trigger.click();
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.getAttribute("role")).toBe("dialog");
+    point(closeTool);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const dialog = document.createElement("dialog");
+    dialog.append(document.createElement("button"));
+    pane.append(dialog);
+    dialog.showModal();
+    await userEvent.keyboard("{Escape}");
+    expect(dialog.open).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const toast = document.createElement("button");
+    toast.className = "app-toast-lane--top-right";
+    pane.append(toast);
+    point(toast);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    point(conversation);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+    const neighbor = document.createElement("div");
+    neighbor.className = "sidebar-region";
+    pane.append(neighbor);
+    neighbor.append(tools);
+    point(closeTool);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
 
   it("automatically docks within the available pane, preserves intent, and releases its column", async () => {
     await page.viewport(1700, 900);
@@ -342,7 +512,6 @@ describe("chat Details presentation", () => {
       1320,
     );
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
-    // The first docked view also resolves the lazy session module.
     await expect
       .poll(() => panel.querySelector(".chat-details-session"), { timeout: 5_000 })
       .not.toBeNull();
@@ -364,7 +533,6 @@ describe("chat Details presentation", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const metadata = session.querySelector(".chat-details-session")!;
-    // A side panel consumes pane width even when the desktop stays wide.
     frame.style.width = "900px";
     await expect
       .poll(() => trigger.getAttribute("aria-expanded"), { timeout: 5_000 })
@@ -388,7 +556,6 @@ describe("chat Details presentation", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     trigger.click();
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
-    // ResizeObserver and the native popover settle on the browser's rendering turn.
     const shown = new Promise<void>((resolve) => {
       panel.addEventListener("toggle", () => resolve(), { once: true });
     });
@@ -463,7 +630,6 @@ describe("chat Details presentation", () => {
           }),
         { container: panel },
       );
-    // Load the public boundary, then measure a fresh scroll owner before its first layout turn.
     const prepared = mountContent();
     await expect
       .poll(() => panel.querySelector(".chat-environment__branch-controls button.chat-pr__diff"))
@@ -478,7 +644,6 @@ describe("chat Details presentation", () => {
       expect(headingBounds.left - panelBounds.left).toBeCloseTo(17);
       expect(panelBounds.right - headingBounds.right).toBeCloseTo(17);
     };
-    // Measure both widths before the scroll owner's first scheduled layout read.
     for (const width of [600, 300]) {
       panel.style.width = width + "px";
       expectHeadingInsets();
@@ -666,6 +831,42 @@ describe("chat Details presentation", () => {
     flush();
     expect(sessionSection.checkVisibility()).toBe(true);
     expect(progressSection.open).toBe(false);
+  });
+
+  it("keeps wrapped progress steps compact when reopening desktop Details", async () => {
+    const { panel, trigger } = await fixture(
+      props({
+        progressCard: {
+          ...card,
+          steps: [
+            { step: "Map the review queue and check the reference layout", status: "completed" },
+            {
+              step: "Build the local dashboard and cross-check the open changes",
+              status: "in_progress",
+            },
+          ],
+        },
+      }),
+      700,
+      false,
+      "desktop",
+    );
+    const togglePanel = () => {
+      trigger.click();
+      flush();
+    };
+    togglePanel();
+    const rows = () => [...panel.querySelectorAll(".session-progress-card__step")];
+    await expect.poll(() => rows().length).toBe(2);
+    await document.fonts.ready;
+    const heights = () => rows().map((row) => row.getBoundingClientRect().height);
+    const initial = heights();
+    expect(initial[0]).toBeGreaterThan(30);
+    togglePanel();
+    await expect.poll(() => getComputedStyle(panel).display).toBe("none");
+    togglePanel();
+    await new Promise(requestAnimationFrame);
+    expect(heights()).toEqual(initial);
   });
 
   it("constrains the popover to its conversation and above the composer after narrowing", async () => {

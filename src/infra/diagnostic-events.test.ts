@@ -301,22 +301,6 @@ describe("diagnostic-events", () => {
     expect(freeze.mock.calls.filter(([value]) => value === prepared[0])).toHaveLength(1);
   });
 
-  it("shares owned events with immutable plain leaves without cloning", async () => {
-    const clone = vi.spyOn(globalThis, "structuredClone");
-    const cycleTrackers = vi.spyOn(globalThis, "WeakSet");
-    const trace = Object.freeze({ ...diagnosticTraceInput });
-    const received = collectEvents(onInternal);
-    emitTrusted(Object.freeze({ ...modelStartedEvent(), trace }));
-    emitTrusted({ ...modelStartedEvent(), trace });
-    await drain();
-
-    expect(received[0]?.trace).toBe(trace);
-    expect(received[1]?.trace).toBe(trace);
-    expect(Object.isFrozen(received[0])).toBe(true);
-    expect(clone).not.toHaveBeenCalled();
-    expect(cycleTrackers).not.toHaveBeenCalled();
-  });
-
   it("keeps cyclic frozen graphs with mutable descendants isolated", async () => {
     const leaf = { value: "original" };
     const root: { child?: object; leaf: typeof leaf } = { child: undefined, leaf };
@@ -682,12 +666,14 @@ describe("diagnostic-events", () => {
     expect(events).toMatchObject([{ type: "tool.execution.error", toolCallId: "call-immutable" }]);
   });
 
-  it("skips uncloneable pending diagnostics during queue inspection", async () => {
-    onInternal(() => {});
-    emit({
+  it("rejects an uncloneable queued payload and delivers the following event", async () => {
+    const events = collectEvents(onInternal);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const invalidEvent = {
       ...modelStartedEvent("run-uncloneable", "call-uncloneable"),
       badValue: () => undefined,
-    } as never);
+    };
+    emit(invalidEvent);
     emitTrusted(toolErrorEvent("run-cloneable", "call-cloneable"));
 
     expect(
@@ -698,6 +684,13 @@ describe("diagnostic-events", () => {
           event.toolCallId === "call-cloneable",
       ),
     ).toBe(true);
+
+    await drain();
+
+    expect(events).toMatchObject([{ type: "tool.execution.error", toolCallId: "call-cloneable" }]);
+    expect(errors).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("[diagnostic-events] queue snapshot error type=model.call.started:"),
+    );
   });
 
   it("keeps trusted private data off shared internal diagnostic listeners", async () => {
@@ -830,6 +823,31 @@ describe("queued runtime diagnostic phases", () => {
     emitPhase(phase);
     await drain();
     expect(events).toEqual([]);
+  });
+
+  it("delivers trace intervals only to the OTel exporter and totals to every phase listener", async () => {
+    const trusted = collectEvents(onTrusted);
+    const sdk = collectEvents((listener) =>
+      onInternal(listener, { includeTrusted: ["diagnostic.phase.completed"] }),
+    );
+    const interval = { ...phase, details: { interval: true } };
+    phaseEmitter()!(interval);
+    await drain();
+    expect(trusted).toEqual([]);
+    const otel: unknown[] = [];
+    onTrusted(markTrustedOtelDiagnosticListener((event) => otel.push(event)));
+    const emitPhase = phaseEmitter()!;
+    emitPhase(interval);
+    emitPhase(phase);
+    await drain();
+    for (const events of [trusted, sdk]) {
+      expect(
+        events
+          .filter((event) => event.type === "diagnostic.phase.completed")
+          .map((event) => [event.durationMs, event.details?.interval]),
+      ).toEqual([[10, undefined]]);
+    }
+    expect(otel).toHaveLength(2);
   });
 
   it("uses the bounded diagnostic queue without displacing required lifecycle terminals", async () => {

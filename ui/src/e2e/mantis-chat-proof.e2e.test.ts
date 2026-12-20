@@ -1,4 +1,3 @@
-// Control UI Mantis proof covers the focused web chat browser path.
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
@@ -77,9 +76,8 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await page.getByText("Mantis web UI proof is ready.").waitFor({ timeout: 10_000 });
+      await page.getByText("Compacted context", { exact: true }).click();
       await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
-      // The working timer starts at the send click; pause first so the elapsed
-      // reading is exactly the virtual duration below, not inflated by real time.
       await pauseVirtualClock(page);
       await page.getByRole("button", { name: "Send message" }).click();
 
@@ -95,7 +93,7 @@ suite.define(() => {
       await page.getByText("saved 875.3k tokens (97.3%)", { exact: true }).waitFor();
       await page.locator(".chat-working-indicator").waitFor();
       const workingLabel = page.locator(".chat-working-indicator__status > span:first-child");
-      expect(await workingLabel.textContent()).toBe("Working…");
+      expect(await workingLabel.textContent()).toBe("Working");
       expect(await workingLabel.getAttribute("class")).toContain("sr-only");
       expect(
         await page
@@ -103,8 +101,6 @@ suite.define(() => {
           .allTextContents(),
       ).toEqual([]);
       await expect.poll(() => gateway.getRequests("connect")).toHaveLength(1);
-      // Keep each elapsed-time/heartbeat tick, without rendering every frame
-      // between the one-second clock readings or suspending pending RPC replies.
       for (let elapsedMs = 0; elapsedMs < 177_000; elapsedMs += 1_000) {
         await page.clock.fastForward(1_000);
       }

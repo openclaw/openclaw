@@ -1,31 +1,3 @@
-// Owner microbenchmark, not a whole-Gateway load test. Run separate CPU and allocation passes:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-pr-currency-measure.ts
-//   --output .local/currency.json [--allocations] [--base-owner-suffix base]
-// --base-owner-suffix compares control-ui-session-pr-{read,source,subscriptions}.<suffix>.ts.
-// Subscription snapshots must expose the current four-argument replace API.
-// --base-projection-suffix compares session-row-projection.<suffix>.ts (redirect its
-// materialize import to the matching baseline snapshot). --captures isolates row capture.
-// --unrelated-churn updates an unrelated archived session between batches of 64 validations/polls;
-// baseline read imports must point at control-ui-session-task-prs.<suffix>.ts as well.
-// --subscribe measures real subscribe handlers plus settled passive watcher work.
-// Its baseline also needs server-methods/control-ui.<suffix>.ts.
-// --subscriptions measures passive watcher polls with a runtime publication per poll;
-// iterations must be divisible by --clients and count watcher validations, not polls.
-// --task-receipts seeds one acknowledged synthetic PR per root/descendant and verifies delivery.
-// --count-membership instruments owner reads; run separately from CPU/allocation measurements.
-// --notifications --clients 65 measures participant-fact notifications (one event per turn);
-// --transcript-notifications measures metadata-only transcript notifications instead.
-// --receipt-changes inserts one receipt per turn and waits for its subscriber delivery.
-// --aa uses the baseline source for both arms as an identical-source control.
-// --large-state fills 35 GiB of real transcript pages and 62k workspace files before sampling.
-// --idle supplies the matching event-loop-only control. Iterations count events/idle turns.
-// Subscription arms install and stop their subscriptions outside each sample, so global
-// publications never exercise the other arm's watchers. Report checks separately from events.
-// Both arms share one prepared fixture; five pairs alternate AB/BA without rebuilding state.
-// Fixture setup is excluded: 10k persisted rows, 40 configured agents, 64 retained readers.
-// Each reader has four shared descendants created by a different profile.
-// Each arm acquires one physical source, then checks it at every reader's final assertion.
-// Preserve every arm, report host load, and interpret allocation-mode timing separately.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -58,13 +30,16 @@ const { values } = parseArgs({
     iterations: { type: "string", default: "4000" },
     warmup: { type: "string", default: "1000" },
     allocations: { type: "boolean", default: false },
+    "allocation-control": { type: "boolean", default: false },
     subscriptions: { type: "boolean", default: false },
     "task-receipts": { type: "boolean", default: false },
     "count-membership": { type: "boolean", default: false },
     subscribe: { type: "boolean", default: false },
     notifications: { type: "boolean", default: false },
     "transcript-notifications": { type: "boolean", default: false },
+    "entry-notifications": { type: "boolean", default: false },
     "receipt-changes": { type: "boolean", default: false },
+    controls: { type: "boolean", default: false },
     aa: { type: "boolean", default: false },
     "large-state": { type: "boolean", default: false },
     idle: { type: "boolean", default: false },
@@ -89,8 +64,10 @@ assert(
 );
 assert(!values.idle || values.notifications, "--idle requires --notifications");
 assert(!values["transcript-notifications"] || values.notifications);
+assert(!values["entry-notifications"] || values.notifications);
 assert(!values["receipt-changes"] || (values.notifications && values["task-receipts"]));
-assert(!values.aa || values["base-owner-suffix"]);
+assert(!(values.aa && values.controls));
+assert(!(values.aa || values.controls) || values["base-owner-suffix"]);
 assert(!(values.captures && watchSubscriptions), "Choose --captures or subscription work");
 assert(
   !values["unrelated-churn"] || ((!watchSubscriptions || values.subscriptions) && !values.captures),
@@ -103,6 +80,7 @@ assert(!values["base-projection-suffix"] || /^[a-z0-9-]+$/.test(values["base-pro
 const baseSuffix = values["base-owner-suffix"] ?? values["base-projection-suffix"];
 const sources = [
   ...(baseSuffix ? [{ name: "base", suffix: `.${baseSuffix}` }] : []),
+  ...(values.controls ? [{ name: "control", suffix: `.${baseSuffix}` }] : []),
   { name: "candidate", suffix: "" },
 ].map(({ name, suffix }) => {
   const projectionUrl = new URL(
@@ -295,7 +273,6 @@ try {
     { agentId: "main" },
   );
   if (values["large-state"]) {
-    // Offline synthetic fixture: canonical tables and allocated pages, never a sparse extension.
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
     const bytes = () => Number(db.prepare("PRAGMA page_count").get()!.page_count) * pageSize;
@@ -511,7 +488,6 @@ try {
           }
           const slot = index % readerCount;
           const target = await reads[slot]!();
-          // Churn may reacquire a grant; its source and task audience must stay identical.
           assert.equal(
             values["unrelated-churn"] ? target?.identity : target,
             values["unrelated-churn"] ? targets[slot]?.identity : targets[slot],
@@ -589,7 +565,6 @@ try {
           await subscriptions.stop();
           await scheduler.stop();
         };
-        // Capture the native owner during setup; instrumentation is absent from measured work.
         // oxlint-disable-next-line typescript/unbound-method -- Proxy preserves the receiver and setup restores the method.
         const track = AsyncWorkScope.prototype.track;
         if (values["receipt-changes"]) {
@@ -639,6 +614,11 @@ try {
               () => [...receiptScopes],
               () => undefined,
             );
+          } else if (values["entry-notifications"]) {
+            await upsertSessionEntryCore(
+              { agentId: "main", sessionKey: keyFor(index % readerCount) },
+              { updatedAt: Date.now() + index },
+            );
           } else if (!values.idle) {
             sessionChanges.emit({
               agentId: "main",
@@ -650,7 +630,6 @@ try {
                 : { facts: { kind: "participants", projectionChanged: false } as const }),
             });
           }
-          // Drain the owner's existing deferred pass, without adding a poll.
           await nextTurn();
         }
       };
@@ -700,7 +679,6 @@ try {
         const requests = owner.handler
           ? clients.map((client, index) => {
               const params = { sessionKeys: [], passiveSessionKeys: [keyFor(index)] };
-              // This owner benchmark supplies only the context consumed by the subscribe RPC.
               const context = {
                 controlUiSessionPullRequests: requestSubscriptions,
                 logGateway: {
@@ -744,7 +722,6 @@ try {
               await Promise.all(
                 requests.map((request) => Promise.resolve(owner.handler!(request))),
               );
-              // Include exactly the work scheduled by the request, without an extra poll.
               await settleReplacements();
             } else {
               if (values["unrelated-churn"]) {
@@ -753,7 +730,6 @@ try {
                   { label: `Churn ${index}` },
                 );
                 await projection.ensureMaterialized();
-                // Consume the publication's deferred audience pass before the explicit poll.
                 await nextTurn();
               }
               sessionChanges.emit({
@@ -788,12 +764,15 @@ try {
       membershipReads: () => membershipReads,
     });
   }
-  if (values.allocations) {
+  const allocationModes = values["allocation-control"] ? [false, true] : [values.allocations];
+  if (allocationModes.includes(true)) {
     inspector.connect();
     inspectorConnected = true;
   }
   const samples = [];
-  for (let pair = 0; pair < pairs; pair++) {
+  for (let pass = 0; pass < pairs * allocationModes.length; pass++) {
+    const pair = Math.floor(pass / allocationModes.length);
+    const allocations = allocationModes[pass % allocationModes.length];
     const order = pair % 2 === 0 ? arms : arms.toReversed();
     for (const arm of order) {
       await arm.prepare();
@@ -802,7 +781,7 @@ try {
       gc.length = 0;
       observer.takeRecords();
       observer.observe({ entryTypes: ["gc"] });
-      if (values.allocations) {
+      if (allocations) {
         await inspector.post("HeapProfiler.startSampling", {
           samplingInterval: 4096,
           includeObjectsCollectedByMajorGC: true,
@@ -820,7 +799,7 @@ try {
       const cpu = process.threadCpuUsage(cpuBefore);
       const after = process.memoryUsage();
       const hostLoadAfter = os.loadavg();
-      const sampled = values.allocations
+      const sampled = allocations
         ? (await inspector.post("HeapProfiler.stopSampling")).profile
         : undefined;
       await nextTurn();
@@ -965,14 +944,17 @@ try {
       subscribe: values.subscribe,
       notifications: values.notifications,
       transcriptNotifications: values["transcript-notifications"],
+      entryNotifications: values["entry-notifications"],
       receiptChanges: values["receipt-changes"],
       identicalSourceControl: values.aa,
+      interleavedControl: values.controls,
       largeState,
       idle: values.idle,
       unrelatedChurn: values["unrelated-churn"],
       captures: values.captures,
     },
-    allocationMode: values.allocations,
+    allocationMode: values["allocation-control"] ? "mixed" : values.allocations,
+    allocationModes,
     samples,
   };
   const output = `${JSON.stringify(result, null, 2)}\n`;

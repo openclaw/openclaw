@@ -1,13 +1,12 @@
-// What each part of /settings/mcp edits from the shared `mcp` config schema,
-// with no rendering imports.
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigUiHints } from "../../api/types.ts";
+import { registerMcpManagementEnglish } from "../../i18n/locales/en-mcp-management.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-// Stable schema identity keeps the config view's analysis cached across renders.
+registerMcpManagementEnglish();
+
 const mcpSettingsSchemas = new WeakMap<Record<string, unknown>, unknown>();
 
-/** The `mcp` section without its servers, which the server list owns. */
 export function mcpSettingsSchema(schema: unknown): unknown {
   const root = asConfigRecord(schema);
   const mcpSchema = asConfigRecord(asConfigRecord(root?.properties)?.mcp);
@@ -20,7 +19,6 @@ export function mcpSettingsSchema(schema: unknown): unknown {
     return hit;
   }
   const { servers: _servers, apps, ...retained } = mcpProperties;
-  // The Apps switch is a plain row; only its sandbox details stay in the schema form.
   const appsSchema = asConfigRecord(apps);
   const appsProperties = asConfigRecord(appsSchema?.properties);
   const { enabled: _enabled, ...appsRetained } = appsProperties ?? {};
@@ -47,25 +45,18 @@ function serverSchemaOf(schema: unknown): Record<string, unknown> | null {
   return asConfigRecord(asConfigRecord(mcpProperties?.servers)?.additionalProperties);
 }
 
-/** Every field the server schema names; anything else on a server is a custom entry. */
 export function mcpServerFieldNames(schema: unknown): string[] {
   return Object.keys(asConfigRecord(serverSchemaOf(schema)?.properties) ?? {});
 }
 
 const STDIO_FIELDS = ["cwd", "env"];
 const HTTP_FIELDS = ["url", "auth", "headers"];
-// The row's switch and the panel's own connection controls edit these.
 const PANEL_OWNED_FIELDS = new Set(["enabled", "transport", "command", "args"]);
 const HTTP_ONLY_FIELDS = new Set([...HTTP_FIELDS, "oauth", "sslVerify", "clientCert", "clientKey"]);
 const STDIO_ONLY_FIELDS = new Set(STDIO_FIELDS);
 
-// `auth` is the literal "oauth" or nothing, so it reads as a switch rather than a text field.
 const OAUTH_SWITCH_SCHEMA = { type: "boolean" };
 
-/**
- * One server's fields, connection first. Fields of the other connection kind stay
- * hidden unless this server already sets them, so nothing saved becomes unreachable.
- */
 export function mcpServerSchema(
   schema: unknown,
   server: Record<string, unknown> | null,
@@ -103,10 +94,8 @@ const SERVER_FIELD_LABELS: Record<string, () => string> = {
 
 const SERVER_FIELD_ORDER = [...STDIO_FIELDS, ...HTTP_FIELDS];
 
-// Inside one server's panel, the "MCP" in every label only repeats where you are.
 const stripMcpPrefix = (label: string) => label.replace(/^MCP (Server )?/u, "");
 
-/** Per-server labels and tiers: connection details are common, secrets included. */
 export function mcpServerHints(hints: ConfigUiHints): ConfigUiHints {
   const prefix = "mcp.servers.*.";
   const next: ConfigUiHints = { ...hints };

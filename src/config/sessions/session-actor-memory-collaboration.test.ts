@@ -22,23 +22,17 @@ import {
   addSessionMemberInWorker,
   recordSessionParticipantInWorker,
   removeSessionMemberInWorker,
+  setSessionMemberAccessInWorker,
 } from "./session-sharing-store.async.js";
 import { readSessionMembersInWorker } from "./session-sharing-store.js";
 import { listSessionSuggestions } from "./session-suggestion-store.read.js";
 import type { SessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory collaboration opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory collaboration allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory collaboration opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory collaboration allocated a worker"));
 
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
 const env = { OPENCLAW_STATE_DIR: "/synthetic/memory-collaboration" };
@@ -135,11 +129,31 @@ describe("memory collaboration through the public adapters", () => {
         identityId: "viewer",
         addedBy: "owner",
         addedAt: 10,
+        access: "suggest",
       });
       expect(grant.inserted).toBe(true);
       expect((await readSessionMembersInWorker(scope)).members).toEqual([
-        { identityId: "viewer", addedBy: "owner", addedAt: 10 },
+        { identityId: "viewer", addedBy: "owner", addedAt: 10, access: "suggest" },
       ]);
+      expect(
+        await setSessionMemberAccessInWorker(scope, { identityId: "absent", access: "send" }),
+      ).toBeUndefined();
+      expect(
+        await setSessionMemberAccessInWorker(scope, { identityId: "viewer", access: "read" }),
+      ).toEqual({ changed: true, previousAccess: "suggest" });
+      expect((await readSessionMembersInWorker(scope)).members).toEqual([
+        { identityId: "viewer", addedBy: "owner", addedAt: 10, access: "read" },
+      ]);
+      expect(
+        await setSessionMemberAccessInWorker(scope, { identityId: "viewer", access: "read" }),
+      ).toEqual({ changed: false, previousAccess: "read" });
+      await expect(
+        setSessionMemberAccessInWorker(scope, {
+          identityId: "viewer",
+          access: "send",
+          expectedSessionId: "replaced",
+        }),
+      ).rejects.toThrow("session changed");
       await removeSessionMemberInWorker(scope, "viewer", grant.member);
       await addSessionMemberInWorker(scope, {
         identityId: "viewer",
@@ -154,7 +168,7 @@ describe("memory collaboration through the public adapters", () => {
     } finally {
       stop();
     }
-    expect(observed).toEqual([true, false, true]);
+    expect(observed).toEqual([true, true, false, true]);
   });
 
   it("serializes participant increments and owner assignment with ordinary turn patches", async () => {

@@ -13,14 +13,11 @@ import {
   createColdPluginFixture,
   isColdPluginRuntimeLoaded,
 } from "./test-helpers/cold-plugin-fixtures.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-usage-metadata", () => {
   vi.restoreAllMocks();
   clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
 });
 
 function createUsageSnapshot(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
@@ -78,7 +75,7 @@ it("reuses the Gateway inventory while applying current alias and activation pol
 it.each(["absent", "workspace", "environment", "partial"] as const)(
   "uses cold metadata when the operation snapshot is %s",
   (scope) => {
-    const root = makeTrackedTempDir("openclaw-usage-metadata", tempDirs);
+    const root = makePluginDir();
     const fixture = createColdPluginFixture({
       rootDir: root,
       pluginId: "cold-usage",

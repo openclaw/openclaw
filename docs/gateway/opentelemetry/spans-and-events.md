@@ -13,7 +13,18 @@ read_when:
 - `openclaw.gateway.rpc.response`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.dispatch`
   - Completed phase observations with `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, and `openclaw.gateway.rpc.outcome`
   - Handler spans include `openclaw.gateway.rpc.admission_ms`; dispatch spans include `openclaw.gateway.rpc.response`, the response state at dispatch settlement
-  - Preserve a supplied upstream request parent; they do not introduce a long-lived RPC parent span or change downstream trace propagation
+  - Preserve a supplied upstream request parent; they do not change downstream trace propagation
+  - The dispatch span opens when the request is received and is the parent of the request's phase spans (including authority and preparation before the handler runs) and SQLite worker request spans. `chat.send` phases measured after the request is acknowledged (`startup`, `steer`, `queued`) belong to the run's trace under `openclaw.message.processed`; a steer settlement into a run that is already active has no run span to join and exports as a root span (or under a supplied upstream parent)
+- `openclaw.diagnostic.phase`
+  - `openclaw.phase` (for example `chat.send.persist` or `chat.send.detail.persist.transcript.commit`), optional `openclaw.phase.cpu_*`, and `openclaw.phase.detail.*` (session and run identity details only with `captureContent: true`)
+  - Each span covers one measured interval; a phase that runs twice in one request exports two spans. If a request records more intervals than the trace keeps, the phase also exports one total span with `openclaw.phase.detail.intervalsTruncated=true`. `chat.send` phases carry `openclaw.phase.detail.stage` (`request`, `startup`, `steer`, or `queued`)
+  - `chat.send.detail.run_admission.steer_settlement` is split into what the steer waited behind: `…steer_settlement.active_run_accept` (the active run accepting the message) and `…steer_settlement.active_run_commit` (the active run committing it)
+  - `gateway.startup` is a root span for each Gateway start: `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config`, or `manual`), `previousExit` (how the previous process ended), and `restartReason`. The same facts are logged once at boot as `gateway boot: kind=… previousExit=… reason=…`
+  - `gateway.plugin_reload` is a root span for each plugin hot reload: `trigger`, `outcome`, `pluginIds`, `generation`, and `interruptedCalls`. A plugin call force-retired by the reload exports `gateway.plugin_reload.interrupted_call` in its own trace, with a span link to the reload
+- `openclaw.sqlite.request`
+  - One span per SQLite worker request inside a traced request or run: `db.system.name` (`sqlite`), `openclaw.sqlite.kind` (`read` or `writer`), and `openclaw.sqlite.request_class` (a bounded operation label, never SQL text or values)
+  - Timing, in milliseconds, when measured: `openclaw.sqlite.queue_wait_ms`, `delivery_ms`, `admission_wait_ms`, `lock_wait_ms`, `execute_ms`, `commit_ms`, `native_commit_ms`, `wal_checkpoint_ms`, and `wal_checkpoint_overlap_ms`. `openclaw.sqlite.lock_holder_operation` names the operation that held the write lock when this request had to wait for it
+  - Requests shorter than 1 ms and requests with no traced parent are not exported
 
 - `openclaw.model.usage`
   - `openclaw.channel`, `openclaw.provider`, `openclaw.model`, optional `openclaw.agent` (the agent that owns the run when known)
@@ -210,7 +221,7 @@ record. A representative event has this shape:
   it is not provider-reported billing. Trace context can also include
   `parentSpanId`.
 
-The Gateway's `/tmp/openclaw/openclaw-YYYY-MM-DD.log` JSONL file and
+The Gateway's `<stateDir>/logs/openclaw-YYYY-MM-DD.log` JSONL file and
 `diagnostics.otel.logsExporter: "stdout"` contain ordinary log records, not raw
 `model.usage` events. Public diagnostic subscriptions and
 `diagnostics.stability` do not expose trusted core usage events. The

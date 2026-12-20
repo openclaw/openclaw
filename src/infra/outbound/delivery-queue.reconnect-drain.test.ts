@@ -2,11 +2,8 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { controlNextRecoverySleep } from "../../../test/helpers/infra/delivery-recovery.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { drainPendingDeliveries as drainPluginPendingDeliveries } from "../../plugin-sdk/delivery-queue-runtime.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import {
@@ -337,12 +334,10 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     });
     const startupRecovery = recover(startupLog);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([blocker.entered, healthyRecovered.promise]),
-          startupRecovery,
-          "Independent account must settle before blocked startup recovery",
-        ),
+      await waitForGate(
+        Promise.all([blocker.entered, healthyRecovered.promise]),
+        startupRecovery,
+        "Independent account must settle before blocked startup recovery",
         signal,
       );
       expect((await pending()).map((entry) => entry.id)).toEqual([blockedId]);
@@ -384,7 +379,6 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
   });
 
   it("skips entries that an in-flight live delivery has actively claimed", async () => {
-    // #70386: reconnect must share the live sender's active claim.
     const id = await enqueue();
     const claimResult = await withActiveDeliveryClaim(id, async () => {
       await drain();

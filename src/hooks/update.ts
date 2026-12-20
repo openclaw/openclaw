@@ -29,7 +29,6 @@ type HookPackUpdateOutcome = {
   nextVersion?: string;
 };
 
-/** Integrity drift payload enriched with hook pack identity and dry-run state. */
 type HookPackUpdateIntegrityDriftParams = HookNpmIntegrityDriftParams & {
   hookId: string;
   resolvedSpec?: string;
@@ -37,7 +36,6 @@ type HookPackUpdateIntegrityDriftParams = HookNpmIntegrityDriftParams & {
   dryRun: boolean;
 };
 
-/** Update npm-installed hook packs and return config changes plus per-pack outcomes. */
 export async function updateNpmInstalledHookPacks(params: {
   config: OpenClawConfig;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
@@ -48,10 +46,10 @@ export async function updateNpmInstalledHookPacks(params: {
   beforePersistentApply?: () => void;
   specOverrides?: Record<string, string>;
   onIntegrityDrift?: (params: HookPackUpdateIntegrityDriftParams) => boolean | Promise<boolean>;
+  signal?: AbortSignal;
 }) {
   const logger = params.logger ?? {};
   const transactionRequest = resolvePluginInstallTransactionRequest(params);
-  // The caller owns the config commit and settles every staged payload/record together.
   const persistence = params.dryRun
     ? undefined
     : {
@@ -74,6 +72,9 @@ export async function updateNpmInstalledHookPacks(params: {
   let changed = false;
 
   for (const hookId of targets) {
+    if (params.signal?.aborted) {
+      break;
+    }
     const record = installs[hookId];
     if (!record) {
       outcomes.push({
@@ -93,8 +94,6 @@ export async function updateNpmInstalledHookPacks(params: {
     }
 
     const effectiveSpec = params.specOverrides?.[hookId] ?? record.spec;
-    // Only enforce the stored integrity when the update uses the same spec.
-    // Spec overrides intentionally resolve a new tarball identity.
     const expectedIntegrity =
       effectiveSpec === record.spec
         ? expectedIntegrityForUpdate(record.spec, record.integrity)
@@ -120,7 +119,6 @@ export async function updateNpmInstalledHookPacks(params: {
       continue;
     }
     const currentVersion = await readInstalledPackageVersion(installPath);
-    // Preserve the callback's captured options and receiver during asynchronous installation.
     const integrityDriftContext = {
       hookId,
       dryRun: Boolean(params.dryRun),

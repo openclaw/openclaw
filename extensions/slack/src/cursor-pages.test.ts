@@ -1,4 +1,3 @@
-// Slack tests cover cursor pagination behavior.
 import { describe, expect, it, vi } from "vitest";
 import { collectSlackCursorPages } from "./cursor-pages.js";
 

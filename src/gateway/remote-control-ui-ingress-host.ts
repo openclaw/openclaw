@@ -18,7 +18,6 @@ export type GatewayControlUiIngressHost = {
 
 const hosts = new WeakMap<GatewayContextResolver, GatewayControlUiIngressHost>();
 
-/** The listener owner publishes its adapters before plugin services start. */
 export function bindGatewayControlUiIngressHost(
   owner: GatewayContextResolver,
   host: GatewayControlUiIngressHost,

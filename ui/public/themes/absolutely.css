@@ -1,10 +1,7 @@
-/* Absolutely palette; selected by index.html and app/theme.ts. */
-
 :root[data-theme="absolutely"],
 :root[data-theme="absolutely-light"] {
   --accent-foreground: #ffffff;
   --chat-send-foreground: var(--accent-foreground);
-  --sidebar-rail-action-stroke-width: 2.15px;
   --sidebar-rail-surface: color-mix(in srgb, var(--text) 4%, var(--bg-content));
   --bg: color-mix(in srgb, var(--text) 2%, var(--bg-content));
   --bg-muted: color-mix(in srgb, var(--text) 4%, var(--bg-content));
@@ -15,19 +12,14 @@
   --input: var(--border);
   --overlay-border: var(--border);
   --secondary: var(--bg-accent);
-  /* Components draw their own contour; elevation adds only the two soft shadows. */
   --shadow-md: 0 3px 7.5px rgba(0, 0, 0, 0.04), 0 0 20px rgba(0, 0, 0, 0.05);
   --overlay-shadow: var(--shadow-md);
-  /* Typography is this theme's signature: a grotesque for chrome, a reading
-     serif for chat prose (styles/fonts.css self-hosts both). The stacks keep
-     system fallbacks so a failed font load degrades instead of blanking text. */
   --font-body: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-chat: "Lora", Georgia, "Times New Roman", serif;
 }
 
 :root[data-theme="absolutely"] {
   --shell-divider-size: calc(var(--resize-handle-line-size) / 2);
-  /* Terracotta stays the accent; neutral graphite keeps nested surfaces clear. */
   --ring: #d97757;
   --accent: #d97757;
   --accent-hover: #e68b6b;
@@ -37,7 +29,6 @@
   --primary: #d97757;
   --primary-hover: #e68b6b;
   --primary-foreground: #241f1b;
-  /* White action glyphs keep their contrast when hover and press step the fill. */
   --chat-send-hover-bg: color-mix(in srgb, var(--primary) 86%, var(--primary-foreground));
   --sidebar-rail-action-hover-bg: var(--accent-hover);
   --sidebar-rail-action-active-bg: color-mix(
@@ -47,15 +38,12 @@
   );
   --selection-bg: #5b7694;
 
-  /* Deepen only the text-bearing destructive fill; keep danger accents vivid. */
   --destructive: #d32f2f;
   --destructive-hover: #bc2a2a;
 
-  /* Focus — clay ring */
   --focus: rgba(217, 119, 87, 0.2);
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 3px color-mix(in srgb, var(--ring) 75%, transparent);
 
-  /* Keep reading deep; floating panels lift, and the composer lifts further. */
   --bg-content: #1b1b1a;
   --bg-accent: color-mix(in srgb, var(--text) 4%, var(--bg-content));
   --bg-elevated: color-mix(in srgb, var(--text) 8%, var(--bg-content));
@@ -99,7 +87,6 @@
 
 :root[data-theme="absolutely-light"] {
   --shell-divider-size: calc(var(--resize-handle-line-size) / 2);
-  /* Keep the soft accent; primary fills are deeper so white labels stay readable. */
   --ring: #cc7d5d;
   --accent: #cc7d5d;
   --accent-hover: #c37353;
@@ -110,7 +97,6 @@
   --primary-hover: #995d45;
   --primary-foreground: #ffffff;
 
-  /* Navigation recedes; the reading canvas and elevated controls stay distinct. */
   --bg-accent: var(--bg);
   --bg-elevated: color-mix(in srgb, var(--bg-content) 50%, white);
   --bg-hover: color-mix(in srgb, var(--text) 5%, var(--bg-content));

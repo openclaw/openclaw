@@ -26,7 +26,6 @@ describe.each(["cold", "populated"])("command-auth fixture with a %s predecessor
     entries.push(entry);
     stageActivePluginRegistry(registry, "predecessor-cache", "gateway-bindable", "/predecessor");
     if (mode === "cold") {
-      // Retire only this test's scratch registry, never the ambient predecessor.
       rollbackStagedPluginRegistry({
         activeRegistry: null,
         key: null,
@@ -40,7 +39,6 @@ describe.each(["cold", "populated"])("command-auth fixture with a %s predecessor
       : undefined;
     const expectedAuthority = mode === "populated" ? true : undefined;
     expect(authority?.()).toBe(expectedAuthority);
-    // Registered before the fixture's cleanup: Vitest runs finished hooks as a stack.
     onTestFinished(() => {
       expect(captureActivePluginRegistrySnapshot()).toEqual(previous);
       expect(getActivePluginRegistry()).toBe(previous.activeRegistry);

@@ -119,29 +119,24 @@ function activeProviderFromTalk(talk: TalkConfig): string | undefined {
   return talk.providers ? findNormalizedProviderKey(talk.providers, provider) : provider;
 }
 
-/** Resolve the explicitly selected or sole authored Talk speech provider. */
 export function resolveConfiguredTalkSpeechProviderId(
   config: Pick<OpenClawConfig, "talk">,
 ): string | undefined {
   return config.talk ? activeProviderFromTalk(config.talk) : undefined;
 }
 
-/** Resolve the explicitly selected or sole authored Talk realtime provider. */
 export function resolveConfiguredTalkRealtimeProviderId(
   config: Pick<OpenClawConfig, "talk">,
 ): string | undefined {
   return config.talk?.realtime ? activeProviderFromTalk(config.talk.realtime) : undefined;
 }
 
-/**
- * Normalize persisted Talk config into the canonical provider/providers shape.
- * Legacy flat provider fields are ignored here so core config stays provider-agnostic.
- */
 export function normalizeTalkSection(value: TalkConfig | undefined): TalkConfig | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
 
+  const transcriptionProvider = normalizeOptionalString(value.transcription?.provider);
   return omitUndefinedTalkFields<TalkConfig>({
     agentId: normalizeOptionalString(value.agentId),
     speechLocale: normalizeOptionalString(value.speechLocale),
@@ -152,11 +147,11 @@ export function normalizeTalkSection(value: TalkConfig | undefined): TalkConfig 
     silenceTimeoutMs: normalizeInteger(value.silenceTimeoutMs, 1),
     providers: normalizeTalkProviders(value.providers),
     realtime: normalizeTalkRealtimeConfig(value.realtime),
+    transcription: transcriptionProvider ? { provider: transcriptionProvider } : undefined,
     provider: normalizeOptionalString(value.provider),
   });
 }
 
-/** Return a config copy with `talk` normalized when a valid Talk section is present. */
 export function normalizeTalkConfig(config: OpenClawConfig): OpenClawConfig {
   if (!config.talk) {
     return config;
@@ -171,10 +166,6 @@ export function normalizeTalkConfig(config: OpenClawConfig): OpenClawConfig {
   };
 }
 
-/**
- * Resolve the single active Talk speech provider and its provider-owned config.
- * Ambiguous multi-provider config stays unresolved until `talk.provider` names one.
- */
 export function resolveActiveTalkProviderConfig(
   talk: TalkConfig | undefined,
 ): ResolvedTalkConfig | undefined {
@@ -191,10 +182,6 @@ export function resolveActiveTalkProviderConfig(
   };
 }
 
-/**
- * Build the gateway `talk.config` payload from canonical Talk config.
- * The response includes canonical provider data plus the resolved provider when selection is unambiguous.
- */
 export function buildTalkConfigResponse(
   normalized: TalkConfig | undefined,
 ): TalkConfigResponse | undefined {

@@ -235,7 +235,6 @@ export async function withNodeWorkerTransferHttpRequest<T>(
     () => ({ ok: true as const }),
     (error: unknown) => {
       stopWriter.abort(error);
-      // Keep complete responses readable so server diagnostics can still win.
       if (!receivedResponse?.complete) {
         const cause = error instanceof Error ? error : new Error(String(error));
         receivedResponse?.destroy(cause);
@@ -250,7 +249,6 @@ export async function withNodeWorkerTransferHttpRequest<T>(
     response = await responseReady.promise;
     const result = await consume(response);
     responseAccepted = true;
-    // A verified response may precede the last drain event, even after all bytes arrived.
     if (bodySubmitted()) {
       pendingDrain?.resolve();
     }
@@ -258,8 +256,6 @@ export async function withNodeWorkerTransferHttpRequest<T>(
   } catch (error) {
     consumed = { ok: false, error };
   }
-  // A final response can arrive while a file read or drain still owns upload bytes.
-  // Preserve its body first, then stop incomplete writes and join their cleanup.
   const incomplete = !bodySubmitted();
   const earlyResponse = new Error("worker transfer response completed before its request body");
   if (!consumed.ok || incomplete) {
@@ -288,7 +284,10 @@ export async function withNodeWorkerTransferHttpRequest<T>(
   return consumed.value;
 }
 
-export async function requireNodeWorkerTransferOk(response: IncomingMessage): Promise<void> {
+export async function requireNodeWorkerTransferOk(
+  response: IncomingMessage,
+  declaredUploadBytes?: number,
+): Promise<void> {
   if (response.statusCode === 200) {
     return;
   }
@@ -299,14 +298,17 @@ export async function requireNodeWorkerTransferOk(response: IncomingMessage): Pr
   } catch {
     payload = undefined;
   }
-  if (
-    response.statusCode === 413 &&
-    isRecord(payload) &&
-    payload.error === "workspace_transfer_limit"
-  ) {
-    throw new NodeWorkerWorkspaceTransferError(
-      "workspace-transfer-limit: gateway rejected workspace transfer caps",
-    );
+  if (response.statusCode === 413) {
+    if (isRecord(payload) && payload.error === "workspace_transfer_limit") {
+      throw new NodeWorkerWorkspaceTransferError(
+        "workspace-transfer-limit: gateway rejected workspace transfer caps",
+      );
+    }
+    if (declaredUploadBytes !== undefined) {
+      throw new NodeWorkerWorkspaceTransferError(
+        `workspace-transfer-failed: HTTP 413 for workspace upload (${declaredUploadBytes} bytes declared). Check request body size limits along the upload route.`,
+      );
+    }
   }
   if (
     response.statusCode === 400 &&
@@ -345,7 +347,6 @@ export async function downloadNodeWorkerTransferFile(params: {
           hash?.update(chunk);
           yield chunk;
         }
-        // Reject invalid content before the completed file is published.
         if (
           (params.expectedBytes !== undefined && bytes !== params.expectedBytes) ||
           (hash && hash.digest("hex") !== params.expectedSha256)

@@ -15,6 +15,7 @@ import {
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  DEFAULT_INWORLD_AUDIO_ENCODING,
   DEFAULT_INWORLD_MODEL_ID,
   DEFAULT_INWORLD_VOICE_ID,
   INWORLD_DELIVERY_MODES,
@@ -31,6 +32,7 @@ type InworldSynthesisRequest = {
   providerConfig: SpeechProviderConfig;
   providerOverrides?: SpeechProviderOverrides;
   timeoutMs: number;
+  signal?: AbortSignal;
   audioEncoding: InworldAudioEncoding;
   sampleRateHertz?: number;
 };
@@ -39,7 +41,6 @@ function normalizeInworldTemperature(value: unknown): number | undefined {
   return asFiniteNumberInRange(value, { min: 0, minExclusive: true, max: 2 });
 }
 
-// Inworld accepts audioConfig.speakingRate between 0.5 and 1.5 (1.0 = native speed).
 const INWORLD_SPEAKING_RATE_RANGE = { min: 0.5, max: 1.5 } as const;
 
 function normalizeInworldSpeakingRate(value: unknown): number | undefined {
@@ -100,6 +101,7 @@ async function synthesizeInworld(req: InworldSynthesisRequest): Promise<Buffer> 
       config.speakingRate,
     deliveryMode: normalizeInworldDeliveryMode(overrides?.deliveryMode) ?? config.deliveryMode,
     timeoutMs: req.timeoutMs,
+    ...(req.signal ? { signal: req.signal } : {}),
   });
 }
 
@@ -145,7 +147,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 export function buildInworldSpeechProvider(): SpeechProviderPlugin {
   const isConfigured: NonNullable<SpeechProviderPlugin["isConfigured"]> = ({ providerConfig }) =>
-    Boolean(resolveInworldApiKey(readInworldProviderConfig(providerConfig).apiKey));
+    Boolean(resolveInworldApiKey(trimToUndefined(providerConfig.apiKey)));
   return {
     id: "inworld",
     label: "Inworld",
@@ -189,7 +191,6 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
       ...(normalizeInworldTemperature(params.temperature) == null
         ? {}
         : { temperature: normalizeInworldTemperature(params.temperature) }),
-      // talk.speak carries pace as `speed` (TalkSpeakParamsSchema); map it to Inworld's speakingRate.
       ...(normalizeInworldSpeakingRate(params.speed) == null
         ? {}
         : { speakingRate: normalizeInworldSpeakingRate(params.speed) }),
@@ -206,12 +207,11 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
         timeoutMs: req.timeoutMs,
       });
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
-      const useOpus = req.target === "voice-note";
-      const audioEncoding: InworldAudioEncoding = useOpus ? "OGG_OPUS" : "MP3";
+      const voiceCompatible = req.target === "voice-note";
+      const audioEncoding = voiceCompatible ? "OGG_OPUS" : DEFAULT_INWORLD_AUDIO_ENCODING;
       const audioBuffer = await synthesizeInworld({
         ...req,
         audioEncoding,
@@ -220,8 +220,8 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
       return {
         audioBuffer,
         outputFormat: audioEncoding.toLowerCase(),
-        fileExtension: useOpus ? ".ogg" : ".mp3",
-        voiceCompatible: useOpus,
+        fileExtension: audioEncoding === "OGG_OPUS" ? ".ogg" : ".mp3",
+        voiceCompatible,
       };
     },
     synthesizeTelephony: async (req) => {

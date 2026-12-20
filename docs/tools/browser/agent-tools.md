@@ -31,17 +31,32 @@ How it maps:
   does not need a follow-up snapshot call. Batch `act` results that report a
   cross-document navigation include the same fresh page state. Navigations
   that resolve to a download skip it.
+- `action=download` (required `ref` and `path`) and `action=waitfordownload`
+  (optional `path`) return the saved download URL, suggested filename, and
+  guarded local path. They require a managed Playwright profile; existing-session
+  profiles return an unsupported-operation error.
 - `browser act` uses the snapshot `ref` IDs to click/type/drag/select.
   When a captured control disappears, its bound ref fails. Take a new snapshot
   before retrying the action.
 - `browser screenshot` captures pixels (full page, element, or labeled refs).
   Attached-browser workspace artifacts keep the normalized image's extension;
   a PNG request can produce a `.jpg` artifact when normalization converts it to JPEG.
+  When a viewport screenshot reaches the model at a different size than the
+  viewport, the result says how to scale image positions to `clickCoords`
+  viewport coordinates. Full-page, element and pinch-zoomed captures carry no
+  mapping; use snapshot refs for those.
 - If a screenshot times out while the browser is still capturing or restoring
   page settings, further screenshots, resizing, and device changes on that tab
   return a recovery error. Retry after the capture finishes. If it stays stuck,
   close and reopen the affected tab; other tabs remain available.
 - `browser doctor` checks Gateway, plugin, profile, browser, and tab readiness.
+- `browser profiles` lists profiles on the selected route and adds `nodeRoutes`: connected
+  nodes advertising the approved browser proxy command, with explicit `target="node"`
+  and `node` selectors. Discovery does not attach to those browsers or prove account
+  access. `nodeRoutesUnavailable` reports blocked or failed discovery separately from
+  an empty list. A route-local attach/permission failure never replays the action on
+  a candidate. Select an authorized candidate explicitly, discover its profiles, then
+  verify fresh tabs and a snapshot of the intended account before acting.
 - `browser` accepts:
   - `profile` to choose a named browser profile (openclaw, chrome, or remote CDP).
   - `target` (`sandbox` | `host` | `node`) to select where the browser lives.

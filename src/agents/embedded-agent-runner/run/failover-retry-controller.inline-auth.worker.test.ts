@@ -1,6 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../../test/helpers/sqlite-worker-fault.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -21,7 +20,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
-import { noteCommittedSharedAuthStoreOwnership } from "../../auth-profiles/path-resolve.js";
+import {
+  noteCommittedSharedAuthStoreOwnership,
+  SHARED_AUTH_STORE_STATE_KEY,
+} from "../../auth-profiles/path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "../../auth-profiles/path-resolve.native.js";
 import { loadPersistedAuthProfileStore } from "../../auth-profiles/persisted.js";
 import {
@@ -29,10 +31,7 @@ import {
   getRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "../../auth-profiles/runtime-snapshots.js";
-import {
-  SHARED_AUTH_STORE_STATE_KEY,
-  readAuthProfileJsonCellText,
-} from "../../auth-profiles/sqlite-json.js";
+import { readAuthProfileJsonCellText } from "../../auth-profiles/sqlite-json.js";
 import { inspectPersistedAuthProfileStoreRaw } from "../../auth-profiles/sqlite.js";
 import {
   loadAuthProfileStoreWithoutExternalProfiles,
@@ -41,6 +40,7 @@ import {
 } from "../../auth-profiles/store-runtime.js";
 import { withAuthProfileStoreAgentDir } from "../../auth-profiles/store.js";
 import type { AuthProfileStore } from "../../auth-profiles/types.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { createRetryController } from "./failover-retry-controller.test-support.js";
 
 const saveStore = (store: AuthProfileStore, agentDir?: string) =>
@@ -109,7 +109,7 @@ async function withQueuedFailure(
 ) {
   const entered = createDeferredCore();
   const release = createDeferredCore();
-  const queued = createDeferredCore();
+  const queued = createTestCheckpoint();
   const held = admission.runOpenClawAgentWriteAdmission(
     { agentId: "voice", path: f.database.path, env: f.state.env },
     async () => {
@@ -135,11 +135,7 @@ async function withQueuedFailure(
   });
   void pending.catch(() => {});
   try {
-    await awaitGateBeforeSettlement(
-      queued.promise,
-      pending,
-      "Inline health settled before admission",
-    );
+    await queued.waitBefore(pending, "Inline health settled before admission");
     spy.mockRestore();
     expect(settled).toBe(false);
     await run(pending, release.resolve);
@@ -236,7 +232,6 @@ async function fixture(state: OpenClawTestState, owner: Owner = "local-agent", e
   }
   setRuntimeAuthProfileStoreSnapshot(initial, agentDir);
   const store = structuredClone(initial);
-  // A turn's stale observation must not overwrite the durable failure count.
   if (!empty) {
     store.usageStats = { ...store.usageStats, [usageId]: { errorCount: 99 } };
   }
@@ -360,7 +355,6 @@ it("rejects a real inline-health write failure without publishing caller or runt
     await expect(fail()).rejects.toThrow("synthetic inline-health write refused");
     expect(healthState(agentDir, store)).toEqual(before);
     fault.disable();
-    // This is a new caller request after repair, not an automatic retry of the refused write.
     await fail();
     expectHealthCount(expectPublished(agentDir, store), 4);
   }));
@@ -504,7 +498,10 @@ it.each(["local-agent", "legacy-main"] as const)(
       let commits = 0;
       let invalidations = 0;
       const unregister = snapshots.registerRuntimeAuthProfileStoreMutationListener((event) => {
-        if (event.agentDir === agentDir) {
+        if (
+          event.agentDir === agentDir ||
+          (owner === "legacy-main" && closing && event.affectsInheritedStores)
+        ) {
           invalidations++;
           throw new Error("synthetic snapshot observer failure");
         }

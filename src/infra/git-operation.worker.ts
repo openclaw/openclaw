@@ -1,3 +1,5 @@
+import { assertSandboxStateOwnerPathCurrent } from "../agents/sandbox/state-owner-path.js";
+import { assertWorkspaceFilesystemEvidence } from "../agents/workspace-state-guard.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
 import { serializeGitWorkerFailure, withGitWorkerContext } from "./git-worker-context.js";
@@ -50,6 +52,15 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
                   });
                 }),
               );
+            case "checkout.bootstrap-workspace":
+              return import("./git-root.js").then(({ findGitRoot, readGitMetadataDirectories }) => {
+                const repository = findGitRoot(command.input.workspace);
+                const commonDir = repository && readGitMetadataDirectories(repository)?.commonDir;
+                return Boolean(
+                  commonDir &&
+                  readGitMetadataDirectories(command.input.root)?.commonDir === commonDir,
+                );
+              });
             case "workspace.inventory.select":
             case "workspace.inventory.existing":
             case "workspace.inventory.paths":
@@ -61,9 +72,9 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "workspace.manifest.local":
             case "workspace.manifest.capture":
             case "workspace.manifest.base-refresh":
-            case "workspace.manifest.equal":
             case "workspace.manifest.snapshot":
             case "workspace.manifest.document":
+            case "workspace.manifest.initial":
             case "workspace.manifest.template":
             case "workspace.manifest.reference":
             case "workspace.manifest.parse":
@@ -80,12 +91,47 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
                 ({ executeWorkspaceManifestComputation }) =>
                   executeWorkspaceManifestComputation(command),
               );
+            case "workspace.reconcile.ownership":
+            case "workspace.reconcile.apply":
+            case "workspace.reconcile.recover":
             case "workspace.manifest.stage-input":
+            case "workspace.reconcile.temporary": {
+              const mutation = command.mutation;
+              if (!mutation) {
+                throw new Error("Workspace filesystem work requires its original authority");
+              }
+              const grant = workerMutationAssertion(
+                mutation.decision,
+                () => channel.notify("authority"),
+                control.throwIfCancelled,
+              );
+              const assertCurrent = () => {
+                for (const evidence of mutation.filesystem) {
+                  assertWorkspaceFilesystemEvidence(evidence);
+                }
+                if (mutation.stateOwnerPath) {
+                  assertSandboxStateOwnerPathCurrent(mutation.stateOwnerPath);
+                }
+                grant();
+              };
+              return control.runNativeSection(() =>
+                withWorkerFsSafeNativeMode(mutation.nativeMode, async () => {
+                  const { executeWorkspaceManifestComputation } =
+                    await import("../gateway/worker-environments/workspace-manifest-computation.runtime.js");
+                  assertCurrent();
+                  return await executeWorkspaceManifestComputation(
+                    command,
+                    command.type === "workspace.manifest.stage-input" ||
+                      command.type === "workspace.reconcile.temporary"
+                      ? control.throwIfCancelled
+                      : assertCurrent,
+                  );
+                }),
+              );
+            }
             case "workspace.manifest.tree-input":
             case "workspace.reconcile.patch":
-            case "workspace.reconcile.diff":
             case "workspace.manifest.remote-capture":
-              // Streamed fs-safe creation owns native descriptors until cleanup settles.
               return control.runNativeSection(async () => {
                 const { executeWorkspaceManifestComputation } =
                   await import("../gateway/worker-environments/workspace-manifest-computation.runtime.js");
@@ -111,7 +157,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "worktree.eviction-repositories":
             case "worktree.git-size":
             case "worktree.checkout-transition-size":
-            case "worktree.directory-size":
               return import("../agents/worktrees/git-worktree-operations.runtime.js").then(
                 ({ executeGitWorktreeOperation }) => executeGitWorktreeOperation(command),
               );
@@ -139,7 +184,7 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "checkout.context":
               return import("../gateway/control-ui-session-prs-git.runtime.js").then(
                 ({ readCheckoutGitContext }) =>
-                  readCheckoutGitContext(command.input.root, command.input.githubHost),
+                  readCheckoutGitContext(command.input, command.checkoutDiscovery),
               );
             case "pull-request.branch-comparison":
               return import("../gateway/control-ui-session-prs-git.runtime.js").then(
@@ -152,22 +197,23 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
               );
             case "checkout.diff":
               return import("../sessions/session-diff.runtime.js").then(({ collectCheckoutDiff }) =>
-                collectCheckoutDiff(command.input),
+                collectCheckoutDiff(command.input, command.checkoutDiscovery),
               );
             case "checkout.baseline":
               return import("../sessions/session-diff.runtime.js").then(
-                ({ collectCheckoutDiffBaseline }) => collectCheckoutDiffBaseline(command.input),
+                ({ collectCheckoutDiffBaseline }) =>
+                  collectCheckoutDiffBaseline(command.input, command.checkoutDiscovery),
               );
           }
           throw new Error("Unsupported Git worker operation");
         },
         command.filesystemRefs,
+        command.workspaceGitBroker,
       );
       return { ok: true, value, revisionUnavailableReason: diffTiming?.revisionUnavailableReason };
     } catch (error) {
       return { ok: false, error: serializeGitWorkerFailure(error) };
     } finally {
-      // V8 retains the last successful regex input, including task-owned checkout paths.
       /(?:)/.test("");
     }
   },
@@ -181,7 +227,13 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
         return [value.buffer];
       }
       if (value && typeof value === "object" && "patch" in value) {
-        return [value.patch.buffer, value.basePack.buffer];
+        return [
+          ...new Set([
+            value.patch.buffer,
+            value.basePack.buffer,
+            ...(value.publicationPack ? [value.publicationPack.buffer] : []),
+          ]),
+        ];
       }
       return [];
     },

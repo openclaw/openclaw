@@ -1,6 +1,4 @@
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
-/** Channel Stop cancels native and bound ACP controller turns independently of either drain. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "../../gateway/server-methods/chat.abort-registry.test-support.js";
 import assert from "node:assert/strict";
@@ -215,7 +213,6 @@ it.each(["idle", "active", "native failure"])(
       });
       if (active) {
         const admittedRunContext = await preparedAdmission.admit("acp");
-        // Match /acp steer: the manager owns the only cancellation signal.
         turn = manager
           .runTurn({
             cfg,
@@ -327,7 +324,6 @@ it.each(["idle", "active", "native failure"])(
         return;
       }
       await vi.waitFor(() => expect(native.abortSignal.aborted).toBe(true));
-      // Native terminal publication is independent of the still-held ACP completion.
       await vi.waitFor(() => expect(runningAbort).toHaveBeenCalledOnce());
       await vi.waitFor(() => expect(survivorDispatch).toHaveBeenCalledOnce());
       expect(selectedDispatch).not.toHaveBeenCalled();
@@ -342,6 +338,7 @@ it.each(["idle", "active", "native failure"])(
       expect(await pending).toEqual({
         handled: true,
         aborted: true,
+        queuedCancelled: 0,
         stoppedSubagents: 2,
         failedSubagents: 0,
       });
@@ -356,7 +353,6 @@ it.each(["idle", "active", "native failure"])(
         expect(await retainedCleanup).toBeUndefined();
         await turn;
       }
-      // An idle backend keeps its process; only /acp cancel and reset send it ACP cancel.
       expect(cancel).toHaveBeenCalledTimes(active ? 1 : 0);
       if (active) {
         expect(cancel).toHaveBeenCalledWith(

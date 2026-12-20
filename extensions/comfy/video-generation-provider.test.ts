@@ -1,5 +1,6 @@
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   buildComfyConfig,
@@ -29,9 +30,9 @@ function generateLocalVideo(
     .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "local-video" }))
     .mockResolvedValueOnce(fetchGuardJson({ "local-video": { outputs } }))
     .mockResolvedValueOnce(download);
-  return comfyProviders.video.generateVideo({
-    provider: "comfy",
-    model: "workflow",
+  const request = {
+    modelOverride: "comfy/workflow",
+    durationSeconds: 10,
     prompt: "animate a lobster",
     cfg: buildComfyConfig({
       video: {
@@ -39,6 +40,10 @@ function generateLocalVideo(
         promptNodeId: "6",
       },
     }),
+  };
+  return generateRuntimeVideo(request, {
+    getProvider: () => comfyProviders.video,
+    listProviders: () => [comfyProviders.video],
   });
 }
 
@@ -67,6 +72,7 @@ it.each([
       metadata: { nodeId: "4", promptId: "local-video" },
     }),
   ]);
+  expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
   expect(result.metadata?.outputNodeIds).toEqual(["4"]);
   expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(3);
 });
@@ -91,7 +97,6 @@ it("releases a rejected video output download without draining its body", async 
   ).rejects.toThrow("Comfy video output download: malformed video response");
 
   expect(streamed.wasCanceled()).toBe(true);
-  // Draining this stream would surface the byte-cap error instead.
   expect(streamed.getReadCount()).toBeLessThanOrEqual(1);
   expect(release).toHaveBeenCalledOnce();
 });

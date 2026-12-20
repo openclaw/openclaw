@@ -41,17 +41,12 @@ export function createMSTeamsReactionHandler(deps: MSTeamsMessageHandlerDeps) {
     const senderId = from.aadObjectId ?? from.id;
     const senderName = from.name ?? from.id;
 
-    // A reaction enqueues a session-scoped event, so it must reuse the message admission
-    // classification and gates. Re-deriving direct/group locally lets a conversation that
-    // admission treats as direct route into a team-scoped session without the team/channel gate.
     const access = await resolveMSTeamsSenderAccess({ cfg, accountId, activity });
     const { isDirectMessage, channelGate, msteamsCfg } = access;
     if (msteamsCfg?.enabled === false || (msteamsCfg?.appId && msteamsCfg.appId !== deps.appId)) {
       return;
     }
     if (access.hasConflictingConversationScope) {
-      // Bot Framework marks group and channel conversations as non-personal. Fail closed when
-      // their scope metadata contradicts a personal conversation instead of choosing a session.
       log.info("dropping reaction (conflicting conversation scope)", { conversationId });
       return;
     }
@@ -76,7 +71,6 @@ export function createMSTeamsReactionHandler(deps: MSTeamsMessageHandlerDeps) {
       }
     }
 
-    // Extract teamId for team-scoped routing bindings (channel/group reactions).
     const teamId = isDirectMessage ? undefined : activity.channelData?.team?.id;
     const route = core.channel.routing.resolveAgentRoute({
       cfg,
@@ -94,7 +88,6 @@ export function createMSTeamsReactionHandler(deps: MSTeamsMessageHandlerDeps) {
       conversationMessageId: extractMSTeamsConversationMessageId(rawConversationId),
     });
 
-    // The replyToId points to the message that was reacted to.
     const targetMessageId = activity.replyToId ?? "unknown";
 
     for (const reaction of reactions) {

@@ -28,7 +28,7 @@ vi.mock("./run-attempt-lifecycle.js", () => ({
 vi.mock("./run-attempt-state.js", () => ({
   isCodexActiveCompactTurnError: () => recovery.kind === "compact",
   clearCodexBindingAfterInvalidImagePayload: recovery.forbidden,
-  shouldUseFreshCodexThreadAfterContextEngineOverflow: () => recovery.kind === "overflow",
+  shouldUseFreshCodexThreadAfterContextOverflow: () => recovery.kind === "overflow",
 }));
 // mock-isolation: Any binding replacement is forbidden for this reviewed-turn fixture.
 vi.mock("./session-binding.js", () => ({
@@ -54,7 +54,6 @@ it.each(["compact", "overflow", "image"] as const)(
       thread: { threadId: "reviewed-thread", connectionScope: "isolated" },
       restartContextEngineCodexThread: recovery.forbidden,
     };
-    // Transport tests own real acknowledgment issuance; this fixture isolates recovery.
     const resources = {
       state,
       prompt: {

@@ -2,9 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { captureModelCostPricing } from "../../utils/usage-format.js";
+import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
+import { buildReplyUsageState } from "./reply-usage-state.js";
 
 type Usage = Parameters<typeof resolveResponseUsageLine>[0]["usage"];
 
@@ -19,9 +20,10 @@ it("renders a full footer from a reply usage snapshot", async () => {
     contextUsedTokens: 204000,
     usage: { input: 204000, output: 15, cacheRead: 0, cacheWrite: 0, total: 204015 },
     turnUsd: 0.03771985,
+    durationMs: 45_000,
   };
   const text =
-    "{model.display_name}|{model.reasoning}|{state.fast_mode}|{model.is_fallback}|{context.pct_used}|{context.max_tokens}|{cost.turn_usd}";
+    "{model.display_name}|{model.reasoning}|{state.fast_mode}|{model.is_fallback}|{context.pct_used}|{context.max_tokens}|{cost.turn_usd}|{timing.duration_ms|durms}";
   const line = await resolveResponseUsageLine({
     preparePricing: () => captureModelCostPricing({}, "/synthetic/usage-contract-agent"),
     config: {
@@ -36,8 +38,49 @@ it("renders a full footer from a reply usage snapshot", async () => {
     usage: replyUsageState.usage,
     replyUsageState,
   });
-  expect(line).toBe("claude-opus-4-6|medium|false|false|75|272000|0.03771985");
+  expect(line).toBe("claude-opus-4-6|medium|false|false|75|272000|0.03771985|45s");
 });
+it.each([
+  [{ input: 1000, cacheRead: 0, cacheTelemetry: { state: "unavailable" } }, "unknown"],
+  [{ input: 1000 }, "unknown"],
+  [{ input: 1000, cacheRead: 0 }, "0"],
+  [{ input: 20, cacheRead: 60, cacheWrite: 20 }, "60"],
+] as const)(
+  "keeps cache coverage separate from context size for the turn and last call (%j)",
+  async (lastCallUsage, lastRate) => {
+    const usage = {
+      input: 1050,
+      cacheRead: 900,
+      cacheWrite: 50,
+      cacheTelemetry: { state: "unavailable" as const },
+      cacheUnmeasuredInput: 1000,
+    };
+    const replyUsageState = buildReplyUsageState({
+      config: {},
+      agentId: "main",
+      sessionId: "usage",
+      usage,
+      lastCallUsage,
+      contextUsedTokens: 2000,
+    });
+    const text =
+      "{usage.cache_hit_pct|unknown}/{usage.last.cache_hit_pct|unknown}/{context.used_tokens}";
+    const line = await resolveResponseUsageLine({
+      preparePricing: () => captureModelCostPricing({}, "/synthetic/usage-contract-agent"),
+      config: {
+        messages: {
+          responseUsage: "full",
+          usageTemplate: { output: { sep: "", surfaces: { discord: [{ text }] } } },
+        },
+      },
+      channel: "discord",
+      usage,
+      replyUsageState,
+    });
+    expect(line).toBe(`90/${lastRate}/2000`);
+  },
+);
+
 const usageLine = "Usage: 12 in / 3 out";
 
 it("marks a standalone usage footer as non-terminal status", () => {
@@ -53,7 +96,8 @@ it.each<
   [name: string, usage: Usage, tiered: boolean, expected: string | undefined, preparations: number]
 >([
   ["costless flat-price runtime", completeUsage, false, "est $1.00", 1],
-  ["explicit zero total", { ...completeUsage, cost: { total: 0 } }, true, "est $0.0000", 1],
+  ["placeholder zero total", { ...completeUsage, cost: { total: 0 } }, false, "est $1.00", 1],
+  ["placeholder zero tiered total", { ...completeUsage, cost: { total: 0 } }, true, undefined, 1],
   ["incomplete tiered cost", completeUsage, true, undefined, 1],
   ["input-only usage without a price", { input: 1_000_000 }, false, undefined, 0],
   ["output-only usage without a price", { output: 50 }, false, undefined, 0],
@@ -66,7 +110,12 @@ it.each<
     const model = modelDefinition("priced", {
       cost: {
         ...cost,
-        tieredPricing: tiered ? [{ ...cost, input: 2, output: 0, range: [200_000] }] : undefined,
+        tieredPricing: tiered
+          ? [
+              { ...cost, range: [0, 200_000] },
+              { ...cost, input: 2, output: 0, range: [200_000] },
+            ]
+          : undefined,
       },
     });
     const config = {

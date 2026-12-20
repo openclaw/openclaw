@@ -8,8 +8,6 @@ export function writeFakeContainerExecutable(directory: string, name: string, so
   });
 }
 
-// Model the external launcher's scope receipt and default argument expansion;
-// the delegated Linux proof separately exercises the real systemd manager.
 export function writeFakeSystemdScope(directory: string) {
   writeFakeContainerExecutable(
     directory,

@@ -106,6 +106,13 @@ const TelegramGroupSchema = buildGroupEntrySchema({
   errorPolicy: TelegramErrorPolicySchema,
 });
 
+type OptionalTelegramGroupsSchema = z.ZodOptional<
+  z.ZodRecord<z.ZodString, z.ZodOptional<typeof TelegramGroupSchema>>
+>;
+const TelegramGroupsSchema: OptionalTelegramGroupsSchema = z
+  .record(z.string(), TelegramGroupSchema.optional())
+  .optional();
+
 const AutoTopicLabelSchema = z
   .union([
     z.boolean(),
@@ -179,7 +186,7 @@ const TelegramAccountSchemaBase = z
     customCommands: z.array(TelegramCustomCommandSchema).optional(),
     botToken: registerSensitiveConfigSchema(SecretInputSchema.optional()),
     tokenFile: z.string().optional(),
-    groups: z.record(z.string(), TelegramGroupSchema.optional()).optional(),
+    groups: TelegramGroupsSchema,
     direct: z.record(z.string(), TelegramDirectSchema.optional()).optional(),
     richMessages: z.boolean().optional(),
     widgets: z.boolean().optional(),
@@ -264,7 +271,6 @@ const TelegramAccountSchemaBase = z
   })
   .strict();
 
-// DM policy validation below uses each account's effective inherited allowFrom.
 const TelegramAccountSchema = TelegramAccountSchemaBase.superRefine(validateTelegramCustomCommands);
 
 export const TelegramConfigSchema = TelegramAccountSchemaBase.extend({

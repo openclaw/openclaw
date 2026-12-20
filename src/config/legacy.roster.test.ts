@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { configIncludeOwnsAgentRoster } from "./agent-roster-provenance.js";
 import { createConfigIO, readConfigFileSnapshot, resetConfigRuntimeState } from "./config.js";
+import { projectLegacyAgentRosterEntries } from "./legacy.roster.js";
 import type { ConfigFileSnapshot } from "./types.openclaw.js";
 import { validateConfigObjectRaw } from "./validation.js";
 
@@ -303,4 +304,25 @@ describe("persisted implicit-main roster migration", () => {
       );
     });
   });
+});
+
+it("allocates duplicate legacy IDs with linear membership checks and stable suffixes", () => {
+  const list = ["worker", "worker-2", ...Array<string>(512).fill("worker")].map((id) => ({ id }));
+  const has = vi.spyOn(Set.prototype, "has");
+  let entries: ReturnType<typeof projectLegacyAgentRosterEntries>["entries"];
+  let checks: number;
+  try {
+    entries = projectLegacyAgentRosterEntries(list).entries;
+    checks = has.mock.calls.length;
+  } finally {
+    has.mockRestore();
+  }
+  expect(entries.slice(0, 4).map(({ id }) => id)).toEqual([
+    "worker",
+    "worker-2",
+    "worker-3",
+    "worker-4",
+  ]);
+  expect(entries.at(-1)?.id).toBe("worker-514");
+  expect(checks).toBeLessThan(list.length * 4);
 });

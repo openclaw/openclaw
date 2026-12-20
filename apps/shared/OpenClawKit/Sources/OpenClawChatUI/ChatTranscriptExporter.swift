@@ -14,14 +14,18 @@ public enum ChatTranscriptExporter {
         timestampFormatter.timeZone = TimeZone(secondsFromGMT: 0)
 
         var sections = ["# \(title)"]
-        for row in ChatTranscriptRow.build(from: messages) {
+        for row in ChatTranscriptRow.build(from: messages.map(\.retiringPrivateCommandDisplay)) {
             switch row {
             case let .message(message):
                 guard let body = self.body(for: message) else { continue }
                 let timestamp = self.timestamp(message.timestamp, formatter: timestampFormatter)
                 let heading = "### \(self.displayRole(message.role)) — \(timestamp)"
                 sections.append([heading, body].filter { !$0.isEmpty }.joined(separator: "\n\n"))
-            case .completedWork:
+            #if os(iOS)
+            case .pluginViews:
+                continue
+            #endif
+            case .completedWork, .delegatedActivity:
                 continue
             case let .systemNotice(notice):
                 let timestamp = self.timestamp(notice.timestamp, formatter: timestampFormatter)
@@ -38,9 +42,9 @@ public enum ChatTranscriptExporter {
         let key = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let stem = self.sanitizedFileStem(title)
             ?? self.sanitizedFileStem(key)
-            ?? "chat-transcript"
+            ?? "chat"
         let boundedStem = self.boundedFileStem(stem)
-        return "\(boundedStem.isEmpty ? "chat-transcript" : boundedStem).md"
+        return "\(boundedStem.isEmpty ? "chat" : boundedStem).md"
     }
 
     private static func sanitizedFileStem(_ value: String) -> String? {
@@ -74,7 +78,7 @@ public enum ChatTranscriptExporter {
             return title.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
         }
         let key = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? "Chat transcript" : key.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+        return key.isEmpty ? "Chat" : key.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
     }
 
     private static func body(for message: OpenClawChatMessage) -> String? {
@@ -91,6 +95,9 @@ public enum ChatTranscriptExporter {
         }
         parts.append(contentsOf: attachments.map { attachment in
             let filename = attachment.fileName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let reason = attachment.attachmentFailureReason {
+                return "_[\(filename.isEmpty ? "Attachment" : filename): \(reason)]_"
+            }
             return "_[attachment: \(filename.isEmpty ? "Attachment" : filename)]_"
         })
         return parts.joined(separator: "\n\n")
@@ -98,7 +105,7 @@ public enum ChatTranscriptExporter {
 
     private static func dividerLine(_ divider: ChatTranscriptRow.HistoryDivider) -> String {
         switch divider.kind {
-        case .compaction:
+        case .compaction, .projectMove, .modelFallback:
             let text = [divider.label, divider.metric]
                 .compactMap(\.self)
                 .joined(separator: " · ")
@@ -128,9 +135,8 @@ public enum ChatTranscriptExporter {
 
 extension OpenClawChatViewModel {
     public func exportTranscriptMarkdown() -> String {
-        let title = self.sessions.first { $0.key == self.sessionKey }?.displayName
-        return ChatTranscriptExporter.markdown(
-            sessionTitle: title,
+        ChatTranscriptExporter.markdown(
+            sessionTitle: self.currentSessionEntry()?.displayName,
             sessionKey: self.sessionKey,
             messages: self.messages)
     }

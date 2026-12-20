@@ -144,12 +144,9 @@ function closeSession(pageId: string, session: QaWebSession): Promise<unknown[]>
         }
       }
     };
-    // Playwright context/page acquisition has no timeout. Closing known handles
-    // must unblock it before we join; a late handle still belongs to this close.
     await closeKnownHandles();
     await session.acquisition.catch(() => {});
     await closeKnownHandles();
-    // A passing retry must not hide an earlier browser's failed cleanup.
     if (errors.length === 0) {
       sessions.delete(pageId);
       session.owner.delete(pageId);
@@ -216,8 +213,6 @@ async function openPage(params: QaWebOpenPageParams, owner: Set<string>, signal?
   const session: QaWebSession = {
     owner,
     signal,
-    // Register before acquisition starts. Close joins this raw promise, never the
-    // outward promise whose failure path waits for rollback.
     acquisition: Promise.resolve().then(() => acquirePage(pageId, session, params)),
   };
   sessions.set(pageId, session);
@@ -240,7 +235,6 @@ async function openPage(params: QaWebOpenPageParams, owner: Set<string>, signal?
     }
     throw failure;
   } finally {
-    // The signal owns only acquisition; ready pages remain owned by the suite.
     signal?.removeEventListener("abort", onAbort);
   }
 }
@@ -326,8 +320,6 @@ export async function qaWebEvaluate<T = unknown>(params: {
 }
 
 export async function closeQaWebSessions(pageIds?: Iterable<string>): Promise<void> {
-  // Suite teardown seals the exact owner even when no page has been opened yet.
-  // Scenario deadlines do not seal it: later scenarios and retries reuse the Set.
   if (pageIds instanceof Set) {
     closedSessionOwners.add(pageIds);
   }

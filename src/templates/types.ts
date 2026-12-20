@@ -1,5 +1,6 @@
 import type { PluginOperatorGrants } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import type { AgentConfig } from "../config/types.agents.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginAcceptedDeclaredSurface } from "../config/types.plugins.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type {
@@ -25,6 +26,24 @@ export type {
 export const TEMPLATE_ADD_PLAN_SCHEMA_VERSION = "openclaw.templateAddPlan.v1" as const;
 export const TEMPLATE_INSPECT_RESULT_SCHEMA_VERSION = "openclaw.templateInspect.v1" as const;
 export const TEMPLATE_OUTPUT_STABILITY = "experimental" as const;
+
+export type TemplateAddPlanContext = {
+  config?: OpenClawConfig;
+  deviceTimeZone?: string;
+  agentId?: string;
+  workspace?: string;
+  existingAgentIds?: Iterable<string>;
+  existingWorkspacePaths?: Iterable<string>;
+  admittedWorkspace?: string;
+  existingMcpServerNames?: Iterable<string>;
+  existingMcpServers?: Record<string, Record<string, unknown>>;
+  packagePreflight?: TemplatePackagePreflight;
+  sourceReferenceRoot?: string;
+  resolvePreferredModel?: (
+    requested: string,
+    agentId: string,
+  ) => Promise<string | undefined> | string | undefined;
+};
 
 type TemplateExtensionFormat = TemplateAppliedExtension["format"];
 
@@ -56,6 +75,7 @@ export type TemplatePackagePreflightResult = {
   snapshot?: import("./dependency-directory.js").TemplateDirectorySnapshot;
   code?: string;
   message?: string;
+  allowlistPluginId?: string;
   requirements?: TemplateLocalPrerequisite[];
   detectedFormat?: TemplateExtensionFormat;
   mapped?: string[];
@@ -115,7 +135,7 @@ export type TemplateAddPlanAction = {
   action: "create" | "write" | "install" | "reuse" | "configure" | "schedule";
   target: string;
   source?: string;
-  sourceKind?: "templateMarkdownBody";
+  sourceKind?: "templateMarkdownBody" | "templateManifest";
   digest?: string;
   details?: Record<string, unknown>;
   automation?: CronJobCreate;
@@ -138,6 +158,7 @@ export type TemplateAddCapabilityChange = {
 
 export type TemplateLocalPrerequisite =
   | { kind: "environment"; mcpServer: string; name: string }
+  | { kind: "mcp-header"; mcpServer: string; name: string }
   | { kind: "oauth"; mcpServer: string }
   | {
       kind: "plugin-setup";

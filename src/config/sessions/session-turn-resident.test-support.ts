@@ -34,7 +34,6 @@ function countReads(f: Fixture) {
   if (isPostgresSqlConnection(database)) {
     const counts = { read: 0 };
     const query = database.query.bind(database);
-    // Preserve driver-specific query arguments, including readBigInts.
     const spy = vi.spyOn(database, "query").mockImplementation(
       new Proxy(query, {
         apply(target, receiver, args) {
@@ -143,12 +142,10 @@ export function runSessionTurnResidentTests(
       withReads(f, (reads) => {
         expect(f.prepareTurn(plan)).toMatchObject({
           runtimeTarget: { sessionKey: f.scope.sessionKey, selectedSessionId: f.scope.sessionId },
-          expectedSessionState: { abortedLastRun: false },
           messages: [{ pending: true, existing: undefined }],
           version: { rawSeq: null },
         });
         expect(reads.read).toBe(0);
-        // Resident pending rows are facts, never permission to consume another input.
         expect(() => f.prepareTurn({ ...plan, custody: undefined })).toThrow(
           "Pending input cannot be appended outside its admitted turn",
         );
@@ -166,7 +163,6 @@ export function runSessionTurnResidentTests(
       withEngineStoreAdmission(() => {
         const prepared = f.prepareTurn(plan);
         expect(prepared.messages).toEqual([{ pending: false, existing: undefined }]);
-        expect(prepared.expectedSessionState?.abortedLastRun).toBeUndefined();
         expect(f.nativeEntry()?.abortedLastRun).toBeUndefined();
       });
     }));
@@ -175,9 +171,9 @@ export function runSessionTurnResidentTests(
     withResident((f) => {
       f.read();
       f.writeEntry({ ...f.nativeEntry()!, abortedLastRun: true });
+      expect(f.nativeEntry()?.abortedLastRun).toBe(true);
       append(f, [message("native write", "next-input", "native")]);
       expect(f.prepareTurn(turn(f))).toMatchObject({
-        expectedSessionState: { abortedLastRun: true },
         version: { rawSeq: 0 },
         messages: [{ existing: { messageId: "native", message: { content: "native write" } } }],
       });
@@ -195,9 +191,9 @@ export function runSessionTurnResidentTests(
       } else {
         const destination = "agent:main:moved";
         f.writeEntry({ ...f.nativeEntry()!, abortedLastRun: true }, destination);
+        expect(f.read({ ...f.target, sessionKey: destination }).entry?.abortedLastRun).toBe(true);
         expect(f.prepareTurn(turn(f))).toMatchObject({
           runtimeTarget: { sessionKey: destination, selectedSessionId: f.scope.sessionId },
-          expectedSessionState: { abortedLastRun: true },
         });
       }
     }),
@@ -234,9 +230,7 @@ export function runSessionTurnResidentTests(
       withReads(f, (reads) => {
         expect(f.prepareTurn(turn(f))).toMatchObject({
           version: { rawSeq: 1 },
-          expectedSessionState: { abortedLastRun: false },
         });
-        // Active residency cannot prove that a key has no retained source receipt.
         expect(reads.read).toBe(1);
         const retry = turn(f, "committed-input", "different retry bytes");
         expect(f.prepareTurn(retry).messages?.[0]?.existing).toMatchObject({
@@ -264,7 +258,6 @@ export function runSessionTurnResidentTests(
       }
       withReads(f, (reads) => {
         expect(f.prepareTurn(turn(f)).messages?.[0]?.existing).toBeUndefined();
-        // One indexed source-receipt lookup and one transcript identity lookup.
         expect(reads.read).toBe(2);
       });
     }));

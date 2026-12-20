@@ -81,7 +81,7 @@ describe("remote document charset", () => {
           selfServePathsEnabled: false,
         });
         expect(result.blocks).toHaveLength(1);
-        expect(result.blocks[0]?.text).toContain(`\n---\n${expected}\n`);
+        expect(result.blocks[0]?.text).toContain(`\n${expected}\n</file>`);
       } finally {
         await cache.cleanup();
       }
@@ -125,7 +125,7 @@ describe("renderInboundDocumentContext", () => {
     const context = await renderInboundDocumentContext({ ...params, maxChars });
 
     expect(context.text).toContain('<file name="steer-note.txt" mime="text/plain">');
-    expect(context.text).toContain(`\n---\n${expected}\n`);
+    expect(context.text).toContain(`${expected}\n</file>`);
     expect(context.text).not.toContain("\uFFFD");
     if (!truncated) {
       expect(context.text).not.toContain("[Partial document:");
@@ -133,7 +133,7 @@ describe("renderInboundDocumentContext", () => {
       expect(context.text).toContain("[Partial document: text truncated.]");
       expect(context.text).not.toContain("for the steered run");
       expect(context.text.indexOf("[Partial document:")).toBeLessThan(
-        context.text.indexOf("<<<EXTERNAL_UNTRUSTED_CONTENT"),
+        context.text.indexOf(`${expected}\n</file>`),
       );
     }
     expect(context.images).toEqual([]);

@@ -57,6 +57,12 @@ export function projectUpdateAvailableEvent(
   };
 }
 
+export function isFinishingUpdateCampaign(
+  schedule: UpdateScheduleState | null | undefined,
+): boolean {
+  return Boolean(schedule?.campaign && !schedule.target);
+}
+
 export function formatUpdateCampaignLabel(
   schedule: UpdateScheduleState | null | undefined,
   nowMs = Date.now(),
@@ -65,20 +71,21 @@ export function formatUpdateCampaignLabel(
   if (!campaign) {
     return null;
   }
+  const copy = isFinishingUpdateCampaign(schedule) ? "updates.finishing" : "updates.campaign";
   if (campaign.state === "applying") {
-    return t("updates.campaign.applying");
+    return t(`${copy}.applying`);
   }
   if (campaign.holdUntilMs !== undefined && campaign.holdUntilMs > nowMs) {
-    return t("updates.campaign.held", {
+    return t(`${copy}.held`, {
       time: formatCountdown(campaign.holdUntilMs, nowMs),
     });
   }
   if (campaign.state === "waiting-for-idle") {
-    return t("updates.campaign.waitingForIdle", {
+    return t(`${copy}.waitingForIdle`, {
       time: formatCountdown(campaign.forceAtMs, nowMs),
     });
   }
-  return t("updates.campaign.countdown", {
+  return t(`${copy}.countdown`, {
     time: formatCountdown(campaign.applyAtMs ?? campaign.forceAtMs, nowMs),
   });
 }
@@ -98,7 +105,6 @@ export function getUpdateGitComparison(
   }
   const git = schedule?.install?.git;
   if (schedule?.campaign && target?.kind === "git") {
-    // update.run adopts this frozen campaign, even after upstream advances.
     const currentSha =
       updateAvailable?.upstreamSha === target.upstreamSha &&
       (!git?.currentSha || git.currentSha === updateAvailable.currentSha)
@@ -131,7 +137,6 @@ export function getUpdateGitComparison(
     : null;
 }
 
-/** Campaign targets and checkout comparisons keep their own revision/distance snapshot. */
 export function formatUpdateTargetLabel(
   schedule: UpdateScheduleState | null | undefined,
   updateAvailable: UpdateAvailable | null | undefined,

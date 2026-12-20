@@ -58,7 +58,6 @@ export async function createResearchJobsFixture(
     agentId: "main",
     assertInvocationCurrent: current,
   };
-  // Synthetic host current-target issuer; real authority is covered by Gateway integration.
   const target = () => ({
     agentId: context.agentId,
     sessionKey: context.sessionKey,

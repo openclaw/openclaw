@@ -132,6 +132,9 @@ suite.define(() => {
             );
             await page.goto(suite.server.baseUrl + "new");
             const effort = page.locator('[data-chat-thinking-select="true"]');
+            const modelLabel = page.locator(
+              '[data-chat-model-select="true"] .chat-controls__inline-select-label',
+            );
             await expect
               .poll(() => effort.getAttribute("data-chat-thinking-value"))
               .toBe(configuredDefaults ? "" : "low");
@@ -141,16 +144,14 @@ suite.define(() => {
                 .toContain("high");
             }
             await expect
-              .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-              .toContain(configuredDefaults ? "GPT-4.1" : "GPT-4.1 mini");
+              .poll(() => modelLabel.textContent())
+              .toBe(configuredDefaults ? "GPT-4.1" : "4.1 mini");
             if (source === "browser" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await page.screenshot({
                 path: path.join(suite.artifactDir, configuredDefaults ? "after.png" : "before.png"),
                 animations: "disabled",
               });
             }
-            // Configured model metadata can render before the independent identity
-            // preference request mirrors its result into browser storage.
             await expect
               .poll(() =>
                 page.evaluate(
@@ -162,8 +163,6 @@ suite.define(() => {
               .toBe("low");
             if (fullDraftJourney) {
               if (source === "browser") {
-                // A draft with no explicit model choice has exactly the pre-change row
-                // format: content and blobs, without the optional modelSelection field.
                 await page.locator(".new-session-page__message").fill("Unsent before upgrade");
                 await page.locator(".agent-chat__file-input").setInputFiles({
                   name: "upgrade-notes.txt",
@@ -221,8 +220,6 @@ suite.define(() => {
                     hasModelSelection: false,
                     attachmentText: "Keep these attachment bytes",
                   });
-                // Remove the running app before seeding the old serializer shape. Only
-                // its already-scoped identity/fence fields are reused; no new row fields.
                 await page.route("**/legacy-draft-seed", (route) =>
                   route.fulfill({
                     contentType: "text/html",
@@ -257,8 +254,6 @@ suite.define(() => {
                             transaction.abort();
                             return;
                           }
-                          // Matches writeDurableComposerDraft at the pre-change base:
-                          // 60d9d1042375f014944b94006f4b1c2b2f5af9c0.
                           store.put({
                             key: old.key,
                             ownerKey: old.ownerKey,
@@ -367,9 +362,7 @@ suite.define(() => {
               await expect
                 .poll(() => page.locator(".new-session-page__message").inputValue())
                 .toBe("Resume this draft");
-              await expect
-                .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-                .toContain("GPT-4.1 mini");
+              await expect.poll(() => modelLabel.textContent()).toBe("4.1 mini");
             }
             await page
               .locator(".new-session-page__message")
@@ -399,7 +392,6 @@ suite.define(() => {
             }
             if (fullDraftJourney) {
               await waitForCommittedChatRoute(page);
-              // Replacing the document must not interrupt the submitted draft's cleanup.
               await waitForCommittedComposerDraft(page, JSON.stringify(["", "", ""]), null, 0);
               await page.goto(suite.server.baseUrl + "new");
               await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("");
@@ -412,6 +404,7 @@ suite.define(() => {
               await page.keyboard.press("ControlOrMeta+K");
               const palette = page.locator("openclaw-command-palette");
               const prompt = palette.locator(".cmd-palette__input");
+              await prompt.press("Tab");
               await prompt.fill("Start another task\nUsing configured defaults");
               const start = palette.getByRole("button", {
                 name: "Start new session in background",

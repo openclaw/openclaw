@@ -7,6 +7,7 @@ import { makeChatHost } from "../pages/chat/chat-host.test-support.ts";
 import { handleSendChat } from "../pages/chat/chat-send-submit.ts";
 import { installOutboxBrowserStorage } from "../pages/chat/outbox-browser.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import {
   createGatewayEvent,
   createGatewayStoreTestStore as createStore,
@@ -212,6 +213,30 @@ describe("Gateway self-profile ownership", () => {
       expect((await queued())?.sender).toBeUndefined();
     },
   );
+
+  it("retries a timed-out profile read in the same connection without a user action", async () => {
+    gateway.start();
+    current()
+      .request.mockRejectedValueOnce(
+        gatewayRequestError("UNAVAILABLE", "Request start timed out", {
+          retryable: true,
+          retryAfterMs: 45_000,
+        }),
+      )
+      .mockResolvedValue({ profile });
+    current().testOptions.onHello?.(hello());
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      1,
+    );
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gateway.snapshot.selfUser?.id).toBe(profile.id);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      2,
+    );
+  });
 
   it.each(["FORBIDDEN", "UNAVAILABLE"])(
     "keeps self reads unidentified on %s and permits retry",

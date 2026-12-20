@@ -1,17 +1,3 @@
-/**
- * Real plugins.list RPCs against an owned dist Gateway with 10,800 synthetic
- * sessions and 44 synthetic plugin manifests. Never connects to a running host.
- *
- * Prepare once, then run each already-built revision (serial AB/BA, same fixture):
- * node --import ./scripts/tsx.mjs scripts/perf/plugins-list-measure.ts --state-dir .local/plugins-list --prepare
- * node --import ./scripts/tsx.mjs scripts/perf/plugins-list-measure.ts --state-dir .local/plugins-list --output .local/plugins-list-base --revision BASE --mode timing
- * Optional --start-file FILE pauses after warmup until FILE exists.
- * Use --preload scripts/perf/plugins-list-catalog-preload.mjs to reproduce a
- * five-second hosted-catalog read with synthetic data, without external HTTP.
- * Repeat with --mode allocation separately; allocation sampling distorts timing.
- * Default 1,000 requests supplies enough samples for p99. The 64 sockets remain
- * connected; this targeted list workload does not claim concurrent-turn stress.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";

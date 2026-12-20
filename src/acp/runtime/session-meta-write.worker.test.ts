@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadExactSessionEntry,
@@ -94,7 +94,6 @@ it("retains both failures and the original entry when ACP rollback loses native 
           assertCurrent,
           run,
           (admission, retained, facts) => {
-            // Lose only settlement evidence; the native writer still rolls back the refused commit.
             const settlement = vi
               .spyOn(admission, "settlement", "get")
               .mockReturnValue({ kind: "unknown" });
@@ -313,7 +312,7 @@ it.each([
         expect(readLegacyAcpMigrationContext(scope).sources).toEqual([]);
       }
       const originalEntry = absent ? undefined : requireEntry(scope);
-      const reached = createDeferredCore();
+      const reached = createTestCheckpoint();
       const release = createDeferredCore();
       const original = sessionEntryWorker.withSessionEntryWorker;
       const intercepted = absent
@@ -347,11 +346,7 @@ it.each([
         String,
       );
       try {
-        await awaitGateBeforeSettlement(
-          reached.promise,
-          outcome,
-          "ACP mutation settled before the requested boundary",
-        );
+        await reached.waitBefore(outcome, "ACP mutation settled before the requested boundary");
         const next = originalEntry
           ? {
               ...originalEntry,
