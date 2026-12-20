@@ -41,6 +41,7 @@ import { cronFailureAlertRoutingPatched } from "../../cron/service/delivery-merg
 import {
   prepareCronAccountRetargeting,
   resolveFailureAlert,
+  retargetFailureThread,
 } from "../../cron/service/failure-alerts.js";
 import { cronPatchTouchesDeliveryResolution } from "../../cron/service/jobs-validation.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
@@ -194,6 +195,7 @@ export async function assertValidCronUpdatePatch(params: {
     );
     retargetAccounts(params.currentJob, nextJob, params.patch);
   }
+  retargetFailureThread(alertDeps, params.currentJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||

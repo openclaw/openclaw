@@ -24,7 +24,7 @@ import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { cronFailureAlertRoutingPatched } from "./delivery-merge.js";
-import { prepareCronAccountRetargeting } from "./failure-alerts.js";
+import { prepareCronAccountRetargeting, retargetFailureThread } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -469,6 +469,7 @@ async function updateLoadedJob(params: {
       if (nextJob.directFailureAlert !== undefined) {
         mutation.options.directFailureAlert = nextJob.directFailureAlert;
       }
+      mutation.patch = retargetFailureThread(state, previousJob, nextJob, mutation.patch);
     },
   );
   const nextJob = plan.job;
