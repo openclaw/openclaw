@@ -1,9 +1,12 @@
 import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { resolveAuthenticatedDeviceTokenIdentity } from "../../../infra/device-pairing-identity.js";
-import { deviceAuthTokenForWire } from "../../../infra/device-pairing-token-utils.js";
+import {
+  deviceAuthTokenForWire,
+  getDeviceOperatorPerson,
+} from "../../../infra/device-pairing-token-utils.js";
 import { ensureDeviceToken, revokeDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
-import type { DeviceAuthToken, PairedDevice } from "../../../infra/device-pairing.types.js";
+import type { DeviceOperatorPerson, PairedDevice } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
 import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
 import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
@@ -26,7 +29,7 @@ import type {
   DeviceAuthorizedGatewayConnect,
 } from "./message-handler-types.js";
 
-type DeviceTokenInputs = Pick<
+type DeviceTokenInputs = { personalNodeOwnerProfileId?: string } & Pick<
   AuthenticatedGatewayConnect,
   | "role"
   | "device"
@@ -60,7 +63,7 @@ type DeviceTokenContext = Pick<
 async function issueGatewayConnectDeviceTokens(params: {
   state: DeviceTokenInputs;
   scopes: string[];
-  person?: DeviceAuthToken["person"];
+  person?: DeviceOperatorPerson;
   hasApprovedDeviceBaseline: boolean;
   issueToTrustedProxyCliUi: boolean;
   isIssuanceCurrent: () => boolean;
@@ -90,7 +93,10 @@ async function issueGatewayConnectDeviceTokens(params: {
   const nodePrincipal = role === "node" ? state.authResult.openclawId : undefined;
   const trustedProxyCliUi = params.issueToTrustedProxyCliUi && !isBrowserOperatorUi && !isWebchat;
   const issuedDeviceGrant =
-    (!trustedProxyAuthOk || trustedProxyCliUi || params.person) &&
+    (!trustedProxyAuthOk ||
+      trustedProxyCliUi ||
+      params.person ||
+      state.personalNodeOwnerProfileId) &&
     device &&
     hasApprovedDeviceBaseline
       ? await ensureDeviceToken({
@@ -100,7 +106,7 @@ async function issueGatewayConnectDeviceTokens(params: {
           authenticatedToken: state.authResult.deviceTokenPerson
             ? (state.authenticatedDeviceToken ?? "")
             : undefined,
-          person: params.person,
+          ...(params.person ? { person: params.person } : {}),
           issuer: sharedGatewayAuthIssuer,
           approval:
             nodePrincipal?.kind === "node" && nodePrincipal.authority
@@ -171,6 +177,7 @@ export function createGatewayConnectDeviceTokenPreparation(
   const { role, authResult, scopes, handoffBootstrapProfile } = state;
   const { configSnapshot } = context;
   const previousToken = pairedDevice?.tokens?.[role];
+  const previousOperator = getDeviceOperatorPerson(previousToken);
   const previousIdentity =
     pairedDevice && previousToken
       ? resolveAuthenticatedDeviceTokenIdentity(pairedDevice, {
@@ -226,9 +233,9 @@ export function createGatewayConnectDeviceTokenPreparation(
             deviceScopes:
               authResult.deviceTokenPerson?.deviceScopes ??
               (previousIdentity &&
-              previousToken?.person?.profileId === subject.profileId &&
+              previousOperator?.profileId === subject.profileId &&
               context.connectParams?.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
-                ? previousToken.person.deviceScopes
+                ? previousOperator.deviceScopes
                 : scopes),
           }
         : undefined;

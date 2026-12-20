@@ -5,6 +5,7 @@ import { isRestrictedSessionGuest } from "../../shared/operator-scope-compat.js"
 import { presenceUserKey } from "../../shared/presence-user.js";
 import { buildAuthenticatedPresenceUser } from "../authenticated-presence-user.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "../server-constants.js";
+import { canAccessPersonalNode } from "../server-methods/nodes-policy.js";
 import type { GatewayClient } from "../server-methods/types.js";
 import type { GatewayClientRegistry } from "./client-registry.js";
 import type { GatewayWsClient } from "./ws-types.js";
@@ -38,7 +39,12 @@ export function stageClientPresence(client: GatewayWsClient): void {
     upsertPresence(
       client.presenceKey,
       { ...buildClientPresence(client), reason: "connect" },
-      { pending: true },
+      {
+        pending: true,
+        ...(client.connect.role === "node"
+          ? { personalOwnerProfileId: client.internal?.personalNodeOwnerProfileId ?? null }
+          : {}),
+      },
     );
   }
 }
@@ -79,9 +85,15 @@ export function buildClientPresence(
 export function snapshotClientPresence(
   clients: ReadonlySet<GatewayWsClient>,
   observedAt = Date.now(),
+  requester?: GatewayClient | null,
 ): PresenceEntry[] {
   return [...clients]
     .filter((client) => client.presenceKey && isLiveClient(client))
+    .filter(
+      (client) =>
+        requester === undefined ||
+        canAccessPersonalNode(client.internal?.personalNodeOwnerProfileId, requester),
+    )
     .map((client) => buildClientPresence(client, observedAt));
 }
 
@@ -134,7 +146,9 @@ export function refreshClientPresence(
     if (nextPublication) {
       activityPublications.set(peer, nextPublication);
     }
-    upsertPresence(peer.presenceKey!, buildClientPresence(peer));
+    upsertPresence(peer.presenceKey!, buildClientPresence(peer), {
+      personalOwnerProfileId: peer.internal?.personalNodeOwnerProfileId ?? null,
+    });
   }
   return publish;
 }

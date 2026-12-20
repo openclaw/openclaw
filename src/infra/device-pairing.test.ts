@@ -18,6 +18,7 @@ import {
   persistDeviceBootstrapTokenRecords,
   persistDevicePairingStoreState,
 } from "./device-pairing-store.js";
+import { deviceAuthTokenForWire, getDeviceOperatorPerson } from "./device-pairing-token-utils.js";
 import {
   ensureDeviceToken,
   revokeDeviceToken,
@@ -590,6 +591,101 @@ describe("device pairing tokens", () => {
     expect(unbound?.token).not.toBe(issued?.token);
     expect(unbound?.issuer).toBeUndefined();
     await expect(verify(requireToken(unbound?.token))).resolves.toEqual({ ok: true });
+  });
+
+  test("preserves the personal node owner on token reissue and rejects operator grants", async () => {
+    const { deviceId, publicKey, role } = nodeIdentity;
+    const owner = { profileId: "person-alice" };
+    const { request } = await requestPairing({ ...nodeIdentity, scopes: [] });
+    await expect(
+      approveDevicePairing(
+        request.requestId,
+        {
+          callerScopes: ["operator.read", "operator.write"],
+          personalNode: { deviceId, publicKey, ...owner },
+        },
+        baseDir,
+      ),
+    ).resolves.toMatchObject({ status: "approved" });
+    const readNodeToken = async () => (await getPairedDevice(deviceId, baseDir))?.tokens?.node;
+    const original = requireToken((await readNodeToken())?.token);
+
+    const issuer = { kind: "shared-gateway-auth", generation: "new-generation" } as const;
+    const params = { deviceId, role, scopes: [], issuer };
+    const reissued = requireToken((await ensureDeviceToken(params))?.token);
+    expect(reissued).not.toBe(original);
+    const stored = await readNodeToken();
+    expect(stored?.token).toBe(reissued);
+    expect(stored?.person).toStrictEqual(owner);
+
+    await expect(
+      ensureDeviceToken({
+        ...params,
+        person: {
+          profileId: "person-bob",
+          authPolicy: { generation: "policy", grantGeneration: "grant", role: "operator" },
+          deviceScopes: [],
+        },
+      }),
+    ).resolves.toBeNull();
+    expect(await readNodeToken()).toStrictEqual(stored);
+  });
+
+  test("keeps a device's operator person grant and personal node owner apart", async () => {
+    const { deviceId, publicKey } = nodeIdentity;
+    await pairDevice(["operator.read"], { deviceId, publicKey });
+    const { request } = await requestPairing({ ...nodeIdentity, scopes: [] });
+    await expect(
+      approveDevicePairing(
+        request.requestId,
+        {
+          callerScopes: ["operator.read", "operator.write"],
+          personalNode: { deviceId, publicKey, profileId: "person-alice" },
+        },
+        baseDir,
+      ),
+    ).resolves.toMatchObject({ status: "approved" });
+    const operatorPerson = {
+      profileId: "person-bob",
+      authPolicy: { generation: "policy", grantGeneration: "grant", role: "operator" },
+      deviceScopes: ["operator.read"],
+    };
+    await ensureDeviceToken({
+      deviceId,
+      role: "operator",
+      scopes: ["operator.read"],
+      person: operatorPerson,
+    });
+    const read = async () => requireValue(await getPairedDevice(deviceId, baseDir), "device");
+    const expectApart = async () => {
+      const device = await read();
+      expect(device.tokens?.node?.person).toStrictEqual({ profileId: "person-alice" });
+      expect(device.tokens?.operator?.person).toStrictEqual(operatorPerson);
+      expect(getDeviceOperatorPerson(device.tokens?.node)).toBeUndefined();
+      expect(getDeviceOperatorPerson(device.tokens?.operator)).toStrictEqual(operatorPerson);
+      const nodeToken = requireToken(device.tokens?.node?.token);
+      expect(deviceAuthTokenForWire(requireValue(device.tokens?.node, "node"))).toBe(nodeToken);
+      return device;
+    };
+    await expectApart();
+    expect(
+      (await rotateDeviceToken({ deviceId, role: "operator", scopes: ["operator.read"], baseDir }))
+        .ok,
+    ).toBe(true);
+    await expectApart();
+    expect((await rotateDeviceToken({ deviceId, role: "node", scopes: [], baseDir })).ok).toBe(
+      true,
+    );
+    const rotated = await expectApart();
+    await expect(
+      verifyDeviceToken({
+        deviceId,
+        role: "operator",
+        token: requireToken(rotated.tokens?.node?.token),
+        scopes: ["operator.read"],
+        baseDir,
+      }),
+    ).resolves.toMatchObject({ ok: false });
   });
 
   test("normalizes legacy node token scopes back to [] on re-approval", async () => {

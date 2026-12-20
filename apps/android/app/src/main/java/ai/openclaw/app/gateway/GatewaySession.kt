@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -237,6 +238,7 @@ data class GatewayHelloSummary(
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
+  val personalNode: Boolean = false,
 )
 
 internal data class GatewaySessionRouting(
@@ -445,6 +447,8 @@ class GatewaySession(
     val tls: GatewayTlsParams?,
     val bootstrapHandoff: GatewayBootstrapHandoff?,
     val onReady: (() -> Unit)?,
+    val onFailure: ((ErrorShape, Boolean) -> Unit)?,
+    val startAfter: Deferred<Unit>?,
   ) {
     var recoveringStoredBootstrap = false
 
@@ -489,10 +493,12 @@ class GatewaySession(
     tls: GatewayTlsParams? = null,
     bootstrapHandoff: GatewayBootstrapHandoff? = null,
     onReady: (() -> Unit)? = null,
+    onFailure: ((ErrorShape, Boolean) -> Unit)? = null,
+    startAfter: Deferred<Unit>? = null,
   ) {
     val connectionToClose: Connection?
     synchronized(notificationLock) {
-      val target = DesiredConnection(endpoint, token, bootstrapToken, password, options, tls, bootstrapHandoff, onReady)
+      val target = DesiredConnection(endpoint, token, bootstrapToken, password, options, tls, bootstrapHandoff, onReady, onFailure, startAfter)
       synchronized(lifecycleLock) {
         desired?.cleanupDeadline?.cancel()
         desired = target
@@ -1154,6 +1160,12 @@ class GatewaySession(
 
     suspend fun connect(): ConnectedGateway =
       try {
+        target.startAfter?.let { gate ->
+          select<Unit> {
+            gate.onAwait { }
+            connectDeferred.onAwait { throw IllegalStateException("Gateway closed") }
+          }
+        }
         withTimeout(connectTimeoutMs) {
           val original =
             buildGatewayWebSocketUpgradeRequest(
@@ -2057,6 +2069,7 @@ class GatewaySession(
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
+            personalNode = target.options.role == "node" && authObj?.get("personalNode").asBooleanOrNull() == true,
           ),
       )
     }
@@ -2523,6 +2536,9 @@ class GatewaySession(
           onDisconnected("Gateway error: ${error?.message ?: err.message ?: err::class.java.simpleName}")
           if (error != null && synchronized(lifecycleLock) { job === loopJob && loopJob.isActive && desired === target }) {
             onConnectFailure(error, target.reconnectPausedForAuthFailure)
+            if (synchronized(lifecycleLock) { job === loopJob && loopJob.isActive && desired === target }) {
+              target.onFailure?.invoke(error, target.reconnectPausedForAuthFailure)
+            }
           }
         }
       }

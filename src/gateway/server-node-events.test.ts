@@ -21,10 +21,27 @@ import { findExternalContentFrames } from "../security/external-content.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { NodeRegistry } from "./node-registry.js";
+import { personalNode } from "./server-methods/nodes.event.test-support.js";
+import type { GatewayClient } from "./server-methods/types.js";
 import * as nodeEventSource from "./server-node-event-source.js";
 import type { NodeEvent, NodeEventContext } from "./server-node-events-types.js";
-import { handleNodeEvent } from "./server-node-events.js";
+import { handleNodeEvent, reservePersonalVoiceTranscript } from "./server-node-events.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
+
+vi.mock("./server-methods.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./server-methods.js")>()),
+  handleGatewayRequest: vi.fn(
+    async ({ respond }: { respond: (ok: boolean, payload?: unknown) => void }) => {
+      respond(true, {});
+    },
+  ),
+}));
+
+vi.mock("./server-methods/gateway-personal-caller.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./server-methods/gateway-personal-caller.js")>()),
+  resolveAuthenticatedPersonalGatewayProfileId: (client: GatewayClient | null) =>
+    client?.connect.role === "operator" ? "phone-owner" : undefined,
+}));
 
 const {
   buildSessionLookup,
@@ -534,6 +551,37 @@ describe("voice transcript events", () => {
       expect(getActiveGatewayRootWorkCount()).toBe(0);
     },
   );
+
+  it("keeps an unadmitted personal delivery from suppressing a shared node transcript", async () => {
+    const { emit } = nodeFixture("node-shared-after-personal");
+    const payload = {
+      text: "shared after a pending personal delivery",
+      eventId: "shared-after-personal",
+      sessionKey: "voice-shared-after-personal",
+    };
+    const personal = await reservePersonalVoiceTranscript({
+      cfg: {},
+      nodeId: "phone-pending",
+      payload,
+      text: payload.text,
+      sessionKey: payload.sessionKey,
+    });
+    await emit("voice.transcript", payload);
+    await waitForFast(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    personal.release();
+  });
+
+  it("keeps an admitted personal delivery from suppressing a shared node transcript", async () => {
+    const payload = { text: "yes", sessionKey: "voice-personal-then-shared" };
+    const personal = await personalNode().send("voice.transcript", payload, "personal-yes");
+    expect(personal).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({ reason: "accepted" }),
+      undefined,
+    );
+    await nodeFixture("node-shared-yes").emit("voice.transcript", payload);
+    await waitForFast(() => expect(dispatch).toHaveBeenCalledTimes(1));
+  });
 
   it("persists only the accepted replay session ID when identical new-session events race", async () => {
     const { emit, addChatRun } = nodeFixture("node-new-session-replay");

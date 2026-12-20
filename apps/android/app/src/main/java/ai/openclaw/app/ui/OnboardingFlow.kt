@@ -369,6 +369,7 @@ fun OnboardingFlow(
     val gatewayConnectionProblem = gatewayConnectionDisplay.problem
     val isConnected = gatewayConnectionDisplay.isConnected
     val isNodeConnected by viewModel.isNodeConnected.collectAsState()
+    val isPersonalNode by viewModel.isPersonalNode.collectAsState()
     val nodeCapabilityApproval by viewModel.nodeCapabilityApproval.collectAsState()
     val nodeApprovalAction by viewModel.nodeApprovalAction.collectAsState()
     val nodesDevicesRefreshing by viewModel.nodesDevicesRefreshing.collectAsState()
@@ -405,9 +406,11 @@ fun OnboardingFlow(
         isConnected = isConnected,
         isNodeConnected = isNodeConnected,
         nodeCapabilityApproval = nodeCapabilityApproval,
+        isPersonalNode = isPersonalNode,
       ) &&
         (
-          accessStage != OnboardingAccessStage.PermissionReapproval ||
+          isPersonalNode ||
+            accessStage != OnboardingAccessStage.PermissionReapproval ||
             nodeCapabilityApproval == GatewayNodeCapabilityApproval.Unsupported ||
             nodeApprovalAction.verified
         )
@@ -542,13 +545,14 @@ fun OnboardingFlow(
       }
     }
 
-    LaunchedEffect(step, ready, nodeCapabilityApproval, nodeApprovalAutoContinueEnabled, nativeNodeApprovalRequested) {
+    LaunchedEffect(step, ready, nodeCapabilityApproval, isPersonalNode, nodeApprovalAutoContinueEnabled, nativeNodeApprovalRequested) {
       if (
         nodeApprovalShouldAutoContinue(
           step = step,
           ready = ready,
           nodeCapabilityApproval = nodeCapabilityApproval,
           autoContinueEnabled = nodeApprovalAutoContinueEnabled && !nativeNodeApprovalRequested,
+          isPersonalNode = isPersonalNode,
         )
       ) {
         advanceAfterNodeApproval()
@@ -1004,24 +1008,22 @@ fun OnboardingFlow(
           onContinue = {
             val requiresNodeSurfaceRefresh = permissionState.requiresNodeApprovalAfterApply
             permissionState.applyToViewModel()
-            if (
-              permissionContinueNeedsNodeApproval(
+            val destination =
+              continueOnboardingFromPermissions(
+                transportReady = viewModel.gatewayConnectionDisplay.value.isConnected && viewModel.isNodeConnected.value,
                 ready = ready,
                 requiresNodeApprovalAfterApply = requiresNodeSurfaceRefresh,
                 nodeCapabilityApproval = nodeCapabilityApproval,
+                isPersonalNode = isPersonalNode,
+                refreshNodeApproval = {
+                  accessStage = OnboardingAccessStage.PermissionReapproval
+                  resetNodeApprovalCheck()
+                  viewModel.refreshNodesDevices()
+                },
+                refreshGatewayConnection = viewModel::refreshGatewayConnection,
+                completeOnboarding = { viewModel.setOnboardingCompleted(true) },
               )
-            ) {
-              accessStage = OnboardingAccessStage.PermissionReapproval
-              resetNodeApprovalCheck()
-              viewModel.refreshNodesDevices()
-              viewModel.refreshGatewayConnection()
-              step = OnboardingStep.NodeApproval
-            } else {
-              if (requiresNodeSurfaceRefresh) {
-                viewModel.refreshGatewayConnection()
-              }
-              viewModel.setOnboardingCompleted(true)
-            }
+            if (destination != null) step = destination
           },
         )
       }
@@ -2959,25 +2961,45 @@ internal fun nodeApprovalShouldAutoContinue(
   ready: Boolean,
   nodeCapabilityApproval: GatewayNodeCapabilityApproval,
   autoContinueEnabled: Boolean,
+  isPersonalNode: Boolean = false,
 ): Boolean =
   step == OnboardingStep.NodeApproval &&
     autoContinueEnabled &&
     ready &&
-    !nodeCapabilityApprovalNeedsUserAction(nodeCapabilityApproval)
+    (isPersonalNode || !nodeCapabilityApprovalNeedsUserAction(nodeCapabilityApproval))
 
-internal fun permissionContinueNeedsNodeApproval(
+internal fun permissionContinueNeedsRecovery(
   ready: Boolean,
   requiresNodeApprovalAfterApply: Boolean,
   nodeCapabilityApproval: GatewayNodeCapabilityApproval,
+  isPersonalNode: Boolean = false,
 ): Boolean =
-  (
-    requiresNodeApprovalAfterApply &&
-      nodeCapabilityApproval != GatewayNodeCapabilityApproval.Unsupported
-  ) ||
-    (
-      !ready &&
-        nodeCapabilityApprovalNeedsUserAction(nodeCapabilityApproval)
-    )
+  if (isPersonalNode) {
+    !ready
+  } else {
+    (requiresNodeApprovalAfterApply && nodeCapabilityApproval != GatewayNodeCapabilityApproval.Unsupported) || !ready
+  }
+
+internal fun continueOnboardingFromPermissions(
+  transportReady: Boolean,
+  ready: Boolean,
+  requiresNodeApprovalAfterApply: Boolean,
+  nodeCapabilityApproval: GatewayNodeCapabilityApproval,
+  isPersonalNode: Boolean,
+  refreshNodeApproval: () -> Unit,
+  refreshGatewayConnection: () -> Unit,
+  completeOnboarding: () -> Unit,
+): OnboardingStep? {
+  if (!transportReady) return OnboardingStep.Recovery
+  if (permissionContinueNeedsRecovery(ready, requiresNodeApprovalAfterApply, nodeCapabilityApproval, isPersonalNode)) {
+    refreshNodeApproval()
+    if (requiresNodeApprovalAfterApply) refreshGatewayConnection()
+    return OnboardingStep.NodeApproval
+  }
+  if (requiresNodeApprovalAfterApply) refreshGatewayConnection()
+  completeOnboarding()
+  return null
+}
 
 /** One permission row plus launcher callback for onboarding's final setup step. */
 private enum class PermissionRowId(
@@ -3029,25 +3051,28 @@ private class PermissionState(
   val applyToViewModel: () -> Unit,
 )
 
-/** Onboarding finishes only after the gateway resolves node capability approval. */
 internal fun canFinishOnboarding(
   isConnected: Boolean,
   isNodeConnected: Boolean,
   nodeCapabilityApproval: GatewayNodeCapabilityApproval,
+  isPersonalNode: Boolean = false,
 ): Boolean =
   isConnected &&
     isNodeConnected &&
-    when (nodeCapabilityApproval) {
-      is GatewayNodeCapabilityApproval.PendingApproval,
-      is GatewayNodeCapabilityApproval.PendingReapproval,
-      GatewayNodeCapabilityApproval.Unapproved,
-      GatewayNodeCapabilityApproval.Loading,
-      -> false
+    (
+      isPersonalNode ||
+        when (nodeCapabilityApproval) {
+          is GatewayNodeCapabilityApproval.PendingApproval,
+          is GatewayNodeCapabilityApproval.PendingReapproval,
+          GatewayNodeCapabilityApproval.Unapproved,
+          GatewayNodeCapabilityApproval.Loading,
+          -> false
 
-      GatewayNodeCapabilityApproval.Approved,
-      GatewayNodeCapabilityApproval.Unsupported,
-      -> true
-    }
+          GatewayNodeCapabilityApproval.Approved,
+          GatewayNodeCapabilityApproval.Unsupported,
+          -> true
+        }
+    )
 
 private val requiredContactPermissions = listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
 private val requiredCalendarPermissions = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)

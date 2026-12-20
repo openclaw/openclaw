@@ -2101,7 +2101,10 @@ describe("ci workflow guards", () => {
           .map((line) => JSON.parse(line) as string[]);
         expect(restarts).toEqual(
           name.includes("lifecycle")
-            ? [["scripts/ios-access-restart-proof.py", "fixture-phone"]]
+            ? [
+                ["scripts/ios-access-restart-proof.py", "fixture-phone"],
+                ["scripts/ios-personal-node-proof.py", "fixture-phone"],
+              ]
             : [],
         );
         const main = readFileSync(commandFile, "utf8")

@@ -491,6 +491,7 @@ export async function handleGatewayRequest(
               client,
               isWebchatConnect,
               respond: respondAuthorized,
+              personalNodeSubscriptionOwner: opts.personalNodeSubscriptionOwner,
               acceptsSerializedJson: opts.acceptsSerializedJson,
               acceptsDeflatedSegments: opts.acceptsDeflatedSegments,
               context,

@@ -138,7 +138,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
               ...(params.includeLiveToolOutput ? { includeLiveToolOutput: true } : {}),
               provisional: true,
               mode: params.mode,
-              subscriptionId: params.subscriptionId,
+              subscriptionId: options.personalNodeSubscriptionOwner ?? params.subscriptionId,
             })
           : undefined;
         try {
@@ -235,7 +235,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.messages.unsubscribe": defineValidatedGatewayHandler(
     "sessions.messages.unsubscribe",
     validateSessionsMessagesUnsubscribeParams,
-    ({ params, client, context, respond }) => {
+    ({ params, client, context, respond, personalNodeSubscriptionOwner }) => {
       const connId = client?.connId?.trim();
       const key = requireSessionKey(params.key, respond);
       if (!key) {
@@ -250,7 +250,11 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       const { agentId: requestedAgentId, sessionKey: canonicalKey } = requestedAgent.value;
       const subscriptionKey = resolveSessionSubscriptionKey(canonicalKey, requestedAgentId);
       if (connId) {
-        context.unsubscribeSessionMessageEvents(connId, subscriptionKey, params.subscriptionId);
+        context.unsubscribeSessionMessageEvents(
+          connId,
+          subscriptionKey,
+          personalNodeSubscriptionOwner ?? params.subscriptionId,
+        );
       }
       respond(true, { subscribed: false, key: canonicalKey }, undefined);
     },

@@ -14,6 +14,7 @@ import {
   approveDevicePairing,
   formatDevicePairingForbiddenMessage,
 } from "../../infra/device-pairing-approval.js";
+import type { DevicePairingApprovalOptions } from "../../infra/device-pairing-core.types.js";
 import { deviceAuthTokenForWire } from "../../infra/device-pairing-token-utils.js";
 import {
   type RevokeDeviceTokenDenyReason,
@@ -50,15 +51,22 @@ import { broadcastRejectedDevicePairing } from "../pairing-events.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import {
   deniesCrossDeviceManagement,
+  deniesPersonalNodeManagement,
   deniesDeviceTokenRoleManagement,
   pairedDeviceHasNonOperatorRole,
   requestsNonOperatorDeviceRole,
   resolveDeviceManagementAuthz,
   resolveDeviceSessionAuthz,
 } from "./device-management-authz.js";
-import type { DeviceManagementAuthz, DeviceSessionAuthz } from "./device-management-authz.js";
+import type {
+  DeviceManagementAuthz,
+  DeviceSessionAuthz,
+  PersonalNodeReach,
+} from "./device-management-authz.js";
 import { emitDeviceManagementSecurityEvent } from "./device-management-security.js";
 import { scopeUpgradeHandlers } from "./device-scope-upgrade.js";
+import { permittedPersonalDeviceOwner } from "./devices.personal-reach.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -136,6 +144,7 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
         | RotateDeviceTokenDenyReason
         | RevokeDeviceTokenDenyReason
         | "device-ownership-mismatch"
+        | "personal-node-owner-mismatch"
         | "role-management-requires-admin",
       scope?: string | null,
     ) => {
@@ -168,10 +177,12 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
       deny(denial);
       return;
     }
-    if (
-      operation === "revoke" &&
-      isManagedByOpenClawId(context, await getPairedDevice(deviceId.trim()))
-    ) {
+    const revokeTarget = operation === "revoke" ? await getPairedDevice(deviceId.trim()) : null;
+    if (deniesPersonalNodeManagement(client, revokeTarget)) {
+      deny("personal-node-owner-mismatch");
+      return;
+    }
+    if (isManagedByOpenClawId(context, revokeTarget)) {
       refuseOpenClawIdManaged({
         authz,
         deviceId,
@@ -182,10 +193,16 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
       return;
     }
     const callerScopes = role.trim() === "operator" ? authz.callerScopes : undefined;
+    const input = {
+      deviceId,
+      role,
+      callerScopes,
+      permittedPersonalOwner: permittedPersonalDeviceOwner(client),
+    };
     const result =
       operation === "rotate"
-        ? await rotateDeviceToken({ deviceId, role, scopes: params.scopes, callerScopes })
-        : await revokeDeviceToken({ deviceId, role, callerScopes });
+        ? await rotateDeviceToken({ ...input, scopes: params.scopes })
+        : await revokeDeviceToken(input);
     if (!result.ok) {
       deny(result.reason, result.scope);
       return;
@@ -281,20 +298,31 @@ async function runDevicePairingMutation(params: {
   context: Pick<GatewayRequestContext, "logGateway">;
   respond: RespondFn;
   deviceId: string;
-  run: (authz: DeviceManagementAuthz) => Promise<void>;
+  run: (
+    authz: DeviceManagementAuthz,
+    paired: PairedDevice | null,
+    target: { permittedPersonalOwner?: string | null },
+  ) => Promise<void>;
 }): Promise<void> {
   const authz = resolveDeviceManagementAuthz(params.client, params.deviceId);
   let reason: string | undefined;
+  const paired = await getPairedDevice(authz.normalizedTargetDeviceId);
   if (deniesCrossDeviceManagement(authz)) {
     reason = "device-ownership-mismatch";
+  } else if (deniesPersonalNodeManagement(params.client, paired)) {
+    reason = "personal-node-owner-mismatch";
   } else if (authz.callerDeviceId && !authz.isAdminCaller) {
-    const paired = await getPairedDevice(authz.normalizedTargetDeviceId);
     if (paired && pairedDeviceHasNonOperatorRole(paired)) {
       reason = "role-management-requires-admin";
     }
   }
   if (!reason) {
-    return params.run(authz);
+    return params.run(authz, paired, {
+      permittedPersonalOwner:
+        authz.callerDeviceId && !authz.isAdminCaller
+          ? null
+          : permittedPersonalDeviceOwner(params.client),
+    });
   }
   const operation = params.operation === "remove" ? "removal" : "rename";
   const message = `device pairing ${operation} denied`;
@@ -408,14 +436,63 @@ export type ManualDevicePairingDecision<Result> = {
   requestId: string;
   authz: DeviceSessionAuthz;
   allowNonOperatorRoles?: boolean;
+  reach?: PersonalNodeReach;
   assertCurrent?: () => void;
 };
+
+async function resolvePersonalNodeDecisionTarget(
+  operation: "approve" | "reject",
+  requestId: string,
+  authz: DeviceSessionAuthz,
+  reach: PersonalNodeReach | undefined,
+  {
+    respond,
+    context,
+  }: {
+    respond: (ok: false, payload: undefined, error: Parameters<RespondFn>[2]) => void;
+    context: Pick<GatewayRequestContext, "logGateway">;
+  },
+): Promise<{ permittedPersonalOwner?: string | null } | false> {
+  if (!reach || authz.isAdminCaller) {
+    return {};
+  }
+  const pending = await getPendingDevicePairing(requestId);
+  const device = pending ? await getPairedDevice(pending.deviceId.trim()) : null;
+  if (reach(device)) {
+    return { permittedPersonalOwner: device?.tokens?.node?.person?.profileId ?? null };
+  }
+  const noun = operation === "approve" ? "approval" : "rejection";
+  context.logGateway.warn(
+    `device pairing ${noun} denied request=${requestId} reason=personal-node-owner-mismatch`,
+  );
+  emitDevicePairingDeniedSecurityEvent({
+    authz,
+    controlId: `device.pair.${operation}`,
+    reason: "personal-node-owner-mismatch",
+  });
+  respond(
+    false,
+    undefined,
+    errorShape(ErrorCodes.INVALID_REQUEST, `device pairing ${noun} denied`),
+  );
+  return false;
+}
 
 export async function listManualDevicePairing(
   authz: DeviceSessionAuthz,
   context: GatewayRequestContext,
+  reach?: PersonalNodeReach,
 ): Promise<DevicePairingList> {
-  const list = await listDevicePairing();
+  const listed = await listDevicePairing();
+  const hidden = new Set(
+    reach
+      ? listed.paired.filter((device) => !reach(device)).map((device) => device.deviceId.trim())
+      : [],
+  );
+  const list = {
+    pending: listed.pending.filter((request) => !hidden.has(request.deviceId.trim())),
+    paired: listed.paired.filter((device) => !hidden.has(device.deviceId.trim())),
+  };
   let visibleList = list;
   if (authz.callerDeviceId && !authz.isAdminCaller) {
     visibleList = {
@@ -441,12 +518,23 @@ export async function approveManualDevicePairing({
   context,
   respond,
   allowNonOperatorRoles,
+  personalNode,
+  reach,
   assertCurrent,
 }: ManualDevicePairingDecision<{
   requestId: string;
   device: RedactedPairedDevice;
-}>): Promise<void> {
-  if (!authz.isAdminCaller) {
+}> &
+  Pick<DevicePairingApprovalOptions, "personalNode">): Promise<void> {
+  if (
+    !(await resolvePersonalNodeDecisionTarget("approve", requestId, authz, reach, {
+      respond,
+      context,
+    }))
+  ) {
+    return;
+  }
+  if (!authz.isAdminCaller && !personalNode) {
     const pending = await getPendingDevicePairing(requestId);
     if (
       !authorizePairingDecision(
@@ -461,16 +549,24 @@ export async function approveManualDevicePairing({
       return;
     }
   }
+  const isApprovalCurrent: DevicePairingApprovalOptions["isApprovalCurrent"] =
+    (reach && !authz.isAdminCaller) || assertCurrent
+      ? ({ existing, pending }) => {
+          assertCurrent?.();
+          if (authz.isAdminCaller || personalNode) {
+            return true;
+          }
+          return (
+            (!reach || reach(existing)) &&
+            (!authz.callerDeviceId || pending.deviceId.trim() === authz.callerDeviceId) &&
+            (allowNonOperatorRoles === true || !requestsNonOperatorDeviceRole(pending))
+          );
+        }
+      : undefined;
   const approved = await approveDevicePairing(requestId, {
     callerScopes: authz.callerScopes,
-    ...(assertCurrent
-      ? {
-          isApprovalCurrent: () => {
-            assertCurrent();
-            return true;
-          },
-        }
-      : {}),
+    ...(personalNode ? { personalNode } : {}),
+    ...(isApprovalCurrent ? { isApprovalCurrent } : {}),
   });
   if (!approved) {
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
@@ -535,11 +631,19 @@ export async function rejectManualDevicePairing({
   authz,
   context,
   respond,
+  reach,
   assertCurrent,
 }: ManualDevicePairingDecision<{
   requestId: string;
   deviceId: string;
 }>): Promise<void> {
+  const target = await resolvePersonalNodeDecisionTarget("reject", requestId, authz, reach, {
+    respond,
+    context,
+  });
+  if (!target) {
+    return;
+  }
   if (authz.callerDeviceId && !authz.isAdminCaller) {
     const pending = await getPendingDevicePairing(requestId);
     if (!authorizePairingDecision("reject", requestId, pending, authz, { respond, context })) {
@@ -547,7 +651,7 @@ export async function rejectManualDevicePairing({
     }
   }
   assertCurrent?.();
-  const rejected = await rejectDevicePairing(requestId);
+  const rejected = await rejectDevicePairing(requestId, target);
   if (!rejected) {
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
     return;
@@ -576,7 +680,11 @@ export const deviceHandlers: GatewayRequestHandlers = {
     }
     respond(
       true,
-      await listManualDevicePairing(resolveDeviceSessionAuthz(client), context),
+      await listManualDevicePairing(
+        resolveDeviceSessionAuthz(client),
+        context,
+        (device) => !deniesPersonalNodeManagement(client, device),
+      ),
       undefined,
     );
   },
@@ -591,6 +699,37 @@ export const deviceHandlers: GatewayRequestHandlers = {
       authz: resolveDeviceSessionAuthz(client),
       context,
       respond,
+      reach: (device) => !deniesPersonalNodeManagement(client, device),
+    });
+  },
+  "device.pair.approvePersonal": async ({ params, respond, context, client, signal }) => {
+    if (
+      !assertValidParams(
+        params,
+        validateDevicePairApproveParams,
+        "device.pair.approvePersonal",
+        respond,
+      )
+    ) {
+      return;
+    }
+    const profileId = resolveAuthenticatedPersonalGatewayProfileId(client);
+    const device = client?.connect.device;
+    if (!profileId || !client?.connId || !device?.id || !device.publicKey) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.FORBIDDEN, "sign in on the device to approve it as a personal node"),
+      );
+      return;
+    }
+    await approveManualDevicePairing({
+      requestId: params.requestId.trim(),
+      authz: resolveDeviceSessionAuthz(client),
+      context,
+      respond,
+      personalNode: { profileId, deviceId: device.id, publicKey: device.publicKey },
+      assertCurrent: () => signal?.throwIfAborted(),
     });
   },
   "device.pair.reject": async ({ params, respond, context, client }) => {
@@ -602,6 +741,7 @@ export const deviceHandlers: GatewayRequestHandlers = {
       authz: resolveDeviceSessionAuthz(client),
       context,
       respond,
+      reach: (device) => !deniesPersonalNodeManagement(client, device),
     });
   },
   "device.pair.remove": async ({ params, respond, context, client }) => {
@@ -615,8 +755,7 @@ export const deviceHandlers: GatewayRequestHandlers = {
       context,
       respond,
       deviceId,
-      run: async (authz) => {
-        const target = await getPairedDevice(deviceId.trim());
+      run: async (authz, target, access) => {
         if (isManagedByOpenClawId(context, target)) {
           refuseOpenClawIdManaged({
             authz,
@@ -627,7 +766,7 @@ export const deviceHandlers: GatewayRequestHandlers = {
           });
           return;
         }
-        const removed = await removePairedDevice(deviceId);
+        const removed = await removePairedDevice(deviceId, access);
         if (!removed) {
           respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown deviceId"));
           return;
@@ -683,8 +822,12 @@ export const deviceHandlers: GatewayRequestHandlers = {
       context,
       respond,
       deviceId,
-      run: async (authz) => {
-        const updated = await updatePairedDeviceMetadata(deviceId, { operatorLabel: trimmed });
+      run: async (authz, _paired, access) => {
+        const updated = await updatePairedDeviceMetadata(
+          deviceId,
+          { operatorLabel: trimmed },
+          access,
+        );
         if (!updated) {
           respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown deviceId"));
           return;

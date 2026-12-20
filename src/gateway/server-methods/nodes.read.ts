@@ -26,7 +26,7 @@ import {
   pluginNodeCapabilityScopedHostUrlsConflict,
   refreshClientPluginNodeCapability,
 } from "../plugin-node-capability.js";
-import { nodeInvokePolicy } from "./nodes-policy.js";
+import { nodeInvokePolicy, canAccessPersonalNode } from "./nodes-policy.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./shared-types.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
@@ -66,13 +66,18 @@ async function listNodesForClient(params: {
     );
     return null;
   });
-  const { nodes: preparedNodes, connectedNodes } = await readKnownNodeCatalog(
-    params.context.nodeRegistry,
-  );
+  const {
+    nodes: preparedNodes,
+    connectedNodes: allConnectedNodes,
+    personalOwners: owners,
+  } = await readKnownNodeCatalog(params.context.nodeRegistry);
+  const visible = (node: { nodeId: string }) =>
+    canAccessPersonalNode(owners.get(node.nodeId), params.client);
+  const connectedNodes = allConnectedNodes.filter(visible);
   const inventory = withSshNodes(preparedNodes, params.context.getRuntimeConfig());
-  const catalogNodes = params.nodeId
-    ? inventory.filter((node) => node.nodeId === params.nodeId)
-    : inventory;
+  const catalogNodes = inventory.filter(
+    (node) => visible(node) && (!params.nodeId || node.nodeId === params.nodeId),
+  );
   const nodes = catalogNodes.map((node) =>
     node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
   );

@@ -4,6 +4,8 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { isProgressCardRendererClient } from "../utils/message-channel.js";
 import {
   preparePairedDeviceAccessPatch,
+  resolveDeviceManagementOptions,
+  type DeviceManagementOptions,
   type DevicePairingAccessIdentity,
 } from "./device-pairing-access.js";
 import {
@@ -112,10 +114,17 @@ export async function requestDevicePairing(
   }, "devicePairing.request");
 }
 
-export async function rejectDevicePairing(requestId: string, baseDir?: string) {
+export async function rejectDevicePairing(
+  requestId: string,
+  options?: string | DeviceManagementOptions,
+) {
+  const { baseDir, permittedPersonalOwner } = resolveDeviceManagementOptions(options);
   return await withDevicePairingLock(async () => {
     const rejected = await executeDevicePairingMutation(
-      { type: "devicePairing.reject", input: { requestId, nowMs: Date.now() } },
+      {
+        type: "devicePairing.reject",
+        input: { requestId, permittedPersonalOwner, nowMs: Date.now() },
+      },
       { baseDir },
     );
     if (rejected) {
@@ -125,9 +134,16 @@ export async function rejectDevicePairing(requestId: string, baseDir?: string) {
   }, "devicePairing.reject");
 }
 
-export async function removePairedDevice(deviceId: string, baseDir?: string) {
+export async function removePairedDevice(
+  deviceId: string,
+  options?: string | DeviceManagementOptions,
+) {
+  const { baseDir, permittedPersonalOwner } = resolveDeviceManagementOptions(options);
   return await executeDevicePairingMutation(
-    { type: "devicePairing.remove", input: { deviceId, nowMs: Date.now() } },
+    {
+      type: "devicePairing.remove",
+      input: { deviceId, permittedPersonalOwner, nowMs: Date.now() },
+    },
     { baseDir },
   );
 }
@@ -165,20 +181,24 @@ export async function pruneSupersededSilentPairedDevices(params: {
   );
 }
 
-export async function removePairedDeviceRole(params: { deviceId: string }) {
+export async function removePairedDeviceRole(params: {
+  deviceId: string;
+  permittedPersonalOwner?: string | null;
+}) {
   return await executeDevicePairingMutation({
     type: "devicePairing.removeRole",
-    input: { deviceId: params.deviceId, role: "node", nowMs: Date.now() },
+    input: { ...params, role: "node", nowMs: Date.now() },
   });
 }
 
 export async function updatePairedDeviceMetadata(
   deviceId: string,
   patch: Partial<PairedDeviceMetadataPatch>,
-  baseDir?: string,
+  options?: string | DeviceManagementOptions,
 ): Promise<boolean> {
+  const { baseDir, permittedPersonalOwner } = resolveDeviceManagementOptions(options);
   return await executeDevicePairingMutation(
-    { type: "devicePairing.updateMetadata", input: { deviceId, patch } },
+    { type: "devicePairing.updateMetadata", input: { deviceId, patch, permittedPersonalOwner } },
     { baseDir },
   );
 }

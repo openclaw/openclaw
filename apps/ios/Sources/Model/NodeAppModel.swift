@@ -168,7 +168,26 @@ struct GatewayConnection: Equatable {
     }
 
     var allowsOperatorReconnect: Bool {
-        self.operator.pausedProblem == nil && self.node.pausedProblem?.kind == .pairingRoleUpgradeRequired
+        self.operator.pausedProblem == nil && (self.node.pausedProblem == nil || self.isPausedOnlyForPairing)
+    }
+
+    func isPaused(for role: GatewaySessionRole) -> Bool {
+        if role == .operator { return !self.allowsOperatorReconnect }
+        if self.node.pausedProblem != nil { return true }
+        guard let problem = self.operator.pausedProblem else { return false }
+        return !problem.needsPairingApproval && problem.kind != .operatorAccessDenied
+    }
+
+    var pairingRetryRole: GatewaySessionRole? {
+        if self.isPausedOnlyForPairing {
+            return self.operator.pausedProblem == nil ? .node : .operator
+        }
+        guard let problem = self.node.pausedProblem, problem.needsPairingApproval,
+              problem.kind != .deviceTokenScopeMismatch,
+              self.operator.pausedProblem?.kind == .operatorAccessDenied ||
+              self.operator.pausedProblem?.kind == .deviceTokenScopeMismatch
+        else { return nil }
+        return .node
     }
 
     var isPausedOnlyForPairing: Bool {
@@ -192,6 +211,7 @@ final class NodeAppModel {
         let messagePreview: String
         let urlPreview: String
         let request: AgentDeepLink
+        let nodeRoute: GatewayNodeSessionRoute?
     }
 
     struct ExecApprovalPrompt: Identifiable, Equatable, Codable {
@@ -546,10 +566,12 @@ final class NodeAppModel {
         self.reconnectDisposition != .explicitlyDisconnected
     }
 
-    /// Rate limits and rejected credentials are per device, so either session's pause stops both
-    /// reconnect loops and every automatic reconnect.
     var canAutoReconnect: Bool {
         self.routeAllowsReconnect && !self.connection.isPaused
+    }
+
+    private func allowsAutomaticReconnect(owner: GatewaySessionRole) -> Bool {
+        self.routeAllowsReconnect && !self.connection.isPaused(for: owner)
     }
 
     private var routeAllowsReconnect: Bool {
@@ -732,6 +754,17 @@ final class NodeAppModel {
     private let operatorGateway = GatewayNodeSession()
     private var nodeGatewayTask: Task<Void, Never>?
     @ObservationIgnored private var nodeApprovalTask: Task<Void, Never>?
+    private struct PersonalApproval: Equatable {
+        let route: GatewayNodeSessionRoute
+        let requestID: Data
+    }
+
+    @ObservationIgnored private var pendingPersonalApproval: PersonalApproval?
+    @ObservationIgnored private var refusedPersonalApproval: PersonalApproval?
+    var isApprovingPersonalNode: Bool {
+        self.pendingPersonalApproval != nil
+    }
+
     @ObservationIgnored private var nodeHostStatsTask: Task<Void, Never>?
     private var operatorGatewayTask: Task<Void, Never>?
     @ObservationIgnored private var gatewaySessionResetTask: Task<Void, Never>?
@@ -1854,10 +1887,14 @@ final class NodeAppModel {
             }
             await MainActor.run {
                 guard !Task.isCancelled, self.backgroundGraceTaskID == taskID else { return }
-                self.suppressBackgroundReconnect(reason: "background_grace_timer")
-                self.endBackgroundConnectionGracePeriod(reason: "timer")
+                self.backgroundGraceTimerFired()
             }
         }
+    }
+
+    func backgroundGraceTimerFired() {
+        self.refreshBackgroundReconnectSuppressionIfNeeded(source: "background_grace_timer")
+        self.endBackgroundConnectionGracePeriod(reason: "timer")
     }
 
     private func endBackgroundConnectionGracePeriod(reason: String) {
@@ -3950,16 +3987,7 @@ extension NodeAppModel {
             // every cached surface so stale prompts cannot authorize work on the replacement.
             invalidateExecApprovalSurfacesForGatewayChange()
         }
-        let operatorLoopRequired = shouldStartOperatorGatewayLoop(
-            token: nextConfig.operatorCredentials.token,
-            bootstrapToken: nextConfig.bootstrapToken,
-            password: nextConfig.operatorCredentials.password,
-            deviceAuthGatewayID: nextConfig.nodeOptions.deviceAuthGatewayID ?? effectiveStableID,
-            allowStoredDeviceAuth: nextConfig.nodeOptions.allowStoredDeviceAuth,
-            ingressPrincipal: nextConfig.ingressAuthorization?.principal,
-            hasBasicProxyLogin: nextConfig.ingressAuthorization?.basicLogin != nil,
-            personalTailscaleAuthentication: nextConfig.personalTailscaleAuthentication,
-            deviceIdentityProfile: nextConfig.nodeOptions.deviceIdentityProfile)
+        let operatorLoopRequired = shouldStartOperatorGatewayLoop(for: nextConfig)
         if let activeConfig = activeGatewayConnectConfig,
            activeConfig.hasSameConnectionInputs(as: nextConfig),
            nodeGatewayTask != nil,
@@ -3976,6 +4004,7 @@ extension NodeAppModel {
         }
 
         self.gatewayRouteGeneration &+= 1
+        self.retireAgentDeepLinkPrompts()
         self.stopNodePublishers()
         self.activeGatewayConnectConfig = nextConfig
         // Each started loop is attempting from here. Without an operator loop (bootstrap pairing)
@@ -3995,8 +4024,7 @@ extension NodeAppModel {
             Task { await self.operatorGateway.disconnect() }
         }
         startNodeGatewayLoop(
-            config: nextConfig,
-            sessionBox: sessionBox)
+            config: nextConfig, sessionBox: sessionBox, hasOperatorLoop: operatorLoopRequired)
     }
 
     /// Preferred entry-point: apply a single config object and start both sessions.
@@ -4058,6 +4086,7 @@ extension NodeAppModel {
         self.talkMode.updateGatewayConnected(false)
         self.voiceWake.discardCaptureForRouteChange()
         self.gatewayRouteGeneration &+= 1
+        self.retireAgentDeepLinkPrompts()
         self.stopNodePublishers()
         nodeGatewayTask?.cancel()
         self.nodeGatewayTask = nil
@@ -4329,15 +4358,16 @@ extension NodeAppModel {
     }
 
     private func stopReconnectingSessions() {
-        let stopNode = self.connection.node.connectedInfo == nil
-        let stopOperator = self.connection.operator.connectedInfo == nil && !self.connection.allowsOperatorReconnect
-        Task {
-            if stopNode { await self.nodeGateway.disconnect() }
-            if stopOperator { await self.operatorGateway.disconnect() }
+        Task { [generation = self.gatewayRouteGeneration] in
+            for role in [GatewaySessionRole.node, .operator] {
+                guard self.gatewayRouteGeneration == generation else { return }
+                guard self.connection.isPaused(for: role), !self.isGatewayConnected(role) else { continue }
+                let session = role == .node ? self.nodeGateway : self.operatorGateway
+                await session.disconnect()
+            }
         }
     }
 
-    /// Pass a role to leave only that session's pause.
     func resumeAfterUserAction(only role: GatewaySessionRole? = nil) {
         if role != .operator, self.connection.node.pausedProblem != nil { self.connection.node = .idle }
         if role != .node, self.connection.operator.pausedProblem != nil { self.connection.operator = .idle }
@@ -4422,37 +4452,32 @@ extension NodeAppModel {
         self.lastGatewayProblem = problem
     }
 
-    private func shouldStartOperatorGatewayLoop(
-        token: String?,
-        bootstrapToken: String?,
-        password: String?,
-        deviceAuthGatewayID: String,
-        allowStoredDeviceAuth: Bool = true,
-        ingressPrincipal: CloudflareAccessPrincipal? = nil,
-        hasBasicProxyLogin: Bool = false,
-        personalTailscaleAuthentication: Bool,
-        deviceIdentityProfile: GatewayDeviceIdentityProfile = .primary) -> Bool
-    {
+    private func shouldStartOperatorGatewayLoop(for config: GatewayConnectConfig) -> Bool {
+        let options = config.nodeOptions
+        let gatewayID = options.deviceAuthGatewayID ?? config.effectiveStableID
         let bindingStore = GatewayAccessDeviceAuthBindingStore.shared
-        let storedOperatorAuth = bindingStore.storedDeviceAuth(
+        let stored = bindingStore.storedDeviceAuth(
+            role: "operator", gatewayID: gatewayID, profile: options.deviceIdentityProfile)
+        let canUseStored = bindingStore.allowsStoredDeviceAuth(
+            entry: stored,
+            principal: config.ingressAuthorization?.principal,
+            gatewayID: gatewayID,
             role: "operator",
-            gatewayID: deviceAuthGatewayID,
-            profile: deviceIdentityProfile)
-        let canUseStoredOperatorAuth = bindingStore.allowsStoredDeviceAuth(
-            entry: storedOperatorAuth,
-            principal: ingressPrincipal,
-            gatewayID: deviceAuthGatewayID,
-            role: "operator",
-            profile: deviceIdentityProfile,
-            fallbackAllowed: allowStoredDeviceAuth)
+            profile: options.deviceIdentityProfile,
+            fallbackAllowed: options.allowStoredDeviceAuth)
         return Self.shouldStartOperatorGatewayLoop(
-            token: token,
-            bootstrapToken: bootstrapToken,
-            password: password,
-            hasStoredOperatorToken: canUseStoredOperatorAuth && storedOperatorAuth != nil,
-            // Ingress authentication can connect without a Gateway secret; the Gateway still owns admission.
-            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication,
-            hasBasicProxyLogin: hasBasicProxyLogin)
+            token: config.operatorCredentials.token,
+            bootstrapToken: config.bootstrapToken,
+            password: config.operatorCredentials.password,
+            hasStoredOperatorToken: canUseStored && stored != nil,
+            hasVerifiedIngressPrincipal: config.ingressAuthorization?.principal != nil ||
+                config.personalTailscaleAuthentication,
+            hasBasicProxyLogin: config.ingressAuthorization?.basicLogin != nil,
+            needsHeaderEnrollment: config.url.scheme?.lowercased() == "wss" &&
+                !GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: config.effectiveStableID).isEmpty &&
+                !(options.includeDeviceIdentity && options.allowStoredDeviceAuth &&
+                    bindingStore.storedDeviceAuth(
+                        role: "node", gatewayID: gatewayID, profile: options.deviceIdentityProfile) != nil))
     }
 
     nonisolated static func shouldStartOperatorGatewayLoop(
@@ -4461,14 +4486,15 @@ extension NodeAppModel {
         password: String?,
         hasStoredOperatorToken: Bool,
         hasVerifiedIngressPrincipal: Bool = false,
-        hasBasicProxyLogin: Bool = false) -> Bool
+        hasBasicProxyLogin: Bool = false,
+        needsHeaderEnrollment: Bool = false) -> Bool
     {
         if self.hasSharedGatewayCredential(token: token, password: password) { return true }
         let trimmedBootstrapToken = bootstrapToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmedBootstrapToken.isEmpty {
             return false
         }
-        return hasStoredOperatorToken || hasVerifiedIngressPrincipal || hasBasicProxyLogin
+        return hasStoredOperatorToken || hasVerifiedIngressPrincipal || hasBasicProxyLogin || needsHeaderEnrollment
     }
 
     private nonisolated static func hasSharedGatewayCredential(token: String?, password: String?) -> Bool {
@@ -4573,16 +4599,7 @@ extension NodeAppModel {
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,
-               self.shouldStartOperatorGatewayLoop(
-                   token: config.operatorCredentials.token,
-                   bootstrapToken: nil,
-                   password: config.operatorCredentials.password,
-                   deviceAuthGatewayID: deviceAuthGatewayID,
-                   allowStoredDeviceAuth: true,
-                   ingressPrincipal: config.ingressAuthorization?.principal,
-                   hasBasicProxyLogin: config.ingressAuthorization?.basicLogin != nil,
-                   personalTailscaleAuthentication: config.personalTailscaleAuthentication,
-                   deviceIdentityProfile: reconnectOptions.deviceIdentityProfile)
+               self.shouldStartOperatorGatewayLoop(for: reconnectConfig)
             {
                 let sessionBox = config.webSocketSessionBox()
                 self.startOperatorGatewayLoop(
@@ -4703,6 +4720,7 @@ extension NodeAppModel {
     private enum GatewayReconnectWait {
         case backgroundSuppression
         case foregroundConnection
+        case operatorSignIn
         case retry
     }
 
@@ -4711,19 +4729,18 @@ extension NodeAppModel {
         pairingRetry: inout GatewayPairingRetry) -> GatewayReconnectWait?
     {
         let eligible = self.routeAllowsReconnect
-        let waitingRole: GatewaySessionRole = self.operatorGatewayProblem == nil ? .node : .operator
         if pairingRetry.isDue(
-            active: eligible && self.isSceneActive && owner == waitingRole && self.connection.isPausedOnlyForPairing,
+            active: eligible && self.isSceneActive && owner == self.connection.pairingRetryRole,
             now: .now)
         {
             self.resumeAfterUserAction(only: owner)
             return nil
         }
-        if eligible, !self.connection.isPaused || (owner == .operator && self.connection.allowsOperatorReconnect) {
-            let source = owner == .node ? "node_loop" : "operator_loop"
-            if self.shouldPauseReconnectLoopInBackground(source: source) {
-                return .backgroundSuppression
-            }
+        let source = owner == .node ? "node_loop" : "operator_loop"
+        if self.shouldPauseReconnectLoopInBackground(source: source) {
+            return .backgroundSuppression
+        }
+        if eligible, !self.connection.isPaused(for: owner) {
             guard self.isGatewayConnected(owner) else { return nil }
         }
         return !self.isBackgrounded && self.isGatewayConnected(owner) ? .foregroundConnection : .retry
@@ -4736,7 +4753,9 @@ extension NodeAppModel {
             return
         }
         let waiting = Observations {
-            if wait == .backgroundSuppression {
+            if wait == .operatorSignIn {
+                !self.operatorConnected && !self.connection.isPaused
+            } else if wait == .backgroundSuppression {
                 // A new lease clears suppression even if the app stays in the background.
                 self.isBackgrounded && self.backgroundReconnectSuppressed
             } else {
@@ -4811,6 +4830,8 @@ extension NodeAppModel {
                 profileID: access?.userID)),
             to: .operator,
             route: (routeGeneration, stableID))
+        _ = await self.approvePersonalNodePairing(
+            self.nodeGatewayProblem, stableID: stableID, routeGeneration: routeGeneration)
         await self.refreshDesktopObserveAvailability(
             stableID: stableID,
             routeGeneration: routeGeneration)
@@ -5335,13 +5356,15 @@ extension NodeAppModel {
 
     private func startNodeGatewayLoop(
         config: GatewayConnectConfig,
-        sessionBox: WebSocketSessionBox?)
+        sessionBox: WebSocketSessionBox?,
+        hasOperatorLoop: Bool)
     {
         let stableID = config.effectiveStableID
         let routeGeneration = self.gatewayRouteGeneration
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID) else { return }
         self.nodeGatewayTask = Task { [weak self] in
             guard let self else { return }
+            var needsInitialOperator = hasOperatorLoop
             var pairingRetry = GatewayPairingRetry()
             var attempt = 0
             var options = config.nodeOptions
@@ -5363,6 +5386,19 @@ extension NodeAppModel {
                     principal: config.ingressAuthorization?.principal,
                     profile: options.deviceIdentityProfile,
                     fallbackAllowed: options.allowStoredDeviceAuth)
+                let hasNodeCredential = options.includeDeviceIdentity && nodeAuthState.allowStoredDeviceAuth &&
+                    nodeAuthState.tokenVersion != nil
+                if needsInitialOperator, !self.operatorConnected, self.operatorGatewayProblem == nil,
+                   !hasNodeCredential,
+                   !Self.usesBootstrapCredential(
+                       token: reconnectAuth.token,
+                       bootstrapToken: reconnectAuth.bootstrapToken,
+                       password: reconnectAuth.password)
+                {
+                    await self.waitForGatewayReconnectRecheck(owner: .node, wait: .operatorSignIn)
+                    continue
+                }
+                needsInitialOperator = false
                 var candidateOptions = options
                 candidateOptions.allowStoredDeviceAuth = nodeAuthState.allowStoredDeviceAuth
                 let connectedOptions = candidateOptions
@@ -5373,9 +5409,15 @@ extension NodeAppModel {
                         credentials: reconnectAuth,
                         connectOptions: connectedOptions,
                         sessionBox: sessionBox,
-                        extraHeadersProvider: {
+                        extraHeadersProvider: { @MainActor [weak self] in
+                            guard let self else { throw CancellationError() }
                             if let ingressAuthorization = config.ingressAuthorization {
-                                return try await ingressAuthorization.headers(config.url)
+                                let headers = try await ingressAuthorization.headers(config.url)
+                                try Task.checkCancellation()
+                                guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
+                                      self.allowsAutomaticReconnect(owner: .node), ingressAuthorization.isCurrent()
+                                else { throw CancellationError() }
+                                return headers
                             }
                             return GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
                         },
@@ -5429,6 +5471,12 @@ extension NodeAppModel {
                     else { break }
                     attempt += 1
                     let problem = self.recordNodeGatewayConnectionError(error, route: (routeGeneration, stableID))
+                    if await self.approvePersonalNodePairing(
+                        problem, stableID: stableID, routeGeneration: routeGeneration)
+                    {
+                        attempt = 0
+                        continue
+                    }
                     GatewayDiagnostics.log("gateway connect error: \(error.localizedDescription)")
                     if !self.isLocalGatewayFixtureEnabled, problem.pauseReconnect || problem.needsPairingApproval {
                         continue
@@ -5439,6 +5487,56 @@ extension NodeAppModel {
             }
             self.resetNodeGatewayLoopStatusIfCurrent(routeGeneration: routeGeneration, stableID: stableID)
         }
+    }
+
+    private func approvePersonalNodePairing(
+        _ problem: GatewayConnectionProblem?,
+        stableID: String,
+        routeGeneration: UInt64) async -> Bool
+    {
+        guard let problem,
+              problem.kind == .pairingRequired || problem.kind == .pairingRoleUpgradeRequired,
+              let requestID = problem.requestId
+        else { return false }
+        func isPending() -> Bool {
+            !Task.isCancelled && !self.isLocalGatewayFixtureEnabled &&
+                self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID) &&
+                (self.activeGatewayConnectConfig?.ingressAuthorization?.isCurrent() ?? true) &&
+                self.nodeGatewayProblem?.kind == problem.kind &&
+                self.nodeGatewayProblem?.requestId?.utf8.elementsEqual(requestID.utf8) == true
+        }
+        let method = "device.pair.approvePersonal"
+        guard let route = await self.operatorGateway.currentRoute(),
+              await self.operatorGateway.supportsServerMethod(method, ifCurrentRoute: route) == true,
+              isPending()
+        else { return false }
+        let approval = PersonalApproval(route: route, requestID: Data(requestID.utf8))
+        guard self.pendingPersonalApproval != approval, self.refusedPersonalApproval != approval else { return false }
+        self.pendingPersonalApproval = approval
+        defer {
+            if self.pendingPersonalApproval == approval { self.pendingPersonalApproval = nil }
+        }
+        do {
+            try await self.operatorGateway.requestAcknowledgement(
+                method: method,
+                params: ["requestId": .init(requestID)],
+                timeoutMs: 8000,
+                ifCurrentRoute: route)
+        } catch let error as GatewayResponseError {
+            if error.retryable != true, error.code == "FORBIDDEN" || error.code == "INVALID_REQUEST",
+               isPending(), self.pendingPersonalApproval == approval
+            {
+                self.refusedPersonalApproval = approval
+            }
+            return false
+        } catch {
+            let failure = error as NSError
+            guard error is GatewayRequestSocketLost || (failure.domain == "Gateway" && failure.code == 5)
+            else { return false }
+        }
+        guard isPending() else { return false }
+        self.resumeAfterUserAction(only: .node)
+        return true
     }
 
     private func recordNodeGatewayConnectionError(
@@ -10058,16 +10156,7 @@ extension NodeAppModel {
         self.grantBackgroundReconnectLease(seconds: leaseSeconds, reason: "watch_review_\(reconnectReason)")
 
         let hadReconnectLoop = self.operatorGatewayTask != nil
-        let canStartReconnectLoop = hadReconnectLoop || self.shouldStartOperatorGatewayLoop(
-            token: cfg.operatorCredentials.token,
-            bootstrapToken: cfg.bootstrapToken,
-            password: cfg.operatorCredentials.password,
-            deviceAuthGatewayID: cfg.nodeOptions.deviceAuthGatewayID ?? cfg.effectiveStableID,
-            allowStoredDeviceAuth: cfg.nodeOptions.allowStoredDeviceAuth,
-            ingressPrincipal: cfg.ingressAuthorization?.principal,
-            hasBasicProxyLogin: cfg.ingressAuthorization?.basicLogin != nil,
-            personalTailscaleAuthentication: cfg.personalTailscaleAuthentication,
-            deviceIdentityProfile: cfg.nodeOptions.deviceIdentityProfile)
+        let canStartReconnectLoop = hadReconnectLoop || self.shouldStartOperatorGatewayLoop(for: cfg)
         guard canStartReconnectLoop else {
             GatewayDiagnostics.log(
                 "watch exec approval: watch_request_reconnect_timeout "
@@ -10154,12 +10243,12 @@ extension NodeAppModel {
             self.pushWakeLogger.info("Wake no-op wakeId=\(wakeId, privacy: .public): app not backgrounded")
             return makeResult(false, .unhandled, "not_backgrounded")
         }
-        guard self.canAutoReconnect else {
+        let gatewayConnected = self.gatewayConnected
+        guard self.allowsAutomaticReconnect(owner: .node) else {
             self.pushWakeLogger.info("Wake no-op wakeId=\(wakeId, privacy: .public): auto reconnect disabled")
             return makeResult(false, .unhandled, "auto_reconnect_disabled")
         }
         let now = Date()
-        let gatewayConnected = self.gatewayConnected
         guard !Task.isCancelled else {
             return makeResult(false, .unhandled, "cancelled")
         }
@@ -10171,19 +10260,25 @@ extension NodeAppModel {
                 return makeResult(false, .unhandled, "no_active_gateway_config")
             }
             let generation = self.gatewayConnectGeneration
+            let restartBoth = self.canAutoReconnect
+            guard restartBoth || self.nodeGatewayTask != nil else {
+                return makeResult(false, .unhandled, "auto_reconnect_disabled")
+            }
             self.pushWakeLogger.info(
                 "Wake reconnect begin wakeId=\(wakeId, privacy: .public) stableID=\(cfg.stableID, privacy: .public)")
             self.grantBackgroundReconnectLease(seconds: 30, reason: "wake_\(wakeId)")
-            await self.resetGatewaySessionsForForcedReconnect()
-            guard !Task.isCancelled,
-                  generation == self.gatewayConnectGeneration,
-                  self.canAutoReconnect,
-                  self.activeGatewayConnectConfig?.hasSameConnectionInputs(as: cfg) == true
-            else {
-                return makeResult(false, .unhandled, "reconnect_superseded")
+            if restartBoth {
+                await self.resetGatewaySessionsForForcedReconnect()
+                guard !Task.isCancelled,
+                      generation == self.gatewayConnectGeneration,
+                      self.canAutoReconnect,
+                      self.activeGatewayConnectConfig?.hasSameConnectionInputs(as: cfg) == true
+                else {
+                    return makeResult(false, .unhandled, "reconnect_superseded")
+                }
+                self.talkMode.updateGatewayConnected(false)
+                self.applyGatewayConnectConfig(cfg, expectedGeneration: generation)
             }
-            self.talkMode.updateGatewayConnected(false)
-            self.applyGatewayConnectConfig(cfg, expectedGeneration: generation)
             appliedReconnect = true
             self.pushWakeLogger.info("Wake reconnect trigger applied wakeId=\(wakeId, privacy: .public)")
 
@@ -10336,6 +10431,11 @@ extension NodeAppModel {
         return self.pendingGatewaySetupLink
     }
 
+    private func retireAgentDeepLinkPrompts() {
+        self.pendingAgentDeepLinkPrompt = nil
+        self.queuedAgentDeepLinkPrompt = nil
+    }
+
     private func handleAgentDeepLink(_ link: AgentDeepLink, originalURL: URL) async {
         let message = link.message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
@@ -10359,11 +10459,18 @@ extension NodeAppModel {
             return
         }
         let urlText = originalURL.absoluteString
+        let generation = self.gatewayRouteGeneration
+        let sessionKey = self.chatSessionKey
+        let nodeRoute = await self.nodeGateway.currentRoute()
+        let personalNode = await self.nodeGateway.connectedAsPersonalNode()
+        guard generation == self.gatewayRouteGeneration else { return }
         let prompt = AgentDeepLinkPrompt(
             id: UUID().uuidString,
             messagePreview: message,
             urlPreview: urlText.count > 500 ? "\(urlText.prefix(500))…" : urlText,
-            request: self.effectiveAgentDeepLinkForPrompt(link))
+            request: self.effectiveAgentDeepLinkForPrompt(
+                link, personalNode: personalNode, defaultSessionKey: sessionKey),
+            nodeRoute: nodeRoute)
 
         let promptIntervalSeconds = 5.0
         let elapsed = Date().timeIntervalSince(self.lastAgentDeepLinkPromptAt)
@@ -10387,7 +10494,7 @@ extension NodeAppModel {
         self.deepLinkLogger.info("agent deep link requires local confirmation")
     }
 
-    private func sendAgentRequest(link: AgentDeepLink) async throws {
+    private func sendAgentRequest(link: AgentDeepLink, route: GatewayNodeSessionRoute?) async throws {
         #if DEBUG
         if let testAgentRequestHandler {
             try await testAgentRequestHandler(link)
@@ -10395,12 +10502,14 @@ extension NodeAppModel {
         }
         #endif
 
+        guard let route else { throw CancellationError() }
         let json = try Self.encodePayload(link)
         let requestJSON = try Self.encodePayload(NodeEventParams(event: "agent.request", payloadjson: json))
         _ = try await self.nodeGateway.request(
             method: "node.event",
             paramsJSON: requestJSON,
-            timeoutSeconds: Self.agentRequestNodeEventTimeoutSeconds)
+            timeoutSeconds: Self.agentRequestNodeEventTimeoutSeconds,
+            ifCurrentRoute: route)
     }
 
     func applyMainSessionKey(_ key: String?) {
@@ -10412,19 +10521,22 @@ extension NodeAppModel {
         self.synchronizeTalkSessionKey()
     }
 
-    func approvePendingAgentDeepLinkPrompt() async {
-        guard let prompt = pendingAgentDeepLinkPrompt else { return }
+    func approvePendingAgentDeepLinkPrompt(id: String? = nil) async {
+        guard let prompt = pendingAgentDeepLinkPrompt,
+              id == nil || id == prompt.id else { return }
         self.pendingAgentDeepLinkPrompt = nil
         guard self.gatewayConnected else {
             self.recordShareEvent("Failed: gateway not connected.")
             self.deepLinkLogger.error("agent deep link approval failed: gateway not connected")
             return
         }
-        await self.submitAgentDeepLink(prompt.request, messageCharCount: prompt.messagePreview.count)
+        await self.submitAgentDeepLink(
+            prompt.request, messageCharCount: prompt.messagePreview.count, route: prompt.nodeRoute)
     }
 
-    func declinePendingAgentDeepLinkPrompt() {
-        guard self.pendingAgentDeepLinkPrompt != nil else { return }
+    func declinePendingAgentDeepLinkPrompt(id: String? = nil) {
+        guard let prompt = self.pendingAgentDeepLinkPrompt,
+              id == nil || id == prompt.id else { return }
         self.pendingAgentDeepLinkPrompt = nil
         self.recordShareEvent("Cancelled: deep link confirmation declined.")
         self.deepLinkLogger.info("agent deep link cancelled by local user")
@@ -10484,9 +10596,11 @@ extension NodeAppModel {
         }
     }
 
-    private func submitAgentDeepLink(_ link: AgentDeepLink, messageCharCount: Int) async {
+    private func submitAgentDeepLink(
+        _ link: AgentDeepLink, messageCharCount: Int, route: GatewayNodeSessionRoute?) async
+    {
         do {
-            try await self.sendAgentRequest(link: link)
+            try await self.sendAgentRequest(link: link, route: route)
             self.recordShareEvent("Sent to gateway (\(messageCharCount) chars).")
             self.deepLinkLogger.info("agent deep link forwarded to gateway")
             self.openChatRequestID &+= 1
@@ -10496,11 +10610,14 @@ extension NodeAppModel {
         }
     }
 
-    private func effectiveAgentDeepLinkForPrompt(_ link: AgentDeepLink) -> AgentDeepLink {
+    private func effectiveAgentDeepLinkForPrompt(
+        _ link: AgentDeepLink, personalNode: Bool, defaultSessionKey: String) -> AgentDeepLink
+    {
         // Links are untrusted until confirmed; strip delivery/routing knobs to reduce exfiltration risk.
         AgentDeepLink(
             message: link.message,
-            sessionKey: link.sessionKey,
+            sessionKey: personalNode && Self.trimmedOrNil(link.sessionKey) == nil
+                ? defaultSessionKey : link.sessionKey,
             thinking: link.thinking,
             deliver: false,
             to: nil,

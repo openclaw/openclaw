@@ -144,6 +144,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -693,12 +694,12 @@ internal fun gatewayConnectionDisplay(
       )
     }
 
-    operator.isNotBlank() && operator != "Offline" -> {
-      GatewayConnectionDisplay(false, operator, operatorProblem)
-    }
-
     else -> {
-      GatewayConnectionDisplay(false, node, nodeProblem)
+      val (status, problem) = if (operator.isNotBlank() && operator != "Offline") operator to operatorProblem else node to nodeProblem
+      val operatorRequest = operatorProblem?.takeIf { it.isPairingRequired }?.requestId
+      val nodeRequest = nodeProblem?.takeIf { it.isPairingRequired }?.requestId
+      val conflictingRequests = !operatorRequest.isNullOrBlank() && !nodeRequest.isNullOrBlank() && operatorRequest != nodeRequest
+      GatewayConnectionDisplay(false, status, if (conflictingRequests && problem?.canAutoRetry == false) problem.copy(requestId = null) else problem)
     }
   }
 }
@@ -1009,6 +1010,7 @@ class NodeRuntime internal constructor(
     val bootstrapHandoff = initialAuth.bootstrapHandoff
 
     @Volatile var refreshAfterBootstrap = false
+    val nodeConnectGate = CompletableDeferred<Unit>()
     val auth: GatewayConnectAuth
       get() = if (bootstrapHandoff?.completed == true) initialAuth.copy(bootstrapToken = null) else initialAuth
   }
@@ -1140,6 +1142,8 @@ class NodeRuntime internal constructor(
   val desktopObserveAvailable: StateFlow<Boolean> = _desktopObserveAvailable.asStateFlow()
   private val _nodeConnected = MutableStateFlow(false)
   val nodeConnected: StateFlow<Boolean> = _nodeConnected.asStateFlow()
+  private val _nodeIsPersonal = MutableStateFlow(false)
+  val nodeIsPersonal: StateFlow<Boolean> = _nodeIsPersonal.asStateFlow()
   private val _nodeCapabilityApproval = MutableStateFlow<GatewayNodeCapabilityApproval>(GatewayNodeCapabilityApproval.Loading)
   val nodeCapabilityApproval: StateFlow<GatewayNodeCapabilityApproval> = _nodeCapabilityApproval.asStateFlow()
   private val nodeApproval = GatewayNodeApproval()
@@ -1459,6 +1463,7 @@ class NodeRuntime internal constructor(
           publishAgentDiscoveryUnavailable("Loading available agents…")
         }
         refreshAgents()
+        approvePersonalNodePairing()
       },
       onDisconnected = { message ->
         operatorAgentBootstrapJob?.cancel()
@@ -1886,11 +1891,12 @@ class NodeRuntime internal constructor(
       scope = scope,
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
-      onConnected = {
+      onConnected = { hello ->
         val connection = activeGatewayConnection
         recordConnectedGateway()
         updateStatus {
           nodeConnectionProblem = null
+          _nodeIsPersonal.value = hello.personalNode
           _nodeConnected.value = true
           nodeStatusText = "Connected"
         }
@@ -1912,6 +1918,7 @@ class NodeRuntime internal constructor(
         nodeHostStatsJob = null
         updateStatus {
           _nodeConnected.value = false
+          _nodeIsPersonal.value = false
           nodeConnectionProblem = gatewayProblemAfterDisconnect(nodeConnectionProblem, message)
           nodeStatusText = nodeConnectionProblem?.takeIf { it.isNetworkFailure }?.message ?: message
         }
@@ -1921,7 +1928,10 @@ class NodeRuntime internal constructor(
           nodeConnectionProblem = gatewayConnectionProblem(error, pauseReconnect)
           nodeStatusText = nodeConnectionProblem?.message ?: error.message
         }
-        if (nodeConnectFailureNeedsApprovalRefresh(error)) refreshNodesDevices()
+        if (nodeConnectFailureNeedsApprovalRefresh(error)) {
+          refreshNodesDevices()
+          approvePersonalNodePairing()
+        }
       },
       onEvent = ::handleNodeGatewayEvent,
       onInvoke = { req ->
@@ -1936,6 +1946,41 @@ class NodeRuntime internal constructor(
    * Each session keeps ownership of desired-connection, auth-pause, and readiness decisions.
    */
   private val networkMonitor = NetworkMonitor(appContext, ::retryGatewaySessionsAfterNetworkRestore)
+
+  private fun approvePersonalNodePairing() {
+    if (mode == NodeRuntimeMode.ScreenshotFixture) return
+    val problem = synchronized(gatewayStatusLock) { nodeConnectionProblem } ?: return
+    if (!problem.isPairingRequired) return
+    val requestId = normalizeGatewayApprovalRequestId(problem.requestId) ?: return
+    val endpoint = connectedEndpoint ?: return
+    val connection = activeGatewayConnection ?: return
+    val lease = operatorSession.captureRequestLease(endpoint.stableId) ?: return
+    if (!lease.supportsMethod("device.pair.approvePersonal")) return
+    scope.launch {
+      try {
+        lease.request(
+          "device.pair.approvePersonal",
+          buildJsonObject { put("requestId", JsonPrimitive(requestId)) }.toString(),
+          timeoutMs = 8_000,
+        )
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        if (error !is GatewayRequestOutcomeUnknown) {
+          Log.w("OpenClawRuntime", "Personal node enrollment was not approved (${error::class.java.simpleName})")
+          return@launch
+        }
+      }
+      launchGatewayLifecycle(
+        isCurrent = {
+          activeGatewayConnection === connection &&
+            synchronized(gatewayStatusLock) { nodeConnectionProblem?.requestId == requestId }
+        },
+      ) {
+        nodeSession.reconnect()
+      }
+    }
+  }
 
   private fun retryGatewaySessionsAfterNetworkRestore() {
     launchGatewayLifecycle {
@@ -4571,7 +4616,7 @@ class NodeRuntime internal constructor(
         // admission so a duplicate cannot retire the node handshake we just started.
         if (options == lastNodeConnectOptions) return@launchGatewayLifecycle
         runGatewayConnectOperation {
-          connectNodeSession(endpoint, auth, connectionManager.resolveTlsParams(endpoint), options)
+          connectNodeSession(endpoint, auth, connectionManager.resolveTlsParams(endpoint), options, connection.nodeConnectGate)
         }
       }
     }
@@ -4744,6 +4789,11 @@ class NodeRuntime internal constructor(
           auth = auth,
           storedOperatorToken = storedOperatorEntry?.token,
         )
+      if ((auth.token.isNullOrBlank() && !auth.bootstrapToken.isNullOrBlank()) ||
+        loadStoredRoleDeviceAuthEntry(endpoint, "node") != null
+      ) {
+        connection.nodeConnectGate.complete(Unit)
+      }
       if (operatorAuth == null) {
         updateStatus {
           operatorConnected = false
@@ -4761,9 +4811,18 @@ class NodeRuntime internal constructor(
           operatorConnectOptions(auth, storedOperatorEntry),
           tls,
           onReady = { publishOperatorReadiness(connection) },
+          onFailure = { error, _ ->
+            val detailCode = error.details?.code ?: error.code
+            if (
+              detailCode == "PAIRING_REQUIRED" ||
+              (error.code == "FORBIDDEN" && detailCode == "OPERATOR_ACCESS_DENIED" && !error.retryable)
+            ) {
+              connection.nodeConnectGate.complete(Unit)
+            }
+          },
         )
       }
-      connectNodeSession(endpoint, auth, tls, connectionManager.buildNodeConnectOptions())
+      connectNodeSession(endpoint, auth, tls, connectionManager.buildNodeConnectOptions(), connection.nodeConnectGate)
     }
 
   private fun operatorConnectOptions(
@@ -4783,6 +4842,7 @@ class NodeRuntime internal constructor(
     auth: GatewayConnectAuth,
     tls: GatewayTlsParams?,
     options: GatewayConnectOptions,
+    startAfter: Deferred<Unit>,
   ) {
     lastNodeConnectOptions = options
     nodeSession.connect(
@@ -4793,6 +4853,7 @@ class NodeRuntime internal constructor(
       options,
       tls,
       bootstrapHandoff = auth.bootstrapHandoff,
+      startAfter = startAfter,
       onReady =
         tls?.takeIf { it.expectedFromSetupCode }?.expectedFingerprint?.let { fingerprint ->
           { scope.launch(Dispatchers.IO) { prefs.promoteGatewaySetupTlsFingerprint(endpoint.stableId, fingerprint) } }
@@ -5010,6 +5071,8 @@ class NodeRuntime internal constructor(
   private fun isCurrentConnectAttempt(connectAttemptId: Long): Boolean = acceptedConnectAttempt.value?.id == connectAttemptId && connectAttemptSeq.get() == connectAttemptId
 
   private fun publishOperatorReadiness(connection: GatewayConnectionContext) {
+    if (activeGatewayConnection !== connection) return
+    connection.nodeConnectGate.complete(Unit)
     // Called under the session lock: read the published owner without reversing the runtime/session lock order.
     val attempt = connection.attempt ?: return
     if (activeGatewayConnection !== connection || acceptedConnectAttempt.value !== attempt) return
@@ -5525,6 +5588,7 @@ class NodeRuntime internal constructor(
     updateStatus {
       operatorConnected = false
       _nodeConnected.value = false
+      _nodeIsPersonal.value = false
       operatorStatusText = "Offline"
       nodeStatusText = "Offline"
       operatorConnectionProblem = null

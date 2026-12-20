@@ -58,7 +58,8 @@ enum GatewayConnectionIssue: Equatable {
              .tailscaleProxyMissing,
              .tailscaleWhoisFailed,
              .tailscaleIdentityMismatch,
-             .authRateLimited:
+             .authRateLimited,
+             .operatorAccessDenied:
             return .unauthorized
         case .timeout, .connectionRefused, .reachabilityFailed, .websocketCancelled:
             return .network

@@ -26,6 +26,7 @@ type StoredPresence = {
 const SELF_KEY = Symbol("system-presence-self");
 const entries = new Map<string | symbol, StoredPresence>();
 const presenceKeys = new WeakMap<SystemPresence, string>();
+const personalOwners = new WeakMap<SystemPresence, string>();
 let nextWireKey = 0;
 const TTL_MS = 5 * 60 * 1000;
 const MAX_ENTRIES = 200;
@@ -35,11 +36,23 @@ function setPresence(
   key: string | symbol,
   presence: SystemPresence,
   pending = entries.get(key)?.pending ?? false,
+  personalOwnerProfileId?: string | null,
 ) {
   const existing = entries.get(key)?.presence;
   const wireKey = (existing && presenceKeys.get(existing)) ?? (++nextWireKey).toString(36);
   presenceKeys.set(presence, wireKey);
+  const owner =
+    personalOwnerProfileId === undefined
+      ? existing && personalOwners.get(existing)
+      : personalOwnerProfileId;
+  if (owner) {
+    personalOwners.set(presence, owner);
+  }
   entries.set(key, { presence, pending });
+}
+
+export function getSystemPresencePersonalOwner(presence: SystemPresence): string | undefined {
+  return personalOwners.get(presence);
 }
 
 export function getSystemPresenceKey(presence: SystemPresence): string {
@@ -187,7 +200,7 @@ export function updateSystemPresence(payload: SystemPresencePayload) {
 export function upsertPresence(
   key: string,
   presence: Partial<SystemPresence>,
-  options?: { pending: boolean },
+  options?: { pending?: boolean; personalOwnerProfileId?: string | null },
 ) {
   const normalizedKey =
     normalizeOptionalLowercaseString(key) ?? normalizeLowercaseStringOrEmpty(os.hostname());
@@ -227,7 +240,7 @@ export function upsertPresence(
       }
     }
   }
-  setPresence(normalizedKey, merged, options?.pending);
+  setPresence(normalizedKey, merged, options?.pending, options?.personalOwnerProfileId);
 }
 
 export function commitPresence(key: string, connectionId: string): void {

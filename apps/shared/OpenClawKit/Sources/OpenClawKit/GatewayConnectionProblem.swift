@@ -45,6 +45,7 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
         case tailscaleWhoisFailed
         case tailscaleIdentityMismatch
         case authRateLimited
+        case operatorAccessDenied
         case timeout
         case connectionRefused
         case reachabilityFailed
@@ -404,8 +405,8 @@ public enum GatewayConnectionProblemMapper {
                 docsURLString: "https://docs.openclaw.ai/gateway/troubleshooting")
         case .authRequired, .authUnauthorized, .authVerifiedUserRequired, .none:
             AuthProblemDefaults(
-                kind: .unknown,
-                owner: .unknown,
+                kind: authError.isTerminalOperatorAccessDenial ? .operatorAccessDenied : .unknown,
+                owner: authError.isTerminalOperatorAccessDenial ? .gateway : .unknown,
                 title: "Gateway rejected the connection",
                 message: authError.message,
                 pauseReconnect: authError.isNonRecoverable)

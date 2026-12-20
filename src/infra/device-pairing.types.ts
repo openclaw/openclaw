@@ -28,16 +28,18 @@ export type OpenClawIdNodePairingProvenance = {
     | { v: 2; clawId: string; generation: string; grantId: string };
 };
 
+export type DeviceOperatorPerson = {
+  profileId: string;
+  authPolicy: import("../gateway/auth-policy.types.js").GatewayCredentialAuthPolicy;
+  deviceScopes: string[];
+};
+
 export type DeviceAuthToken = {
   token: string;
   approval?: OpenClawIdNodePairingProvenance;
   role: string;
   scopes: string[];
-  person?: {
-    profileId: string;
-    authPolicy: import("../gateway/auth-policy.types.js").GatewayCredentialAuthPolicy;
-    deviceScopes: string[];
-  };
+  person?: DeviceOperatorPerson | { profileId: string; authPolicy?: never; deviceScopes?: never };
   issuer?: {
     kind: "shared-gateway-auth";
     generation: string;

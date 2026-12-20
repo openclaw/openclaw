@@ -1,4 +1,5 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -15,13 +16,31 @@ import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-ob
 import { pairingBindingForSession } from "../node-registry-pairing.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
+import type { GatewayClient } from "./client-types.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
+import { canAccessPersonalNode } from "./nodes-policy.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
+const PERSONAL_NODE_SESSION_METHODS = new Map([
+  ["agent.request", "chat.send"],
+  ["voice.transcript", "chat.send"],
+  ["chat.subscribe", "sessions.messages.subscribe"],
+  ["chat.unsubscribe", "sessions.messages.unsubscribe"],
+]);
+
 export const nodeEventHandlers: GatewayRequestHandlers = {
-  "node.event": async ({ params, respond: sendResponse, context, client }) => {
+  "node.event": async ({
+    params,
+    respond: sendResponse,
+    context,
+    client,
+    req,
+    signal,
+    isWebchatConnect,
+  }) => {
     let responded = false;
     const respond: RespondFn = (...args) => {
       if (responded) {
@@ -86,6 +105,101 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         }
         return sessionForGeneration(eventPairingGeneration)?.connId === eventConnId;
       };
+      const personalOwner = client?.internal?.personalNodeOwnerProfileId;
+      if (
+        personalOwner &&
+        !["push.apns.register", "node.presence.alive", "node.presence.activity"].includes(p.event)
+      ) {
+        if (!nodeSession || !(await isEventConnectionCurrent())) {
+          respondPairingChanged(respond);
+          return;
+        }
+        const payload = asOptionalObjectRecord(safeParseJson(payloadJSON ?? ""));
+        const method = PERSONAL_NODE_SESSION_METHODS.get(p.event);
+        let operator: GatewayClient | undefined;
+        if (method) {
+          context.getClientConnIds?.((candidate) => {
+            if (
+              !operator &&
+              !candidate.connectionSignal?.aborted &&
+              resolveAuthenticatedPersonalGatewayProfileId(candidate) === personalOwner &&
+              candidate.connect.device?.id === client?.connect.device?.id &&
+              candidate.connect.device?.publicKey === client?.connect.device?.publicKey
+            ) {
+              operator = candidate;
+            }
+            return false;
+          });
+        }
+        if (!method || !operator || !payload || typeof payload.sessionKey !== "string") {
+          respond(
+            false,
+            undefined,
+            errorShape(
+              ErrorCodes.FORBIDDEN,
+              "personal node events require the device's signed-in operator connection and an accessible session",
+            ),
+          );
+          return;
+        }
+        const transcript =
+          p.event === "voice.transcript" && typeof payload.text === "string"
+            ? await (
+                await import("../server-node-events.js")
+              ).reservePersonalVoiceTranscript({
+                cfg: context.getRuntimeConfig(),
+                nodeId,
+                payload,
+                text: payload.text,
+                sessionKey: payload.sessionKey,
+              })
+            : undefined;
+        const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
+        const link = p.event === "agent.request";
+        const requestParams = subscription
+          ? { key: payload.sessionKey }
+          : {
+              sessionKey: payload.sessionKey,
+              message: p.event === "voice.transcript" ? payload.text : payload.message,
+              attachments: payload.attachments,
+              ...(link && typeof payload.thinking === "string"
+                ? { thinking: payload.thinking }
+                : {}),
+              ...(link &&
+              typeof payload.timeoutSeconds === "number" &&
+              Number.isFinite(payload.timeoutSeconds) &&
+              payload.timeoutSeconds >= 0
+                ? { timeoutMs: Math.trunc(payload.timeoutSeconds * 1000) }
+                : {}),
+              idempotencyKey: transcript?.idempotencyKey ?? `personal-node:${nodeId}:${req.id}`,
+            };
+        const accountClient = operator;
+        const { handleGatewayRequest } = await import("../server-methods.js");
+        await handleGatewayRequest({
+          req: { type: "req", id: req.id, method, params: requestParams },
+          client: accountClient,
+          ...(subscription ? { personalNodeSubscriptionOwner: nodeSession.client } : {}),
+          context,
+          signal,
+          isWebchatConnect,
+          hasCurrentClientAuthority: () =>
+            !accountClient.invalidated &&
+            !accountClient.connectionSignal?.aborted &&
+            nodeSession?.connId === context.nodeRegistry.get(nodeId)?.connId &&
+            nodeSession?.client.invalidated !== true,
+          respond: (ok, _payload, error) => {
+            if (!ok && error?.retryable !== true) {
+              transcript?.release();
+            }
+            respond(
+              ok,
+              ok ? { ok: true, event: p.event, handled: true, reason: "accepted" } : undefined,
+              error,
+            );
+          },
+        });
+        return;
+      }
       if (p.event === "mcp.elicitation") {
         if (!nodeSession || !eventConnId || nodeSession.connId !== eventConnId) {
           respondPairingChanged(respond);
@@ -154,7 +268,17 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
       const nodeContext: NodeEventContext = {
         deps: context.deps,
         agentFinishedPushVersions: context.nodeRegistry.agentFinishedPushVersions,
-        broadcast: context.broadcast,
+        broadcast: personalOwner
+          ? (event, payload, opts) =>
+              context.broadcastToConnIds(
+                event,
+                payload,
+                context.getClientConnIds?.((candidate) =>
+                  canAccessPersonalNode(personalOwner, candidate),
+                ) ?? new Set(),
+                opts,
+              )
+          : context.broadcast,
         nodeSendToSession: context.nodeSendToSession,
         nodeSubscribe: context.nodeSubscribe,
         nodeUnsubscribe: context.nodeUnsubscribe,

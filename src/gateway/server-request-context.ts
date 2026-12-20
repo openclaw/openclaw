@@ -368,7 +368,7 @@ export function createGatewayRequestContext(
     broadcast,
     publishPresence: runtime.publishPresence,
     captureChatHistoryEventSeq: runtime.captureChatHistoryEventSeq,
-    getPresenceSnapshot: () => snapshotClientPresence(clients),
+    getPresenceSnapshot: (client) => snapshotClientPresence(clients, Date.now(), client),
     broadcastToConnIds: (event, payload, connIds, opts) => {
       const manager =
         event === "exec.approval.requested" || event === "exec.approval.resolved"

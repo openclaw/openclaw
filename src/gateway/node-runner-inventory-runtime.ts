@@ -43,7 +43,7 @@ export type NodeRunnerRegistrySession = {
   connId: string;
   pairingIdentity?: string;
   pairingGeneration?: string;
-  client: { invalidated?: boolean };
+  client: { invalidated?: boolean; internal?: { personalNodeOwnerProfileId?: string } };
   clientId?: string;
   clientMode?: string;
   commands: string[];

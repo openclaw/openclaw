@@ -8,6 +8,7 @@ export type NodeSystemRunEventSource = {
 
 export type NodeInvokeParams = {
   nodeId: string;
+  authorizedPersonalOwnerProfileId?: string;
   expectedConnId?: string;
   expectedPairingGeneration?: string;
   command: string;
