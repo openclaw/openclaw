@@ -359,6 +359,30 @@ it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (mana
   }
 });
 
+it("does not turn descriptive audio metadata into recording support on an incompatible API", async () => {
+  const provider = "fixture";
+  const context = createModelsListTestContext({
+    cfg: {
+      gateway: { controlUi: { experimental: { audioRecordings: true } } },
+      agents: { defaults: { model: "fixture/sound", models: { "fixture/sound": {} } } },
+    },
+    catalog: [
+      { provider, id: "sound", name: "Sound", api: "openai-completions", input: ["text", "audio"] },
+    ],
+    catalogComplete: true,
+    preparedAuthStore: modelAuthStore({ key: { type: "api_key", provider, key: "fixture" } }),
+  });
+  const response = await requestModelsList(context, {
+    agentId: "main",
+    view: "configured",
+    includeDetails: true,
+  });
+  expect(response.mock.calls[0]?.[1]).toMatchObject({
+    models: [{ available: true, input: ["text", "audio"] }],
+    recording: { supported: false },
+  });
+});
+
 it("allows recording on a due audio probe without marking the cooling account available", async () => {
   const provider = "fixture";
   const context = createModelsListTestContext({

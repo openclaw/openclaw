@@ -72,10 +72,15 @@ export async function prepareChatSendAttachments(params: {
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
-    const recordings = normalizedAttachments.flatMap((item, index) =>
-      item.type === "native-audio" ? [index] : [],
+    const revisions = normalizedAttachments.flatMap((item) =>
+      item.type === "native-audio" ? [item.recordingRevision] : [],
     );
-    const hasRecording = recordings.length > 0 || mediaPathOffloads.some(isRecordedAudioFact);
+    const hasRecording = revisions.length > 0 || mediaPathOffloads.some(isRecordedAudioFact);
+    if (recoveredInput && hasRecording) {
+      revisions.push(
+        recoveredInput.target.message["__openclaw"]?.chatSendRuntime?.recordingRevision,
+      );
+    }
     const recordingError = recordingAdmissionError(cfg, hasRecording);
     if (recordingError) {
       throw new Error(recordingError);
@@ -115,7 +120,7 @@ export async function prepareChatSendAttachments(params: {
         client: params.client ?? null,
         authority: admission.operatorAuthority,
         audioInput: hasRecording
-          ? recordings.some((i) => normalizedAttachments[i]?.recordingRevision !== undefined)
+          ? revisions.some((revision) => revision !== undefined)
             ? "clip"
             : "legacy"
           : "file",
@@ -134,12 +139,7 @@ export async function prepareChatSendAttachments(params: {
       if (!recording?.supported) {
         return false;
       }
-      if (
-        recordings.some((index) => {
-          const revision = normalizedAttachments[index]?.recordingRevision;
-          return revision !== undefined && revision !== recording.revision;
-        })
-      ) {
+      if (revisions.some((revision) => revision !== undefined && revision !== recording.revision)) {
         throw new Error(
           "The recording destination changed. Your clip was not sent. Restore the original selection or record again.",
         );

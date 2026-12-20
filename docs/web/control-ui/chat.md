@@ -142,11 +142,11 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Drop a WAV or MP3 into Chat or New Session to send the original sound to a model that accepts audio. This works with Labs off. If the model or connection can’t receive audio, the file follows the usual [transcription settings](/nodes/audio).
+Drop a WAV or MP3 into Chat or New Session to send the original sound, even with Labs off. If the model or connection can’t accept audio, your usual [transcription settings](/nodes/audio) apply.
 
 **Settings → Labs → Audio recordings** controls the microphone, not file uploads. It’s off by default. When enabled:
 
-- **Record audio** captures a clip. Press **Send** while recording, stop to review it, or press **Escape** to discard it. If the destination changes, the clip stays in your draft.
+- **Record audio** captures a clip. Press **Send** while recording, stop to review, or press **Escape** to discard. If the destination changes before you send, the clip stays in your draft. Restarting the Gateway won’t redirect a queued clip to another model or account.
 - **Dictation** (or **Dictate**) produces editable text instead when audio input or uploads are unavailable, including in remote workspaces and device folders.
 
 The model gets the sound and any typed text, not the display caption. Choose a caption transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes use a seek bar instead of a waveform.

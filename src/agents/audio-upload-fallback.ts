@@ -1,9 +1,16 @@
 import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import type { RuntimeMsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { asOrdinaryAudioUpload, type MediaFact } from "../media/media-facts.js";
+import {
+  asOrdinaryAudioUpload,
+  attachRuntimePromptMediaFacts,
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+  type MediaFact,
+} from "../media/media-facts.js";
 import { formatAudioTranscriptForAgent } from "../shared/audio-transcript.js";
 import { resolveMediaFactLocalRef } from "./embedded-agent-runner/run/images.media-refs.js";
+import type { AgentMessage } from "./runtime/index.js";
 
 type UploadContext = {
   config?: OpenClawConfig;
@@ -63,7 +70,7 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
   return transcripts;
 }
 
-export function audioUploadText(
+function audioUploadText(
   fact: MediaFact,
   transcripts?: ReadonlyMap<string, string>,
 ): string | undefined {
@@ -77,6 +84,37 @@ export function audioUploadText(
     : buildInboundMediaNoteProjection({
         media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
       }).text;
+}
+
+export function projectAudioUploads(
+  messages: AgentMessage[],
+  transcripts?: ReadonlyMap<string, string>,
+): AgentMessage[] {
+  let projected: AgentMessage[] | undefined;
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== "user") {
+      continue;
+    }
+    const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
+    if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload)) {
+      continue;
+    }
+    const content = Array.isArray(message.content)
+      ? [...message.content]
+      : [{ type: "text" as const, text: message.content }];
+    for (const fact of media) {
+      const text = audioUploadText(fact, transcripts);
+      if (text) {
+        content.push({ type: "text", text });
+      }
+    }
+    projected ??= messages.slice();
+    projected[index] = attachRuntimePromptMediaFacts(
+      { ...message, content },
+      media.map(asOrdinaryAudioUpload),
+    );
+  }
+  return projected ?? messages;
 }
 
 export async function withAudioUploadPrompt<T extends { prompt: string; media?: MediaFact[] }>(

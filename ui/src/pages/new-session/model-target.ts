@@ -78,22 +78,16 @@ export function resolveDraftDefaultModelTarget(params: {
   return resolveDraftModelTarget(model, provider, catalog);
 }
 
-type DraftSelectionTarget = Parameters<typeof resolveDraftDefaultModelTarget>[0] & {
-  model: string;
-  agentRuntime?: string;
-};
-
-export function resolveDraftSelectionTarget(params: DraftSelectionTarget) {
-  return (
-    resolveDraftModelTarget(params.model, undefined, params.catalog, params.agentRuntime) ??
-    resolveDraftDefaultModelTarget(params)
-  );
-}
-
 export function resolveDraftAccessProgram(
-  params: DraftSelectionTarget & { requested?: CyberAccessProgram },
+  params: Parameters<typeof resolveDraftDefaultModelTarget>[0] & {
+    model: string;
+    agentRuntime?: string;
+    requested?: CyberAccessProgram;
+  },
 ) {
-  const target = resolveDraftSelectionTarget(params);
+  const target =
+    resolveDraftModelTarget(params.model, undefined, params.catalog, params.agentRuntime) ??
+    resolveDraftDefaultModelTarget(params);
   const selected = params.requested ?? target?.entry?.cyberAccessProgramDefault;
   const programs = target?.entry?.availableAccessPrograms?.cyber;
   return resolveDaybreakModelSwitch(programs, selected, selected) ?? selected;

@@ -442,16 +442,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     });
   }
 
-  private selectionTarget() {
-    return {
-      model: this.effectiveModel,
-      agentRuntime: this.agentRuntime,
-      agent: this.pendingAgent,
-      defaults: this.pendingContext?.sessions.state.result?.defaults,
-      ...this.metadataState,
-    };
-  }
-
   loadRecordingTarget() {
     const config = this.pendingContext?.config?.current;
     const target =
@@ -505,8 +495,12 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       return this.cyberAccessProgram;
     }
     return resolveDraftAccessProgram({
-      ...this.selectionTarget(),
+      model: this.effectiveModel,
+      agentRuntime: this.agentRuntime,
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
       requested: this.cyberAccessProgram,
+      ...this.metadataState,
     });
   }
 

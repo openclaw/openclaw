@@ -61,18 +61,20 @@ function resolveCatalogTriggerStatus(
 }
 
 type ModelControlsViewProps = ChatModelControlsProps & {
-  readSelection?: ReturnType<typeof createChatModelSelection>;
   showEffort?: boolean;
   initialDefaultsPending?: boolean;
 };
 
-export function createChatModelSelection(readModel: Accessor<ChatModelControlsProps>) {
-  const catalogEntries = createMemo(() => readModel().modelCatalog);
+function createChatModelControls(props: ModelControlsViewProps): Accessor<{
+  model: ChatModelPickerParams;
+  effort: ChatEffortPickerParams;
+  showEffort: boolean;
+}> {
+  const catalogEntries = createMemo(() => props.modelCatalog);
   const catalogIndex = createMemo(() => prepareChatModelCatalog(catalogEntries()));
   const selectCatalog = createMemo(() => prepareChatModelSelectCatalog(catalogEntries()));
   const selectionInputs = createMemo(
     () => {
-      const props = readModel();
       const state = props.modelCatalogState;
       const session = props.selectedSession;
       const defaults = props.sessionsResult?.defaults;
@@ -110,7 +112,7 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
     },
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
-  return createMemo(() => {
+  const selection = createMemo(() => {
     const [
       policy,
       retired,
@@ -389,21 +391,12 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
           : undefined,
     };
   });
-}
-
-function createChatModelControls(props: ModelControlsViewProps): Accessor<{
-  model: ChatModelPickerParams;
-  effort: ChatEffortPickerParams;
-  showEffort: boolean;
-}> {
-  const localSelection = createMemo(() => createChatModelSelection(() => props), { lazy: true });
-  const selection = () => (props.readSelection ?? localSelection())();
   const fastModeInputs = createMemo(
     () => {
       const target = props.fastModeTarget ?? props.selectedSession;
       const defaults = props.sessionsResult?.defaults;
       return [
-        props.modelCatalog,
+        catalogEntries(),
         selection().currentOverride,
         target?.model,
         target?.modelProvider,

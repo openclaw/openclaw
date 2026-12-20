@@ -117,11 +117,12 @@ function recordingCatalog(audio = true) {
 it.each([
   { enabled: false, recorded: true },
   { enabled: true, recorded: true },
+  { enabled: true, recorded: true, revision: "previous-destination" },
   { enabled: false, recorded: false },
   { enabled: false, recorded: false, uploaded: true },
 ])(
-  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded, uploaded: $uploaded)",
-  async ({ enabled, recorded, uploaded }) => {
+  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded, uploaded: $uploaded, revision: $revision)",
+  async ({ enabled, recorded, uploaded, revision }) => {
     await withOpenClawTestState({ label: "restore-recording" }, async (state) => {
       const params = { ...attachmentParams("recovered-audio", "clip.wav", wav), attachments: [] };
       const message = buildPersistedUserTurnMessage({
@@ -135,6 +136,12 @@ it.each([
           },
         ],
       });
+      if (revision) {
+        message["__openclaw"] = {
+          ...message["__openclaw"],
+          chatSendRuntime: { recordingRevision: revision },
+        };
+      }
       const { result, respond } = await queuedChatInputAdmission.run(
         {
           requestFingerprint: "restore",
@@ -161,6 +168,15 @@ it.each([
             abortCleanup: () => {},
           }),
       );
+      if (revision) {
+        expect(result.ok).toBe(false);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("destination changed") }),
+        );
+        return;
+      }
       if (recorded && !enabled) {
         expect(result.ok).toBe(false);
         expect(respond).toHaveBeenCalledWith(

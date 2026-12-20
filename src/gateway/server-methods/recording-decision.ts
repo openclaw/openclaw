@@ -195,19 +195,19 @@ export function recordingDecision(input: {
       : facts?.projector;
   const entry = chosen && findModelInCatalog(chosen.snapshot.entries, provider, model);
   const evaluation = entry && chosen?.evaluateEntry(entry, undefined, choice.agentRuntime?.id);
+  const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   if (
     (choice.available === false &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
     (evaluation?.availability === false &&
       !(attempt.cooldownProbe && evaluation.unavailableReason === "cooldown")) ||
-    (named && evaluation?.selectedProfileId !== profile)
+    (requiredProfile !== undefined && evaluation?.selectedProfileId !== requiredProfile)
   ) {
     return unavailable;
   }
-  const supported =
-    entry && named
-      ? supportsRecordingInput(entry, evaluation?.selectedRoute)
-      : choice.input?.includes("audio") === true;
+  const supported = entry
+    ? supportsRecordingInput(entry, evaluation?.selectedRoute)
+    : choice.input?.includes("audio") === true;
   if (!supported) {
     const discovered = input.discovered;
     const refreshed = discovered && findModelInCatalog(discovered.entries, provider, model);

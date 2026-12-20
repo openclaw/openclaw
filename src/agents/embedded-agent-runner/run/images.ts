@@ -17,8 +17,6 @@ import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
-  asOrdinaryAudioUpload,
-  attachRuntimePromptMediaFacts,
   isRecordedAudioFact,
   isImageMediaFact,
   isVideoMediaFact,
@@ -38,7 +36,6 @@ import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { resolveUserPath } from "../../../utils.js";
-import { audioUploadText } from "../../audio-upload-fallback.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
   DEFAULT_IMAGE_MAX_DIMENSION_PX,
@@ -596,37 +593,6 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
-export function projectAudioUploads(
-  messages: AgentMessage[],
-  transcripts?: ReadonlyMap<string, string>,
-): AgentMessage[] {
-  let projected: AgentMessage[] | undefined;
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== "user") {
-      continue;
-    }
-    const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
-    if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload)) {
-      continue;
-    }
-    const content = Array.isArray(message.content)
-      ? [...message.content]
-      : [{ type: "text" as const, text: message.content }];
-    for (const fact of media) {
-      const text = audioUploadText(fact, transcripts);
-      if (text) {
-        content.push({ type: "text", text });
-      }
-    }
-    projected ??= messages.slice();
-    projected[index] = attachRuntimePromptMediaFacts(
-      { ...message, content },
-      media.map(asOrdinaryAudioUpload),
-    );
-  }
-  return projected ?? messages;
-}
-
 async function materializeAudioFact(
   fact: MediaFact,
   options: PromptMediaOptions,
@@ -634,10 +600,6 @@ async function materializeAudioFact(
   current: boolean,
 ): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
-    const upload = audioUploadText(fact);
-    if (upload) {
-      return { type: "text", text: upload };
-    }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }

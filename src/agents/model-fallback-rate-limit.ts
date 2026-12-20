@@ -29,6 +29,7 @@ import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 type CandidateRateLimit = { eligible: boolean; retryAt?: number };
 type RateLimitSnapshot = ReadonlyMap<ModelFallbackCandidate, CandidateRateLimit>;
 type RateLimitContext = {
+  onEligibilityChangeAt?: (at: number) => void;
   cfg: OpenClawConfig | undefined;
   agentId?: string;
   agentDir?: string;
@@ -215,6 +216,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
       return { eligible: true };
     }
     let retryAt = Infinity;
+    let expiresAt = Infinity;
     const profile = attempt.kind === "profile" ? authStore?.profiles[attempt.profileId] : undefined;
     const source = attempt.plan.credentialSource;
     const direct = source?.kind === "direct" ? source.evidence : undefined;
@@ -248,6 +250,10 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
         return { eligible: true };
       }
       retryAt = Math.min(retryAt, state.retryAt);
+      expiresAt = Math.min(expiresAt, state.expiresAt);
+    }
+    if (Number.isFinite(expiresAt)) {
+      params.onEligibilityChangeAt?.(Math.ceil(expiresAt));
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
   } catch (error) {

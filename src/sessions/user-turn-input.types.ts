@@ -49,6 +49,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
       originatingThreadId?: string;
     };
     chatSendRuntime?: {
+      recordingRevision?: string;
       thinking?: string;
       fastMode?: FastMode;
       fastAutoOnSeconds?: number;

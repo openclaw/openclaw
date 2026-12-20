@@ -299,6 +299,9 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
         delete metadata.knowledgeMemorySources;
+        const recordingRevision = request.normalizedAttachments.find(
+          (item) => item.recordingRevision !== undefined,
+        )?.recordingRevision;
         const scribe = request.toolBindings?.knowledge_scribe;
         if (isMemoryScribeSelection(scribe)) {
           metadata.knowledgeMemorySources = [...scribe.sources];
@@ -350,12 +353,14 @@ export function createGatewayChatUserTurnController(params: {
                   },
                 }
               : {}),
-            ...(request.p.thinking !== undefined ||
+            ...(recordingRevision !== undefined ||
+            request.p.thinking !== undefined ||
             request.p.fastMode !== undefined ||
             request.p.fastAutoOnSeconds !== undefined ||
             request.p.timeoutMs !== undefined
               ? {
                   chatSendRuntime: {
+                    recordingRevision,
                     thinking: request.p.thinking,
                     fastMode: request.p.fastMode,
                     fastAutoOnSeconds: request.p.fastAutoOnSeconds,

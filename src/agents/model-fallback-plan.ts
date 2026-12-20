@@ -42,7 +42,9 @@ type Selection = Pick<
   | "fallbacksOverride"
   | "requestedRouteResolution"
   | "resolveAgentHarnessRuntimeOverride"
->;
+> & {
+  onEligibilityChangeAt?: (at: number) => void;
+};
 
 export function planModelFallback(
   params: Selection &
@@ -123,7 +125,6 @@ export function previewModelFallbackAttempt(
     agentId: string;
     authStore: AuthProfileStore | null;
     operatorModelPolicy?: PreparedOperatorModelPolicy;
-    onEligibilityChangeAt?: (at: number) => void;
   },
 ): (ModelFallbackCandidate & { cooldownProbe?: true }) | undefined {
   const plan = planModelFallback(

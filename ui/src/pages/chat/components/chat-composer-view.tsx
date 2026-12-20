@@ -54,7 +54,6 @@ import { renderComposerTextarea, type ComposerTextareaProps } from "./chat-compo
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 import { ComposerWidthEdge, prepareComposerWidthEdge } from "./chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { createChatModelSelection } from "./chat-model-controls.tsx";
 import { ChatPermissionPicker } from "./chat-permission-picker.tsx";
 import { ChatVoiceStatus, ComposerDictationStatus } from "./chat-voice-activity.tsx";
 
@@ -120,15 +119,6 @@ export function renderChatComposerView(
     },
   );
 
-  const hasLiveModel = createMemo(() => {
-    const model = props.composerControls?.model;
-    return model && !model.snapshot;
-  });
-  const modelSelection = createMemo(
-    () =>
-      hasLiveModel() ? createChatModelSelection(() => props.composerControls!.model) : undefined,
-    { lazy: true },
-  );
   const recording = () => {
     const model = props.composerControls?.model;
     const catalogState = model?.modelCatalogState;
@@ -769,7 +759,7 @@ export function renderChatComposerView(
                       <>
                         <div class="agent-chat__composer-controls">
                           <ComposerContent>
-                            <Controls model={controls().model} readSelection={modelSelection()} />
+                            <Controls model={controls().model} />
                           </ComposerContent>
                         </div>
                       </>
