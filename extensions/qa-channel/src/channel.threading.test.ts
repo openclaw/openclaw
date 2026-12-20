@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { qaChannelPlugin } from "../api.js";
+import { qaChannelSetupPlugin } from "./channel.setup.js";
 
 describe("qa-channel thread delivery contracts", () => {
+  it("advertises thread support during setup and runtime", () => {
+    expect(qaChannelSetupPlugin.capabilities.threads).toBe(true);
+    expect(qaChannelPlugin.capabilities.threads).toBe(true);
+  });
+
   it.each<{
     name: string;
     currentMessageId?: string;
@@ -159,6 +165,16 @@ describe("qa-channel thread delivery contracts", () => {
     }
   });
 
+  it.each([
+    ["thread:room", "channel:room"],
+    ["channel:room", "thread:room"],
+  ])("never infers a thread from malformed evidence (%s, %s)", (target, currentChannelId) => {
+    const toolContext = { currentChannelId, currentThreadTs: "one" };
+    const threading = qaChannelPlugin.threading;
+    expect.soft(threading?.matchesToolContextTarget?.({ target, toolContext })).toBe(false);
+    expect(threading?.resolveAutoThreadId?.({ cfg: {}, to: target, toolContext })).toBeUndefined();
+  });
+
   it("inherits only with a current source and separate thread metadata", () => {
     for (const [toolContext, expected] of [
       [undefined, undefined],
@@ -202,13 +218,97 @@ describe("qa-channel thread delivery contracts", () => {
     });
   });
 
-  it("extracts thread replies with structured thread identity", () => {
+  it.each([
+    { target: "channel:room" },
+    { target: "dm:room", threadId: "one" },
+    { target: "thread:/v1/group/room/one" },
+    { target: "thread:room/one", threadId: "two" },
+  ])("rejects incomplete, non-channel or ambiguous reply addresses (%o)", (input) => {
+    const reply = qaChannelPlugin.threading?.operations?.reply;
+    expect(reply?.action).toBe("thread-reply");
+    expect(() => reply?.resolveTarget(input)).toThrow(/thread:room|conflicts/u);
+    expect(
+      qaChannelPlugin.actions?.extractToolSend?.({
+        args: { action: "thread-reply", ...input },
+      }),
+    ).toBeNull();
+  });
+
+  it.each(["send", "thread-reply"])("omits malformed addresses during %s tracking", (action) => {
+    expect(
+      qaChannelPlugin.actions?.extractToolSend?.({
+        args: { action, target: "thread:room" },
+      }),
+    ).toBeNull();
+  });
+
+  it("skips stale QA binding addresses without guessing a parent", () => {
+    const resolve = qaChannelPlugin.conversationBindings?.resolveConversationRef;
+    for (const conversationId of ["thread:old-room", "thread:a/b/c", "thread:/v1/channel/a/%ZZ"]) {
+      expect(resolve?.({ conversationId })).toBeNull();
+      expect(() =>
+        qaChannelPlugin.threading?.operations?.reply?.resolveTarget({ target: conversationId }),
+      ).toThrow();
+    }
+  });
+
+  it("qualifies bare action rooms before routing without recasting direct sends", () => {
+    const threading = qaChannelPlugin.threading!;
+    const project = threading.resolveCurrentChannelId!;
+    const qualify = threading.normalizeActionTarget!;
+    for (const room of ["room", "channel:room", "thread:room/one"]) {
+      expect(project({ to: qualify(room), threadId: "one" })).toBe("thread:room/one");
+    }
+    expect(qualify("room")).toBe("channel:room");
+    expect(qualify("dm:room")).toBe("dm:room");
+    expect(qualify("group:room")).toBe("group:room");
+    for (const address of [
+      { to: "room", threadId: "one" },
+      { to: "channel:room", threadId: null },
+      { to: "channel:room", threadId: " " },
+      { to: "dm:room", threadId: "one" },
+      { to: "group:room", threadId: "one" },
+    ]) {
+      expect(project(address)).toBeUndefined();
+    }
+    expect(() => project({ to: "thread:room/two", threadId: "one" })).toThrow("conflicts");
+  });
+
+  it("binds split QA channel addresses with embedded separators", () => {
+    const project = qaChannelPlugin.threading?.resolveCurrentChannelId;
+    const address = "thread:/v1/channel/a%2Fb/c%2Fd";
+    expect(project?.({ to: "channel:a/b", threadId: "c/d" })).toBe(address);
+    expect(
+      qaChannelPlugin.conversationBindings?.resolveConversationRef?.({ conversationId: address }),
+    ).toEqual({
+      conversationId: address,
+      parentConversationId: "channel:a/b",
+    });
+    expect(project?.({ to: "channel:a%2Fb", threadId: "one" })).toBe("thread:a%2Fb/one");
+  });
+
+  it("keeps a bare send destination direct and validates embedded thread IDs", () => {
+    const extract = qaChannelPlugin.actions?.extractToolSend;
+    expect(extract?.({ args: { action: "send", to: "peer" } })).toEqual({ to: "dm:peer" });
+    const args = { action: "send", to: "thread:room/one" };
+    expect(extract?.({ args })).toEqual({ to: "thread:room/one", threadId: "one" });
+    expect(extract?.({ args: { ...args, threadId: "two" } })).toBeNull();
+  });
+
+  it.each([
+    { channelId: "qa-room", threadId: "thread-1" },
+    { channelId: "qa-room", to: "qa-room", threadId: "thread-1" },
+    { to: "qa-room", channelId: "other", threadId: "thread-1" },
+    { to: "qa-room", threadId: "thread-1" },
+    { target: "channel:qa-room", threadId: "thread-1" },
+    { target: "thread:qa-room/thread-1", channelId: "other", to: "stale" },
+    { to: "thread:qa-room/thread-1" },
+  ])("extracts thread replies with structured thread identity (%o)", (address) => {
     expect(
       qaChannelPlugin.actions?.extractToolSend?.({
         args: {
           action: "thread-reply",
-          channelId: "qa-room",
-          threadId: "thread-1",
+          ...address,
           message: "hello thread",
         },
       }),

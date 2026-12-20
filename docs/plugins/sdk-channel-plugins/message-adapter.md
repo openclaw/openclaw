@@ -156,6 +156,13 @@ policy and delivery, including scheduled posts. The directory lookup uses
 the original account. Posting limits apply to the selected sender and topic.
 Set `topLevel: true` or `threadId: null` to suppress inheritance.
 
+Use `threading.normalizeActionTarget` when a bare message action target
+has a different meaning from a raw outbound address. OpenClaw passes the
+selected target, including an inherited address, before directory lookup
+and account selection. Core skips this step for selected transport addresses,
+including saved conversation recipients. Return a complete address. A forwarded call
+can receive that address again, so leave qualified targets unchanged.
+
 Creation uses the parent returned by
 `conversationBindings.resolveConversationRef`. An explicit account
 selection still takes precedence.

@@ -79,6 +79,7 @@ export function normalizeMessageActionInput(params: {
   threading?: ChannelThreadingAdapter;
   allowResourceOnly?: boolean;
   directAdapter?: boolean;
+  transportTarget?: boolean;
 }) {
   const normalizedArgs = { ...params.args };
   const facts = resolveChannelMessageActionFacts(params.action);
@@ -220,7 +221,11 @@ export function normalizeMessageActionInput(params: {
     normalizedArgs.channel = inferredChannel;
   }
 
-  const target = normalizeOptionalString(normalizedArgs.target) ?? "";
+  let target = normalizeOptionalString(normalizedArgs.target) ?? "";
+  if (target && !params.transportTarget && params.threading?.normalizeActionTarget) {
+    target = params.threading.normalizeActionTarget(target);
+    normalizedArgs.target = target;
+  }
   const hasLegacyTo = hasNonEmptyString(normalizedArgs.to);
   const hasLegacyChannelId = hasNonEmptyString(normalizedArgs.channelId);
   const mode = facts?.targetMode ?? "none";

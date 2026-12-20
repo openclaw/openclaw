@@ -408,9 +408,22 @@ describe("crabline transport", () => {
       expect(() => transport.buildAgentDelivery({ target: "group:" })).toThrow(
         "invalid qa-channel group target",
       );
-      expect(() =>
-        transport.buildAgentDelivery({ target: "thread:main/$event:matrix.test" }),
-      ).toThrow("Matrix thread targets require OpenClaw QA thread forwarding");
+      for (const [target, room] of [
+        ["thread:main/$event:matrix.test", "main"],
+        ["thread:/v1/channel/qa%2Froom/%24event%3Amatrix.test", "qa/room"],
+      ] as const) {
+        const embedded = transport.buildAgentDelivery({ target });
+        expect(embedded).toEqual(
+          transport.buildAgentDelivery({
+            target: `channel:${room}`,
+            threadId: "$event:matrix.test",
+          }),
+        );
+        expect(embedded).toMatchObject({ channel: "matrix", threadId: "$event:matrix.test" });
+        expect(() =>
+          transport.buildAgentDelivery({ target, threadId: "$other:matrix.test" }),
+        ).toThrow("conflicting thread targets");
+      }
       await expect(
         transport.state.addInboundMessage({
           conversation: { id: "  ", kind: "group" },
