@@ -36,18 +36,18 @@ describe("gateway-smoke", () => {
     expect(result.stderr.trim()).toBe(message);
   }
 
-  function healthResponse() {
+  function healthResponse(params?: { probe?: boolean }) {
     return {
       ok: true,
       payload: {
         agents: [],
         channelOrder: [],
         channels: {},
-        defaultAgentId: "codex",
-        durationMs: 3,
         ok: true,
         sessions: {},
-        ts: Date.now(),
+        ...(params?.probe === true
+          ? { defaultAgentId: "codex", durationMs: 3, ts: Date.now() }
+          : { durationMs: 0, ts: 0 }),
       },
     };
   }
@@ -64,7 +64,10 @@ describe("gateway-smoke", () => {
     };
   }
 
-  async function listenGatewaySmokeServer(responses: Record<string, object | undefined>) {
+  async function listenGatewaySmokeServer(responses: {
+    connect: Record<string, unknown>;
+    health?: Record<string, unknown> | typeof healthResponse;
+  }) {
     const requests: Array<{ method: string; params?: unknown }> = [];
     server = createServer();
     wss = new WebSocketServer({ server });
@@ -77,12 +80,14 @@ describe("gateway-smoke", () => {
       ws.on("message", (data) => {
         const frame = JSON.parse(rawDataToString(data)) as {
           id: string;
-          method: string;
-          params?: unknown;
+          method: keyof typeof responses;
+          params?: { probe?: boolean };
           type: string;
         };
         requests.push({ method: frame.method, params: frame.params });
-        ws.send(JSON.stringify({ id: frame.id, type: "res", ...responses[frame.method] }));
+        const response = responses[frame.method];
+        const payload = typeof response === "function" ? response(frame.params) : response;
+        ws.send(JSON.stringify({ id: frame.id, type: "res", ...payload }));
       });
     });
     await new Promise<void>((resolve) => {
@@ -123,7 +128,13 @@ describe("gateway-smoke", () => {
 
   it.each([
     ["bad token", { ok: false, error: "bad token" }, undefined, 2, "connect failed: bad token"],
-    ["healthy gateway", connectHelloResponse(), healthResponse(), 0, undefined],
+    [
+      "healthy gateway without a cached sample",
+      connectHelloResponse(),
+      healthResponse,
+      0,
+      undefined,
+    ],
     ["missing hello", { ok: true }, undefined, 2, "connect failed: missing hello-ok payload"],
     [
       "unpaired iOS operator scopes",
@@ -131,6 +142,13 @@ describe("gateway-smoke", () => {
       undefined,
       2,
       "connect failed: unpaired iOS smoke unexpectedly received operator scopes",
+    ],
+    [
+      "health probe error",
+      connectHelloResponse(),
+      { ok: false, error: "unavailable" },
+      3,
+      "health failed: unavailable",
     ],
     [
       "missing health summary",

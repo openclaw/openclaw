@@ -162,7 +162,7 @@ export async function runGatewaySmoke(
       return 2;
     }
 
-    const healthRes = await request("health");
+    const healthRes = await request("health", { probe: true });
     if (!healthRes.ok) {
       stderr(`health failed: ${String(healthRes.error)}`);
       return 3;
