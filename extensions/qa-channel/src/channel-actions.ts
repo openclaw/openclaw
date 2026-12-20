@@ -97,7 +97,6 @@ function resolveQaActionTarget(target: string, params: Record<string, unknown>) 
 }
 
 function readQaThreadReply(params: Record<string, unknown>) {
-  // Tracking copies channelId into to. Bare reply destinations always name channels.
   const rawTarget = readQaSendTarget(params, "channel");
   if (!rawTarget) {
     return null;
@@ -157,7 +156,6 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
     if (action === "sendMessage") {
       return extractToolSend(args, "sendMessage") ?? null;
     }
-    // Completion also tracks rejected calls. Only dispatch should surface address errors.
     try {
       if (action === "send") {
         const to = readQaSendTarget(args);
@@ -242,8 +240,8 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         const target = readQaMessageTarget(params, action);
         const title =
           readStringParam(params, "threadName") ?? readStringParam(params, "title") ?? "QA thread";
-        if (target.conversationKind !== "channel" || target.threadId) {
-          throw new Error("qa-channel thread-create requires a parent channel target");
+        if (target.conversationKind !== "channel") {
+          throw new Error("qa-channel thread-create requires a channel target");
         }
         const { thread } = await createQaBusThread({
           baseUrl,

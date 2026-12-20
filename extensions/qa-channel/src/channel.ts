@@ -151,8 +151,6 @@ function matchingQaToolTarget(target: string, toolContext: ChannelThreadingToolC
   ) {
     return undefined;
   }
-  // Completion can try implicit routing after dispatch rejected a malformed target.
-  // A parse failure never identifies the current room or authorizes inheritance.
   try {
     const requested = parseQaTarget(target, { defaultChatType: "channel" });
     const current = parseQaTarget(currentTarget, {
@@ -229,6 +227,21 @@ export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createCh
           threadId: parsed.threadId,
           baseConversationId: parsed.conversationId,
           parentConversationCandidates: [parsed.conversationId],
+        };
+      },
+    },
+    conversationBindings: {
+      resolveConversationRef: ({ conversationId }) => {
+        const target = parseQaTarget(conversationId);
+        if (target.chatType !== "channel" || !target.threadId) {
+          return null;
+        }
+        return {
+          conversationId: buildQaTarget(target),
+          parentConversationId: buildQaTarget({
+            chatType: target.chatType,
+            conversationId: target.conversationId,
+          }),
         };
       },
     },

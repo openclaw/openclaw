@@ -409,7 +409,7 @@ describe("message action bus", () => {
     },
   );
 
-  it("resolves CLI and tool addresses to the same QA bus thread and rejects nested creation", async () => {
+  it("resolves CLI and tool addresses to the same QA bus thread", async () => {
     const { threadId } = (await act("thread-create", {
       target: "channel:room",
       threadName: "QA",
@@ -432,17 +432,46 @@ describe("message action bus", () => {
     });
     const before = state.getSnapshot();
     for (const to of ["group:room", "dm:room"]) {
+      await expect(act("thread-create", { target: to, threadName: "Invalid" })).rejects.toThrow(
+        "requires a channel target",
+      );
       await expect(act("thread-reply", { to, threadId, message: "wrong kind" })).rejects.toThrow(
         "requires a channel thread target",
       );
     }
-    await expect(act("thread-create", { target, threadName: "Nested" })).rejects.toThrow(
-      "parent channel",
-    );
+    await expect(
+      act("thread-create", { target, threadId: "other", threadName: "Conflict" }),
+    ).rejects.toThrow("conflicts");
     await expect(
       act("thread-reply", { target, threadId: "other", message: "conflict" }),
     ).rejects.toThrow("conflicts");
     expect(state.getSnapshot()).toEqual(before);
+  });
+
+  it("creates a sibling under the parent room from an existing thread", async () => {
+    const { threadId } = (await act("thread-create", {
+      target: "channel:room",
+      threadName: "First",
+    })) as ThreadResult;
+    const target = `thread:room/${threadId}`;
+    const sibling = (await act("thread-create", { target, threadName: "Second" })) as ThreadResult;
+    expect(sibling).toMatchObject({
+      target: "channel:room",
+      thread: { conversationId: "room", title: "Second", id: sibling.threadId },
+    });
+    expect(sibling.threadId).not.toBe(threadId);
+    const resolve = qaChannelPlugin.conversationBindings?.resolveConversationRef;
+    expect(resolve?.({ conversationId: target })).toEqual({
+      conversationId: target,
+      parentConversationId: "channel:room",
+    });
+    for (const conversationId of [
+      "channel:room",
+      "thread:/v1/group/room/one",
+      "thread:/v1/dm/room/one",
+    ]) {
+      expect(resolve?.({ conversationId })).toBeNull();
+    }
   });
 
   it.each([false, true])("preserves thread/edit fields (legacy=%s)", async (legacy) => {
