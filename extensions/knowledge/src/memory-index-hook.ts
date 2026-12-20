@@ -33,6 +33,8 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
   return Number.isFinite(at) ? Math.min(at, now) : now;
 }
 
+class IndexNotPinnedError extends Error {}
+
 const MAX_PINNED_INDEXES = 512;
 const pinnedIndexes = new Map<string, string>();
 
@@ -119,7 +121,7 @@ export async function readMemoryIndex(
     return pinned;
   }
   if (ctx.hookInvocation?.cacheOnly) {
-    throw new Error("project memory budget exhausted; no pinned Knowledge index");
+    throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
   }
   const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
@@ -237,7 +239,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         );
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
-        if (ctx.hookInvocation?.cacheOnly) {
+        if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {
           throw error;
         }
         api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);

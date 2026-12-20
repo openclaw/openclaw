@@ -18,6 +18,7 @@ const boots = new WeakMap<GatewayBrowserClient, EarlyGateway>();
 export class EarlyGateway {
   readonly client: GatewayBrowserClient;
   private owner: GatewayBrowserClientOptions | undefined;
+  private earlyCatalog: GatewayBrowserClientOptions["modelCatalog"];
   private closed: Parameters<NonNullable<GatewayBrowserClientOptions["onClose"]>>[0] | undefined;
   private events: GatewayEventFrame[] = [];
   private bytes = 0;
@@ -35,11 +36,16 @@ export class EarlyGateway {
     private history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
     private readonly location: string,
   ) {
+    const readCatalog = () =>
+      this.owner ? this.owner.modelCatalog : (this.earlyCatalog = options.modelCatalog);
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      get knownModelCatalogRevision() {
+        return currentOptions().knownModelCatalogRevision;
+      },
       get modelCatalog() {
-        return currentOptions().modelCatalog;
+        return readCatalog();
       },
       get includeSessionMessageBodies() {
         return currentOptions().includeSessionMessageBodies;
@@ -50,32 +56,22 @@ export class EarlyGateway {
           return;
         }
         this.startHistory();
-        if (this.owner) {
-          void this.owner.modelCatalog;
-          this.owner.onHello?.(hello);
-        }
+        this.owner?.onHello?.(hello, this.earlyCatalog);
       },
       onEvent: (event) => {
         if (!this.active) {
           this.owner?.onEvent?.(event);
-          return;
-        }
-        if (this.events.length >= MAX_BOOT_EVENTS) {
+        } else if (this.events.length >= MAX_BOOT_EVENTS) {
           this.fallback();
-          return;
+        } else if (this.retain(event)) {
+          this.events.push(event);
         }
-        if (!this.retain(event)) {
-          return;
-        }
-        this.events.push(event);
       },
       onClose: (info) => {
+        this.earlyCatalog = undefined;
         if (this.active && !this.owner && info.error && info.willRetry) {
-          this.events = [];
-          this.bytes = 0;
-          this.subscription = undefined;
           this.history = undefined;
-          this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
+          this.clearBuffer();
           if (this.retain(info)) {
             this.closed = info;
           }
@@ -183,8 +179,7 @@ export class EarlyGateway {
         this.owner?.onClose?.(closed);
       } else if (this.active && hello && this.client.hello === hello) {
         try {
-          void this.owner?.modelCatalog;
-          this.owner?.onHello?.(hello);
+          this.owner?.onHello?.(hello, this.earlyCatalog);
         } catch (error) {
           console.error("[gateway] hello handler error:", error);
         }
@@ -284,11 +279,15 @@ export class EarlyGateway {
   private retire() {
     this.active = false;
     this.closed = undefined;
+    clearTimeout(this.timeout);
+    boots.delete(this.client);
+    this.clearBuffer();
+  }
+
+  private clearBuffer() {
     this.events = [];
     this.bytes = 0;
     this.subscription = undefined;
-    clearTimeout(this.timeout);
-    boots.delete(this.client);
     this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
   }
 }
