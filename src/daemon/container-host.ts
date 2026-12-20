@@ -32,18 +32,36 @@ function fileIdentity(file: string): string | undefined {
   }
 }
 
-function sessionBusSockets(address = ""): string[] {
-  return address.split(";").flatMap((entry) => {
-    const socket = /^unix:(?:[^,]*,)*path=([^,]+)/.exec(entry.trim())?.[1];
+function sessionBusEndpoints(address = ""): { entry: string; socket: string }[] {
+  return address.split(";").flatMap((part) => {
+    const entry = part.trim();
+    const socket = /^unix:(?:[^,]*,)*path=([^,]+)/.exec(entry)?.[1];
     if (!socket) {
       return [];
     }
     try {
-      return [decodeURIComponent(socket)];
+      return [{ entry, socket: decodeURIComponent(socket) }];
     } catch {
-      return [socket];
+      return [{ entry, socket }];
     }
   });
+}
+
+async function answeringSocket(env: NodeJS.ProcessEnv, address: string) {
+  const endpoints = sessionBusEndpoints(address);
+  if (endpoints.length < 2) {
+    return endpoints[0]?.socket;
+  }
+  for (const { entry, socket } of endpoints) {
+    const single = await resolveSystemdUserTransport({
+      ...env,
+      DBUS_SESSION_BUS_ADDRESS: entry,
+    }).catch(() => undefined);
+    if (single?.kind === "session-bus") {
+      return socket;
+    }
+  }
+  return undefined;
 }
 
 async function reachesHostUserManager(env: NodeJS.ProcessEnv): Promise<boolean> {
@@ -59,9 +77,8 @@ async function reachesHostUserManager(env: NodeJS.ProcessEnv): Promise<boolean> 
       .map((socket) => fileIdentity(`${HOST_ROOT}${socket}`))
       .filter((identity) => identity !== undefined),
   );
-  return sessionBusSockets(transport.address).some((socket) =>
-    hostRoutes.has(fileIdentity(socket) ?? ""),
-  );
+  const socket = await answeringSocket(env, transport.address);
+  return socket !== undefined && hostRoutes.has(fileIdentity(socket) ?? "");
 }
 
 async function resolveContainerHost(env: NodeJS.ProcessEnv): Promise<ContainerHost | null> {

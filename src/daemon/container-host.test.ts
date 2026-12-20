@@ -136,6 +136,33 @@ describe("resolveContainerHostServiceBlock", () => {
     expect(await block({ ...distroboxTestEnv, DBUS_SESSION_BUS_ADDRESS: ownBus })).toBe(undefined);
   });
 
+  it("allows a private endpoint that answers ahead of a host fallback in the bus address list", async () => {
+    setHostUserRuntime("private");
+    const env = {
+      ...distroboxTestEnv,
+      DBUS_SESSION_BUS_ADDRESS: `${boxSessionBusAddress};${hostUserBusAddress}`,
+    };
+
+    expect(await block(env)).toBe(undefined);
+  });
+
+  it("refuses when only the host fallback in the bus address list answers", async () => {
+    setHostUserRuntime("private");
+    const runtimeDir = distroboxTestEnv.XDG_RUNTIME_DIR;
+    resolveSystemdUserTransport.mockImplementation(async (env: NodeJS.ProcessEnv) =>
+      env.DBUS_SESSION_BUS_ADDRESS === boxSessionBusAddress
+        ? { kind: "runtime-bus", address: `unix:path=${runtimeDir}/bus`, runtimeDir }
+        : selectTestTransport(env),
+    );
+
+    const result = await block({
+      ...distroboxTestEnv,
+      DBUS_SESSION_BUS_ADDRESS: `${boxSessionBusAddress};${hostUserBusAddress}`,
+    });
+
+    expect(result?.message).toMatch(/^Gateway install blocked: /u);
+  });
+
   it("allows shells that carried container variables out to the host", async () => {
     setHostUserRuntime("absent");
     enterToolbox();
