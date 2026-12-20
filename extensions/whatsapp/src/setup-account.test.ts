@@ -96,7 +96,7 @@ it.each([
 const otherSender = "+15550101003";
 const unlisted = "+15550101004";
 
-async function expectOpenGroupCommands(cfg: OpenClawConfig) {
+async function expectOpenGroupCommands(cfg: OpenClawConfig, allowed: string[]) {
   const policy = resolveWhatsAppInboundPolicy({ cfg, accountId: "work", selfE164: ownerNumber });
   await withRegisteredChannelIngress(
     { plugin: whatsappPlugin, config: cfg, setRuntime: setWhatsAppRuntime },
@@ -111,7 +111,7 @@ async function expectOpenGroupCommands(cfg: OpenClawConfig) {
           includeCommand: true,
         });
         expect(access.senderAccess.decision).toBe("allow");
-        expect(access.commandAccess.authorized).toBe(senderId !== unlisted);
+        expect(access.commandAccess.authorized).toBe(allowed.includes(senderId));
       }
     },
   );
@@ -136,18 +136,21 @@ it.each([
     });
     const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
     const cfg = await validateTestChannelConfig("whatsapp", saved);
-    const policy = await expectOpenGroupCommands(cfg);
+    const policy = await expectOpenGroupCommands(cfg, [groupSender, otherSender]);
     expect(policy.dmPolicy).toBe("allowlist");
     expect(policy.configuredAllowFrom).toEqual(["15550101001"]);
   },
 );
 
-it.each([{}, { allowFrom: ["15550101002", unlisted] }])(
+const explicitGroup = { groupAllowFrom: [otherSender] };
+const overlappingSenders = { allowFrom: ["15550101002", unlisted] };
+
+it.each([explicitGroup, { ...explicitGroup, ...overlappingSenders }, overlappingSenders])(
   "keeps inherited open group commands when unsetting DM senders on Work with %j",
   async (local) => {
     const whatsapp = {
       allowFrom: [groupSender],
-      accounts: { Work: { ...local, groupPolicy: "open" as const, groupAllowFrom: [otherSender] } },
+      accounts: { Work: { ...local, groupPolicy: "open" as const } },
     };
     const harness = createQueuedWizardPrompter({
       selectValues: ["separate", "pairing", "unset"],
@@ -160,7 +163,8 @@ it.each([{}, { allowFrom: ["15550101002", unlisted] }])(
     expect(saved.allowFrom).toEqual([groupSender]);
     expect(Object.keys(saved.accounts ?? {})).toEqual(["Work"]);
     const cfg = await validateTestChannelConfig("whatsapp", saved);
-    const policy = await expectOpenGroupCommands(cfg);
+    const expected = "groupAllowFrom" in local ? [groupSender, otherSender] : [groupSender];
+    const policy = await expectOpenGroupCommands(cfg, expected);
     expect(policy.dmPolicy).toBe("pairing");
     expect(policy.configuredAllowFrom).toEqual([]);
   },

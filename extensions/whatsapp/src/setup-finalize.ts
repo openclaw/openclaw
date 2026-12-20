@@ -223,20 +223,17 @@ export async function finalizeWhatsAppSetup(params: {
   const needsOwner =
     access.selfChatMode && !access.allowFrom?.length && (wasDisabled || inherited.length > 0);
   const unset = !access.selfChatMode && "allowFrom" in access && access.allowFrom === undefined;
+  const { allowFrom: current = [], groupAllowFrom } = account;
+  const openGroups = account.groupPolicy === "open";
+  const preserve = unset && openGroups ? sharedSenders(current, inherited) : current;
 
   function applyAccess(proposed: WhatsAppDmAccess) {
     const patch =
       accountKey !== undefined && !isDefault
         ? { ...proposed, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
         : { ...proposed };
-    if (
-      (wasDisabled || unset) &&
-      account.groupPolicy === "open" &&
-      account.groupAllowFrom?.length
-    ) {
-      const current = account.allowFrom ?? [];
-      const preserve = unset ? sharedSenders(current, inherited) : current;
-      const retained = senderSet([...account.groupAllowFrom, ...(proposed.allowFrom ?? [])]);
+    if ((wasDisabled || unset) && openGroups && groupAllowFrom?.length) {
+      const retained = senderSet([...groupAllowFrom, ...(proposed.allowFrom ?? [])]);
       const missing: string[] = [];
       for (const sender of preserve) {
         const key = senderKey(sender);
@@ -246,7 +243,7 @@ export async function finalizeWhatsAppSetup(params: {
         }
       }
       if (missing.length) {
-        patch.groupAllowFrom = [...account.groupAllowFrom, ...missing];
+        patch.groupAllowFrom = [...groupAllowFrom, ...missing];
       }
     }
     return mergeWhatsAppConfig(cfg, accountKey, patch);
@@ -258,7 +255,7 @@ export async function finalizeWhatsAppSetup(params: {
     }
     access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true });
   } else if (unset && inherited.length > 0) {
-    access = { ...access, ...clearWhatsAppDmSenders(account) };
+    access = { ...access, ...clearWhatsAppDmSenders({ allowFrom: preserve, groupAllowFrom }) };
   }
   const next = applyAccess(access);
   if (isDefault && (wasDisabled || removesWildcard || needsOwner || unset)) {
