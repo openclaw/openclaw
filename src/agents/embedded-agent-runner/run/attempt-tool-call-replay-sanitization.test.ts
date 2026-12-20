@@ -8,6 +8,7 @@ import { createAssistantMessageEventStream } from "../../../llm/utils/event-stre
 import type { StreamFn } from "../../runtime/index.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
+import { resolveReplayToolCallIdBase } from "../../tool-call-id.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
 import { createFakeStream } from "./attempt-stream.test-helpers.js";
 import {
@@ -284,7 +285,6 @@ describe("sanitizeReplayToolCallIdsForStream", () => {
 
 describe("reused raw tool-call id replay", () => {
   const rawId = "call-exec";
-  const replayToolCallIds = { mode: "strict", repairToolUseResultPairing: true } as const;
   const model = makeProviderModelFixture({
     api: "openai-completions",
     provider: "localai",
@@ -300,24 +300,31 @@ describe("reused raw tool-call id replay", () => {
     } as unknown as AgentMessage;
   }
 
-  // Runs one streamed tool-call response through the trim wrapper and returns the id
+  // Runs one streamed tool-call response through the trim wrapper and returns the ids
   // the model output carries after ingestion normalization.
-  async function ingestStreamedId(history: AgentMessage[]): Promise<string> {
+  async function ingestStreamedIds(
+    history: AgentMessage[],
+    ids: string[] = [rawId],
+  ): Promise<string[]> {
     const base: StreamFn = () => {
       const message = {
         role: "assistant",
         stopReason: "toolUse",
-        content: [{ type: "toolCall", id: rawId, name: "exec", arguments: {} }],
+        content: ids.map((id) => ({ type: "toolCall", id, name: "exec", arguments: {} })),
       };
       const stream = createAssistantMessageEventStream();
       stream.push({ type: "done", reason: "toolUse", message: message as never });
       stream.end();
       return stream;
     };
-    const wrapped = wrapStreamFnTrimToolCallNames(base, undefined, { replayToolCallIds });
+    const wrapped = wrapStreamFnTrimToolCallNames(base, undefined, undefined, (id) =>
+      resolveReplayToolCallIdBase(id, "strict"),
+    );
     const stream = await wrapped(model, { messages: history } as never);
     const result = (await stream.result()) as { content?: Array<{ type?: string; id?: string }> };
-    return result.content?.find((block) => block.type === "toolCall")?.id ?? "";
+    return (result.content ?? [])
+      .filter((block) => block.type === "toolCall")
+      .map((block) => block.id ?? "");
   }
 
   it("assigns one fresh id at ingestion so live continuation and reload replay the same id", async () => {
@@ -330,13 +337,36 @@ describe("reused raw tool-call id replay", () => {
       mode: "strict",
       repairToolUseResultPairing: true,
     });
-    const liveNewId = await ingestStreamedId([...liveHistory]);
+    const [liveNewId] = await ingestStreamedIds([...liveHistory]);
     // After reload: the transcript holds the raw id twice.
-    const reloadNewId = await ingestStreamedId([...stored]);
+    const [reloadNewId] = await ingestStreamedIds([...stored]);
 
     expect(liveNewId).toBeTruthy();
     expect(liveNewId).not.toBe(rawId);
     expect(liveNewId).not.toBe("callexec");
+    expect(reloadNewId).toBe(liveNewId);
+  });
+
+  it("treats two sibling reused ids as duplicates in the raw form", async () => {
+    const [first, second] = await ingestStreamedIds([], [rawId, rawId]);
+    expect(first).toBe(rawId);
+    expect(second).not.toBe(rawId);
+    expect(second).not.toBe("callexec");
+  });
+
+  it("compares a reused long id against the capped replay base", async () => {
+    const longId = `call_${"a".repeat(60)}`;
+    const storedTurn = toolTurn(longId);
+    const storedResult = replayResult(longId, "exec", "done", longId);
+    const liveHistory = sanitizeReplayToolCallIdsForStream({
+      messages: [storedTurn, storedResult],
+      mode: "strict",
+      repairToolUseResultPairing: true,
+    });
+    const [liveNewId] = await ingestStreamedIds([...liveHistory], [longId]);
+    const [reloadNewId] = await ingestStreamedIds([storedTurn, storedResult], [longId]);
+
+    expect(liveNewId).not.toBe(longId);
     expect(reloadNewId).toBe(liveNewId);
   });
 });

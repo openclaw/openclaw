@@ -44,6 +44,14 @@ export function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"):
   return alphanumericOnly.length > 0 ? alphanumericOnly : "sanitizedtoolid";
 }
 
+const STRICT_MAX_LEN = 40;
+
+/** The id replay gives `id` when nothing collides with it; replay ids are allocated from this base. */
+export function resolveReplayToolCallIdBase(id: string, mode: ToolCallIdMode = "strict"): string {
+  const sanitized = sanitizeToolCallId(id, mode);
+  return mode === "strict9" ? sanitized : sanitized.slice(0, STRICT_MAX_LEN);
+}
+
 export { extractToolCallsFromAssistant, extractToolResultId };
 
 export { hasReplayToolCallInput as hasToolCallInput };
@@ -124,29 +132,27 @@ function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCal
     return sha256HexPrefixCore(`${params.id}:${Date.now()}`, STRICT9_LEN);
   }
 
-  const MAX_LEN = 40;
-
-  const base = sanitizeToolCallId(params.id, params.mode).slice(0, MAX_LEN);
+  const base = resolveReplayToolCallIdBase(params.id, params.mode);
   if (!params.used.has(base)) {
     return base;
   }
 
   const hash = sha256HexPrefixCore(params.id, 8);
-  const candidate = `${base.slice(0, MAX_LEN - hash.length)}${hash}`;
+  const candidate = `${base.slice(0, STRICT_MAX_LEN - hash.length)}${hash}`;
   if (!params.used.has(candidate)) {
     return candidate;
   }
 
   for (let i = 2; i < 1000; i += 1) {
     const suffix = `x${i}`;
-    const next = `${candidate.slice(0, MAX_LEN - suffix.length)}${suffix}`;
+    const next = `${candidate.slice(0, STRICT_MAX_LEN - suffix.length)}${suffix}`;
     if (!params.used.has(next)) {
       return next;
     }
   }
 
   const ts = `t${Date.now()}`;
-  return `${candidate.slice(0, MAX_LEN - ts.length)}${ts}`;
+  return `${candidate.slice(0, STRICT_MAX_LEN - ts.length)}${ts}`;
 }
 
 function rewriteToolResultIdsWithAdapter<Message, Block>(params: {
