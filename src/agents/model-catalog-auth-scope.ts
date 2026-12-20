@@ -64,12 +64,6 @@ export function scopeModelCatalogAuth(params: {
     resolveSelectedModelFallbacksOverride(model) ??
     resolveAgentModelFallbackValues(defaults?.model);
   const utility = readUtilityModelSetting(config, agentId);
-  const automaticModels = new Set([
-    primary,
-    ...fallbacks,
-    ...(utility.kind === "explicit" ? [utility.modelRef] : []),
-    ...(utility.kind !== "disabled" ? utility.fallbacks : []),
-  ]);
   const refs = collectConfiguredModelRefs({
     tools: { exec: { reviewer: agent?.tools?.exec?.reviewer ?? config.tools?.exec?.reviewer } },
     agents: {
@@ -165,12 +159,12 @@ export function scopeModelCatalogAuth(params: {
       ) {
         return true;
       }
-      return refs.some(({ value, capability }) => {
+      return refs.some(({ value, kind, capability }) => {
         if (capability) {
           return false;
         }
         const ref = splitTrailingAuthProfile(value);
-        if (ref.profile ? ref.profile !== id : !automaticModels.has(value)) {
+        if (ref.profile ? ref.profile !== id : kind !== "selector") {
           return false;
         }
         const resolved = resolveModelRefWithConfiguredAliases({

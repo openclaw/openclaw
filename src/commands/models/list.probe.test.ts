@@ -159,6 +159,13 @@ it("checks the automatic chat key unless chat or audio has a separate connection
   const media = cfg.tools!.media!;
   media.audio = { baseUrl: "https://api.openai.com/v1" };
   await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", subagents: { model } } },
+    },
+    "ok",
+  );
   const otherModel = modelDefinition("gpt-5.5", { baseUrl: "https://chat.example.test/v1" });
   const customChat = { ...cfg, ...config(providerConfig({ models: [otherModel] })) };
   await check(customChat, "skipped");
@@ -172,7 +179,7 @@ it("checks the automatic chat key unless chat or audio has a separate connection
   );
   media.audio = { baseUrl: "https://transcription.example.test/v1" };
   await check(cfg, "skipped");
-  expect(mocks.runner).toHaveBeenCalledTimes(4);
+  expect(mocks.runner).toHaveBeenCalledTimes(5);
 });
 
 it("checks a native subscription alongside a dedicated transcription key", async () => {
