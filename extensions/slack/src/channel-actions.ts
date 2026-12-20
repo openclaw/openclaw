@@ -13,6 +13,7 @@ import {
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { readPositiveIntegerParam, readStringParam } from "openclaw/plugin-sdk/param-readers";
 import {
+  asOptionalRecord,
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -31,6 +32,7 @@ import {
   type SlackReplyDeliveryMessage,
 } from "./reply-blocks.js";
 import { formatSlackTarget, parseSlackTarget, resolveSlackChannelId } from "./target-parsing.js";
+import { normalizeSlackThreadTsCandidate } from "./thread-ts.js";
 import { countSlackTextUtf8Bytes } from "./truncate.js";
 
 type SlackActionInvoke = (
@@ -151,6 +153,12 @@ export function createSlackActions(
     ],
     describeMessageTool: describeSlackMessageTool,
     extractToolSend: ({ args }) => extractSlackToolSend(args),
+    extractToolSendResult: ({ result, send }) => {
+      const details = asOptionalRecord(asOptionalRecord(result)?.details);
+      const receipt = asOptionalRecord(asOptionalRecord(details?.result)?.receipt);
+      const threadId = normalizeSlackThreadTsCandidate(normalizeOptionalString(receipt?.threadId));
+      return threadId ? { to: send.to, threadId } : null;
+    },
     isToolDeliveryAction: ({ args }) =>
       typeof args.action === "string" && SLACK_TOOL_DELIVERY_ACTIONS.has(args.action),
     prepareSendPayload: ({ ctx, to, payload }) => {

@@ -1,6 +1,17 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+} from "../../agents/embedded-agent-messaging-extraction.js";
+import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { normalizeMessageActionInput } from "./message-action-normalization.js";
 import {
   resolveAndApplyOutboundReplyToId,
@@ -10,6 +21,56 @@ import {
 const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
   pluginId: "slack",
   artifactBasename: "channel-plugin-api.ts",
+});
+
+it("suppresses duplicate Slack replies only under the confirmed inline parent", () => {
+  const previous = captureActivePluginRegistrySnapshot();
+  onTestFinished(() => restoreActivePluginRegistrySnapshot(previous));
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
+  );
+  const text = "Build passed";
+  const original = {
+    action: "send",
+    channel: "slack",
+    target: "channel:C123",
+    thread_id: "1712345678.000100",
+    message: `[[reply_to:1712345678.000200]] ${text}`,
+  };
+  const { args } = normalizeMessageActionInput({
+    action: "send",
+    args: { ...original },
+    threading: slackPlugin.threading,
+  });
+  expect(args.threadId).toBe("1712345678.000200");
+  const pending = extractMessagingToolSend("message", original);
+  expect(pending?.threadId).toBe(original.thread_id);
+  const confirm = (receipt: unknown) =>
+    extractMessagingToolSendResult(pending!, {
+      details: { accountId: "work", result: { receipt } },
+    });
+  const delivered = confirm({ threadId: args.threadId });
+  const replies = (originatingThreadId: string, accountId = "work") =>
+    filterMessagingToolReplyPayload({
+      messageProvider: "slack",
+      originatingTo: original.target,
+      originatingThreadId,
+      accountId,
+      messagingToolSentTargets: [delivered],
+      sentTexts: [text],
+      payload: { text },
+    });
+  expect(replies(original.thread_id)).toEqual([{ text }]);
+  expect(replies("1712345678.000200")).toEqual([]);
+  expect(replies("1712345678.000200", "other")).toEqual([{ text }]);
+  expect(delivered).toMatchObject({ accountId: "work", threadId: args.threadId });
+  for (const receipt of [
+    undefined,
+    { threadId: "bad" },
+    { parts: [{ threadId: args.threadId }] },
+  ]) {
+    expect(confirm(receipt).threadId).toBe(original.thread_id);
+  }
 });
 
 it("selects the inline Slack parent from a caption and keeps explicit aliases", () => {
