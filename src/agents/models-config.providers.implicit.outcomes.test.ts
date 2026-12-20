@@ -4,11 +4,13 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { resolveApiKeyForProvider } from "../plugin-sdk/provider-auth-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import {
   prepareImplicitProviderStaticCatalog,
@@ -33,6 +35,104 @@ const plugin = (
   fields: Partial<ProviderPlugin> = {},
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
+
+it("keeps the automatic chat key available to discovery when audio uses it too", async () => {
+  await withOpenClawTestState(
+    { label: "shared-audio", env: { OPENAI_API_KEY: undefined } },
+    async (state) => {
+      const profile = "openai:shared";
+      const run = vi.fn<Catalog["run"]>(async (ctx) => {
+        expect(ctx.resolveProviderAuth("openai")).toMatchObject({
+          profileId: profile,
+          discoveryApiKey: "synthetic-shared",
+        });
+        return { provider: catalog("Chat") };
+      });
+      fixture.providers = [plugin("openai", "simple", run)];
+      await resolveImplicitProviders({
+        agentDir: state.agentDir(),
+        env: state.env,
+        config: {
+          agents: { defaults: { model: "openai/gpt-5.5" } },
+          tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
+        },
+        authStore: {
+          version: 1,
+          profiles: { [profile]: createApiKeyCredential("openai", "synthetic-shared") },
+        },
+      });
+      expect(run).toHaveBeenCalledOnce();
+      await run.mock.results[0]!.value;
+    },
+  );
+});
+
+it("does not offer audio-only credentials to chat catalog hooks", async () => {
+  await withOpenClawTestState(
+    {
+      label: "audio-catalog-scope",
+      env: { OPENAI_API_KEY: undefined, BYTEPLUS_API_KEY: undefined },
+    },
+    async (state) => {
+      const config = {
+        auth: { order: { "byteplus-plan": [] } },
+        tools: {
+          media: {
+            models: [
+              { provider: "openai", profile: "audio", capabilities: ["audio" as const] },
+              { provider: "byteplus", profile: "byteplus:audio", capabilities: ["audio" as const] },
+            ],
+          },
+        },
+      };
+      const authStore = {
+        version: 1 as const,
+        profiles: {
+          audio: createApiKeyCredential("openai", "synthetic-audio"),
+          chat: createApiKeyCredential("openai", "synthetic-chat"),
+          "byteplus:audio": createApiKeyCredential("byteplus", "synthetic-audio"),
+          "byteplus:chat": createApiKeyCredential("byteplus", "synthetic-chat"),
+        },
+      };
+      const stored = { ...authStore, order: { openai: ["deleted"] } };
+      await state.writeAuthProfiles(stored);
+      const run = vi.fn<Catalog["run"]>(async (ctx) => {
+        expect(ctx.resolveProviderApiKey("openai")).toMatchObject({ profileId: "chat" });
+        expect(ctx.resolveProviderAuth("openai")).toMatchObject({ profileId: "chat" });
+        const params = { provider: "openai", cfg: ctx.config, agentDir: ctx.agentDir };
+        const chat = { profileId: "chat", mode: "api-key" };
+        await expect(resolveApiKeyForProvider({ ...params, store: stored })).resolves.toMatchObject(
+          chat,
+        );
+        await expect(resolveApiKeyForProvider(params)).resolves.toMatchObject(chat);
+        await expect(
+          resolveApiKeyForProvider({ ...params, provider: "byteplus-plan", store: authStore }),
+        ).rejects.toMatchObject({ code: "missing-provider-auth", provider: "byteplus-plan" });
+        return { provider: catalog("Chat") };
+      });
+      fixture.providers = [plugin("openai", "simple", run)];
+      const providers = await resolveImplicitProviders({
+        config,
+        authStore,
+        agentDir: state.agentDir(),
+        env: state.env,
+      });
+      expect(run).toHaveBeenCalledOnce();
+      await run.mock.results[0]!.value;
+      expect(providers?.openai?.models).toContainEqual(
+        expect.objectContaining({ id: "shared", name: "Chat" }),
+      );
+      await expect(
+        resolveApiKeyForProvider({
+          provider: "openai",
+          cfg: config,
+          store: stored,
+          agentDir: state.agentDir(),
+        }),
+      ).resolves.toMatchObject({ profileId: "audio", mode: "api-key" });
+    },
+  );
+});
 
 it("refreshes the canonical hook for a manifest-only alias offline", async () => {
   await withOpenClawTestState({ label: "offline-catalog-alias" }, async (state) => {

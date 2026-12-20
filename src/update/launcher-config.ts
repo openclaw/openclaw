@@ -43,7 +43,7 @@ export function resolveLauncherConfig(): { config: string; stateDir: string } | 
     } catch {
       continue;
     }
-    if (SELECTOR.test(text)) {
+    if (SELECTOR.test(file === selection.config ? text : text.replace(/#.*$/gm, ""))) {
       return undefined;
     }
   }

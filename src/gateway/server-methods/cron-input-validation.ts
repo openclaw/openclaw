@@ -40,7 +40,7 @@ import {
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert, retargetFailureThread } from "../../cron/service/failure-alerts.js";
+import { resolveFailureAlert, retargetFailureDelivery } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -178,21 +178,8 @@ export async function assertValidCronUpdatePatch(params: {
       resolveCronDeliveryAccountRoute(params.currentJob),
       resolveCronDeliveryAccountRoute(nextJob),
     );
-    const failureDestination = nextJob.delivery?.failureDestination;
-    if (
-      failureDestination &&
-      params.patch.delivery.failureDestination &&
-      clearRetargetedCronDeliveryAccount(
-        failureDestination,
-        params.patch.delivery.failureDestination,
-        resolveFailureAlert(alertDeps, { ...params.currentJob, failureAlert: {} }),
-        resolveFailureAlert(alertDeps, { ...nextJob, failureAlert: {} }),
-      )
-    ) {
-      failureDestination.accountId = undefined;
-    }
   }
-  retargetFailureThread(alertDeps, params.currentJob, nextJob, params.patch);
+  retargetFailureDelivery(alertDeps, params.currentJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -236,12 +223,6 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
-    clearRetargetedCronDeliveryAccount(
-      nextJob.failureAlert,
-      failureAlertPatch,
-      currentAlert,
-      nextAlert,
-    );
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,

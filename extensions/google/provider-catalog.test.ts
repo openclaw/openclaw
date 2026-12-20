@@ -109,7 +109,7 @@ it("keeps catalog thinking support when models.list omits the thinking field", a
       reasoning: helium?.reasoning,
       thinkingLevelMap: helium?.thinkingLevelMap,
     })?.levels.map((level) => level.id),
-  ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
+  ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {

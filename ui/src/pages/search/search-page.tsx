@@ -83,6 +83,9 @@ registerRouteSubtitlesEnglish();
 registerEnglishCatalog(registerSettingsEnglish);
 
 const maxSearchQueryCodePoints = 500;
+// Search loads the windowing code on first open. At 200 models the extra scripting
+// outweighed the render savings. At 500 both first and repeat opens were faster.
+const minWindowedModels = 500;
 
 function isSearchQueryTooLong(value: string): boolean {
   return (
@@ -596,6 +599,7 @@ export function SearchPage() {
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
+                            windowed={models().length >= minWindowedModels}
                             label={t("searchPage.model")}
                             value={model()}
                             options={searchModelOptions(

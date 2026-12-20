@@ -408,6 +408,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
                 source: source.value!,
                 idempotencyKey: params.idempotencyKey,
                 pullRequestUrl: params.pullRequestUrl,
+                expectedPublisher:
+                  params.selection?.source === "shared" ? params.selection.expected : undefined,
                 policy: caller.workspacePublicationPolicy,
                 assertCurrent: () => {
                   selectedSession.readCurrent();
