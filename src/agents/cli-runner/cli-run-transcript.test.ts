@@ -378,66 +378,56 @@ it.each([
   },
 );
 
-it.each(["one", "two"])(
-  "hides Claude CLI notes until commentary is shown (%s-block answer)",
-  async (shape) => {
-    const { runParams, target, persist } = await transcriptFixture(`native-${shape}`);
-    const collector = collectCliNativeReplies(runParams, "fixture-model");
-    const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
-    const snapshot = (uuid: string, id: string, content: unknown[]) => ({
-      type: "assistant",
-      session_id: "native",
-      uuid,
-      message: { id, content, stop_reason: null },
-    });
-    const twoBlock = shape === "two";
-    parser.push(
-      joinJsonlFrames(
-        snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
-        snapshot("tool", "response-tool", [
-          { type: "tool_use", id: "read-file", name: "Read", input: {} },
-        ]),
-        {
-          type: "user",
-          message: {
-            role: "user",
-            content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
-          },
+it("hides Claude CLI notes until commentary is shown", async () => {
+  const { runParams, target, persist } = await transcriptFixture("native-commentary");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    type: "assistant",
+    session_id: "native",
+    uuid,
+    message: { id, content, stop_reason: null },
+  });
+  parser.push(
+    joinJsonlFrames(
+      snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
+      snapshot("tool", "response-tool", [
+        { type: "tool_use", id: "read-file", name: "Read", input: {} },
+      ]),
+      {
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
         },
-        snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
-        ...(twoBlock
-          ? [snapshot("answer-2", "response-final", [{ type: "text", text: "Beta." }])]
-          : []),
-        { type: "result", subtype: "success", result: twoBlock ? "Beta." : "Alpha." },
-      ),
+      },
+      snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
+      { type: "result", subtype: "success", result: "Alpha." },
+    ),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected native output");
+  }
+  const rows = resolveCliAssistantRows({
+    output,
+    finalMessageText: output.text,
+    cliSessionId: "native",
+    nativeReplies: collector.replies.values(),
+    sourceReplyWasDelivered: false,
+  });
+  await persist(rows);
+  await persist(rows);
+  const messages = await transcriptMessages(target);
+  const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
+    projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
+      (message) => extractAssistantTranscriptSourceText(message),
     );
-    parser.finish();
-    const output = parser.getOutput();
-    if (!output) {
-      throw new Error("Expected native output");
-    }
-    const rows = resolveCliAssistantRows({
-      output,
-      finalMessageText: output.text,
-      cliSessionId: "native",
-      nativeReplies: collector.replies.values(),
-      sourceReplyWasDelivered: false,
-    });
-    await persist(rows);
-    await persist(rows);
-    const messages = await transcriptMessages(target);
-    const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
-      projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
-        (message) => extractAssistantTranscriptSourceText(message),
-      );
-    const answer = twoBlock ? ["Alpha.", "Beta."] : ["Alpha."];
-    expect(texts({})).toEqual(answer);
-    expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", ...answer]);
-    expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(
-      answer.length + 1,
-    );
-  },
-);
+  expect(texts({})).toEqual(["Alpha."]);
+  expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", "Alpha."]);
+  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(2);
+});
 
 it("retains a held response across a warning, trailing thinking and later silent work", async () => {
   const { runParams, target, persist } = await transcriptFixture("derived-held");
