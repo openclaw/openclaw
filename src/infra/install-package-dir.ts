@@ -92,11 +92,12 @@ function isInstallBaseChangedError(error: unknown): boolean {
 }
 
 // A source nested inside the target would be deleted with the backup after publish.
-// The target itself is a safe source because it is staged before it moves.
+// Only a verbatim directory copy can safely replace its own source.
 // The source also must not contain stageParentDir, which receives the staged copy.
 function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
+  sourceOriginPath?: string;
   targetDir: string;
   stageParentDir: string;
 }): string | undefined {
@@ -109,12 +110,24 @@ function describeInstallSourceOverlap(params: {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
-  if (params.sourceDir === undefined) {
+  if (params.sourceDir === undefined && params.sourceOriginPath === undefined) {
     return undefined;
   }
-  const sourceDir = resolvePathViaExistingAncestorSync(params.sourceDir);
-  if (isPathInside(sourceDir, resolvePathViaExistingAncestorSync(params.stageParentDir))) {
+  const stageParent = resolvePathViaExistingAncestorSync(params.stageParentDir);
+  if (
+    params.sourceDir !== undefined &&
+    isPathInside(resolvePathViaExistingAncestorSync(params.sourceDir), stageParent)
+  ) {
     return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
+  }
+  if (params.sourceOriginPath !== undefined) {
+    const origin = resolvePathViaExistingAncestorSync(params.sourceOriginPath);
+    if (isPathInside(targetDir, origin)) {
+      return `source ${params.sourceOriginPath} overlaps the install directory ${params.targetDir}`;
+    }
+    if (isPathInside(origin, stageParent)) {
+      return `source ${params.sourceOriginPath} contains ${params.stageParentDir}, where the install is staged`;
+    }
   }
   return undefined;
 }
@@ -193,7 +206,9 @@ export async function installPackageDir<
   sourceDir?: string;
   /** Local archive that sourceDir was extracted from; the install must not delete it. */
   sourceArchivePath?: string;
+  sourceOriginPath?: string;
   targetDir: string;
+  installBaseMode?: number;
   mode: "install" | "update";
   timeoutMs: number;
   workTimeoutMs?: number | null;
@@ -250,6 +265,7 @@ export async function installPackageDir<
     const sourceOverlap = describeInstallSourceOverlap({
       sourceDir: params.sourceDir,
       sourceArchivePath: params.sourceArchivePath,
+      sourceOriginPath: params.sourceOriginPath,
       targetDir: params.targetDir,
       stageParentDir,
     });
@@ -257,7 +273,7 @@ export async function installPackageDir<
       return { ok: false, error: `${params.copyErrorPrefix}: ${sourceOverlap}` };
     }
     if (!params.publishDependenciesOnly) {
-      await fs.mkdir(installBaseDir, { recursive: true });
+      await fs.mkdir(installBaseDir, { recursive: true, mode: params.installBaseMode });
     }
     initialInstallBaseRealPath = await fs.realpath(installBaseDir);
     await assertCanonicalPathWithinBase({

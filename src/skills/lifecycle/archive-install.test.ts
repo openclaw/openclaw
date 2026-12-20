@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRemoteShellSandboxSession } from "../../agents/sandbox/remote-shell-transport.js";
 import {
@@ -23,6 +24,7 @@ import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS as clawHubMarkers,
   applyExtractedSkillRoot,
   installExtractedSkillRoot,
+  installSkillArchiveFromPath,
 } from "./archive-install.js";
 import { readInstalledClawHubSkillFiles, recordClawHubSkillInstall } from "./clawhub-store.js";
 import { resolveWorkspaceSkillInstallDir } from "./install-paths.js";
@@ -132,6 +134,28 @@ afterEach(async () => {
 });
 
 describe("skill archive install", () => {
+  it("preserves the installed skill and its input archive on a forced install", async () => {
+    const { workspaceDir, extractedRoot } = await fixture(skillFileContent("new"));
+    const targetDir = resolveWorkspaceSkillInstallDir(workspaceDir, "demo");
+    await writeSkill(targetDir, skillFileContent("original"));
+    const archivePath = path.join(targetDir, "release.tar.gz");
+    await tar.c({ cwd: extractedRoot, file: archivePath, gzip: true }, ["SKILL.md"]);
+    const archive = await fs.readFile(archivePath);
+
+    const result = await installSkillArchiveFromPath({
+      workspaceDir,
+      archivePath,
+      slug: "demo",
+      force: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: `failed to install skill: source ${archivePath} is inside the install directory ${targetDir}`,
+    });
+    expect(await fs.readFile(archivePath)).toEqual(archive);
+    expect(await read(targetDir)).toBe(skillFileContent("original"));
+  });
+
   it.runIf(process.platform !== "win32")(
     "preserves native local links and confines remote upload links",
     async () => {

@@ -62,12 +62,22 @@ export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
     return undefined;
   }
   const { base, ref } = splitGitSpecRef(spec.slice(GIT_SPEC_PREFIX.length));
-  try {
-    const localPath = fileURLToPath(base);
-    return ref ? `${localPath} (ref: ${ref})` : localPath;
-  } catch {
+  const localPath = resolveLocalGitSourcePath(base);
+  return localPath && ref ? `${localPath} (ref: ${ref})` : localPath;
+}
+
+export function resolveLocalGitSourcePath(url: string): string | undefined {
+  if (/^file:\/\//i.test(url)) {
+    try {
+      return fileURLToPath(url);
+    } catch {
+      return undefined;
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || looksLikeScpGitUrl(url)) {
     return undefined;
   }
+  return path.resolve(url);
 }
 
 function isLocalGitPath(value: string): boolean {

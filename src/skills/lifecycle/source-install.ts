@@ -10,7 +10,11 @@ import { acquireGitSource } from "../../infra/git-source.js";
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { withInstallWorkspace } from "../../infra/install-source-utils.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isImmutableGitCommitRef, parseGitPluginSpec } from "../../plugins/git-source-spec.js";
+import {
+  isImmutableGitCommitRef,
+  parseGitPluginSpec,
+  resolveLocalGitSourcePath,
+} from "../../plugins/git-source-spec.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -50,6 +54,7 @@ type InstalledSkillSource = {
 async function installLocalSkillDir(
   params: Omit<SkillSourceInstallParams, "spec"> & {
     sourceDir: string;
+    sourceOriginPath?: string;
     sourceSpec: string;
     source: "path" | "git";
     fallbackLabel: string;
@@ -102,6 +107,7 @@ async function installLocalSkillDir(
     workspaceDir: params.workspaceDir,
     slug,
     extractedRoot: rootRealPath,
+    sourceOriginPath: params.sourceOriginPath,
     mode: params.force ? "update" : "install",
     timeoutMs: params.timeoutMs,
     logger: params.logger,
@@ -164,6 +170,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
     throw new Error(`Unsupported git skill spec: ${params.spec}`);
   }
 
+  const localGitPath = resolveLocalGitSourcePath(parsed.url);
   return await withInstallWorkspace("openclaw-git-skill-", async (tmpDir) => {
     const repoDir = path.join(tmpDir, "repo");
     const exportDir = path.join(tmpDir, "export");
@@ -205,6 +212,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
     return await installLocalSkillDir({
       ...params,
       sourceDir: exportDir,
+      sourceOriginPath: localGitPath,
       sourceSpec: redactSensitiveUrlLikeString(parsed.normalizedSpec),
       source: "git",
       fallbackLabel: path.basename(parsed.label),

@@ -11,6 +11,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { installPluginFromGitSpec } from "./git-install.js";
+import { resolvePluginGitRepoDir } from "./install-paths.js";
 import {
   requestDeferredPluginInstall,
   takePluginInstallTransaction,
@@ -115,6 +116,34 @@ describe("git install target ownership", () => {
       }
     },
   );
+
+  it("preserves a local Git source reached through an alias of the managed checkout", async () => {
+    const gitDir = state.path("git");
+    const target = resolvePluginGitRepoDir(gitDir, spec);
+    const commit = await head();
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.rename(sourceDir, target);
+    await fs.symlink(target, sourceDir, "junction");
+    await fs.writeFile(path.join(target, "operator-note.txt"), operatorNote);
+
+    const result = await installPluginFromGitSpec({ spec, gitDir, mode: "update" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("overlaps the install directory"),
+    });
+    expect(await head()).toBe(commit);
+    expect(await read(sourceDir, "operator-note.txt")).toBe(operatorNote);
+  });
+
+  it("refuses to create a managed Git root inside the input checkout", async () => {
+    const gitDir = path.join(sourceDir, "managed");
+    const result = await installPluginFromGitSpec({ spec, gitDir, mode: "update" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("where the install is staged"),
+    });
+    await expect(fs.stat(gitDir)).rejects.toHaveProperty("code", "ENOENT");
+  });
 
   it("installs a local-path source without sharing its Git object files", async () => {
     const commit = await head();

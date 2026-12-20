@@ -1,10 +1,12 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { withUserPathBaseDirectory } from "../../infra/home-dir.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { installSkill } from "./install.js";
@@ -150,6 +152,52 @@ describe("installSkillFromSource", () => {
       "Put the skill in its own folder and install from there.",
     );
     expect(await fs.readdir(workspaceDir)).toEqual(["SKILL.md"]);
+  });
+
+  it.each(["relative", "file URL", "nested"])(
+    "preserves a %s Git checkout that a forced install would replace",
+    async (kind) => {
+      const nested = kind === "nested";
+      const relative = nested ? "./skills/demo/repo" : "./skills/demo";
+      const repo = path.join(workspaceDir, relative);
+      await initGitSkillRepo(repo, nested ? "other" : "demo");
+      const commit = await runGitOk(repo, ["rev-parse", "HEAD"]);
+      await fs.appendFile(path.join(repo, "SKILL.md"), "local edits");
+      await fs.writeFile(path.join(repo, "notes.txt"), "untracked");
+      const spec = `git:${kind === "file URL" ? pathToFileURL(repo).href : relative}`;
+
+      await expect(
+        withUserPathBaseDirectory(workspaceDir, () =>
+          install({ spec, force: true, slug: nested ? "demo" : undefined }),
+        ),
+      ).rejects.toThrow("overlaps the install directory");
+      expect(await runGitOk(repo, ["rev-parse", "HEAD"])).toBe(commit);
+      expect(await fs.readFile(path.join(repo, "SKILL.md"), "utf8")).toContain("local edits");
+      expect(await fs.readFile(path.join(repo, "notes.txt"), "utf8")).toBe("untracked");
+    },
+  );
+
+  it("rejects a Git workspace root before creating the skills directory", async () => {
+    await initGitSkillRepo(workspaceDir, "demo");
+    await expect(
+      withUserPathBaseDirectory(workspaceDir, () => install({ spec: "git:./", force: true })),
+    ).rejects.toThrow("Put the skill in its own folder and install from there.");
+    await expect(fs.stat(path.join(workspaceDir, "skills"))).rejects.toHaveProperty(
+      "code",
+      "ENOENT",
+    );
+  });
+
+  it("installs only the committed files from an external Git checkout", async () => {
+    await initGitSkillRepo(sourceDir, "demo");
+    const targetDir = path.join(workspaceDir, "skills", "demo");
+    await writeSkill(targetDir, { name: "old" });
+    const result = await withUserPathBaseDirectory(workspaceDir, () =>
+      install({ spec: "git:../source", force: true }),
+    );
+    expect(result.targetDir).toBe(targetDir);
+    expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toContain("name: demo");
+    await expect(fs.stat(path.join(targetDir, ".git"))).rejects.toHaveProperty("code", "ENOENT");
   });
 
   it("rejects an invalid explicit slug before inspecting malformed source content", async () => {
