@@ -31,7 +31,14 @@ import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.j
 import * as restartSelection from "./session-restart-resume-selection.js";
 import { persistRunningSessionsForRestart } from "./session-restart-resume.js";
 
-it("does not mark a helper that finishes after restart selection", () =>
+const helperRunId = "finishing-helper-run";
+it.for([
+  { name: "finished", update: undefined, marked: false },
+  { name: "same writer", update: { activeWriterRunId: helperRunId }, marked: false },
+  { name: "new writer", update: { activeWriterRunId: "new-writer" }, marked: true },
+  { name: "other run", update: { lastRunId: "other-run" }, marked: true },
+  { name: "active lifecycle", update: { lifecycleRunId: "new-run" }, marked: true },
+])("saves restart state after helper completion ($name)", ({ update, marked }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const target = {
@@ -39,7 +46,7 @@ it("does not mark a helper that finishes after restart selection", () =>
       sessionKey: "agent:main:subagent:finishing-helper",
       sessionId: "finishing-helper",
     };
-    const runId = "finishing-helper-run";
+    const runId = helperRunId;
     const startedAt = Date.now();
     replaceSessionEntrySync(target, {
       sessionId: target.sessionId,
@@ -74,20 +81,24 @@ it("does not mark a helper that finishes after restart selection", () =>
             data: { phase: "end", startedAt, endedAt: startedAt + 1, stopReason: "stop" },
           },
         });
+        if (update) {
+          replaceSessionEntrySync(target, { ...loadExactSessionEntry(target)!.entry, ...update });
+        }
         return selected;
       });
     try {
       markGatewayRestartDraining();
       await persistRunningSessionsForRestart({ cfg: {} });
       const entry = loadExactSessionEntry(target)?.entry;
-      expect(entry).toMatchObject({ status: "done", lastRunId: runId });
-      expect(entry?.resumeAfterRestart).toBeUndefined();
+      expect(entry).toMatchObject({ status: "done", lastRunId: runId, ...update });
+      expect(entry?.resumeAfterRestart).toEqual(marked ? expect.any(Object) : undefined);
     } finally {
       releaseAgentRunContext(runId, claim);
       subagentRuns.delete(runId);
       resetGatewayWorkAdmission();
     }
-  }));
+  }),
+);
 
 it("preserves accepted user work while an automation backend is detached between attempts", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

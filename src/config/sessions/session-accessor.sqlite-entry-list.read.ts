@@ -219,7 +219,7 @@ export function listSqliteSessionEntriesForCleanup(
 ): SessionEntrySummary[] {
   return runSqliteReadOperationSync(database.db, () => {
     assertCanonicalSqliteSessionKeysCurrent(database);
-    const snapshot = loadSessionEntrySnapshot(database, forRemoval ? "full" : ["skillsSnapshot"]);
+    const snapshot = loadSessionEntrySnapshot(database, forRemoval ? "list" : ["skillsSnapshot"]);
     return Array.from(iterateSessionEntriesForListing(snapshot));
   });
 }

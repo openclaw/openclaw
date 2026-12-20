@@ -19,7 +19,10 @@ import type { SessionPendingInputRow } from "../config/sessions/session-pending-
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import { retryAsync } from "../infra/retry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -27,6 +30,8 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
@@ -235,6 +240,12 @@ export async function continueSessionQueuedInputs(
     signal: AbortSignal;
     assertCurrent: () => void;
     endCause?: SessionPendingInputEndCause;
+    physicalAgentId?: string;
+    acquireAdmission?: () => Promise<() => void>;
+    onPending?: (
+      pending: Promise<DeferredQueuedInputReplay | undefined>,
+      savedChat?: Promise<void>,
+    ) => void;
     ownsInput?: (row: SessionPendingInputRow) => boolean;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
@@ -242,7 +253,21 @@ export async function continueSessionQueuedInputs(
     options.signal.throwIfAborted();
     options.assertCurrent();
   };
-  const admit = async (row: SessionPendingInputRow) => {
+  const waiting: Array<
+    Pick<SessionPendingInputRow, "seq" | "input_id" | "run_id"> & { needsWake: boolean }
+  > = [];
+  let wake: Promise<void> | undefined;
+  let savedChat: { through: number; ready: Deferred } | undefined;
+  let through = -1;
+  let scanned = false;
+  let draining = false;
+  const deferInput = (row: SessionPendingInputRow, needsWake: boolean) => {
+    waiting.push({ seq: row.seq, input_id: row.input_id, run_id: row.run_id, needsWake });
+    if (!needsWake) {
+      savedChat = { through: row.seq, ready: savedChat?.ready ?? createDeferredCore() };
+    }
+  };
+  const admit = async (row: SessionPendingInputRow, delayed = false) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
@@ -268,6 +293,10 @@ export async function continueSessionQueuedInputs(
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
+        if (!delayed && (waiting.length || wake)) {
+          deferInput(row, true);
+          return undefined;
+        }
         const source = owedSource;
         const owed = {
           id: row.idempotency_key,
@@ -283,9 +312,26 @@ export async function continueSessionQueuedInputs(
             context,
             assertCurrent,
           );
-          void wakeOwedExec(owed, { expectedTarget: requester.target }, undefined, 1).finally(() =>
-            requester.release(),
-          );
+          const adopted = createDeferredCore();
+          const deliver = async () => {
+            try {
+              assertCurrent();
+              await wakeOwedExec(
+                owed,
+                { expectedTarget: requester.target, onAdopted: () => adopted.resolve() },
+                undefined,
+                1,
+              );
+            } finally {
+              requester.release();
+            }
+          };
+          const settled = deliver().catch(() => {
+            if (!options.signal.aborted) {
+              context.logGateway.warn("Could not deliver a saved command result after restart.");
+            }
+          });
+          wake = Promise.race([adopted.promise, settled]);
         });
         return undefined;
       }
@@ -300,8 +346,12 @@ export async function continueSessionQueuedInputs(
       if (options.ownsInput?.(row)) {
         return undefined;
       }
-      const wake = readScriptWakeOrigin(row, message);
-      if (wake) {
+      const scriptWake = readScriptWakeOrigin(row, message);
+      if (scriptWake) {
+        if (!delayed && waiting.length) {
+          deferInput(row, false);
+          return undefined;
+        }
         const text =
           extractTextFromChatContent(message.content, {
             joinWith: "\n",
@@ -309,7 +359,7 @@ export async function continueSessionQueuedInputs(
           }) || MEDIA_ONLY_USER_TEXT;
         recoveringScriptWake = true;
         return await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
-          recoverScriptWake(context, target, row, wake, text, options.signal, assertCurrent),
+          recoverScriptWake(context, target, row, scriptWake, text, options.signal, assertCurrent),
         );
       }
       if (
@@ -323,6 +373,10 @@ export async function continueSessionQueuedInputs(
       }
       if (!row.origin_source_json) {
         throw new Error("Queued input has no original operator source; submit a new request.");
+      }
+      if (!delayed && waiting.length) {
+        deferInput(row, false);
+        return undefined;
       }
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
@@ -476,39 +530,128 @@ export async function continueSessionQueuedInputs(
     }
     const rows = page.rows.toReversed();
     for (const [index, row] of rows.entries()) {
+      if (row.seq <= through) {
+        continue;
+      }
       const deferred = await admit(row);
       if (deferred) {
         return includeBlockedScriptWake(deferred, rows.slice(index + 1));
       }
+      through = row.seq;
     }
     return undefined;
   };
-  let deferred = await continuePage();
-  if (!deferred) {
+  const dispatchNext = async () => {
+    const next = waiting[0];
+    if (!next) {
+      return undefined;
+    }
+    const page = await retryAsync(
+      () => {
+        assertCurrent();
+        return readSessionQueuedInputPage(target, { id: next.input_id });
+      },
+      {
+        attempts: 2,
+        shouldRetry: () => !options.signal.aborted,
+        sleep: (ms) => sleepWithAbort(ms, options.signal, { ref: false }),
+      },
+    );
+    const [row] = page.rows;
+    if (row?.seq === next.seq && row.input_id === next.input_id && row.run_id === next.run_id) {
+      const failure = await admit(row, true);
+      if (failure) {
+        return failure;
+      }
+    }
+    waiting.shift();
+    if (next.seq === savedChat?.through) {
+      savedChat.ready.resolve();
+      savedChat = undefined;
+    }
     return undefined;
-  }
-  let flight: Promise<void> | undefined;
-  return {
-    error: deferred.error,
-    get retryScriptWake() {
-      return deferred?.retryScriptWake === true;
-    },
-    shouldRetry: (error) => deferred?.retryScriptWake === true && deferred.error === error,
-    resume: () => {
-      flight ??= runWithGatewayIndependentRootWorkAdmission(
-        () =>
-          withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
-            deferred = await continuePage();
-            if (deferred) {
-              throw deferred.error;
-            }
-          }),
-        "startup:queued-input-resume",
-        options.signal,
-      ).finally(() => {
-        flight = undefined;
-      });
-      return flight;
-    },
   };
+  const run = <T>(work: () => Promise<T>) =>
+    runWithGatewayIndependentRootWorkAdmission(
+      async () => {
+        const release = await options.acquireAdmission?.();
+        try {
+          assertCurrent();
+          return await withAgentInputRecovery(
+            context.agentDatabaseStartup,
+            options.physicalAgentId ?? target.agentId,
+            () => withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, work),
+          );
+        } finally {
+          release?.();
+        }
+      },
+      "startup:queued-input-resume",
+      options.signal,
+    );
+  const drain = async (): Promise<DeferredQueuedInputReplay | undefined> => {
+    draining = true;
+    try {
+      while (waiting.length) {
+        if (wake && waiting[0]?.needsWake) {
+          await racePromiseWithAbortSignal(wake, options.signal);
+          wake = undefined;
+        }
+        const failure = await run(dispatchNext);
+        if (failure) {
+          return defer(failure);
+        }
+      }
+    } catch (error) {
+      if (!options.signal.aborted) {
+        context.logGateway.warn("Saved command results are waiting for restart recovery.");
+        return defer({ error, retryScriptWake: false });
+      }
+    } finally {
+      draining = false;
+    }
+    return undefined;
+  };
+  const advance = async () => {
+    if (!draining && waiting.length && !(wake && waiting[0]?.needsWake)) {
+      const failure = await dispatchNext();
+      if (failure) {
+        return failure;
+      }
+    }
+    try {
+      const failure = scanned ? undefined : await continuePage();
+      scanned = !failure;
+      return failure;
+    } finally {
+      if (!draining && waiting.length && !options.signal.aborted) {
+        const pending = drain();
+        options.onPending?.(pending, savedChat?.ready.promise);
+      }
+    }
+  };
+  let flight: Promise<void> | undefined;
+  function defer(failure: QueuedInputReplayFailure): DeferredQueuedInputReplay {
+    return {
+      error: failure.error,
+      get retryScriptWake() {
+        return failure.retryScriptWake;
+      },
+      shouldRetry: (error) => failure.retryScriptWake && failure.error === error,
+      resume() {
+        flight ??= run(async () => {
+          const remaining = await advance();
+          if (remaining) {
+            failure = remaining;
+            throw remaining.error;
+          }
+        }).finally(() => {
+          flight = undefined;
+        });
+        return flight;
+      },
+    };
+  }
+  const deferred = await advance();
+  return deferred && defer(deferred);
 }
