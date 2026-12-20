@@ -85,9 +85,9 @@ export async function prepareChildRuntimeViability(params?: {
       const probe = await probeChildRuntimeExecutable(execPath);
       const identity = await fs.stat(execPath).then(formatExecutableIdentity, () => undefined);
       available = !classifyRuntimeProbe(execPath, probe, identity, probe.error);
-    } catch (error) {
+    } catch {
       const cause = await fs.stat(execPath).then(
-        () => error,
+        () => undefined,
         (statError: unknown) => statError,
       );
       available = publishRuntimeViability(execPath, cause).available;
@@ -289,7 +289,7 @@ export function classifyChildRuntimeFailure(params: RuntimeFailure): Error | und
 }
 
 export async function prepareChildRuntimeFailure(
-  params: RuntimeFailure,
+  params: RuntimeFailure & { probe?: false },
 ): Promise<Error | undefined> {
   if (params.started) {
     return undefined;
@@ -304,7 +304,7 @@ export async function prepareChildRuntimeFailure(
   ) {
     return recordUnavailableRuntime(execPath, params.error, params.stderr);
   }
-  if (params.error || !needsRuntimeProbe(params)) {
+  if (params.probe === false || params.error || !needsRuntimeProbe(params)) {
     return undefined;
   }
   const probe = await probeChildRuntimeExecutable(execPath);

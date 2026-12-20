@@ -86,6 +86,9 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     | "onScrollPortRef"
   > & {
     sharing?: ChatSessionSharingState;
+    revokeToolGrantDisabledReason?: string;
+    onRevokeToolGrant?: (identityId: string, tool: string) => void;
+    onClearToolGrants?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
     cachedDetails?: ChatDetailsSnapshot;
     sessionFactsReady?: boolean;
     onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;

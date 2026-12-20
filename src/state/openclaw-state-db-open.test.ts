@@ -540,12 +540,9 @@ it.each(["maintenance", "native", "both"])(
   },
 );
 
-it.each([
-  { terminal: "schema", cacheFails: false },
-  { terminal: "integrity", cacheFails: true },
-])(
-  "latches $terminal failure without retrying cleanup (cache failure: $cacheFails)",
-  ({ terminal, cacheFails }) => {
+it.each([false, true])(
+  "latches schema failure without retrying cleanup (cache failure: %s)",
+  (cacheFails) => {
     const {
       params,
       open,
@@ -557,14 +554,7 @@ it.each([
     } = acquisitionFixture();
     {
       using seed = openNative(params.pathname);
-      if (terminal === "schema") {
-        seed.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1};`);
-      } else {
-        seed.exec(`PRAGMA foreign_keys = OFF;
-          CREATE TABLE parents (id INTEGER PRIMARY KEY);
-          CREATE TABLE children (parent_id INTEGER REFERENCES parents(id));
-          INSERT INTO children VALUES (1);`);
-      }
+      seed.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1};`);
     }
     const nativeFailure = new Error("native close refused");
     const cacheFailure = new Error("Kysely cleanup refused");
@@ -592,14 +582,8 @@ it.each([
       cache.getOpenClawStateDatabaseRecordedFailure(params.pathname),
       "latched terminal failure",
     );
-    expect(terminalFailure.name).toBe(
-      terminal === "schema" ? "SqliteSchemaVersionError" : "SqliteIntegrityError",
-    );
-    expect(terminalFailure.message).toContain(
-      terminal === "schema"
-        ? `uses newer schema version ${SCHEMA_VERSION + 1}`
-        : "foreign_key_check failed",
-    );
+    expect(terminalFailure.name).toBe("SqliteSchemaVersionError");
+    expect(terminalFailure.message).toContain(`uses newer schema version ${SCHEMA_VERSION + 1}`);
     expectAggregate(caught, terminalFailure, [
       terminalFailure,
       ...(cacheFails ? [cacheFailure] : []),

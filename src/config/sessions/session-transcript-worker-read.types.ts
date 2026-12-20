@@ -29,6 +29,7 @@ import type {
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntryReadWorkerInput } from "./session-entry-read.types.js";
 import type {
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptEventMatch,
   SessionTranscriptMatchCaller,
@@ -127,6 +128,7 @@ export type SessionModelContextWorkerInput = {
   admission?: UserTurnTranscriptAdmissionReceipt;
   through?: TranscriptEntryAnchor;
   limits?: SessionModelContextLimits;
+  forkRead?: SessionModelContextForkRead;
   expectedIdentity?: DatabaseFileIdentity;
 };
 

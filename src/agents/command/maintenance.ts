@@ -1,4 +1,6 @@
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { captureSessionEntrySourceAssertion } from "../../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   prepareAgentCommandExecutionIdentity,
@@ -21,6 +23,7 @@ export function createCommandMaintenanceFollowup(params: {
   thinkingCatalog: FollowupRun["run"]["thinkingCatalog"];
   profiles: CommandMaintenanceProfiles;
   senderIsOwner: boolean | undefined;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { prepared, sessionEntry } = params;
   return createSessionMaintenanceFollowup({
@@ -49,6 +52,7 @@ export function createCommandMaintenanceFollowup(params: {
     provider: params.provider,
     model: params.model,
     auth: params.profiles,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
 }
 
@@ -89,4 +93,65 @@ export function prepareCommandForegroundRun(
       lifecycleGeneration: params.lifecycleGeneration,
     }),
   };
+}
+
+export async function readCommandMemoryCheckpointSessionEntry(params: {
+  agentId: string;
+  sessionKey?: string;
+  storePath?: string;
+  sessionStore?: Record<string, SessionEntry>;
+  sessionEntry?: SessionEntry;
+  sessionId: string;
+  assertCurrent: () => void;
+}): Promise<SessionEntry | undefined> {
+  params.assertCurrent();
+  if (!params.sessionKey || !params.storePath) {
+    return (
+      (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined) ??
+      params.sessionEntry
+    );
+  }
+  const { sessionKey, storePath } = params;
+  const sourceMoved = new Error("Source session moved");
+  try {
+    return await withSessionEntryReadOnlyInWorker(
+      { agentId: params.agentId, storePath, sessionKey, readConsistency: "latest" },
+      params.assertCurrent,
+      async (read, owner) => {
+        if (!read.ok) {
+          throw read.error;
+        }
+        if (!read.value) {
+          return undefined;
+        }
+        const source = captureSessionEntrySourceAssertion({
+          scope: {
+            agentId: params.agentId,
+            sessionKey,
+            storePath: owner.source?.path ?? storePath,
+          },
+          readSource: owner.source,
+          expected: { sessionId: params.sessionId },
+          fields: ["sessionId"],
+          assertCurrent: params.assertCurrent,
+          assertHostCurrent: params.assertCurrent,
+          refuse: () => {
+            throw sourceMoved;
+          },
+        });
+        const authority = await source.prepareSessionSource();
+        try {
+          authority.assertCurrent();
+          return read.value;
+        } finally {
+          await authority.release?.();
+        }
+      },
+    );
+  } catch (error) {
+    if (error === sourceMoved) {
+      return undefined;
+    }
+    throw error;
+  }
 }

@@ -33,6 +33,9 @@ export function applyPreparedTranscriptCommit(
   freshMessages: readonly CommittedAgentMessage[],
   onProjectionReconcileNeeded: () => void,
   onSessionEntryUpdated?: (entry: SessionEntry) => void,
+  /** Runs one fresh append inside the custody its row consumes. */
+  appendInCustody: <T>(message: CommittedAgentMessage, append: () => T) => T = (_message, append) =>
+    append(),
 ): ApplyTranscriptCommitResult {
   if (!plan.result.ok) {
     return plan.result;
@@ -75,20 +78,22 @@ export function applyPreparedTranscriptCommit(
   let parentId = plan.parentId;
   let nextMessageSeq = plan.nextMessageSeq;
   for (const message of freshMessages) {
-    const snapshot = appendTranscriptMessageSnapshotSync(
-      input.scope,
-      {
-        message,
-        cwd: input.cwd,
-        parentId,
-        appendIntent: "active-branch",
-        idempotencyLookup: "caller-checked",
-      },
-      undefined,
-      {
-        scheduleProjectionReconcile: false,
-        onProjectionReconcileNeeded,
-      },
+    const snapshot = appendInCustody(message, () =>
+      appendTranscriptMessageSnapshotSync(
+        input.scope,
+        {
+          message,
+          cwd: input.cwd,
+          parentId,
+          appendIntent: "active-branch",
+          idempotencyLookup: "caller-checked",
+        },
+        undefined,
+        {
+          scheduleProjectionReconcile: false,
+          onProjectionReconcileNeeded,
+        },
+      ),
     );
     if (!snapshot.ok || !snapshot.value.result?.appended) {
       throw new Error("Worker transcript message was not persisted", {

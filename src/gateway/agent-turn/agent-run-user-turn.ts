@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import {
   claimExecApprovalFollowupRuntimeHandoff,
@@ -16,9 +17,11 @@ import type { RuntimeContextFragment } from "../../agents/internal-runtime-conte
 import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import { isSubagentAnnounceCompletionHandoff } from "../../agents/subagents/announce/subagent-announce-handoff.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { restartResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deleteMediaBuffer } from "../../media/store.js";
 import {
@@ -49,6 +52,7 @@ import {
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
@@ -140,6 +144,7 @@ export function recordAgentRunUserTurnParticipant(
 }
 
 export async function prepareAgentRunUserTurn(params: {
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent: () => void;
   onUserTurnMediaPersisted: () => void;
   assertCompletionCurrent?: () => void;
@@ -256,7 +261,10 @@ export async function prepareAgentRunUserTurn(params: {
     const trackRequesterCompletion =
       params.privateCompletion ||
       settleWakeReplay !== undefined ||
-      Boolean(params.subagentCompletions?.length);
+      isSubagentAnnounceCompletionHandoff({
+        inputProvenance: params.inputProvenance,
+        internalEvents: params.request.internalEvents,
+      });
     const suppressPromptPersistence =
       !params.privateCompletion && params.requestedPromptPersistenceSuppression;
     if (
@@ -402,6 +410,12 @@ export async function prepareAgentRunUserTurn(params: {
       if (
         !(await recorder.stageApproved!({
           runId: params.runId,
+          recoverySource:
+            settleWakeReplay &&
+            completionTarget?.sessionEntry &&
+            !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
+              ? captureQueuedOperatorRecoverySource(params.admittedOperatorAuthority)
+              : undefined,
           retryCancelled: trackRequesterCompletion,
           storageTarget: params.freshChildStorePath
             ? {

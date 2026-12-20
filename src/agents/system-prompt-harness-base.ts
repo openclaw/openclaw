@@ -12,6 +12,7 @@ import {
   buildProcessInputLine,
   buildRuntimeContextSection,
   buildToolCallStyleSection,
+  COMMUNICATION_GUIDANCE,
   normalizeProviderPromptBlock,
 } from "./system-prompt-policy-sections.js";
 import type { PromptMode } from "./system-prompt.types.js";
@@ -36,6 +37,7 @@ export function buildAgentHarnessBasePrompt(params: {
   const toolGuidance = listToolPromptGuidance(availableTools);
   const sections: (readonly (string | undefined | false)[])[] = [
     [HARNESS_IDENTITY, ""],
+    [!isMinimal && COMMUNICATION_GUIDANCE],
     [normalizeProviderPromptBlock(overrides?.interaction_style)],
     normalizeProviderPromptBlock(overrides?.execution_bias)
       ? [normalizeProviderPromptBlock(overrides?.execution_bias)]

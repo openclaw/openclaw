@@ -296,7 +296,6 @@ export async function gitWrapper(root: string, origin: string, caPath?: string) 
   return file;
 }
 
-// The canonical read-only snapshot preserves the real Gateway record; no state injection.
 export async function preparationFacts(
   env: NodeJS.ProcessEnv,
   environmentId: string,

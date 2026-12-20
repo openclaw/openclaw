@@ -993,6 +993,10 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
         prepareAgentRunAdmission({
           cfg: params.config ?? {},
           operationalRunInstance: createOperationalRunInstanceRef(params.runId),
+          executionGrant: {
+            permissionMode: params.permissionMode,
+            sessionRoot: params.sessionRoot,
+          },
           facts: {
             runId: params.runId,
             agentId,

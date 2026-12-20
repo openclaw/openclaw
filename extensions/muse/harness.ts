@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { ApprovalHandler, Session, Turn } from "@muse-code/sdk";
 import {
@@ -38,6 +39,7 @@ import {
   appendSessionTranscriptMessagesByIdentity,
   publishSessionTranscriptUpdateByIdentity,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
 import { museTurnUsage } from "./src/usage.js";
@@ -191,7 +193,9 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           ? "allowAll"
           : "promptUnmatched";
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: workspace });
-      const lease = await pool.acquire(workspace, apiKey, readOnly);
+      const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
+      // One host per OpenClaw session: a stuck turn's force-close must not end its siblings.
+      const lease = await pool.acquire(workspace, apiKey, readOnly, undefined, params.sessionId);
       const { runtime } = lease;
       const compatibility = JSON.stringify([
         workspace,
@@ -199,6 +203,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         runtime.credentialIdentity,
         readOnly,
         approvalMode,
+        ...(guidance ? [createHash("sha256").update(guidance).digest("hex")] : []),
       ]);
       let session: Session | undefined;
       let turn: Turn | undefined;
@@ -343,7 +348,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               bootstrap.bootstrapFiles.filter((file) => !file.missing).map((file) => file.path),
             );
             const files = bootstrap.contextFiles.filter((file) => presentPaths.has(file.path));
-            const sections: string[] = [];
+            const sections: string[] = guidance ? [guidance] : [];
             if (files.length > 0) {
               sections.push(
                 "# OpenClaw workspace context\n\n" +
@@ -369,14 +374,28 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           params.hostCapabilities.assertActive();
           const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
           const answer = await params.hostCapabilities.requestApproval({
-            title: `Muse: ${request.toolName}`.slice(0, 80),
-            description: (
+            title: truncateWithMarker(`Muse: ${request.toolName}`, 80, {
+              marker: "...",
+              reserve: 3,
+              trimEnd: false,
+            }),
+            description: truncateWithMarker(
               request.subject.command ??
-              request.subject.path ??
-              request.subject.host ??
-              request.toolName
-            ).slice(0, 512),
-            ...(request.rawArgs ? { detail: request.rawArgs.slice(0, 16_384) } : {}),
+                request.subject.path ??
+                request.subject.host ??
+                request.toolName,
+              512,
+              { marker: "...", reserve: 3, trimEnd: false },
+            ),
+            ...(request.rawArgs
+              ? {
+                  detail: truncateWithMarker(request.rawArgs, 16_384, {
+                    marker: "...",
+                    reserve: 3,
+                    trimEnd: false,
+                  }),
+                }
+              : {}),
             toolName: request.toolName,
             toolCallId: request.toolCallId,
             severity: "warning",

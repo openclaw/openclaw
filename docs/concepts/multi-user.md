@@ -225,9 +225,16 @@ without hiding the people you can already select. Switching sessions, profiles,
 or connections clears that cache. Results older than 30 minutes are discarded.
 The picker shows placeholders for uncached searches, an empty message when nobody
 matches, and **Retry** if a search without usable cached results fails temporarily.
-Permission, profile-verification, and unsupported-conversation rejections clear
-cached people and show guidance instead of Retry. Follow that guidance to restore
-your access or choose a supported conversation.
+Permission and profile-verification rejections clear cached people and show
+guidance instead of **Retry**. If you don’t have access, sign in or ask an admin.
+If OpenClaw can’t verify your profile, reconnect or ask an admin. If the
+conversation mode doesn’t support human mentions, use a supported Control UI chat.
+
+If the picker says **People search rejected. Remove the @.**, delete only the
+`@` that opened that search, not an earlier `@` or a selected mention. This
+closes the picker and leaves the rest of the draft intact. It doesn’t restore
+search.
+
 **Notify or invite** reuses the selected person's photo, with initials while it loads or
 when the photo is unavailable.
 
@@ -272,6 +279,10 @@ that can join sessions, then choose **Create invite link**. Only an owner browse
 (one holding this claw's owner key) can create the link. Copy the link and send it
 privately. Choose **Mention them** to put `@<email>` in the composer as a real
 mention with **Can send** access, or the most access the role allows.
+The dialog keeps **Mention them** for pending and approved recipients. If the
+person is no longer available after denial or expiry, it offers **Close** instead.
+The dialog removes the link and copying instructions once the invitation is used,
+denied or expired. An unused link shows its expiry date.
 
 The Gateway binds the invite to a placeholder profile named by that email, so the
 mention, session access and Inbox entry exist before the person joins. The picker

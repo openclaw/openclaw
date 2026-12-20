@@ -94,6 +94,7 @@ it("keeps per-model limits and canonical billing facts during V1 catalog enrichm
   expect(rows?.find((row) => row.id === "pinned")).toEqual(native);
   expect(rows?.find((row) => row.id === legacy.id)?.inference?.decision).toMatchObject({
     protocol: "onnx-classifier",
+    reasoning: { modes: ["auto"] },
     questions: {
       choice: { probabilities: "categorical", minOptions: 2, maxOptions: 64 },
       score: { probabilities: "categorical", minOptions: 2, maxOptions: 64 },

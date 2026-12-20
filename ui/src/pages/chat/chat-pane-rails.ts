@@ -74,7 +74,6 @@ export function createChatPaneRails(params: {
   paneLabel?: string;
   presented: boolean;
   gatewaySnapshot: Parameters<typeof isDesktopPanelAvailable>[0];
-  setObserverVisibility: (visible: boolean) => void;
   updateSidebarLayout: ChatPageHost["updateSidebarLayout"];
   onOpenPanel?: (slot: SidebarSlotId) => void;
 }) {
@@ -82,16 +81,14 @@ export function createChatPaneRails(params: {
   const isPanelVisible = (slot: SidebarSlotId) =>
     isSidebarSlotVisible(params.visibleLayout ?? sidebarLayout, slot);
   const openPanelSlot = (slot: SidebarSlotId) => {
-    params.updateSidebarLayout(openPreferredSidebarPanel(state, sidebarLayout, slot));
     if (slot === "companion") {
-      params.setObserverVisibility(true);
+      void state.openSessionCompanion?.("");
+      return;
     }
+    params.updateSidebarLayout(openPreferredSidebarPanel(state, sidebarLayout, slot));
     params.onOpenPanel?.(slot);
   };
   const closePanelSlot = (slot: SidebarSlotId) => {
-    if (slot === "companion") {
-      params.setObserverVisibility(false);
-    }
     releaseAttachmentWorkspaceOwner(state, slot);
     params.updateSidebarLayout(closeSlot(sidebarLayout, slot));
   };

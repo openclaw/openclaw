@@ -372,6 +372,7 @@ export function createChannelNotificationDestination(params: {
       ? await intent.readSummary?.()
       : undefined;
     if (
+      intent.questionPending?.() === false ||
       (intent.recipient && !intent.recipient.isCurrent()) ||
       (approval && !approval.isCurrent())
     ) {
@@ -435,13 +436,16 @@ export function createChannelNotificationDestination(params: {
 
   return {
     deliver(intent) {
-      void deliverIntent(intent).catch((error: unknown) => {
-        log.warn("channel notification delivery could not complete", {
-          category: intent.category,
-          error: formatErrorMessage(error),
-          retry: false,
+      return deliverIntent(intent)
+        .then((sent) => sent > 0)
+        .catch((error: unknown) => {
+          log.warn("channel notification delivery could not complete", {
+            category: intent.category,
+            error: formatErrorMessage(error),
+            retry: false,
+          });
+          return false;
         });
-      });
     },
     async handleApprovalRequested(record, kind) {
       if (record.resolvedAtMs !== undefined || record.expiresAtMs <= Date.now()) {

@@ -25,6 +25,7 @@ import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
+import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { createGatewayCanvasSurfaceLease } from "./gateway-canvas-surface.ts";
 import {
@@ -72,7 +73,10 @@ export function createApplicationGateway(
   initialSettings: ReturnType<typeof loadSettings>,
   initialPassword = "",
   initialBootstrapToken = "",
-  options: ApplicationGatewayOptions & { earlyGateway?: EarlyApplicationGateway } = {},
+  options: ApplicationGatewayOptions & {
+    earlyGateway?: EarlyApplicationGateway;
+    connectionBootstrap?: ConnectionBootstrapCoordinator;
+  } = {},
 ): ApplicationGateway {
   let settings = initialSettings;
   let persistConnectionSettings = options.persistDefaultConnectionSettings !== false;
@@ -417,16 +421,27 @@ export function createApplicationGateway(
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
+      get knownModelCatalogRevision() {
+        return client === nextClient && nextClient
+          ? metadataObserver.knownRevision(nextClient)
+          : undefined;
+      },
       get modelCatalog() {
         return client === nextClient
           ? metadataObserver.captureTarget(
-              options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
+              snapshot.phase === "reconnecting" &&
+                options.connectionBootstrap?.waitingForReply(nextClient)
+                ? undefined
+                : options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
             )
           : undefined;
       },
-      onHello: (hello: GatewayHelloOk) => {
+      onHello: (hello, earlyCatalog) => {
         if (client !== nextClient) {
           return;
+        }
+        if (earlyCatalog) {
+          metadataObserver.captureTarget(earlyCatalog);
         }
         credentials.acceptHello(hello.auth, nextConnection.token);
         persistSessionToken(
@@ -477,6 +492,9 @@ export function createApplicationGateway(
         const canvasPluginSurfaceUrl = hello.pluginSurfaceUrls?.canvas?.trim() || null;
         const canvasLeaseGeneration = canvasSurface.begin(nextClient, hello.auth);
         setUnavailableDeadline("restartPending");
+        if (snapshot.phase === "reconnecting") {
+          options.connectionBootstrap?.prioritizeReconnect(nextClient);
+        }
         setConnectionSnapshot({
           client: nextClient,
           phase: "connected",
@@ -544,6 +562,7 @@ export function createApplicationGateway(
         }
         const { restartPending, suspensionPhase, transient } = availability.observeClose(error);
         const retainPresentation = transient && !nextClient.offlineRecoveryRetired;
+        metadataObserver.close(retainPresentation && willRetry);
         if (!retainPresentation) {
           deferredIntents.discard();
           if (!isCurrentClient(nextClient)) {

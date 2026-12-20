@@ -41,6 +41,7 @@ const CODEX_DYNAMIC_TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/u;
 const ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES = new Set([
   "agents_list",
   "agents_wait",
+  "ask_user",
   "progress_card",
   "get_goal",
   "create_goal",

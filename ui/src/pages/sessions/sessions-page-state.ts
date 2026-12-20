@@ -108,7 +108,7 @@ export function createSessionsPage(
     state,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
-    listOptions: (scope) => sessionListOptions(scope.context, ""),
+    listOptions: (scope) => ({ ...sessionListOptions(scope.context, ""), excludeSubagents: true }),
   });
   let deepLinkSessionKey: string | null = null;
 

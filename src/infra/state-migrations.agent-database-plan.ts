@@ -31,7 +31,6 @@ import { agentReaderFloor } from "../state/openclaw-schema-versions.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
 import { isTruthyEnvValue } from "./env.js";
-import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
 import { findCanonicalSqliteIndexDrift } from "./sqlite-index-schema.js";
 import { runSqliteIntegrityOperationInWorker } from "./sqlite-integrity-operation.js";
 import { sqliteIntegrityCheckSteps } from "./sqlite-integrity.js";
@@ -167,7 +166,6 @@ async function planAgentDatabaseMaintenance(
   context: {
     env: NodeJS.ProcessEnv;
     integrityCheck?: "quick" | "full";
-    reuseCleanCloseIntegrity?: boolean;
     prepared?: Pick<
       PreparedAgentDatabaseMigrationDiscovery,
       "versionMigrations" | "preparedTranscriptArchives"
@@ -323,8 +321,8 @@ async function planAgentDatabaseMaintenance(
     if (conditions["archive-files"] !== "none") {
       return finish(target, conditions);
     }
-    if (context.reuseCleanCloseIntegrity && readSqliteDatabaseIntegrityVerification(database)) {
-      conditions.integrity = "none";
+    const integrityCheck = context.integrityCheck;
+    if (!integrityCheck) {
       return finish(target, conditions);
     }
     conditions.integrity = await readAsyncCondition(async () => {
@@ -334,16 +332,14 @@ async function planAgentDatabaseMaintenance(
           database,
           target.path,
           undefined,
-          context.integrityCheck
-            ? resolveSchemaMigrationIntegrityCheck(
-                {
-                  kind: "agent",
-                  foundVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
-                  supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
-                },
-                context.integrityCheck,
-              )
-            : {},
+          resolveSchemaMigrationIntegrityCheck(
+            {
+              kind: "agent",
+              foundVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+              supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+            },
+            integrityCheck,
+          ),
         ),
         {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
@@ -364,7 +360,6 @@ export async function planAgentDatabaseMigration(params: {
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   integrityCheck?: "quick" | "full";
-  reuseCleanCloseIntegrity?: boolean;
   isSessionEntryStatePrepared?: (target: AgentDatabaseMigrationTarget) => boolean;
 }): Promise<AgentDatabaseMigrationPlan> {
   if (storeReadsNeedCopies()) {
@@ -399,7 +394,6 @@ export async function planAgentDatabaseMigration(params: {
       await planAgentDatabaseMaintenance(target, {
         env: params.env,
         integrityCheck: params.integrityCheck,
-        reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
         prepared,
         registered,
         isSessionEntryStatePrepared: params.isSessionEntryStatePrepared,

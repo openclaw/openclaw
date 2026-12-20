@@ -114,6 +114,10 @@ CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_entry_not_valid
   ON session_nodes(session_key)
   WHERE entry_valid != 1;
 
+CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references
+  ON session_nodes(has_optional_references, session_key)
+  WHERE has_optional_references = 1;
+
 CREATE TABLE IF NOT EXISTS session_participants (
   session_key TEXT NOT NULL,
   identity_namespace TEXT NOT NULL,
@@ -560,6 +564,18 @@ CREATE TABLE IF NOT EXISTS transcript_rewrite_watermarks (
   updated_at INTEGER NOT NULL,
   FOREIGN KEY (session_id) REFERENCES "session_windows"(session_id) ON DELETE CASCADE
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS session_transcript_cold_cleanup_marks (
+  session_id TEXT NOT NULL PRIMARY KEY,
+  archive_sha256 TEXT NOT NULL CHECK (length(archive_sha256) = 64),
+  archived_at INTEGER NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+  verified_rule INTEGER,
+  verified_at INTEGER,
+  verified_max_seq INTEGER,
+  FOREIGN KEY (session_id) REFERENCES session_transcript_cold_archives(session_id) ON DELETE CASCADE,
+  CHECK ((verified_rule IS NULL AND verified_at IS NULL AND verified_max_seq IS NULL) OR (verified_rule IS NOT NULL AND verified_at IS NOT NULL AND verified_max_seq IS NOT NULL))
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS trajectory_runtime_events (
   session_id TEXT NOT NULL,

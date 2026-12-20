@@ -29,7 +29,7 @@ export function updateStepDiagnostics(
     step.failureFacts.flatMap((fact) => (fact.message ? [fact.message] : [])),
   );
   const reason =
-    /(?:^|\n)\[openclaw\] Reason: ([\s\S]*?)(?=\n\[openclaw\] (?:Debug: |Stack:|Try: |Help: )|$)/u.exec(
+    /(?:^|\n)\[openclaw\] Reason: ([\s\S]*?)(?=\n\[openclaw\] (?:Debug: |Stack:|Try: |Help: |For help)|$)/u.exec(
       stderr,
     )?.[1];
   const reasonDetails = reason
@@ -179,6 +179,9 @@ export function isAcknowledgedAbandonedUpdateRun(
   );
 }
 
+// Spans update restart scheduling to the old Gateway's admission fence.
+export const UPDATE_RESTART_WAIT_STEP = "waiting-for-active-work";
+
 export type FinishUpdateRunResult = {
   status: Exclude<UpdateRunRecord["status"], "running">;
   reason?: string;
@@ -200,6 +203,9 @@ export function finishUpdateRunRecord(
     return;
   }
   const now = Date.now();
+  // Read the fence before unfinished steps are closed, so only a recorded fence counts.
+  const fence = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP);
+  const fenceAtMs = fence?.status === "completed" ? fence.endedAtMs : undefined;
   for (const step of record.steps) {
     if (step.step === record.phase || step.status === "in_progress") {
       if (step.status === "in_progress" || step.endedAtMs === undefined) {
@@ -222,7 +228,17 @@ export function finishUpdateRunRecord(
   });
   record.finishedAtMs = now;
   record.after = { ...record.after, ...result.after };
-  record.downtimeMs = result.downtimeMs ?? record.downtimeMs;
+  // One source: the old Gateway's restart fence to the end of the restarting phase, when the
+  // new Gateway is ready. A failed run may end that phase before rollback restores service, so
+  // it and restarts without a fence keep the updater's own measurement.
+  const readyAtMs = record.steps.find((step) => step.step === "restarting")?.endedAtMs;
+  record.downtimeMs =
+    result.status === "succeeded" &&
+    fenceAtMs !== undefined &&
+    readyAtMs !== undefined &&
+    readyAtMs >= fenceAtMs
+      ? readyAtMs - fenceAtMs
+      : (result.downtimeMs ?? record.downtimeMs);
 }
 
 export function isUnacknowledgedPackageOwnerRefusal(record: UpdateRunRecord): boolean {

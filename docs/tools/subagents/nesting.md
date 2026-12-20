@@ -91,12 +91,13 @@ Completed subagent history does not block reset. Completed children still partic
 
 ### Cascade stop
 
-Explicit cancellation of an orchestrator cascades through its descendant
-tree. A Stop cancels the children of every run it stops: Esc in the TUI, Stop
-in a connected app and an exact-run Stop stop the children of the stopped
-turn, while children that an earlier, finished turn started keep running.
-`/stop` in the main chat and `sessions.abort` stop the session's whole child
-tree.
+Stop follows hidden sub-agents recursively. It does not enter an interactive
+child chat or stop the helpers that chat started. Stop that chat directly to
+cancel its work.
+
+An exact-run Stop or `chat.abort` cancels helpers of the stopped turns only.
+`/stop` and `sessions.abort` without a `runId` also cancel hidden helpers
+started by earlier turns in the session.
 See [Stopping](/tools/subagents/operations#stopping) for scope and incomplete-cancellation behavior.
 
 ## Authentication

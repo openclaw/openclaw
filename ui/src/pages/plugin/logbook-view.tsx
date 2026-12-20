@@ -19,7 +19,7 @@ import type { LogbookCardPayload, LogbookStatusPayload, LogbookUiState } from ".
 
 registerEnglishCatalog(registerLogbookEnglish);
 
-export type LogbookProps = {
+type LogbookProps = {
   initialClient: GatewayBrowserClient | null;
   getRetired: () => Promise<void>;
 };
@@ -354,7 +354,7 @@ export function Logbook(props: LogbookProps) {
     return formatTimeMs(ms, { hour: "2-digit", minute: "2-digit", timeZone }, "");
   };
   const initialClient = props.initialClient;
-  const model = createLogbook(initialClient);
+  const model = createLogbook(initialClient, () => props.getRetired());
   const actions = createLogbookActions(model, () => props.getRetired());
   const state = () => model.state;
   const load = model.load;

@@ -17,9 +17,9 @@ import {
   isUiSelectedGlobalSessionKey,
   resolveUiConfiguredMainKey,
   parseAgentSessionKey,
-  resolveUiSessionNavigationParentKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
 import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneSessionCreation } from "./chat-pane-session-creation.ts";
@@ -30,6 +30,7 @@ import {
 import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { syncChatSending } from "./chat-send-state.ts";
 import { readChatSessionCommands } from "./chat-session-commands.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import {
@@ -145,7 +146,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (current || this.parentSessionObservation?.observation?.hasObserved) {
       return current;
     }
-    const cached = this.cachedSessionState()?.parentSession;
+    const cached =
+      resolveChatPaneParentSession(row, this.state?.sessionsResult?.sessions ?? []) ??
+      this.cachedSessionState()?.parentSession;
     if (
       cached &&
       this.context.sessions.deletionState(
@@ -155,8 +158,11 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     ) {
       return null;
     }
-    return this.cachedSessionStatePending() ||
-      resolveUiSessionNavigationParentKey(row) === cached?.key
+    return (this.cachedSessionStatePending() &&
+      !row?.sidebarRoot &&
+      !row?.sidebarParentHidden &&
+      !row?.sidebarParentKey) ||
+      resolveUiSessionPlacementParentKey(row) === cached?.key
       ? (cached ?? null)
       : null;
   }
@@ -366,7 +372,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   private synchronizeParentSessionObservation() {
     const state = this.state;
     const selected = this.resourceSessionObservation();
-    const key = resolveUiSessionNavigationParentKey(selected?.row);
+    const key = resolveUiSessionPlacementParentKey(selected?.row);
     if (
       !state?.connected ||
       !selected ||
@@ -395,7 +401,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         state.connected &&
         state.client === client &&
         this.resourceSessionObservation() === selected &&
-        resolveUiSessionNavigationParentKey(selected.row) === key,
+        resolveUiSessionPlacementParentKey(selected.row) === key,
       observation: null,
     };
     const current = () => this.parentSessionObservation === binding && binding.matchesPane();
@@ -456,6 +462,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
 
   protected synchronizeSessionObservation(options: { eventSessionId?: string | null } = {}) {
     const state = this.state;
+    if (state) {
+      syncChatSending(state);
+    }
     const sessions = this.context.sessions;
     if (!state?.connected || !state.sessionKey.trim() || parseCatalogSessionKey(state.sessionKey)) {
       this.retireSessionObservation();
@@ -575,7 +584,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               incoming.sessionId === previousSessionId ||
               incoming.sessionId !== replacement.observation.sessionId ||
               incoming.sessionId !== replacement.observation.row?.sessionId ||
-              !visibleSessionMatches(state, incoming.key, incoming.agentId ?? undefined)
+              !uiConversationMatches(
+                state,
+                state.sessionKey,
+                incoming.key,
+                incoming.agentId ?? undefined,
+              )
             ) {
               void resumeStoredChatOutboxes(state, event);
               return;
@@ -589,7 +603,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             observation?.isCurrent() &&
             incoming.sessionId === observation.sessionId &&
             incoming.sessionId === observation.row?.sessionId &&
-            visibleSessionMatches(state, incoming.key, incoming.agentId ?? undefined) &&
+            uiConversationMatches(
+              state,
+              state.sessionKey,
+              incoming.key,
+              incoming.agentId ?? undefined,
+            ) &&
             transcriptSessionId &&
             transcriptSessionId !== incoming.sessionId &&
             (state.currentSessionId ||

@@ -13,6 +13,7 @@ import type { PreparedDecisionBillingFacts } from "../decisions/host-billing.js"
 import { validateDecisionBatchV2 } from "../decisions/input-validation.js";
 import type { DecisionProviderContextV2 } from "../decisions/provider-context.js";
 import { evaluatePreparedDecisionProvider } from "../decisions/provider-execution.js";
+import type { DecisionProfileRoute } from "../decisions/provider-host.js";
 import type { ProviderDecisionOutcomeV2 } from "../decisions/provider-outcomes.js";
 import type { DecisionProviderV2 } from "../decisions/provider-types.js";
 import type { DecisionBatchV2 } from "../decisions/types-v2.js";
@@ -42,6 +43,7 @@ import { applyAuthHeaderOverride, applySecretRefHeaderSentinels } from "./model-
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { withPreparedModelInference } from "./prepared-model-inference.js";
+import { resolveProviderEndpoint } from "./provider-attribution.js";
 import {
   applyPreparedRuntimeAuthToModel,
   attachModelProviderRequestTransport,
@@ -65,6 +67,7 @@ export async function executePreparedDecision(params: {
   signal: AbortSignal;
   deadlineMonotonicMs: number;
   isAdmissible: () => boolean;
+  resolveReasoning: (route: DecisionProfileRoute) => DecisionEvaluateOptionsV2["reasoning"];
   onPreparedBilling?: (facts: PreparedDecisionBillingFacts) => void;
   prepareState?: PrepareDecisionState;
 }): Promise<ProviderDecisionOutcomeV2> {
@@ -309,6 +312,17 @@ export async function executePreparedDecision(params: {
         const { billing: _billing, ...decision } = model.inference.decision;
         model.inference = { ...model.inference, decision };
       }
+      const decision = model.inference?.decision;
+      const reasoning = params.resolveReasoning({
+        config: prepared.config,
+        canonicalModelId: row.id,
+        route: decision && {
+          protocol: decision.protocol,
+          resolveEndpointClass: () =>
+            resolveProviderEndpoint(model.baseUrl, prepared.metadataSnapshot.owners).endpointClass,
+        },
+        supportsReasoning: (value) => supportsDecisionInput(decision, batch, value),
+      });
       const offered = structuredClone(batch);
       const egressModel = unwrapModelHeaderSentinelsForProviderEgress(
         model,
@@ -341,7 +355,7 @@ export async function executePreparedDecision(params: {
         },
         signal: params.signal,
         deadlineMonotonicMs: params.deadlineMonotonicMs,
-        reasoning: params.options.reasoning,
+        reasoning,
         isAdmissible: assertPrepared,
       };
       if (!assertPrepared()) {
@@ -357,7 +371,7 @@ export async function executePreparedDecision(params: {
         batch,
         offered,
         context: providerContext,
-        capabilities: model.inference?.decision,
+        capabilities: decision,
         isAdmissible: assertPrepared,
       });
     },

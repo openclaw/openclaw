@@ -384,8 +384,11 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       const outboundHttp = stall.outboundHttp
         ? ` outboundHttp=${JSON.stringify(stall.outboundHttp)}`
         : "";
+      const composition = stall.composition
+        ? ` composition=${JSON.stringify(stall.composition)}`
+        : "";
       log.warn(
-        `main-thread stall: elapsedMs=${Math.round(stall.elapsedMs)} ${task} stallStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} stallEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${reportedAtMs}${continuations}${outboundHttp}`,
+        `main-thread stall: elapsedMs=${Math.round(stall.elapsedMs)} ${task} stallStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} stallEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${reportedAtMs}${continuations}${outboundHttp}${composition}`,
       );
     }
     const profile = flightRecorder.sample(longestStall);

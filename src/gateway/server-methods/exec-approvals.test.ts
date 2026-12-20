@@ -10,6 +10,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import * as localStateOwner from "./local-state-owner.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { createSessionMutationTestContext } from "./sessions-mutations.owner.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -155,23 +156,18 @@ describe("exec approvals gateway methods", () => {
             expect(ensureExecApprovalsSnapshotMock).not.toHaveBeenCalled();
             expect(snapshot.file.socket).toBeUndefined();
             if (revoked) {
-              expect(respond).toHaveBeenCalledWith(
-                false,
-                undefined,
-                expect.objectContaining({
-                  code: "UNAVAILABLE",
-                  message: expect.stringContaining("Gateway state owner changed"),
-                }),
-              );
+              expectRpcError(respond, {
+                code: "UNAVAILABLE",
+                message: expect.stringContaining("Gateway state owner changed"),
+              });
             } else {
-              expect(respond).toHaveBeenCalledWith(
-                true,
+              expectRpcResult(
+                respond,
                 expect.objectContaining({
                   hash: snapshot.hash,
                   exists: snapshot.exists,
                   file: { version: 1, agents: {}, socket: { path: "/synthetic/approvals.sock" } },
                 }),
-                undefined,
               );
             }
           } finally {
@@ -191,8 +187,8 @@ describe("exec approvals gateway methods", () => {
 
     const respond = await callHandler("exec.approvals.get", {});
 
-    expect(respond).toHaveBeenCalledWith(
-      true,
+    expectRpcResult(
+      respond,
       expect.objectContaining({
         file: { version: 1, agents: {} },
         resolvedDefaults: {
@@ -200,9 +196,9 @@ describe("exec approvals gateway methods", () => {
           ask: "off",
           askFallback: "deny",
           autoAllowSkills: false,
+          allowAlways: true,
         },
       }),
-      undefined,
     );
   });
 
@@ -213,14 +209,10 @@ describe("exec approvals gateway methods", () => {
 
     const respond = await callHandler("exec.approvals.get", {});
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "UNAVAILABLE",
-        message: expect.stringContaining("permission denied while ensuring approvals"),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("permission denied while ensuring approvals"),
+    });
   });
 
   it("rejects agents.default before reading or writing exec approvals", async () => {
@@ -232,14 +224,10 @@ describe("exec approvals gateway methods", () => {
       file: { version: 1, agents: { default: {} } },
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("Use agents.main"),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("Use agents.main"),
+    });
     expect(readExecApprovalsSnapshotMock).not.toHaveBeenCalled();
     expect(updateExecApprovalsMock).not.toHaveBeenCalled();
   });
@@ -254,14 +242,10 @@ describe("exec approvals gateway methods", () => {
       file: { version: 1, agents: {} },
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "UNAVAILABLE",
-        message: expect.stringContaining("disk full while saving approvals"),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("disk full while saving approvals"),
+    });
   });
 
   it("responds with a conflict when the locked approvals update loses a race", async () => {
@@ -274,14 +258,10 @@ describe("exec approvals gateway methods", () => {
       file: { version: 1, agents: {} },
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("exec approvals changed since last load"),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("exec approvals changed since last load"),
+    });
   });
 
   it("rejects a stale local save without recreating a deleted approvals file", async () => {
@@ -305,14 +285,10 @@ describe("exec approvals gateway methods", () => {
     expect(ensureExecApprovalsSnapshotMock).not.toHaveBeenCalled();
     expect(updateExecApprovalsMock).not.toHaveBeenCalled();
     expect(missingSnapshot.file.socket).toBeUndefined();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("exec approvals changed since last load"),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("exec approvals changed since last load"),
+    });
   });
 
   it.each(["get", "set"])(
@@ -398,13 +374,12 @@ describe("exec approvals gateway methods", () => {
       expect.anything(),
     );
     expect(createdFile?.socket).toBeUndefined();
-    expect(respond).toHaveBeenCalledWith(
-      true,
+    expectRpcResult(
+      respond,
       expect.objectContaining({
         hash: "sha256:created",
         file: expect.objectContaining({ version: 1, agents: { main: {} } }),
       }),
-      undefined,
     );
   });
 
@@ -447,14 +422,10 @@ describe("exec approvals gateway methods", () => {
     } as never);
 
     expect(invoke).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        details: expect.objectContaining({ command: testCase.command }),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      details: expect.objectContaining({ command: testCase.command }),
+    });
   });
 
   it("relays approved exec-approval commands", async () => {
@@ -572,14 +543,10 @@ describe("exec approvals gateway methods", () => {
       { nodeRegistry: { get: () => undefined, invoke } } as never,
     );
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("Use agents.main"),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("Use agents.main"),
+    });
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -651,11 +618,7 @@ describe("exec approvals gateway methods", () => {
       },
     } as never);
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: "node returned invalid exec approvals payload" }),
-    );
+    expectRpcError(respond, { message: "node returned invalid exec approvals payload" });
   });
 
   it("preserves unavailable details for unknown nodes", async () => {
@@ -675,16 +638,12 @@ describe("exec approvals gateway methods", () => {
       params: {},
       onDispatchReady: expect.any(Function),
     });
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "UNAVAILABLE",
-        details: {
-          nodeError: { code: "NOT_CONNECTED", message: "node not connected" },
-          nodeCommandDispatched: false,
-        },
-      }),
-    );
+    expectRpcError(respond, {
+      code: "UNAVAILABLE",
+      details: {
+        nodeError: { code: "NOT_CONNECTED", message: "node not connected" },
+        nodeCommandDispatched: false,
+      },
+    });
   });
 });

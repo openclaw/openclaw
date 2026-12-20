@@ -19,6 +19,7 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
+  replyRunId?: string;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   messageSubscription: AcpSessionMessageSubscription;
@@ -60,3 +61,21 @@ export type AcpAgentWaitResult = {
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
+
+export function activeReplyRunId(pending: AcpPendingPrompt): string {
+  return pending.replyRunId ?? pending.idempotencyKey;
+}
+
+export function isTerminalAgentWaitResult(
+  result: AcpAgentWaitResult | undefined,
+  deadlineExpired: boolean,
+): result is AcpAgentWaitResult {
+  const disposition = result?.terminalReply?.disposition;
+  return (
+    result?.status === "ok" ||
+    result?.status === "error" ||
+    (result?.status === "timeout" &&
+      (disposition === "visible" ||
+        (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
+  );
+}

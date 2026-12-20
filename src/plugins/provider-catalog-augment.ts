@@ -1,6 +1,7 @@
 import { runProviderIsolated } from "../agents/provider-failure-isolation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
+import type { ProviderCatalogOutcome } from "./provider-catalog-outcome.js";
 import { resolveProviderPluginsForHooks } from "./provider-hook-runtime.js";
 import { matchesProviderPluginRef } from "./provider-registry-shared.js";
 import { resolveCatalogHookProviderPluginIds } from "./providers.js";
@@ -47,13 +48,31 @@ function resolveProviderPluginsForCatalogHooks(params: CatalogHookParams): Provi
 }
 
 export async function augmentModelCatalogWithProviderPlugins(
-  params: CatalogHookParams & { context: ProviderAugmentModelCatalogContext },
+  params: CatalogHookParams & {
+    context: ProviderAugmentModelCatalogContext;
+    providerOutcomes?: readonly ProviderCatalogOutcome[];
+  },
 ) {
   const supplemental: ProviderAugmentModelCatalogContext["entries"] = [];
   for (const plugin of resolveProviderPluginsForCatalogHooks(params)) {
     const entries = await runProviderIsolated(
       { providerIds: [plugin.id], stage: "catalog augment" },
-      async () => await plugin.augmentModelCatalog?.(params.context),
+      async () => {
+        if (!plugin.augmentModelCatalog) {
+          return [];
+        }
+        const { context } = params;
+        const listing = params.providerOutcomes?.find(
+          (entry) =>
+            entry.status === "ready" &&
+            entry.provider === plugin.id &&
+            entry.modelIdCatalog &&
+            entry.profileId === context.resolveProviderApiKey?.(plugin.id).profileId,
+        )?.modelIdCatalog;
+        return await plugin.augmentModelCatalog(
+          listing ? { ...context, modelIdCatalog: listing } : context,
+        );
+      },
     );
     supplemental.push(...(entries ?? []));
   }

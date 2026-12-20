@@ -204,6 +204,8 @@ it("does not hide a withdrawn tier from the provider guard during an active cool
 });
 
 it.each([
+  { tiers: ["default", "priority"], fastMode: () => "ultrafast", expected: ["priority"] },
+  { tiers: ["default"], fastMode: "ultrafast", expected: ["default"] },
   { tiers: ["default"], fastMode: true, expected: ["default"] },
   { tiers: [], fastMode: true, expected: ["default"] },
   { tiers: ["default"], fastMode: () => true, expected: ["default"] },
@@ -231,7 +233,7 @@ it.each([
   },
 );
 
-it("does not turn a blocked alias tier into paid Fast during a previous cooldown", async () => {
+it("uses the fastest allowed alias tier even during a previous cooldown", async () => {
   const { buildOpenAIProvider } = await loadBundledPluginFacade<{
     buildOpenAIProvider: () => ProviderPlugin;
   }>({ pluginId: "openai", artifactBasename: "api.js" });
@@ -268,8 +270,8 @@ it("does not turn a blocked alias tier into paid Fast during a previous cooldown
   });
   assert(send, "OpenAI must provide its Responses wrapper");
   const result = await send(selected, { messages: [] }, { apiKey: "synthetic-key" });
-  expect((await result.result()).errorMessage).toContain("does not support Ultrafast");
-  expect(provider.tiers).toEqual([...retry, ...retry]);
+  expect((await result.result()).stopReason).toBe("stop");
+  expect(provider.tiers).toEqual([...retry, ...retry, "priority"]);
 });
 
 it("probes after ten minutes, resets on success, and keeps the cooldown for later runs", async () => {

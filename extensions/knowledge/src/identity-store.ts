@@ -27,7 +27,7 @@ const unavailable = () =>
     "Knowledge identity checkpoint unavailable; preserve the database and resolve recovery before reading.",
   );
 
-const stateSchema = (empty = false): KnowledgeSchema => ({
+export const stateSchema = (empty = false): KnowledgeSchema => ({
   store: "state",
   steps: [
     {
@@ -142,13 +142,98 @@ function installAdditiveTables(db: DatabaseSync): void {
 const admitted = new Set<string>();
 
 export class SqliteIdentityStore implements IdentityStore {
-  constructor(private readonly filename: string) {}
+  private readonly keepOpenMs: number;
+  private retained?: {
+    db: DatabaseSync;
+    dev: number;
+    ino: number;
+    timer?: ReturnType<typeof setTimeout>;
+  };
+  private activeDepth = 0;
+  constructor(
+    private readonly filename: string,
+    options?: { keepOpenMs?: number },
+  ) {
+    this.keepOpenMs = Math.max(0, options?.keepOpenMs ?? 0);
+  }
+  close(): void {
+    const retained = this.retained;
+    this.retained = undefined;
+    if (!retained) {
+      return;
+    }
+    if (retained.timer) {
+      clearTimeout(retained.timer);
+      retained.timer = undefined;
+    }
+    if (retained.db.isOpen) {
+      retained.db.close();
+    }
+  }
+  private scheduleIdleClose(): void {
+    const retained = this.retained;
+    if (!retained || this.keepOpenMs <= 0 || this.activeDepth > 0) {
+      return;
+    }
+    if (retained.timer) {
+      clearTimeout(retained.timer);
+    }
+    retained.timer = setTimeout(() => {
+      if (this.retained === retained && this.activeDepth === 0) {
+        this.close();
+      }
+    }, this.keepOpenMs);
+    retained.timer.unref?.();
+  }
   withDatabase<T>(run: (db: DatabaseSync) => T): T {
-    let created = false;
     try {
       if (realpathSync(path.dirname(this.filename)) !== path.dirname(this.filename)) {
+        this.close();
         throw unavailable();
       }
+    } catch {
+      this.close();
+      throw unavailable();
+    }
+    const existing = this.retained;
+    if (existing) {
+      let currentStat: ReturnType<typeof lstatSync> | undefined;
+      try {
+        currentStat = lstatSync(this.filename);
+      } catch {
+        currentStat = undefined;
+      }
+      if (
+        currentStat &&
+        currentStat.isFile() &&
+        !currentStat.isSymbolicLink() &&
+        currentStat.nlink === 1 &&
+        currentStat.dev === existing.dev &&
+        currentStat.ino === existing.ino &&
+        existing.db.isOpen &&
+        admitted.has(`${currentStat.dev}:${currentStat.ino}`) &&
+        isKnowledgeSchemaCurrent(existing.db, stateSchema())
+      ) {
+        if (existing.timer) {
+          clearTimeout(existing.timer);
+          existing.timer = undefined;
+        }
+        this.activeDepth += 1;
+        try {
+          return run(existing.db);
+        } finally {
+          this.activeDepth -= 1;
+          if (!existing.db.isOpen || existing.db.isTransaction) {
+            this.close();
+          } else {
+            this.scheduleIdleClose();
+          }
+        }
+      }
+      this.close();
+    }
+    let created = false;
+    try {
       const fd = openSync(
         this.filename,
         constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
@@ -169,6 +254,8 @@ export class SqliteIdentityStore implements IdentityStore {
     const db = observeSqliteConnection(
       openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS }),
     );
+    let verifiedIdentity: { dev: number; ino: number } | undefined;
+    this.activeDepth += 1;
     try {
       const current = isKnowledgeSchemaCurrent(db, stateSchema());
       const after = lstatSync(this.filename);
@@ -180,9 +267,22 @@ export class SqliteIdentityStore implements IdentityStore {
         this.admit(db, created, after.size === 0);
         admitted.add(physical);
       }
+      verifiedIdentity = { dev: after.dev, ino: after.ino };
       return run(db);
     } finally {
-      db.close();
+      this.activeDepth -= 1;
+      if (
+        verifiedIdentity &&
+        this.keepOpenMs > 0 &&
+        !this.retained &&
+        db.isOpen &&
+        !db.isTransaction
+      ) {
+        this.retained = { db, dev: verifiedIdentity.dev, ino: verifiedIdentity.ino };
+        this.scheduleIdleClose();
+      } else if (db.isOpen) {
+        db.close();
+      }
     }
   }
   private admit(db: DatabaseSync, created: boolean, empty: boolean) {

@@ -1,9 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as replyRun from "../auto-reply/reply/get-reply-run.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -34,16 +31,13 @@ test("dispatch keeps a fresh session while its queued first turn and read marker
     cloudWorkers: { profiles: { development: { provider: "fixture" } } },
   };
   setRuntimeConfigSnapshot(cfg);
-  const workspaceEntered = createDeferred();
-  const workspaceRelease = createDeferred();
-  const initializationCommitted = createDeferred();
-  const initializationRelease = createDeferred();
+  const workspaceGate = createEnteredGate();
+  const initializationCommittedGate = createEnteredGate();
   const turnRelease = createDeferred();
   const placements = createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() });
   const harness = await createHarness(openOpenClawStateDatabase(), placements, {
     resolveWorkspace: async () => {
-      workspaceEntered.resolve();
-      await workspaceRelease.promise;
+      await workspaceGate.hold();
       return { kind: "local", path: "/gateway/workspace" };
     },
   });
@@ -124,8 +118,7 @@ test("dispatch keeps a fresh session while its queued first turn and read marker
               const result = await worker.execute(command, options);
               if (holdInitialization && command.type === "session.lifecycle.project") {
                 holdInitialization = false;
-                initializationCommitted.resolve();
-                await initializationRelease.promise;
+                await initializationCommittedGate.hold();
               }
               return result;
             },
@@ -137,11 +130,7 @@ test("dispatch keeps a fresh session while its queued first turn and read marker
   let patch: ReturnType<typeof request> | undefined;
   let sending: ReturnType<typeof request> | undefined;
   try {
-    await awaitGateBeforeSettlement(
-      workspaceEntered.promise,
-      dispatch,
-      "dispatch skipped workspace",
-    );
+    await workspaceGate.waitForEntry(dispatch, "dispatch skipped workspace");
     sending = request("chat.send", {
       sessionKey: key,
       message: "Start the task",
@@ -149,20 +138,20 @@ test("dispatch keeps a fresh session while its queued first turn and read marker
     });
     const sent = await sending;
     expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
-    await withinTest(initializationCommitted.promise, signal);
+    await withinTest(initializationCommittedGate.entered, signal);
     patch = request("sessions.patch", {
       key,
       agentId: "main",
       unread: false,
       expectedMarkedUnreadAt: null,
     });
-    workspaceRelease.resolve();
+    workspaceGate.release();
     const result = await dispatch;
     expect(result.ok, JSON.stringify(result.error)).toBe(true);
     expect(result.payload.placement.state).toBe("active");
   } finally {
-    workspaceRelease.resolve();
-    initializationRelease.resolve();
+    workspaceGate.release();
+    initializationCommittedGate.release();
     turnRelease.resolve();
     await Promise.allSettled([dispatch, patch, sending]);
     await captureSessionControllerSettlement({

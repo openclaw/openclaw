@@ -202,7 +202,7 @@ it.each<[number | null, number, number | undefined, string]>([
   [200_000, 123_456, undefined, "49k/123k"],
 ])("renders fallback limits %j/%j/%j as %s", (window, session, runtime, context) => {
   const text = normalizedStatus(fallbackContext(window, session, runtime));
-  expect(text).toContain("Fallback: target/small");
+  expect(text).toContain("Last reply: target/small");
   expect(text).toContain(`Context: ${context}`);
   expect(text).not.toContain("Context: 49k/1.0m");
   expect(text.includes("Context: 49k/200k")).toBe(context === "49k/200k");
@@ -261,7 +261,7 @@ it.each<[StatusTestArgs, string[], string[]]>([
   expect(text).toContain("Model: anthropic/claude-opus-4-7");
   expect(text).toContain("oauth (anthropic:claude-cli)");
   present.forEach((snippet) => expect(text).toContain(snippet));
-  expect(text).not.toContain("Fallback: claude-cli/claude-opus-4-7");
+  expect(text).not.toContain("Last reply: claude-cli/claude-opus-4-7");
   absent.forEach((snippet) => expect(text).not.toContain(snippet));
 });
 
@@ -327,8 +327,10 @@ it.each([false, true])("renders configured fallbacks with a pinned model=%s", (p
         }
       : undefined,
   });
-  expect(text).toContain(pinned ? "Model: google/small" : "Fallbacks: google/small, openai/other");
-  expect(text.includes("Fallbacks:")).toBe(!pinned);
+  expect(text).toContain(
+    pinned ? "Model: google/small" : "Fallback chain: google/small, openai/other",
+  );
+  expect(text.includes("Fallback chain:")).toBe(!pinned);
 });
 
 it("lists commands with aliases and hints", () => {
@@ -626,7 +628,7 @@ describe("status transcript usage and model context", () => {
         },
       });
       if (fallback) {
-        expect(normalized).toContain("Fallback: target/small");
+        expect(normalized).toContain("Last reply: target/small");
       }
       expect(normalized).toContain("Context: 49k/777k");
       expect(normalized).not.toContain("Context: 49k/200k");

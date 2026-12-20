@@ -3,7 +3,6 @@ import type { ControlUiNavigationItem } from "../../../src/plugin-sdk/control-ui
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   groupSidebarSessionRows,
@@ -199,7 +198,7 @@ export class SidebarSessionProjection {
       sessionsVisible && host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
     const rosterSnapshot =
       sessionsVisible && host.sidebarAgentsMode === "roster" && host.sessionDataContext
-        ? rosterActivityStore(host.sessionDataContext).snapshot
+        ? host.sessionData.rosterSnapshot
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
     const tree = sessionsVisible ? readers.tree() : [];
@@ -246,13 +245,16 @@ export class SidebarSessionProjection {
         this.#rosterPresentation.readRevision(
           () => [rosterSnapshot.cards],
           () =>
-            rosterSnapshot.cards.map(({ id, name, avatar, textAvatar, assistantPreview }) => [
-              id,
-              name,
-              avatar,
-              textAvatar,
-              assistantPreview,
-            ]),
+            rosterSnapshot.cards.map(
+              ({ id, name, avatar, textAvatar, activeNow, assistantPreview }) => [
+                id,
+                name,
+                avatar,
+                textAvatar,
+                activeNow,
+                assistantPreview,
+              ],
+            ),
           sameSidebarPresentation,
         ),
         rosterSnapshot.loading,
@@ -264,6 +266,7 @@ export class SidebarSessionProjection {
       data.sessionsLoading,
       data.sessionsStartupPending,
       data.sessionsResult?.hasMore,
+      data.rosterLoadFailed,
       data.sessionListError,
       data.sessionCatalogRefreshStatus,
       data.loadingMoreSessionCatalogIds,
@@ -368,7 +371,11 @@ export class SidebarSessionProjection {
     return rows;
   }
 
-  childSessionParents(rows: SidebarRecentSession[], host: SidebarPresentationHost): Set<string> {
+  childSessionParents(
+    rows: SidebarRecentSession[],
+    host: SidebarPresentationHost,
+    moved?: Set<string>,
+  ): Set<string> {
     const grouped = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
     const homeAgents = grouped
       ? grouped.agentIds.filter((id) => !grouped.collapsedAgentIds.has(id))
@@ -377,6 +384,15 @@ export class SidebarSessionProjection {
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);
+      if (session.hasSidebarMoves) {
+        moved?.add(session.key);
+      }
+      // A pin's own membership loads while collapsed; nested lookups wait for expansion.
+      for (const key of session.involvementParentKeys ?? []) {
+        if (key === session.key || host.isSessionChildrenExpanded(session)) {
+          revalidating.add(key);
+        }
+      }
       if (
         session.childLoadParentKeys?.length &&
         (session.visuallyActive || host.isSessionChildrenExpanded(session))
@@ -388,7 +404,10 @@ export class SidebarSessionProjection {
     }
     for (const agentId of homeAgents) {
       const mainRow = host.mainSessionRow(agentId);
-      if (mainRow?.childSessions?.length) {
+      if (mainRow?.sidebarMoves) {
+        moved?.add(mainRow.key);
+      }
+      if (mainRow?.childSessions?.length || mainRow?.sidebarMoves) {
         for (const key of host.projectHomeSession(mainRow, agentId).childLoadParentKeys ?? []) {
           revalidating.add(key);
         }
@@ -592,9 +611,10 @@ export class SidebarSessionProjection {
       const requiredRowCount = section.rows.filter(required).length;
       const totalRowCount = section.rows.length;
       const renderHeader =
-        !section.id.startsWith("agent:") &&
-        section.id !== soloOwnerSectionId &&
-        (section.id !== "ungrouped" || ungroupedHasPeerHeader);
+        section.id === "agent:multi" ||
+        (!section.id.startsWith("agent:") &&
+          section.id !== soloOwnerSectionId &&
+          (section.id !== "ungrouped" || ungroupedHasPeerHeader));
       const collapsed =
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);

@@ -1,6 +1,6 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
+import type { ModelAuthStatusResult, UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 
@@ -9,16 +9,22 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "modelAuthExpired",
   "modelAuthDeadline",
   "openClawIdKeys",
+  "openClawIdStandby",
   "openClawIdRequest",
   "openClawIdBrowserRequest",
   "openClawIdRecoveryUse",
   "updateAvailable",
   "automationResult",
-  "automationScriptOffer",
+  "automationOffer",
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
-export type SidebarAttentionDismissal = { kind: SidebarAttentionKind; signature: string };
+export type SidebarAttentionDismissal = {
+  kind: SidebarAttentionKind;
+  signature: string;
+  agentSignature?: string;
+  legacySignature?: string;
+};
 
 const STORED_DISMISSAL_KINDS = [...SIDEBAR_ATTENTION_DISMISSAL_KINDS, "cronFailed"] as const;
 export type SidebarAttentionDismissals = Partial<
@@ -179,21 +185,58 @@ export function isUpdateAttentionForced(tone: "danger" | "info" | "warn" | null 
   return tone === "warn" || tone === "danger";
 }
 
+function matchesDismissal(dismissal: SidebarAttentionDismissal, signature: string) {
+  return (
+    dismissal.signature === signature ||
+    dismissal.agentSignature === signature ||
+    dismissal.legacySignature === signature
+  );
+}
+
 export function isSidebarAttentionDismissed(
   dismissals: SidebarAttentionDismissals,
   dismissal: SidebarAttentionDismissal,
 ): boolean {
-  return dismissals[dismissal.kind]?.includes(dismissal.signature) === true;
+  return (
+    dismissals[dismissal.kind]?.some((signature) => matchesDismissal(dismissal, signature)) === true
+  );
+}
+
+export function accountScope(kind: "personal" | "shared", profileId: string) {
+  return `${kind}:${JSON.stringify(profileId)}\n`;
 }
 
 export function reconcileSidebarAttentionDismissals(params: {
   active: readonly SidebarAttentionDismissal[];
   key: string | null;
-  scope?: { modelAuthAgentId: string };
+  scope?: { modelAuthAgentId: string; modelAuthStatus?: ModelAuthStatusResult | null };
 }): SidebarAttentionDismissals {
   const dismissals = loadDismissals(params.key);
   const active = params.active;
   const scope = params.scope;
+  const outsideScope = (signature: string) => {
+    if (!scope) {
+      return false;
+    }
+    if (signature.startsWith("agent:")) {
+      return !signature.startsWith(`agent:${scope.modelAuthAgentId}\n`);
+    }
+    if (signature.startsWith("personal:")) {
+      return !scope.modelAuthStatus?.personalAccounts?.some(
+        ({ profileId, reconnectUnavailable }) =>
+          !reconnectUnavailable && signature.startsWith(accountScope("personal", profileId)),
+      );
+    }
+    return (
+      signature.startsWith("shared:") &&
+      !scope.modelAuthStatus?.providers.some((provider) =>
+        provider.profiles.some(
+          (profile) =>
+            profile.shared && signature.startsWith(accountScope("shared", profile.profileId)),
+        ),
+      )
+    );
+  };
   const next: SidebarAttentionDismissals = {};
   if (dismissals.cronFailed) {
     next.cronFailed = dismissals.cronFailed;
@@ -204,30 +247,31 @@ export function reconcileSidebarAttentionDismissals(params: {
     if (!stored) {
       continue;
     }
-    const current = stored.filter((signature) => {
+    const current = stored.flatMap((signature) => {
       if (
         kind === "openClawIdRecoveryUse" ||
         kind === "modelAuthDeadline" ||
         kind === "automationResult" ||
-        kind === "automationScriptOffer"
+        kind === "automationOffer" ||
+        (kind === "modelAuthExpired" && outsideScope(signature))
       ) {
-        return true;
+        return [signature];
       }
-      const authoritative =
-        !scope ||
-        kind !== "modelAuthExpired" ||
-        !signature.startsWith("agent:") ||
-        signature.startsWith(`agent:${scope.modelAuthAgentId}\n`);
-      return (
-        !authoritative ||
-        active.some((dismissal) => dismissal.kind === kind && dismissal.signature === signature)
+      const match = active.find(
+        (dismissal) => dismissal.kind === kind && matchesDismissal(dismissal, signature),
       );
+      if (!match) {
+        changed = true;
+        return [];
+      }
+      if (match.legacySignature === signature) {
+        changed = true;
+        return [match.agentSignature ?? match.signature];
+      }
+      return [signature];
     });
     if (current.length > 0) {
       next[kind] = current;
-    }
-    if (current.length !== stored.length) {
-      changed = true;
     }
   }
   const pruned = changed ? next : dismissals;

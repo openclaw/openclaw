@@ -139,7 +139,7 @@ describe("git commit resolution", () => {
   it.each(["package.json", "caught null"] as const)(
     "caches %s results per search directory",
     async (source) => {
-      const root = source === "caught null" ? await makeFakeGitRepo() : await tempDir();
+      const root = await tempDir();
       const expected = source === "caught null" ? null : "badc0ff";
       vi.spyOn(gitRoot, "readGitMetadataPrefix").mockReturnValue("{}");
       const probe =

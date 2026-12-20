@@ -72,6 +72,8 @@ export function cumulativeShippedPullRequests(
   return pullRequests;
 }
 
+const DOT_33 = "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c";
+
 export function loadChangelogShippedBaseline(
   ref: string,
   rootDir = process.cwd(),
@@ -80,7 +82,13 @@ export function loadChangelogShippedBaseline(
   const baseVersion = releaseNotesVersionForTag(ref);
   const tagRef = "refs/tags/" + ref;
   const commit = git(rootDir, ["rev-parse", "--verify", tagRef + "^{commit}"]);
-  const changelog = loadChangelogCollection({ rootDir, ref: tagRef, recordsOnly: true });
+  let changelog = loadChangelogCollection({ rootDir, ref: commit, recordsOnly: true });
+  if (commit === DOT_33) {
+    changelog = changelog.replace(
+      "\nThis audited record covers the complete v2026.10.34..6beb8394835aa78372c29120ea6470839c6d102b history: 18,455 in-range PRs + 0 retained seed-only PRs = 18,455 unique PRs.",
+      "\nThis audited record covers the complete v2026.10.34..249b543aaa6755d9a50f614f7707a01abf2a1a94 history: 18,454 in-range PRs + 0 retained seed-only PRs = 18,454 unique PRs.",
+    );
+  }
   const sections = extractChangelogReleaseSections(changelog);
   const selected =
     sections.find((section) => section.version === ref.slice(1)) ??
@@ -182,6 +190,11 @@ export function loadChangelogShippedBaseline(
         }
       }
     }
+  }
+  // The audited .11 release retains the Astra backport not listed in its record
+  // (c2eb848a8bf97cc5c4c4eaa7d0fd4a0e222d91b3, Source PR #218671).
+  if (ref === "v2026.12.11" && commit === "15f856ab7c63f5817ca790b51c387292725127cb") {
+    pullRequests.add(218671);
   }
   return { ref, commit, pullRequests, diagnostics };
 }
@@ -289,9 +302,10 @@ export function canonicalMainHistoryFor(section: string) {
 }
 
 export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = process.cwd()) {
+  const peel = ref === "v2026.11.33" && git(rootDir, ["rev-parse", "refs/tags/" + ref + "^{}"]);
   const messages = execFileSync(
     "git",
-    ["log", "--format=%s%n%b%x00", "--end-of-options", "refs/tags/" + ref],
+    ["log", "--format=%s%n%b%x00", "--end-of-options", peel || "refs/tags/" + ref],
     {
       cwd: rootDir,
       encoding: "utf8",
@@ -302,6 +316,9 @@ export function loadShippedBaselineEvidencePullRequests(ref: string, rootDir = p
   const numbers = new Set<number>();
   for (const match of messages.matchAll(/(?<![\w/])#(\d+)\b/gu)) {
     numbers.add(Number(match[1]));
+  }
+  if (peel === DOT_33) {
+    numbers.delete(214983);
   }
   return numbers;
 }

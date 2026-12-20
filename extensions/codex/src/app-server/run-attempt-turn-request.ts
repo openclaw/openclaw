@@ -8,6 +8,7 @@ import {
   formatErrorMessage,
   runAgentHarnessLlmInputHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { emitContextHandoff } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   CodexAccessProgramUnavailableError,
   readCodexAccessProgramCatalog,
@@ -222,6 +223,7 @@ export async function prepareCodexAttemptTurnRequest(
           }),
       preserveNativeTurnSettings: usesSupervisionConnection,
       parentLocalEgress: inferenceRoute !== undefined,
+      taskSuggestionTools: toolBridge,
       messageToolAvailable: toolBridge.callableTools.some((tool) => tool.name === "message"),
       requireExplicitMessageTarget: attemptTools.requireExplicitMessageTarget,
       sessionStatusAvailable: toolBridge.callableTools.some(
@@ -499,6 +501,15 @@ export async function prepareCodexAttemptTurnRequest(
         }),
       );
       acceptedTurnId = startedTurn.turn.id;
+      if (prompt.contextHandoff) {
+        emitContextHandoff({
+          runId: params.runId,
+          sessionKey: params.sessionKey,
+          provider: params.provider,
+          model: params.modelId,
+          record: prompt.contextHandoff,
+        });
+      }
       recordCodexTurnForkSettings(turnClient, turnStartParams);
       resources.nativeProcessAuthority?.bindTurn(turnClient, threadId, acceptedTurnId);
       assertTurnCurrent();

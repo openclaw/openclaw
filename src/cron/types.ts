@@ -8,6 +8,7 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/cron.types.js";
 import type { AgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agents/agent-terminal-snapshot.js";
+import type { OAuthRefreshFailureReason } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import type { EmbeddedAgentExecutionPhase } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
@@ -16,6 +17,7 @@ import type { SessionCreatedActor } from "../config/sessions/session-entry-prove
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
 import type { HookExternalContentSource } from "../security/external-content.js";
+import type { AutomationChecks } from "./automation-checks-schema.js";
 import type { CronCompletionStatus } from "./completion-status.js";
 import type {
   PluginCommandSchedule,
@@ -162,6 +164,7 @@ export type CronRunErrorClassification =
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
+  | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }
   | {
@@ -172,19 +175,28 @@ export type CronFailureNotificationDetail =
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
   | { kind: "agent-stall"; classification: string };
 
+export type CronAuthRecovery =
+  | { kind: "none" }
+  | { kind: "api-key-rejected" }
+  | { kind: "no-usable-account" }
+  | { kind: "oauth"; provider: string | null; reason: OAuthRefreshFailureReason };
+
 export type CronRunOutcome = {
   agentTerminal?: AgentTerminalSnapshot;
   status: CronRunStatus;
   error?: string;
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   interruptedByRestart?: boolean;
   errorKind?: "delivery-target";
   errorClassification?: CronRunErrorClassification;
+  terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
   result?: AutomationResult;
+  checks?: AutomationChecks;
   replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
   sessionId?: string;
   sessionKey?: string;
@@ -209,6 +221,7 @@ export type CronRunDeliveryResult = {
 };
 
 export type CronTriggerEvalOutcome = {
+  checks?: AutomationChecks;
   fired: boolean;
   stateChanged: boolean;
   state?: unknown;
@@ -217,17 +230,15 @@ export type CronTriggerEvalOutcome = {
 export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
+    manualRun?: boolean;
+    hasNoticeOverflow?: true;
+    unreadNoticeThroughMs?: number;
+    exposedNoticeThroughMs?: number;
     nextCheck?: CronNextCheckProposal;
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
-    scriptEvidence?: CronScriptEvidence;
   };
-
-export type CronScriptEvidence = {
-  definition: string;
-  reading?: { args: Record<string, unknown>; value: number };
-};
 
 export type CronNextCheckProposal = {
   delayMs: number;
@@ -284,8 +295,17 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
+  restartRetryConsumed?: true | { sessionId: string };
+  restartResume?: {
+    receiptId: string;
+    sessionId: string;
+    phase: "pending" | "running";
+    remainingTimeoutMs?: number;
+  };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
+  unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
   pluginCommandRuns?: number;
   pluginCommandBinding?: PluginCommandScheduleBinding;
   queuedAtMs?: number;
@@ -295,6 +315,11 @@ export type CronJobState = Omit<
   runSlotWaitProvider?: string;
   extraRunSlotReceiptId?: string;
   runningScheduleChangeId?: string;
+  checkFailures?: {
+    id: string;
+    reports?: number;
+    repairId?: string;
+  }[];
   failureAlertIncident?: {
     signature?: string;
     scope: "run" | "trigger";
@@ -320,7 +345,13 @@ export type CronTriggerFailureCode =
   | "tool_budget_exceeded";
 
 export type CronTriggerEvaluationResult =
-  | { kind: "evaluated"; fire: boolean; message?: string; state?: unknown }
+  | {
+      kind: "evaluated";
+      fire: boolean;
+      message?: string;
+      state?: unknown;
+      checks?: AutomationChecks;
+    }
   | { kind: "error"; code: CronTriggerFailureCode; error: string };
 
 export type CronJob = CronJobBase<
@@ -369,11 +400,15 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
+    wasEnabled: boolean;
+  };
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {
     source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
     executionRevision: string;
+    directGatewayCapture?: boolean;
   };
   ownerTransferPending?: true;
   useTransferredOwnerAccount?: true;
@@ -404,19 +439,24 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
-    | "scriptOffer"
+    | "review"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
     | "oneShotEnded"
+    | "unreadNoticeThroughMs"
+    | "exposedNoticeThroughMs"
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
+    | "restartRetryConsumed"
+    | "restartResume"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"
     | "extraRunSlotReceiptId"
     | "runningScheduleChangeId"
+    | "checkFailures"
     | "pluginCommandRuns"
     | "pluginCommandBinding"
   >

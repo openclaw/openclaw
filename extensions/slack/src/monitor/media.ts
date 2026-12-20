@@ -14,6 +14,7 @@ import {
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { formatSlackFileReference } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
+import { formatSlackForwardedMessage } from "./block-text.js";
 import { MAX_SLACK_MEDIA_FILES, type SlackMediaResult } from "./media-types.js";
 import {
   type FetchLike,
@@ -429,9 +430,7 @@ export async function resolveSlackAttachmentContent(params: {
         for (const att of forwardedAttachments) {
           const text = att.text?.trim() || att.fallback?.trim();
           if (text) {
-            const author = att.author_name;
-            const heading = author ? `[Forwarded message from ${author}]` : "[Forwarded message]";
-            textBlocks.push(`${heading}\n${text}`);
+            textBlocks.push(formatSlackForwardedMessage(text, att.author_name));
           }
 
           const imageUrl = resolveForwardedAttachmentImageUrl(att, govSlack);

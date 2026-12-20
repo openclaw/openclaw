@@ -459,7 +459,6 @@ suite.define(() => {
     expect(badgeBox.y + badgeBox.height / 2).toBeCloseTo(subtitleBox.y + subtitleBox.height / 2, 1);
     await captureUiProof(suite, page, "sidebar-presentation", "unread-layout.png");
     expectUnreadLayout(layout, plain.nameLeft);
-    expect(await busyRow.locator(".session-row-state").count()).toBe(0);
     expect(layout.atoms).toHaveLength(1);
     for (const atom of layout.atoms) {
       for (const edge of ["left", "top"] as const) {

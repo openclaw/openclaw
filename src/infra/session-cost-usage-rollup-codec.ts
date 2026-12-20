@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../config/sessions/transcript-file-names.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
@@ -22,12 +23,14 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
+  archivePrefix?: string;
   undecodable?: 1;
 };
 
 export type UsageCostSqliteCheckpoint = {
   kind: "sqlite";
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   maxSeq: number;
   eventCount: number;
   size: number;
@@ -66,7 +69,9 @@ export type UsageCostRollupEnvelope = Omit<UsageCostRollupEntry, "rollup"> & {
 export type UsageCostRollupFacts = Pick<
   UsageCostRollupEnvelope,
   "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
->;
+> & {
+  lastUserTimestamp?: number | null;
+};
 
 export const USAGE_COST_ROLLUP_FACTS_PREFIXES = [
   `{"version":${USAGE_COST_ROLLUP_VERSION},"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
@@ -82,6 +87,7 @@ export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedA
     checkpoint: entry.checkpoint,
     scannedAt: entry.scannedAt,
     ...(entry.includesTimedUsage ? { includesTimedUsage: true } : {}),
+    lastUserTimestamp: entry.rollup.lastUserTimestamp ?? null,
   });
 }
 
@@ -142,7 +148,10 @@ function parseUsageCostRollupFacts(
       !isRecord(record.checkpoint) ||
       (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
       typeof record.scannedAt !== "number" ||
-      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true)
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true) ||
+      (record.lastUserTimestamp !== undefined &&
+        record.lastUserTimestamp !== null &&
+        typeof record.lastUserTimestamp !== "number")
     ) {
       return undefined;
     }
@@ -189,7 +198,9 @@ export type UsageCostFreshnessCheckpoint =
     >
   | Pick<UsageCostSqliteCheckpoint, "kind" | "maxSeq" | "eventCount" | "size" | "mtimeMs">;
 
-export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope):
+export function readUsageCostDeferredMetadata(
+  envelope: Pick<UsageCostRollupEnvelope, "checkpoint" | "scannedAt">,
+):
   | {
       checkpoint: UsageCostFreshnessCheckpoint;
       scannedAt: number;
@@ -344,6 +355,19 @@ export function decodeUsageCostRollup(
   }
 }
 
+export function matchesUsageJsonlCheckpoint(
+  checkpoint: Extract<UsageCostFreshnessCheckpoint, { kind: "jsonl" }>,
+  file: UsageCostTranscriptFile,
+): boolean {
+  return (
+    file.kind === "jsonl" &&
+    checkpoint.observedSize === file.size &&
+    checkpoint.observedMtimeMs === file.mtimeMs &&
+    checkpoint.device === file.device &&
+    checkpoint.inode === file.inode
+  );
+}
+
 export function isUsageCostRollupFresh(params: {
   checkpoint: UsageCostFreshnessCheckpoint | undefined;
   file: UsageCostTranscriptFile;
@@ -355,10 +379,8 @@ export function isUsageCostRollupFresh(params: {
   if (checkpoint.kind === "jsonl") {
     return (
       !checkpoint.undecodable &&
-      checkpoint.observedSize === params.file.size &&
-      checkpoint.observedMtimeMs === params.file.mtimeMs &&
-      checkpoint.device === params.file.device &&
-      checkpoint.inode === params.file.inode
+      !(params.file.size === 0 && params.file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) &&
+      matchesUsageJsonlCheckpoint(checkpoint, params.file)
     );
   }
   return (

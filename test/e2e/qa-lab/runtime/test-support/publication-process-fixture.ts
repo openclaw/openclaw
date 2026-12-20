@@ -18,7 +18,6 @@ import {
   SETUP_PROOF_REMOTE,
 } from "./setup-repository-integration/api.js";
 
-// All external facts are synthetic. Objects, ancestry and CAS are native Git.
 export async function publicationProcessFixture(root: string, repository: string) {
   const key = path.join(root, "publication.key");
   const cert = path.join(root, "publication.crt");

@@ -405,8 +405,15 @@ function ChatContent(input: {
   sessionChat?: ChatProps;
   questions: ComposerQuestions;
 }) {
-  const { bind: bindTranscriptViewport, read: getTranscriptElement } =
-    connectedElementRef<HTMLDivElement>();
+  let handoffRetryFocus: (() => void) | undefined;
+  const { bind: bindViewport, read: getTranscriptElement } = connectedElementRef<HTMLDivElement>();
+  const bindTranscriptViewport = (element: HTMLDivElement) => {
+    const release = bindViewport(element);
+    if (handoffRetryFocus) {
+      queueMicrotask(handoffRetryFocus);
+    }
+    return release;
+  };
   const { bind: bindScrollToLatestButton, read: getScrollToLatestElement } =
     connectedElementRef<HTMLButtonElement>();
   const replacementComposer = connectedElementRef<HTMLElement>();
@@ -480,32 +487,44 @@ function ChatContent(input: {
     const document = action.ownerDocument;
     const wasFocused = document.activeElement === action;
     const sessionKey = input.props.sessionKey;
+    const cold = frame().transcriptEmpty;
     const read = input.props.onRefresh();
     if (!read || !wasFocused) {
       return;
     }
     const view = document.defaultView;
     const isCurrent = () => presented() && input.props.sessionKey === sessionKey;
-    const focusConversation = () =>
-      (retryControl.read() ?? getTranscriptElement())?.focus({ preventScroll: true });
+    const focusConversation = () => {
+      const transcript = getTranscriptElement();
+      const target = retryControl.read() ?? (transcript?.role === "log" ? transcript : null);
+      target?.focus({ preventScroll: true });
+    };
     let interim: HTMLDivElement | null = null;
+    let settled = false;
+    const finishHandoff = () => {
+      if (settled && interim && document.activeElement === interim && isCurrent()) {
+        focusConversation();
+      }
+    };
     view?.requestAnimationFrame(() => {
       if (action.isConnected || document.activeElement !== document.body || !isCurrent()) {
         return;
       }
-      focusConversation();
+      if (!cold || settled) {
+        focusConversation();
+      }
       if (document.activeElement === document.body) {
         interim = conversationFrame.read();
         interim?.setAttribute("tabindex", "-1");
         interim?.focus({ preventScroll: true });
+        if (interim && document.activeElement === interim) {
+          handoffRetryFocus = finishHandoff;
+        }
       }
     });
     const settle = () => {
-      view?.requestAnimationFrame(() => {
-        if (interim && document.activeElement === interim && isCurrent()) {
-          focusConversation();
-        }
-      });
+      settled = true;
+      view?.requestAnimationFrame(finishHandoff);
     };
     void read.then(settle, settle);
   };
@@ -633,6 +652,7 @@ function ChatContent(input: {
                   ]}
                   onBlur={(event) => {
                     if (event.target === event.currentTarget) {
+                      handoffRetryFocus = undefined;
                       event.currentTarget.removeAttribute("tabindex");
                     }
                   }}
