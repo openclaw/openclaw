@@ -1426,16 +1426,42 @@ describe("cron trigger save checks", () => {
         },
       },
     ],
-  ])(
-    "refuses a %s that calls a built-in tool with an empty tool cap",
-    async (subject, overrides) => {
-      const h = await createHarness();
-      await expect(h.cron.add(watcher(overrides))).rejects.toThrow(
-        `cron ${subject} would fail on every run: it calls exec(), which is not in this job's payload.toolsAllow`,
-      );
-      expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
-    },
-  );
+  ])("refuses creating or editing a %s to exclude a tool it calls", async (subject, overrides) => {
+    const h = await createHarness();
+    const input = watcher(overrides);
+    const error = `cron ${subject} would fail on every run: it calls exec(), which is not in this job's payload.toolsAllow`;
+    await expect(h.cron.add(input)).rejects.toThrow(error);
+    expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+
+    const job = await h.cron.add({
+      ...input,
+      payload: { ...input.payload, toolsAllow: ["exec"] },
+    });
+    await expect(
+      h.cron.update(job.id, { payload: { kind: job.payload.kind, toolsAllow: [] } }),
+    ).rejects.toThrow(error);
+    expect(h.cron.getJob(job.id)?.payload.toolsAllow).toEqual(["exec"]);
+    expect((await readStoredJob(h.storePath, job.id))?.payload.toolsAllow).toEqual(["exec"]);
+  });
+
+  it("allows compatible tool cap edits while triggers are disabled", async () => {
+    const cronConfig = { triggers: { enabled: true } };
+    const h = await createHarness({ cronConfig });
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec", "read"] },
+      }),
+    );
+
+    cronConfig.triggers.enabled = false;
+    const updated = await h.cron.update(job.id, {
+      payload: { kind: "agentTurn", toolsAllow: ["exec"] },
+    });
+
+    expect(updated.payload.toolsAllow).toEqual(["exec"]);
+    expect((await readStoredJob(h.storePath, job.id))?.payload.toolsAllow).toEqual(["exec"]);
+  });
 
   it("saves a trigger whose calls and reads resolve to its own bindings, globals, builtins and tool cap", async () => {
     const h = await createHarness();
