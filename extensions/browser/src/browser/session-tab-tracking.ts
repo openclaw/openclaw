@@ -172,7 +172,9 @@ export async function readDurableTabs(
 }
 
 export async function latestSessionBrowserTabTargetId(
-  params: Pick<SessionTabParams, "sessionKey" | "route" | "profile" | "authority">,
+  params: Pick<SessionTabParams, "sessionKey" | "route" | "profile" | "authority"> & {
+    includeDurable?: boolean;
+  },
 ): Promise<string | undefined> {
   const sessionKey = resolveBrowserSessionKey(params.sessionKey);
   if (!sessionKey) {
@@ -189,13 +191,17 @@ export async function latestSessionBrowserTabTargetId(
       candidates.push(tab);
     }
   }
-  if (!isVolatileRoute(route) && profile) {
+  if (params.includeDurable && !isVolatileRoute(route) && profile) {
     for (const record of await readDurableTabs(undefined, params.authority, { readOnly: true })) {
       if (
         record.sessionKey === sessionKey &&
         (record.profile === profile || record.profileAliases?.includes(profile))
       ) {
-        candidates.push({ targetId: record.nativeTargetId, lastUsedAt: record.lastUsedAt });
+        const coldActivity = readColdNativeActivity(browserSessionTabNativeIdentity(record));
+        candidates.push({
+          targetId: record.nativeTargetId,
+          lastUsedAt: Math.max(record.lastUsedAt, coldActivity ?? 0),
+        });
       }
     }
   }

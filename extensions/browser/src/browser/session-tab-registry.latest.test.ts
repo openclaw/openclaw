@@ -5,6 +5,8 @@ import {
   trackSessionBrowserTab,
   untrackSessionBrowserTab,
 } from "./session-tab-registry.js";
+import { installSessionTabRegistrySqliteHarness } from "./session-tab-registry.sqlite.test-harness.js";
+import { durableOwnership } from "./session-tab-registry.sqlite.test-helpers.js";
 
 const route = { kind: "browser-control" as const, baseUrl: "http://127.0.0.1:19001" };
 const sessionA = "agent:main:latest-a";
@@ -22,6 +24,8 @@ function latest(sessionKey: string | undefined) {
 }
 
 describe("latestSessionBrowserTabTargetId", () => {
+  installSessionTabRegistrySqliteHarness();
+
   afterEach(async () => {
     for (const tab of tracked.splice(0)) {
       await untrackSessionBrowserTab({ ...tab, route });
@@ -65,5 +69,75 @@ describe("latestSessionBrowserTabTargetId", () => {
     await untrackSessionBrowserTab({ sessionKey: sessionA, targetId: "A-NEW", route, profile });
 
     await expect(latest(sessionA)).resolves.toBe("A-OLD");
+  });
+
+  it("leaves durable existing-session tabs to the profile selector", async () => {
+    const durableRoute = { kind: "browser-control" as const };
+    await trackSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "A-HANDLE",
+      route: durableRoute,
+      profile,
+      ownership: durableOwnership("NATIVE-A", "profile-a", "browser-a"),
+      now: 1_000,
+    });
+
+    await expect(
+      latestSessionBrowserTabTargetId({ sessionKey: sessionA, route: durableRoute, profile }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("returns the native target of a durable managed tab only when asked to", async () => {
+    const durableRoute = { kind: "browser-control" as const };
+    await trackSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "A-NATIVE",
+      route: durableRoute,
+      profile,
+      ownership: durableOwnership("A-NATIVE", "profile-a", "browser-a"),
+      now: 1_000,
+    });
+
+    await expect(
+      latestSessionBrowserTabTargetId({
+        sessionKey: sessionA,
+        route: durableRoute,
+        profile,
+        includeDurable: true,
+      }),
+    ).resolves.toBe("A-NATIVE");
+  });
+
+  it("orders durable tabs by cold activity recorded before a restart", async () => {
+    const durableRoute = { kind: "browser-control" as const };
+    for (const [targetId, now] of [
+      ["A-OLD", 1_000],
+      ["A-NEW", 2_000],
+    ] as const) {
+      await trackSessionBrowserTab({
+        sessionKey: sessionA,
+        targetId,
+        route: durableRoute,
+        profile,
+        ownership: durableOwnership(targetId, "profile-a", "browser-a"),
+        now,
+      });
+    }
+    await touchSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "A-OLD",
+      route: durableRoute,
+      profile,
+      now: 5_000,
+    });
+
+    await expect(
+      latestSessionBrowserTabTargetId({
+        sessionKey: sessionA,
+        route: durableRoute,
+        profile,
+        includeDurable: true,
+      }),
+    ).resolves.toBe("A-OLD");
   });
 });

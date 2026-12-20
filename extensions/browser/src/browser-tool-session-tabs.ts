@@ -48,6 +48,7 @@ export function createBrowserToolSessionTabs(params: {
   isHostFallbackActive?: () => boolean;
   registry: SessionTabRegistry;
   authority?: BrowserSessionTabAuthority;
+  durableTargetIdIsActionId?: boolean;
 }) {
   const sessionKey = resolveBrowserSessionKey(params.sessionKey, params.agentId);
   if (params.sessionKey?.trim() && !sessionKey) {
@@ -81,10 +82,15 @@ export function createBrowserToolSessionTabs(params: {
         return undefined;
       }
       const route = trackedRoute();
+      const profile = trackedProfile(route);
+      if (route.kind === "node-proxy" && !profile) {
+        return undefined;
+      }
       return await params.registry.latestSessionBrowserTabTargetId({
         sessionKey,
         route,
-        profile: trackedProfile(route),
+        profile,
+        includeDurable: params.durableTargetIdIsActionId === true,
         ...(params.authority ? { authority: params.authority } : {}),
       });
     },

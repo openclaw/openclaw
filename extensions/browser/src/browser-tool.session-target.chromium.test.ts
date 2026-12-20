@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createTempHomeEnv } from "../test-support.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { getPlaywrightCore } from "./browser/playwright-core.runtime.js";
+import { closeTrackedBrowserTabsForSessions } from "./browser/session-tab-registry.js";
 import { installSessionTabRegistrySqliteHarness } from "./browser/session-tab-registry.sqlite.test-harness.js";
 import { getFreePort } from "./browser/test-port.js";
 import { stopBrowserControlService } from "./control-service.js";
@@ -87,6 +88,15 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         });
 
         expect(navigated.details).toMatchObject({ targetId: tabA, url: `${origin}/a-next` });
+
+        await closeTrackedBrowserTabsForSessions({ sessionKeys: ["agent:main:session-a"] });
+        const afterCleanup = await sessionB.execute("nav-b", {
+          action: "navigate",
+          url: `${origin}/b-next`,
+          profile: PROFILE,
+        });
+
+        expect(afterCleanup.details).toMatchObject({ targetId: tabB, url: `${origin}/b-next` });
       } finally {
         server.close();
       }

@@ -168,6 +168,7 @@ function readTargetUrlParam(params: Record<string, unknown>) {
 }
 
 const SESSION_IMPLICIT_TARGET_ACTIONS = new Set([
+  "close",
   "snapshot",
   "screenshot",
   "navigate",

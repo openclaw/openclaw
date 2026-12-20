@@ -492,6 +492,7 @@ export function createBrowserTool(
         }
       }
       const sessionTabs = createBrowserToolSessionTabs({
+        durableTargetIdIsActionId: !isUserBrowserProfile,
         agentId: opts?.agentId,
         sessionKey: opts?.agentSessionKey,
         requestedProfile: profile,

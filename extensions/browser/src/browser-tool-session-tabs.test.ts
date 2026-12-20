@@ -1,6 +1,7 @@
 import "./browser-tool.test-support.js";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createBrowserTool } from "./browser-tool.js";
+import { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
 
 const {
   browserActionsMocks,
@@ -87,5 +88,34 @@ describe("browser tool tab persistence", () => {
     expect(browserActionsMocks.browserNavigate.mock.calls[0]?.[1]).toMatchObject({
       targetId: undefined,
     });
+  });
+
+  it("closes the session's own tab when close carries no targetId", async () => {
+    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("OWN-TAB");
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", { action: "close" });
+
+    expect(browserClientMocks.browserCloseTab).toHaveBeenCalledOnce();
+    expect(browserClientMocks.browserCloseTab.mock.calls[0]?.[1]).toBe("OWN-TAB");
+  });
+
+  it("does not guess a tab for a node call that omits the profile", async () => {
+    const latestSessionBrowserTabTargetId = vi.fn(async () => "WRONG-PROFILE-TAB");
+    const sessionTabs = createBrowserToolSessionTabs({
+      sessionKey: "agent:main:main",
+      defaultProfile: "openclaw",
+      nodeRoute: { kind: "node-proxy", nodeId: "node-1", closeTarget: vi.fn() },
+      routeProfile: () => undefined,
+      registry: {
+        latestSessionBrowserTabTargetId,
+        touchSessionBrowserTab: vi.fn(),
+        trackSessionBrowserTab: vi.fn(),
+        untrackSessionBrowserTab: vi.fn(),
+      },
+    });
+
+    await expect(sessionTabs.latest()).resolves.toBeUndefined();
+    expect(latestSessionBrowserTabTargetId).not.toHaveBeenCalled();
   });
 });
