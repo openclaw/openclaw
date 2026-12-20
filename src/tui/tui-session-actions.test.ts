@@ -1364,8 +1364,6 @@ describe("tui session actions", () => {
       await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
       expect(onHistoryRetryFailed).not.toHaveBeenCalled();
 
-      // Explicit recovery before the pending timer fires clears that timer;
-      // its terminal failure must still end the retrying status.
       await setSession(state.currentSessionKey);
       expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
       expect(state.historyLoaded).toBe(false);
@@ -1418,8 +1416,6 @@ describe("tui session actions", () => {
     const startupLoad = loadHistory();
     const switchLoad = setSession("agent:main:B");
 
-    // Startup A finishes after B was selected but before B resolves: A is
-    // superseded and must not decide readiness for B.
     historyA.resolve(switchHistory("A"));
     await expect(startupLoad).resolves.toEqual({ loaded: false, superseded: true });
     expect(state.currentSessionKey).toBe("agent:main:B");

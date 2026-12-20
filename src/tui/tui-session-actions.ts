@@ -691,10 +691,6 @@ export function createSessionActions(context: SessionActionContext) {
         historyRetryTimer.unref?.();
         onHistoryRetrying?.();
       } else if (!state.historyLoaded) {
-        // Terminal outcome on the common load path: an explicit /session
-        // recovery clears the pending timer before loading, so reporting
-        // only from the timer continuation would leave the retrying footer
-        // up after retries have stopped.
         onHistoryRetryFailed?.();
       }
       if (!isAbortError(err)) {

@@ -126,11 +126,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         break;
       default:
         chatLog.addSystem(
-          tuiSessionActionBlockedMessage(
-            admission,
-            opts.local === true,
-            state.currentSessionKey,
-          ),
+          tuiSessionActionBlockedMessage(admission, opts.local === true, state.currentSessionKey),
         );
         if (admission.reason === "disconnected") {
           setActivityStatus("disconnected");
