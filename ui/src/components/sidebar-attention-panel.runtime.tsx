@@ -132,7 +132,7 @@ export async function openSidebarAttentionItem(
           snapshot.client !== client ||
           !canOpenGatewayHealthChat(snapshot)
         ) {
-          return;
+          return undefined;
         }
         const alert = context.sidebarAttention.entries.find(
           (entry) =>

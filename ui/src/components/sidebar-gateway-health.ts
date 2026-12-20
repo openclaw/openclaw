@@ -22,8 +22,10 @@ const GIB = 1024 ** 3;
 
 export function canOpenGatewayHealthChat(snapshot: ApplicationGatewaySnapshot): boolean {
   const auth = snapshot.hello?.auth;
+  if (!auth?.scopes) {
+    return false;
+  }
   return (
-    Boolean(auth?.scopes) &&
     hasOperatorAdminAccess(auth) &&
     isGatewayAvailable(snapshot) &&
     readSessionMethodAccess(snapshot, { method: "sessions.create", sessionScope: true }).allowed &&

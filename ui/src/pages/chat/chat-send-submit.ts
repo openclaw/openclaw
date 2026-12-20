@@ -369,21 +369,11 @@ export async function handleSendChat(
     ) {
       const submitKey = chatSubmitKey(host, "detached", message, attachmentsToSend);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
-        const request = chatOutboxOwner(host).admissions.beginRequest(
-          host,
-          submitGuardOptions.scope,
-          generateUUID(),
-        );
-        try {
-          if (
-            !(await waitForSubmittedRoute(host, submittedSessionKey)) ||
-            request.signal.aborted ||
-            rejectOversizedAttachments()
-          ) {
-            return;
-          }
-        } finally {
-          request.release();
+        if (
+          !(await waitForSubmittedRoute(host, submittedSessionKey)) ||
+          rejectOversizedAttachments()
+        ) {
+          return;
         }
         const cleared = clearComposer("annotations");
         recordHistory();

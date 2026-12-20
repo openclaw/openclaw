@@ -377,7 +377,6 @@ function createRegistryEvents(registry: OverlayRegistry) {
       registry.document.defaultView?.cancelAnimationFrame(released.frame);
     }
     const started = released.started;
-    released.started = undefined;
     if (press === started) {
       press = undefined;
     }
