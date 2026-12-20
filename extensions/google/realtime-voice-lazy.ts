@@ -89,6 +89,9 @@ function createLazyGoogleRealtimeVoiceBridge(
         (duplex || isGoogleLiveTranslateModel(model) ? "continuous" : "response")
       );
     },
+    get outputAudioTargetMs() {
+      return lifecycle.bridge?.outputAudioTargetMs;
+    },
     get supportsToolResultContinuation() {
       return lifecycle.bridge?.supportsToolResultContinuation ?? false;
     },

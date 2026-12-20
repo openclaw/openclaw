@@ -62,6 +62,7 @@ export function createRealtimeCallPlayback(params: {
   };
   const pendingMarkAcks = new Map<string, () => void>();
   const audioPacer = new RealtimeAudioPacer({
+    getOutputAudioTargetMs: () => params.getSession()?.bridge.outputAudioTargetMs,
     onPlaybackReset: () => {
       pendingMarkAcks.clear();
       hostSpeech.onPlaybackReset();

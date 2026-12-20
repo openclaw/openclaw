@@ -398,7 +398,7 @@ describe("RealtimeCallHandler path routing", () => {
     });
     const sendAudio = vi.fn();
     const { start } = makeCallHarness(
-      { sendAudio, outputAudioMode: "continuous" },
+      { sendAudio, outputAudioMode: "continuous", outputAudioTargetMs: 250 },
       {
         call,
         deps: {

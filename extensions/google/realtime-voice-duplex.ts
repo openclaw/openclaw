@@ -52,6 +52,7 @@ function safeDuplexError(cause: unknown): Error {
 
 export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   readonly outputAudioMode = "continuous";
+  readonly outputAudioTargetMs = 250;
   readonly pacesInputAudio = true;
   readonly handlesInputAudioBargeIn = true;
   private readonly ready = createDeferred();

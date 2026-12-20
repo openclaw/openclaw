@@ -347,7 +347,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
             }
             this.activeOutputTurnId = turnId;
             this.cancelRequestedForPlayback = false;
-            this.playPcm16(event.audioBase64);
+            this.playPcm16(event.audioBase64, event.outputAudioTargetMs);
           }
           return;
         case "clear":
@@ -421,8 +421,8 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     }
   }
 
-  private playPcm16(base64: string): void {
-    const result = this.outputQueue.play(base64);
+  private playPcm16(base64: string, outputAudioTargetMs?: number): void {
+    const result = this.outputQueue.play(base64, outputAudioTargetMs);
     if (result === "overflow") {
       this.playbackOverflowed = true;
       this.cancelOutput("playback-overflow", false);

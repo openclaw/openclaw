@@ -210,6 +210,7 @@ describe("Google Live Duplex relay", () => {
     });
     socket.events.write({ event_type: "interaction.connected" });
     await bridge.connect();
+    expect(bridge.outputAudioTargetMs).toBe(250);
     socket.events.write({
       event_type: "output.transcript.start",
       transcript_id: "u",

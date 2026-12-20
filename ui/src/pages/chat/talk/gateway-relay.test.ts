@@ -111,6 +111,19 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("schedules only the provider's target lead of digital silence on the browser clock", async () => {
+    const { transport } = await startRelay();
+    relayEvent({
+      type: "audio",
+      audioBase64: zeroPcmBase64(24000),
+      outputAudioTargetMs: 250,
+      talkEvent: { turnId: "turn-1" },
+    });
+    expect(createdSources).toHaveLength(1);
+    expect(createdSources[0]?.buffer).toMatchObject({ duration: 0.25 });
+    await transport.stop();
+  });
+
   it("detaches without playing or cancelling audio missing a reply ID", async () => {
     const onStatus = vi.fn();
     const { client } = await startRelay(createClient(), { onStatus });

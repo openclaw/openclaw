@@ -226,7 +226,9 @@ realtime provider.
 Select Google in Settings → Talk, set
 `talk.realtime.model` to `gemini-live-duplex-1`, and select `gateway-relay`.
 Speak into the microphone to begin. Duplex supports continuous audio and
-function calls. Typed turns and camera frames are unavailable.
+function calls. Talk and Voice Call shorten excess digital silence to keep playback
+near 250 ms. A burst of uninterrupted speech plays in full and can take longer
+to catch up. Typed turns and camera frames are unavailable.
 
 For a caller-first outbound Voice Call, set
 `plugins.entries.voice-call.config.realtime.providers.google.model` to
