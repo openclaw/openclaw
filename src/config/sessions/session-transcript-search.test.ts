@@ -567,6 +567,17 @@ describe("searchSessionTranscripts", () => {
           ]),
         );
         expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:M5$/.test(line))).toHaveLength(1);
+        if (options.sessionId === undefined) {
+          const keyFilter = plan.findIndex((line) => line.includes("SCAN json_each"));
+          expect(keyFilter).toBeGreaterThanOrEqual(0);
+          expect(plan).not.toContainEqual(expect.stringContaining("CORRELATED SCALAR SUBQUERY"));
+          expect(plan.slice(keyFilter + 1)).toEqual(
+            expect.arrayContaining([
+              expect.stringContaining("SEARCH cold "),
+              expect.stringContaining("SEARCH session_transcript_index_state "),
+            ]),
+          );
+        }
         const bytecode = prepare.call(db, `EXPLAIN ${query}`).all(...bindings);
         const matchScan = bytecode.find((row) => row.opcode === "VFilter" && row.p4 === "M5")!;
         const firstContent = bytecode.find(
