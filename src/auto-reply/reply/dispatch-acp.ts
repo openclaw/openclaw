@@ -45,6 +45,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
+import { resolveMediaFactKind } from "../../media/media-facts.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -83,7 +84,7 @@ import type {
 import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
-import { hasInboundAudio, hasInboundMediaForUnderstanding } from "./inbound-media.js";
+import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
@@ -405,6 +406,9 @@ export async function tryDispatchAcpReplyCore(
       data: resolveAuditEndFields(),
     });
     const { persistAcpDispatchTranscript } = await loadDispatchAcpTranscriptRuntime();
+    const media = inputRecorder
+      ? undefined
+      : params.ctx.media?.filter((fact) => fact.source !== "quote");
     assistantTranscript = await persistAcpDispatchTranscript({
       cfg: params.cfg,
       sessionKey: canonicalSessionKey,
@@ -412,10 +416,7 @@ export async function tryDispatchAcpReplyCore(
       expectedSessionId: transcriptSessionId,
       promptText: modelPromptText,
       transcriptPromptText,
-      media:
-        !inputRecorder && hasInboundAudio(params.ctx)
-          ? params.ctx.media?.filter((fact) => fact.source !== "quote")
-          : undefined,
+      media: media?.some((fact) => resolveMediaFactKind(fact) === "audio") ? media : undefined,
       finalText,
       terminalOutcome,
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,

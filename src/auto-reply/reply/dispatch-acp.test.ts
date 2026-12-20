@@ -903,8 +903,7 @@ describe("tryDispatchAcpReplyCore", () => {
       const media = [
         {
           path: "/tmp/voice.ogg",
-          contentType: "audio/ogg",
-          ...(record ? { transcribed: true } : {}),
+          ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
         },
       ];
       const controller = new AbortController();
