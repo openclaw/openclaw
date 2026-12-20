@@ -567,11 +567,15 @@ async function handleTranscriptUpdateBroadcast(
         agentId: eventAgentId,
         activeRunState,
       });
+      // Custom-role bodies (plugin and extension records) are read only by exact
+      // subscribers and body-requesting clients, so roster frames omit them for everyone else.
+      const customRole = asOptionalRecord(message)?.role === "custom";
       const omitMessage = (client: GatewayClient) =>
-        hasGatewayClientCap(
-          client.connect.caps,
-          GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL,
-        ) &&
+        (customRole ||
+          hasGatewayClientCap(
+            client.connect.caps,
+            GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL,
+          )) &&
         !(client.includeSessionMessageBodies ?? client.connect.includeSessionMessageBodies) &&
         !broadcastKeys.some((key) =>
           params.sessionMessageSubscribers.get(key).has(client.connId ?? ""),
