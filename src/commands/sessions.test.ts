@@ -638,6 +638,44 @@ describe("sessionsCommand", () => {
     expect(getRuntimeConfigCapture([...configs][0])).toBeDefined();
   });
 
+  it("lists only keys and stored statuses without reading model catalogs", async () => {
+    const store = await writeStore({
+      "agent:main:old": makeSession("old", { status: "failed", updatedAt: Date.now() - 600_000 }),
+      "agent:main:done": makeSession("done", { status: "done", model: "test:opus" }),
+      "agent:main:unset": makeSession("unset", { updatedAt: Date.now(), label: "internal" }),
+      "agent:main:stopped": makeSession("stopped", {
+        status: "killed",
+        updatedAt: Date.now() - 90_000,
+      }),
+    });
+    const { runtime, logs } = makeRuntime();
+    vi.mocked(loadPreparedModelCatalogSnapshot).mockClear();
+
+    await sessionsCommand({ store, statusOnly: true, json: true, active: "5", limit: 2 }, runtime);
+    await sessionsCommand({ store, statusOnly: true, json: true, limit: "all" }, runtime);
+
+    const newest = [
+      { agentId: "main", key: "agent:main:unset" },
+      { agentId: "main", key: "agent:main:done", status: "done" },
+    ];
+    const [page, full] = logs.map((line) => JSON.parse(line) as SessionsJsonPayload);
+    expect(page).toMatchObject({
+      count: 2,
+      totalCount: 3,
+      limitApplied: 2,
+      hasMore: true,
+      activeMinutes: 5,
+    });
+    expect(page?.sessions).toEqual(newest);
+    expect(full?.sessions).toEqual([
+      ...newest,
+      { agentId: "main", key: "agent:main:stopped", status: "killed" },
+      { agentId: "main", key: "agent:main:old", status: "failed" },
+    ]);
+    expect(loadPreparedModelCatalogSnapshot).not.toHaveBeenCalled();
+    expect(catalogState.callGateway).not.toHaveBeenCalled();
+  });
+
   it("allows full JSON output with --limit all", async () => {
     const store = await writeStore(
       {
@@ -660,6 +698,11 @@ describe("sessionsCommand", () => {
   });
 
   it.each([
+    {
+      name: "status-only output without JSON",
+      options: { statusOnly: true },
+      message: "--status-only requires --json.",
+    },
     {
       name: "partially numeric active minutes",
       options: { active: "10m" },

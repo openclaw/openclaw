@@ -18,6 +18,7 @@ import {
   admitStoredChatComposerQueueItemResult,
   updateStoredChatComposerQueueItems,
 } from "../pages/chat/composer-queue-persistence.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
@@ -126,6 +127,295 @@ describe("sidebar attention source publication", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  const healthSnapshot = (fields: Record<string, unknown> = {}) => ({
+    ok: true,
+    ts: Date.now(),
+    durationMs: 4,
+    channels: {},
+    channelOrder: [],
+    channelLabels: {},
+    ...fields,
+  });
+  function runtimeGateway(
+    read: () => unknown,
+    role = "operator.admin",
+    health: () => unknown = () => healthSnapshot(),
+  ) {
+    const request = respond({
+      "system.info": read,
+      health,
+      "cron.list": () => cronPage(),
+      "models.authStatus": () => emptyAuth(),
+    });
+    const harness = gateway(request, true);
+    const connect = (scope = role, methods = ["system.info", "health", "openclaw.chat"]) =>
+      harness.update({
+        phase: "connected",
+        hello: {
+          ...harness.gateway.snapshot.hello!,
+          auth: { role: "operator", scopes: [scope] },
+          features: { methods, events: ["health"] },
+        },
+      });
+    connect();
+    const attention = activate(harness);
+    return { ...harness, connect, attention, request };
+  }
+
+  it("reports the running Node security patch once without an update and waits for a verified fix", async () => {
+    let nodeVersion = "v26.15.0";
+    const harness = runtimeGateway(() => ({ runtime: "node", nodeVersion }));
+    await waitLabels("Gateway Node.js security patch");
+    expect(harness.attention.entries[0]).toMatchObject({
+      category: "system",
+      requiresAction: true,
+      dismissal: null,
+      detail: "Running v26.15.0 · Recommended 26.15.1+",
+      action: { facts: [expect.stringContaining("26.15.1")] },
+    });
+    repeatEvent(() => harness.emitEvent("health", { ok: true }));
+    harness.update({ sessionKey: "other" });
+    await settleRefresh();
+    expect(harness.request.mock.calls.filter(([name]) => name === "system.info")).toHaveLength(1);
+    nodeVersion = "unknown";
+    harness.connect();
+    await settleRefresh();
+    expectLabels("Gateway Node.js security patch");
+    nodeVersion = "v26.15.1";
+    harness.connect();
+    await waitLabels();
+  });
+
+  it("defers hidden checks and keeps a known risk when a reconnect check fails", async () => {
+    vi.useFakeTimers();
+    const visibility = visibilityControl();
+    visibility("hidden");
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ runtime: "node", nodeVersion: "v24.23.0" })
+      .mockRejectedValueOnce(new Error("temporarily offline"))
+      .mockResolvedValue({ runtime: "node", nodeVersion: "v24.24.0" });
+    const harness = runtimeGateway(read);
+    expect(read).not.toHaveBeenCalled();
+    visibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expectLabels("Gateway Node.js security patch");
+    harness.update({ phase: "reconnecting", hello: null });
+    harness.connect("operator.admin", ["system.info"]);
+    await vi.advanceTimersByTimeAsync(0);
+    repeatEvent(() => harness.emitEvent("health", { ok: true }));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(harness.attention.entries[0]).toMatchObject({
+      action: { canAsk: false },
+      detail: expect.stringContaining("24.24.0"),
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    harness.emitEvent("health", { ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(3);
+    expectLabels();
+  });
+
+  it("isolates Gateway health by admin access and rejects late results after revocation", async () => {
+    const late = pending({ runtime: "node", nodeVersion: "v24.23.0" });
+    const harness = runtimeGateway(() => late.promise, "operator.read");
+    await settleRefresh();
+    expect(harness.request.mock.calls.some(([name]) => name === "system.info")).toBe(false);
+    harness.connect("operator.admin");
+    await waitForFast(() =>
+      expect(harness.request.mock.calls.some(([name]) => name === "system.info")).toBe(true),
+    );
+    harness.connect("operator.read");
+    late.resolve({ runtime: "node", nodeVersion: "v24.23.0" });
+    harness.emitEvent("health", { plugins: { errors: [{ id: "plugin" }] } });
+    await settleRefresh();
+    expectLabels();
+  });
+
+  it("coalesces actionable plugin health events without relaying plugin errors and clears independently", async () => {
+    const harness = runtimeGateway(() => ({ runtime: "node", nodeVersion: "v24.23.0" }));
+    await waitLabels("Gateway Node.js security patch");
+    repeatEvent(() =>
+      harness.emitEvent("health", {
+        plugins: { errors: [{ id: "plugin", error: "private diagnostics" }], unavailable: [] },
+      }),
+    );
+    expect(sidebarInboxTabCounts(harness.attention.entries).system).toBe(2);
+    expect(JSON.stringify(harness.attention.entries)).not.toContain("private diagnostics");
+    for (const invalid of [
+      {},
+      healthSnapshot({ ts: 0 }),
+      { ok: true, ts: 1 },
+      healthSnapshot({ plugins: { errors: null } }),
+    ]) {
+      harness.emitEvent("health", invalid);
+      expect(sidebarInboxTabCounts(harness.attention.entries).system).toBe(2);
+    }
+    harness.emitEvent("health", healthSnapshot());
+    expectLabels("Gateway Node.js security patch");
+    harness.connect("operator.read");
+    expectLabels();
+  });
+
+  it.each(["bun", "unknown", undefined])(
+    "never infers Node from the compatibility version (%s)",
+    async (runtime) => {
+      const read = vi.fn(() => ({ runtime, nodeVersion: "v26.12.1" }));
+      runtimeGateway(read);
+      await settleRefresh();
+      expect(read).toHaveBeenCalledOnce();
+      expectLabels();
+    },
+  );
+
+  it("reads passive health on connection, deduplicates account signals and clears independently", async () => {
+    const health = healthSnapshot({
+      channels: {
+        discord: {
+          accounts: {
+            one: { tokenStatus: "configured_unavailable" },
+            two: { botTokenStatus: "configured_unavailable", lastError: "private credential" },
+          },
+        },
+        telegram: { healthState: "ingress-unavailable", running: true },
+        signal: {
+          healthState: "not-running",
+          lifecycle: "stopped",
+          running: false,
+          restartPending: false,
+          reconnectAttempts: 10,
+        },
+      },
+      configReload: { hotReloadStatus: "disabled" },
+      eventLoop: { degraded: true, degradedSinceMs: 59_999 },
+    });
+    const harness = runtimeGateway(
+      () => ({ runtime: "bun", nodeVersion: "v26.12.1" }),
+      "operator.admin",
+      () => health,
+    );
+    const kinds = () =>
+      harness.attention.entries
+        .flatMap((entry) => (entry.type === "attention" ? [entry.kind] : []))
+        .toSorted();
+    await waitForFast(() =>
+      expect(kinds()).toEqual([
+        "channelAuth",
+        "channelIngress",
+        "channelRecovery",
+        "configWatcher",
+      ]),
+    );
+    expect(
+      harness.request.mock.calls
+        .filter(([method]) => method === "health")
+        .map(([, params]) => params),
+    ).toEqual([{ probe: false }]);
+    repeatEvent(() => harness.emitEvent("health", health));
+    expect(kinds()).toHaveLength(4);
+    harness.emitEvent(
+      "health",
+      healthSnapshot({
+        channels: {
+          discord: { probe: { timedOut: true } },
+          telegram: { running: true },
+          signal: { configured: false },
+        },
+      }),
+    );
+    expect(kinds()).toEqual(["channelAuth", "configWatcher"]);
+    expect(JSON.stringify(harness.attention.entries)).not.toContain("private credential");
+    harness.emitEvent(
+      "health",
+      healthSnapshot({
+        channels: {
+          discord: { running: true, tokenStatus: "available" },
+          signal: { running: false, reconnectAttempts: 10, restartPending: true },
+          telegram: { ingressUnavailable: true },
+        },
+        configReload: { hotReloadStatus: "active" },
+        eventLoop: { degraded: true, degradedSinceMs: 60_000 },
+      }),
+    );
+    expect(kinds()).toEqual(["channelIngress", "gatewayOverload"]);
+    harness.emitEvent(
+      "health",
+      healthSnapshot({
+        channels: {
+          discord: { enabled: false, tokenStatus: "configured_unavailable" },
+          telegram: { lifecycle: "recovering", ingressUnavailable: true },
+          signal: {
+            running: false,
+            restartPending: false,
+            reconnectAttempts: 2,
+            healthState: "not-running",
+          },
+          slack: { lifecycle: "stopped", running: false, tokenStatus: "configured_unavailable" },
+        },
+        configReload: { hotReloadStatus: "off" },
+        eventLoop: { degraded: false },
+      }),
+    );
+    expectLabels();
+  });
+
+  it("prefers a live health event to the late passive read and ignores incomplete samples", async () => {
+    const initial = pending(healthSnapshot());
+    const harness = runtimeGateway(
+      () => ({}),
+      "operator.admin",
+      () => initial.promise,
+    );
+    await settleRefresh();
+    harness.emitEvent(
+      "health",
+      healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } }),
+    );
+    initial.resolve(healthSnapshot());
+    await settleRefresh();
+    harness.emitEvent("health", { ok: true, ts: 0, channels: {}, eventLoop: { degraded: false } });
+    expectLabels("Gateway overload");
+    harness.emitEvent("health", healthSnapshot({ eventLoop: { degraded: false } }));
+    expectLabels();
+  });
+
+  it("samples only the state volume on visible ticks and waits for disk headroom before clearing", async () => {
+    vi.useFakeTimers();
+    const visibility = visibilityControl();
+    const mib = 1024 ** 2;
+    let diskAvailableBytes: number | undefined = 300 * mib;
+    const read = vi.fn(() => ({
+      diskTotalBytes: 64 * 1024 * mib,
+      diskAvailableBytes,
+      disks: [{ availableBytes: 0, totalBytes: 1024 * mib }],
+    }));
+    const harness = runtimeGateway(read);
+    await vi.advanceTimersByTimeAsync(0);
+    expectLabels("Gateway disk space is critical");
+    visibility("hidden");
+    const tick = async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      harness.emitEvent("tick", {});
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await tick();
+    expect(read).toHaveBeenCalledOnce();
+    diskAvailableBytes = undefined;
+    visibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expectLabels("Gateway disk space is critical");
+    diskAvailableBytes = 1100 * mib;
+    await tick();
+    expectLabels("Gateway disk space is critical");
+    diskAvailableBytes = 1800 * mib;
+    await tick();
+    expectLabels();
+    diskAvailableBytes = 0;
+    await vi.advanceTimersByTimeAsync(240_000);
+    await tick();
+    expectLabels("Gateway disk space is critical");
   });
 
   it("keeps health attention across a same-client blip but clears it for another identity", async () => {
@@ -576,9 +866,7 @@ describe("sidebar attention source publication", () => {
           retry();
           throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
         }
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Automation not found",
+        throw gatewayRequestError("INVALID_REQUEST", "Automation not found", {
           details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
         });
       },
@@ -632,9 +920,7 @@ describe("sidebar attention source publication", () => {
       localStorage.setItem(deferredKey, newerTimestamp);
     }
     acknowledgement.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Automation not found",
+      gatewayRequestError("INVALID_REQUEST", "Automation not found", {
         details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
       }),
     );

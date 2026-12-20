@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -41,17 +42,15 @@ const background: GatewaySessionRow = {
 };
 
 function emitRuntime(harness: ReturnType<typeof createGatewayHarness>, session: GatewaySessionRow) {
-  harness.emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: {
+  harness.emitEvent(
+    gatewayEventFrame("sessions.changed", {
       agentId: "main",
       reason: "run-capacity",
       session,
       ancestorSessions: [],
       ts: session.snapshotAt,
-    },
-  });
+    }),
+  );
 }
 
 it("orders runtime events and cached list pages by their sampling clock", async () => {
@@ -443,17 +442,15 @@ it("does not broaden parent links when the selected child is archived", async ()
   );
   gateway.snapshot.sessionKey = key;
   await sessions.refresh({ agentId: "main", force: true });
-  emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: {
+  emitEvent(
+    gatewayEventFrame("sessions.changed", {
       reason: "patch",
       session: { ...child, archived: true, snapshotAt: 200 },
       ancestorSessions: [
         { ...background, snapshotAt: 200, childSessions: [key, "agent:main:archived"] },
       ],
-    },
-  });
+    }),
+  );
   expect(
     sessions.state.result?.sessions.find((row) => row.key === background.key)?.childSessions,
   ).toEqual([]);

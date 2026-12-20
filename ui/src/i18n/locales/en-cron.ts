@@ -251,11 +251,9 @@ const enCron = {
       activeHoursStart: "From",
       activeHoursEnd: "Until",
       idleOnly: "Wait until the agent is free",
-      idleOnlyHelp:
-        "Starts only when the agent isn’t busy with chats or other automations. On a busy agent, this can wait a long time.",
+      idleOnlyHelp: "A busy agent can delay the run for a long time.",
       skipIfScratchEmpty: "Skip when scratch is empty",
-      skipIfScratchEmptyHelp:
-        "Skips the run when this automation’s scratch notes list no tasks. If it has no scratch at all, it still runs.",
+      skipIfScratchEmptyHelp: "If this automation has no scratch at all, it still runs.",
       deliveryTarget: "Send to",
       channelTarget: "A chat or person",
       ownerTarget: "The owner’s direct messages",
@@ -282,8 +280,7 @@ const enCron = {
       agentTurnHelp: "Starts an agent reply in a separate session using your prompt.",
       timeoutSeconds: "Time limit (seconds)",
       timeoutPlaceholder: "Default",
-      timeoutHelp:
-        "Stops the run if it takes longer. Leave blank for the default, or enter 0 for no limit.",
+      timeoutHelp: "Leave blank for the default or enter 0 for no limit.",
       mainTimelineMessage: "Main timeline message",
       assistantTaskPrompt: "Prompt",
       promptPreview: "Prompt preview",
@@ -308,8 +305,7 @@ const enCron = {
       advancedTiming: "Timing",
       advancedResults: "Results",
       conditionTrigger: "Check a condition first",
-      conditionTriggerHelp:
-        "Before each scheduled run, a script checks something without using the model. The task runs only when it says so.",
+      conditionTriggerHelp: "Use a script to check the condition without calling the model.",
       triggerConfigured: "Trigger configured",
       triggerScript: "Trigger script",
       triggerScriptHelp:
@@ -321,7 +317,6 @@ const enCron = {
         "Condition checks are turned off for this Gateway. The saved check stays until you clear it.",
       clearTrigger: "Clear check",
       startEnabled: "Turn on after creating",
-      startEnabledHelp: "When off, the automation is saved paused.",
       deleteAfterRun: "Delete after it runs",
       deleteAfterRunHelp:
         "Removes the automation after one successful run. Good for one-time reminders.",
@@ -339,10 +334,8 @@ const enCron = {
       accountId: "Channel account",
       accountIdHelp: "Only needed if this channel has more than one connected account.",
       lightContext: "Lightweight start",
-      lightContextHelp:
-        "Starts without loading workspace files like AGENTS.md. Faster and cheaper, with less context.",
+      lightContextHelp: "Skips workspace files, including instructions in AGENTS.md.",
       includeReasoning: "Include reasoning",
-      includeReasoningHelp: "Adds the model’s reasoning to the results when it’s available.",
       model: "Model",
       customModel: "Custom model…",
       thinking: "Reasoning",
@@ -351,7 +344,6 @@ const enCron = {
       failureAlertInherit: "Default",
       failureAlertDisabled: "Off",
       failureAlertCustom: "Custom",
-      failureAlertsHelp: "Get a message when this automation fails.",
       failureAlertAfter: "Alert after (failures)",
       failureAlertAfterHelp: "How many failures in a row before an alert is sent.",
       failureAlertCooldown: "Time between alerts (seconds)",

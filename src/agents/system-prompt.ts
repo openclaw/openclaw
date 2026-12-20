@@ -503,7 +503,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           `Use \`${resolveToolName("screen")}\` to drive the Control UI only on web or app turns, never on messaging turns.`,
         hasAutomations && [
           !isCronSessionKey(runtimeInfo?.sessionKey) && [
-            `For a future alert use \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\`. Use a connected event, stream or read-only condition. If no connected tool can read the requested account, tell the user what to connect and stop. Otherwise call plan then add before replying. Set deleteAfterRun:true for a single alert. Report only a confirmed save or why it failed. Never substitute a background process.`,
+            `For a future alert use \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\`. Use a connected event, stream or read-only condition. If no connected tool can read the requested account, tell the user what to connect and stop. Otherwise call plan then add before replying. Report only a confirmed save or why it failed. Never substitute a background process.`,
             !visibleTools.has(AUTOMATIONS_TOOL_NAME) &&
               visibleTools.has(TOOL_CALL_RAW_TOOL_NAME) &&
               availableTools.has("ls") &&

@@ -5,11 +5,14 @@ export const EXEC_TOOL_DISPLAY_SUMMARY = "Run shell now.";
 export const PROCESS_TOOL_DISPLAY_SUMMARY = "Inspect/control exec sessions.";
 export const CRON_TOOL_DISPLAY_SUMMARY =
   "Schedule reminders, watch for changes, send one-time alerts or run recurring automations. To create, first call plan with names:[all requested names], then add each job (position:1,2,… if several). No user-supplied IDs.";
-export function watchExample(deferredId?: string): string {
-  const call = (args: object) => JSON.stringify(deferredId ? { id: deferredId, args } : args);
+export const WATCH_LIFETIME_GUIDANCE =
+  'Filters select what matches. Decide separately whether to notify on a second match with the same filters. For every match, set "deleteAfterRun":false (default), even for a specific ID. Set "deleteAfterRun":true only when the user wants one alert and then no more.';
+export function watchExample(deferredId: string): string {
+  const call = (args: object) => JSON.stringify({ id: deferredId, args });
   const name = "Report available";
   return [
-    "One-time watch. Use the requested path exactly. File triggers take {path,exists:true|false} or {path,contains:string}. For other conditions use trigger {script} with a read-only tool such as web_fetch({url}) for public data (.text), never exec. For changes, compare with trigger.state and return the new state.",
+    WATCH_LIFETIME_GUIDANCE,
+    "One-time file example. Use the requested path exactly. File triggers take {path,exists:true|false} or {path,contains:string}. For other conditions use trigger {script} with a read-only tool such as web_fetch({url}) for public data (.text), never exec. For changes, compare with trigger.state and return the new state.",
     call({ action: "plan", names: [name] }),
     call({
       action: "add",
