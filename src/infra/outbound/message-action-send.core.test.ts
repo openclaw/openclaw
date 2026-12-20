@@ -274,6 +274,89 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
+  async function slackFirstReply() {
+    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+      pluginId: "slack",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const sendText = slackPlugin.outbound?.sendText;
+    assert(sendText);
+    const sendSlack = vi.fn().mockResolvedValue({ messageId: "message", channelId: "C123" });
+    registerPlugin(
+      "slack",
+      {
+        deliveryMode: "direct",
+        sendText: (ctx) => sendText({ ...ctx, deps: { sendSlack } }),
+      },
+      { threading: slackPlugin.threading, messaging: slackPlugin.messaging },
+    );
+    const thread = "1712345678.000100";
+    const hasRepliedRef = { value: false };
+    const send = (fields: Record<string, unknown>) =>
+      runMessageAction({
+        cfg: { channels: { slack: { enabled: true } } },
+        params: { channel: "slack", target: "channel:C123", message: "Update", ...fields },
+        toolContext: {
+          currentChannelProvider: "slack",
+          currentChannelId: "C123",
+          currentMessageId: thread,
+          currentThreadTs: thread,
+          hasRepliedRef,
+          replyToMode: "first",
+        },
+      });
+    return { thread, hasRepliedRef, send, sendSlack };
+  }
+
+  it.each([
+    ["message", { message: "[[reply_to:1712345678.000200]] Build passed" }],
+    ["alias", { message: "", text: "[[reply_to:1712345678.000200]] Build passed" }],
+    [
+      "explicit field",
+      { message: "[[reply_to:1712345678.000300]] Build passed", replyTo: "1712345678.000200" },
+    ],
+  ] as const)(
+    "selects a Slack parent before consuming the first reply for %s",
+    async (_, fields) => {
+      const { send, sendSlack, hasRepliedRef } = await slackFirstReply();
+      await send({ threadId: "stale", ...fields });
+      expect(hasRepliedRef.value).toBe(true);
+      await send({});
+      expect(sendSlack.mock.calls.map(([, text, options]) => [text, options.threadTs])).toEqual([
+        ["Build passed", "1712345678.000200"],
+        ["Update", undefined],
+      ]);
+    },
+  );
+
+  it("keeps Slack first reply available after rejecting an invalid parent", async () => {
+    const { thread, send, sendSlack, hasRepliedRef } = await slackFirstReply();
+    for (const fields of [
+      { replyTo: "msg-internal-1" },
+      { reply_to: "msg-internal-1" },
+      { replyTo: "msg-internal-1", topLevel: true },
+      { reply_to: "msg-internal-1", thread_id: null },
+      { replyTo: "msg-internal-1", threadId: null },
+      { message: "[[reply_to:msg-internal-1]] Build passed", topLevel: true },
+      { message: "`[[reply_to:1712345678.000200]]` Build passed", threadId: "stale" },
+      { replyTo: "msg-internal-1", threadId: "invalid" },
+      { thread_id: " " },
+    ]) {
+      await expect(send(fields)).rejects.toThrow(/timestamp/);
+      expect(hasRepliedRef.value).toBe(false);
+      expect(sendSlack).not.toHaveBeenCalled();
+    }
+    await send({});
+    expect(hasRepliedRef.value).toBe(true);
+    await send({});
+    await send({ threadId: "stale", topLevel: true });
+    expect(sendSlack.mock.calls.map((call) => call[2].threadTs)).toEqual([
+      thread,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it.each(["first", "all"] as const)(
     "keeps the original reply target when only the LINE delivery address is normalized (%s)",
     async (replyToMode) => {

@@ -12,6 +12,9 @@ import type {
 import { readSnakeCaseParamRaw } from "../../param-key.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js";
+import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
+import { parseInlineDirectives } from "../../utils/directive-tags-batch.js";
 import {
   isDeliverableMessageChannel,
   isInternalNonDeliveryChannel,
@@ -28,6 +31,51 @@ import {
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
+
+export function appendDistinctReplyText(message: string, addition: string): string {
+  const text = addition.trim();
+  if (!text || message.includes(text)) {
+    return message;
+  }
+  return message.trim() ? `${message}\n\n${addition}` : addition;
+}
+
+export function prepareMessageSendText(
+  actionParams: Record<string, unknown>,
+  appendCaption = false,
+) {
+  if (typeof actionParams.message !== "string" || !actionParams.message.trim()) {
+    for (const alias of ["SendMessage", "content", "text"] as const) {
+      const value = actionParams[alias];
+      if (typeof value === "string" && value.trim()) {
+        actionParams.message = stripFormattedReasoningMessage(value);
+        console.warn(`[message-tool] normalized alias "${alias}" to "message" for send action`);
+        break;
+      }
+    }
+  }
+  const caption = typeof actionParams.caption === "string" ? actionParams.caption : "";
+  let message = typeof actionParams.message === "string" ? actionParams.message : "";
+  if (appendCaption) {
+    message = appendDistinctReplyText(message, caption);
+  }
+  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
+  message = message.replace(/\\n/g, (match, offset: number) =>
+    isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
+  );
+  if (!message.trim()) {
+    message = caption.trim() ? caption : "";
+  }
+
+  const parsed = parseInlineDirectives(message, {
+    stripAudioTag: true,
+    stripReplyTags: true,
+  });
+  if (!readSnakeCaseParamRaw(actionParams, "replyTo") && parsed.replyToId) {
+    actionParams.replyTo = parsed.replyToId;
+  }
+  return parsed;
+}
 
 export function resolveImplicitMessageActionTarget(
   toolContext: ChannelThreadingToolContext | undefined,
@@ -52,9 +100,13 @@ export function resolveImplicitMessageActionTarget(
 
 export function applyMessageThreadId(
   args: Record<string, unknown>,
-  selected: string | number | undefined,
+  selected: string | number | null | undefined,
   delivery = true,
 ) {
+  if (delivery && selected === null) {
+    args.threadId = null;
+    return;
+  }
   const id = selected ?? args.threadId;
   if (typeof id === "number") {
     if (!Number.isSafeInteger(id)) {
@@ -254,6 +306,7 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
+  const sendDirectives = action === "send" ? prepareMessageSendText(normalizedArgs) : undefined;
   // A native ID can override an alias. Binding must see the same choice as delivery.
   const selected =
     explicitThread || threadTarget === "delivery"
@@ -281,5 +334,5 @@ export function normalizeMessageActionInput(params: {
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
         }
       : undefined;
-  return { args: normalizedArgs, threadRecipient };
+  return { args: normalizedArgs, threadRecipient, sendDirectives };
 }

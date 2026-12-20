@@ -6,6 +6,7 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import {
   extractMessagingToolSend,
   extractMessagingToolSendResult,
+  isDeliveredMessagingToolSendToCurrentSource,
 } from "./embedded-agent-messaging-extraction.js";
 
 type ExtractionPlugin = Omit<ChannelPlugin, "actions"> & {
@@ -83,7 +84,7 @@ const plugins: ExtractionPlugin[] = [
               ? (nativeThreadId ?? replyTo)
               : nativeThreadId;
         const threadSuppressed =
-          args.topLevel === true || args.threadTs === null || args.threadId === null;
+          !threadId && (args.topLevel === true || args.threadTs === null || args.threadId === null);
         return {
           to: args.to,
           accountId: typeof args.accountId === "string" ? args.accountId : undefined,
@@ -191,6 +192,31 @@ describe("extractMessagingToolSend", () => {
     expect(result?.threadId).toBe(threadId);
     expect(hasRepliedRef.value).toBe(false);
   });
+
+  it.each([{ topLevel: true }, { threadId: null }])(
+    "matches a plugin-selected parent before raw suppression (%j)",
+    (fields) => {
+      const send = extractMessagingToolSend("message", {
+        action: "send",
+        channel: "slack",
+        target: "channel:C1",
+        replyTo: "999.000",
+        ...fields,
+      });
+      const matches = (currentThreadId?: string) =>
+        isDeliveredMessagingToolSendToCurrentSource({
+          send,
+          currentProvider: "slack",
+          currentChannelId: "channel:c1",
+          currentThreadId,
+          sessionKey: "agent:main:slack:channel:c1",
+        });
+      expect(send?.threadSuppressed).toBeUndefined();
+      expect(matches("999.000")).toBe(true);
+      expect(matches("111.000")).toBe(false);
+      expect(matches()).toBe(false);
+    },
+  );
 
   it("records explicit suppression of implicit message threading", () => {
     for (const suppression of [{ topLevel: true }, { threadId: null }]) {

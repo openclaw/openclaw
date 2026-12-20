@@ -39,11 +39,10 @@ import { readClawHubRecommendations } from "../../shared/clawhub-recommendations
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
-import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js";
-import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
+import { findCodeRegions } from "../../shared/text/code-regions.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
-import { parseInlineDirectives } from "../../utils/directive-tags.js";
+import type { InlineDirectiveParseResult } from "../../utils/directive-tags-batch.js";
 import { formatErrorMessage } from "../errors.js";
 import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
@@ -58,6 +57,7 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
+import { appendDistinctReplyText, prepareMessageSendText } from "./message-action-normalization.js";
 import {
   collectAttachmentSources,
   isLocalMessageMediaSource,
@@ -92,19 +92,12 @@ const loadMessageActionTtsRuntime = createLazyRuntimeModule(
   () => import("../../tts/tts.runtime.js"),
 );
 
-function appendDistinctReplyText(message: string, addition: string): string {
-  const text = addition.trim();
-  if (!text || message.includes(text)) {
-    return message;
-  }
-  return message.trim() ? `${message}\n\n${addition}` : addition;
-}
-
 export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
   resolvedChannelData?: ReplyPayload["channelData"];
   appendedReplyText?: string;
+  sendDirectives?: InlineDirectiveParseResult;
   channel?: ChannelId;
   target?: string;
   accountId?: string | null;
@@ -113,16 +106,6 @@ export async function buildMessagePayload(params: {
   const { actionParams, input } = params;
   if (actionParams.pin === true && actionParams.delivery == null) {
     actionParams.delivery = { pin: { enabled: true } };
-  }
-  if (typeof actionParams.message !== "string" || !actionParams.message.trim()) {
-    for (const alias of ["SendMessage", "content", "text"] as const) {
-      const value = actionParams[alias];
-      if (typeof value === "string" && value.trim()) {
-        actionParams.message = stripFormattedReasoningMessage(value);
-        console.warn(`[message-tool] normalized alias "${alias}" to "message" for send action`);
-        break;
-      }
-    }
   }
   const mediaHint =
     readToolStringParam(actionParams, "media", { trim: false }) ??
@@ -143,32 +126,16 @@ export async function buildMessagePayload(params: {
     typeof rawLocation === "string" && normalizeOptionalString(rawLocation) === undefined
       ? undefined
       : normalizeOutboundLocation(rawLocation);
-  const caption = readToolStringParam(actionParams, "caption", { trim: false }) ?? "";
   const voiceText = readToolStringParam(actionParams, "voiceText");
   const voiceProvider = readToolStringParam(actionParams, "voiceProvider");
   const voiceId = readToolStringParam(actionParams, "voiceId");
   const needsText = !(hasMediaHint || hasPresentation || hasInteractive || location || voiceText);
-  let message =
-    readToolStringParam(actionParams, "message", {
-      required: needsText && !params.resolvedChannelData && !params.appendedReplyText,
-      allowEmpty: true,
-      trim: false,
-    }) ?? "";
-  if (params.appendedReplyText) {
-    message = appendDistinctReplyText(message, caption);
+  const parsed =
+    params.sendDirectives ??
+    prepareMessageSendText(actionParams, Boolean(params.appendedReplyText));
+  if (needsText && !params.resolvedChannelData && !params.appendedReplyText) {
+    readToolStringParam(actionParams, "message", { required: true, allowEmpty: true, trim: false });
   }
-  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
-  message = message.replace(/\\n/g, (match, offset: number) =>
-    isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
-  );
-  if (!message.trim()) {
-    message = caption.trim() ? caption : "";
-  }
-
-  const parsed = parseInlineDirectives(message, {
-    stripAudioTag: true,
-    stripReplyTags: true,
-  });
   const topLevelFilename = readToolStringParam(actionParams, "filename");
   const topLevelMimeType = readToolStringParam(actionParams, "contentType");
   const attachmentEntries = attachmentSources.map((source) => ({
@@ -218,7 +185,7 @@ export async function buildMessagePayload(params: {
     ),
   );
 
-  message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
+  let message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
   if (params.appendedReplyText) {
@@ -232,9 +199,6 @@ export async function buildMessagePayload(params: {
     }
   };
   updateActionMessage();
-  if (!actionParams.replyTo && parsed.replyToId) {
-    actionParams.replyTo = parsed.replyToId;
-  }
   if (!actionParams.media) {
     actionParams.media = mergedMediaUrls[0] || undefined;
   }
@@ -377,6 +341,7 @@ const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 export async function executeMessageSend(
   ctx: ResolvedActionContext,
   gatewaySelectsAccount: boolean,
+  sendDirectives?: InlineDirectiveParseResult,
 ): Promise<MessageActionResult> {
   const {
     cfg,
@@ -397,6 +362,7 @@ export async function executeMessageSend(
   const contextTarget = resolveThreadContextTarget(to, params.threadId, channelPlugin.threading);
   let sendPayload = await buildMessagePayload({
     actionParams: params,
+    sendDirectives,
     input,
     channel,
     target: contextTarget ?? to,

@@ -729,7 +729,7 @@ export async function runMessageAction(
         }
       }
       if (action === "send") {
-        return executeMessageSend(context, route.gatewaySelectsAccount);
+        return executeMessageSend(context, route.gatewaySelectsAccount, route.sendDirectives);
       }
       if (action === "poll") {
         return executeMessagePoll(context);
