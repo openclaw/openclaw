@@ -13,16 +13,17 @@ import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js"
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import {
-  loadTranscriptEventsFromDatabase,
-  readTranscriptEventMessage,
-} from "./session-accessor.sqlite-read.js";
+import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { createTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { selectSessionTranscriptProjectionReadSelection } from "./session-transcript-projection-rebuild.js";
+import {
+  iterateTranscriptPayloadRows,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
@@ -31,7 +32,6 @@ import {
   transcriptEventRunIdSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
-import { selectVisibleTranscriptEvents } from "./transcript-visible-events.js";
 
 const TRANSCRIPT_MIRROR_KEY_QUERY_BATCH_SIZE = 900;
 const TRANSCRIPT_MIRROR_RUN_LOOKBACK_EVENTS = 4096;
@@ -126,12 +126,8 @@ export function readTranscriptMirrorFacts(
         return facts;
       }
       if (!projection.current) {
-        if (
-          params.maxMessageBytes !== undefined &&
-          !params.activeBranchOnly &&
-          !params.sourceRunId
-        ) {
-          readBoundedMirrorFactsWithoutProjection(
+        if (!params.activeBranchOnly && !params.sourceRunId) {
+          readSelectedMirrorFactsWithoutProjection(
             database,
             resolved.sessionId,
             idempotencyKeys,
@@ -140,11 +136,11 @@ export function readTranscriptMirrorFacts(
           );
           return facts;
         }
-        const fallbackEvents = loadTranscriptEventsFromDatabase(database, resolved.sessionId);
-        return readMirrorFactsFromEvents(
-          params.activeBranchOnly ? selectVisibleTranscriptEvents(fallbackEvents) : fallbackEvents,
+        return readMirrorFactsWithoutProjection(
+          database,
+          resolved.sessionId,
           new Set(idempotencyKeys),
-          params.sourceRunId,
+          params,
         );
       }
 
@@ -301,11 +297,11 @@ export function readTranscriptMirrorFacts(
   );
 }
 
-function readBoundedMirrorFactsWithoutProjection(
+function readSelectedMirrorFactsWithoutProjection(
   database: OpenClawAgentDatabase,
   sessionId: string,
   idempotencyKeys: readonly string[],
-  maxBytes: number,
+  maxBytes: number | undefined,
   facts: TranscriptMirrorFacts,
 ): void {
   const db = getSessionKysely(database.db);
@@ -315,7 +311,7 @@ function readBoundedMirrorFactsWithoutProjection(
     jsonLastStringValue(database.db, payload, ["message", "idempotencyKey"]),
     sql.val(IDEMPOTENCY_KEY_TRIM_CHARACTERS),
   ]);
-  let remainingBytes = maxBytes;
+  const accountBytes = createMirrorReadBudget(maxBytes);
   const matching = db
     .selectFrom("transcript_events")
     .select([
@@ -338,8 +334,9 @@ function readBoundedMirrorFactsWithoutProjection(
     );
     for (const row of rows) {
       let idempotencyKey = row.idempotency_key;
+      const exceedsBudget = maxBytes !== undefined && row.payload_bytes > maxBytes;
       if (!row.native_valid) {
-        if (row.payload_bytes > maxBytes) {
+        if (exceedsBudget) {
           throw new SessionTranscriptProjectionUnavailableError(sessionId);
         }
         idempotencyKey = readMessageIdempotencyKey(readMessage(row.seq));
@@ -347,14 +344,11 @@ function readBoundedMirrorFactsWithoutProjection(
       if (!idempotencyKey || !batch.includes(idempotencyKey)) {
         continue;
       }
-      if (row.payload_bytes > maxBytes) {
+      if (exceedsBudget) {
         matches.push({ seq: row.seq, oversizedKey: idempotencyKey });
         continue;
       }
-      if (row.payload_bytes > remainingBytes) {
-        throw createMirrorReadCapacityError();
-      }
-      remainingBytes -= row.payload_bytes;
+      accountBytes(row.payload_bytes);
       matches.push({ seq: row.seq });
     }
   }
@@ -375,24 +369,45 @@ function readBoundedMirrorFactsWithoutProjection(
   }
 }
 
-function readMirrorFactsFromEvents(
-  events: readonly TranscriptEvent[],
+function readMirrorFactsWithoutProjection(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
   candidateKeys: ReadonlySet<string>,
-  sourceRunId?: string,
+  params: { activeBranchOnly?: boolean; sourceRunId?: string },
 ): TranscriptMirrorFacts {
   const facts: TranscriptMirrorFacts = {
     anchorsByIdempotencyKey: new Map(),
     existingIdempotencyKeys: new Set(),
     messagesByIdempotencyKey: new Map(),
+    ...(params.sourceRunId ? { sourceEvents: [] } : {}),
   };
-  if (sourceRunId) {
-    facts.sourceEvents = selectVisibleTranscriptEvents(events).filter((event) => {
-      const message = readTranscriptEventMessage(event);
-      return message?.role === "assistant" && readSessionTranscriptRunId(message) === sourceRunId;
-    });
-  }
-  for (const event of events) {
+  const selection =
+    params.activeBranchOnly || params.sourceRunId
+      ? selectSessionTranscriptProjectionReadSelection(
+          iterateTranscriptPayloadRows(database.db, sessionId, (page) =>
+            page.select(transcriptEventNavigationSql(database.db).as("event_json")),
+          ),
+        )
+      : undefined;
+  const visibleSeqs = selection?.visibleSeqs ? new Set(selection.visibleSeqs) : undefined;
+  const rows = iterateTranscriptPayloadRows(database.db, sessionId, (page) =>
+    page.select(transcriptEventJsonSql(database.db).as("event_json")),
+  );
+  for (const row of rows) {
+    const visible = !visibleSeqs || visibleSeqs.has(row.seq);
+    if (params.activeBranchOnly && !visible) {
+      continue;
+    }
+    const event = JSON.parse(row.event_json) as TranscriptEvent;
     const message = readTranscriptEventMessage(event);
+    if (
+      params.sourceRunId &&
+      visible &&
+      message?.role === "assistant" &&
+      readSessionTranscriptRunId(message) === params.sourceRunId
+    ) {
+      facts.sourceEvents?.push(event);
+    }
     const idempotencyKey = readMessageIdempotencyKey(message);
     if (!idempotencyKey || !candidateKeys.has(idempotencyKey)) {
       continue;
