@@ -10,7 +10,10 @@ import {
 import { redactAudioRpcError } from "./voice-privacy.js";
 
 const read = vi.hoisted(() => vi.fn());
-vi.mock("openclaw/plugin-sdk/media-store", () => ({ readMediaBuffer: read }));
+vi.mock("openclaw/plugin-sdk/media-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/media-store")>()),
+  readMediaBuffer: read,
+}));
 const valid = {
   nativeAudio: true,
   kind: "audio",
