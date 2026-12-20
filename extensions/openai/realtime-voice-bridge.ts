@@ -1,5 +1,6 @@
 import type {
   RealtimeVoiceBridge,
+  RealtimeVoiceResponseOutcome,
   RealtimeVoiceSessionConnection,
   RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -382,11 +383,12 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
   }
 
   protected handleEvent(event: RealtimeEvent, connection: RealtimeVoiceSessionConnection): void {
-    const emitServerEvent = () =>
+    const emitServerEvent = (responseStatus?: RealtimeVoiceResponseOutcome["status"]) =>
       this.config.onEvent?.({
         direction: "server",
         type: event.type,
         detail: this.describeServerEvent(event),
+        ...(responseStatus ? { responseStatus } : {}),
         ...(event.item_id ? { itemId: event.item_id } : {}),
         ...((event.response_id ?? event.response?.id)
           ? { responseId: event.response_id ?? event.response?.id }
@@ -700,7 +702,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
   private handleResponseDone(
     event: RealtimeEvent,
     connection: RealtimeVoiceSessionConnection,
-    emitServerEvent: () => void,
+    emitServerEvent: (status: RealtimeVoiceResponseOutcome["status"]) => void,
   ): void {
     const outcome = normalizeRealtimeVoiceResponseOutcome({
       providerLabel: "OpenAI realtime voice",
@@ -711,7 +713,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     try {
       providerTerminated = this.handleCompletedResponse(event, connection);
       this.config.onResponseDone?.(outcome);
-      emitServerEvent();
+      emitServerEvent(outcome.status);
     } finally {
       const canDrain =
         !providerTerminated && this.acceptsEvent(connection) && this.isTransportOpen();

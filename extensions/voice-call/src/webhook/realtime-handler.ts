@@ -909,8 +909,7 @@ export class RealtimeCallHandler {
         handle: RealtimeVoiceForcedConsultHandle,
       ): Promise<void> => {
         coordinator.markStarted(handle);
-        const protectedSpeech = () => reading?.isActive() && (!bargeIn || reading.isOpening());
-        if (!protectedSpeech()) {
+        if (!reading?.isActive()) {
           audioPacer.clearAudio();
         }
         activity.beginConsult();
@@ -938,8 +937,8 @@ export class RealtimeCallHandler {
         this.forcedConsultsByCallId.set(callId, state);
         try {
           const result = await state.promise;
-          while (!state.cancelled && state.sendSpeechPrompt && protectedSpeech()) {
-            await reading?.completion();
+          while (!state.cancelled && state.sendSpeechPrompt && reading?.isActive()) {
+            await reading.completion();
           }
           if (state.cancelled || this.forcedConsultsByCallId.get(callId) !== state) {
             return;
@@ -1134,9 +1133,6 @@ export class RealtimeCallHandler {
                   rawPartial: state.partial?.raw,
                   final: text,
                 });
-          if (transcript.trim() && this.config.consultPolicy !== "always") {
-            reading?.noteCallerTurn(true);
-          }
           const buffer = state.partial ?? { text: transcript };
           buffer.text = transcript;
           state.partial = undefined;
@@ -1216,6 +1212,14 @@ export class RealtimeCallHandler {
         if (event.direction === "server" && event.type === "response.created") {
           reading?.responseStarted(event.responseId);
         }
+        if (
+          event.direction === "server" &&
+          event.type === "response.done" &&
+          event.responseId &&
+          event.responseStatus
+        ) {
+          reading?.responseDone({ responseId: event.responseId, status: event.responseStatus });
+        }
         if (event.direction === "client" && event.type === "session.continuity.reset") {
           reading?.cancel(true);
           outboundGreeting.resetSession();
@@ -1252,6 +1256,14 @@ export class RealtimeCallHandler {
           return;
         }
         if (event.type === "input_audio_buffer.speech_stopped") {
+          if (
+            reading?.isActive() &&
+            (this.config.consultPolicy !== "always" ||
+              !this.toolHandlers.has(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME)) &&
+            audioController.canAcceptUserTranscript()
+          ) {
+            reading.noteCallerTurn();
+          }
           const turnId = harness.talk.activeTurnId;
           if (!turnId) {
             return;

@@ -410,6 +410,9 @@ export function createRealtimeCallAudioController(params: {
     }
     return greetingPending && params.isOpening?.() === true && playing;
   };
+  const canAcceptUserTranscript = () =>
+    !isGreetingPlaying() &&
+    (callerSpeechDetected || !params.audioPacer.hasPlaybackAudio(ASSISTANT_ECHO_TAIL_MS));
   const cancelOutputAudioForBargeIn = (
     source: "local" | "provider" | "host",
     interruptProvider?: (audioPlaybackActive: boolean) => void,
@@ -505,10 +508,9 @@ export function createRealtimeCallAudioController(params: {
     noteCallerSpeech: () => {
       callerSpeechDetected = true;
     },
+    canAcceptUserTranscript,
     acceptUserTranscript(isFinal: boolean) {
-      const accept =
-        !isGreetingPlaying() &&
-        (callerSpeechDetected || !params.audioPacer.hasPlaybackAudio(ASSISTANT_ECHO_TAIL_MS));
+      const accept = canAcceptUserTranscript();
       callerSpeechDetected = accept && !isFinal;
       return accept;
     },

@@ -270,7 +270,8 @@ describe("OpenAI realtime voice response control", () => {
   });
 
   it("recognizes a tagged standalone passage while the automatic response is still in flight", async () => {
-    const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+    const onEvent = vi.fn();
+    const { bridge, socket } = await ready({ onToolCall: vi.fn(), onEvent });
     emitCompletedToolCalls(socket);
     const onDispatch = vi.fn();
     bridge.triggerGreeting?.("passage", {
@@ -286,6 +287,13 @@ describe("OpenAI realtime voice response control", () => {
       type: "response.done",
       response: { id: "standalone", status: "completed" },
     });
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "response.done",
+        responseId: "standalone",
+        responseStatus: "completed",
+      }),
+    );
     emitServerEvent(socket, {
       type: "response.done",
       response: { id: "automatic", status: "completed" },

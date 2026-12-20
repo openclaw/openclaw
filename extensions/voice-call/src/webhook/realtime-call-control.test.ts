@@ -197,6 +197,56 @@ it("protects an opening from its first audio through the final carrier mark", as
   expect(triggerGreeting).toHaveBeenCalledTimes(2);
 });
 
+it.each(["opening", "statement"])(
+  "allows carrier playback longer than the lost-mark timeout for a long %s",
+  async (kind) => {
+    const { call, handler, request, ws, triggerGreeting, acknowledgePlayback } = await connectCall(
+      "CA-buffer",
+      kind === "opening"
+        ? { call: makeCall("CA-buffer", { metadata: { initialMessage: twoPassages } }) }
+        : {},
+    );
+    request.onReady?.();
+    if (kind === "statement") {
+      handler.speak(call.callId, twoPassages, "statement");
+    }
+    request.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
+    for (let i = 0; i < 700; i++) {
+      request.onAudio(Buffer.alloc(800, 0x80));
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    request.onResponseDone?.({ status: "completed", responseId: "first" });
+    for (let i = 0; i < 4; i++) {
+      await sendFrames(ws, 1, 0xff);
+      await vi.advanceTimersByTimeAsync(13_200);
+    }
+    expect(triggerGreeting).toHaveBeenCalledOnce();
+    await acknowledgePlayback();
+    expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
+  },
+);
+
+it("uses the passage outcome even if an automatic reply takes over the talk turn", async () => {
+  const { handler, call, request, triggerGreeting, acknowledgePlayback } =
+    await connectCall("CA-other");
+  request.onReady?.();
+  handler.speak(call.callId, twoPassages, "statement");
+  request.onEvent?.({ direction: "server", type: "response.created", responseId: "passage" });
+  request.onAudio(Buffer.alloc(160, 0x80));
+  request.onEvent?.({ direction: "server", type: "response.created", responseId: "other" });
+  for (const responseId of ["passage", "other"]) {
+    request.onResponseDone?.({ status: "completed", responseId });
+    request.onEvent?.({
+      direction: "server",
+      type: "response.done",
+      responseId,
+      responseStatus: "completed",
+    });
+  }
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
+});
+
 it("releases caller input without skipping ahead if the carrier loses the opening mark", async () => {
   const sendAudio = vi.fn();
   const { request, ws, triggerGreeting, acknowledgePlayback } = await connectCall("CA-mark", {
@@ -406,16 +456,21 @@ it("delays fallback speech for a final caller question until non-interruptible p
   expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
 });
 
-it.each(["auto", "always"])(
-  "keeps a confirmed question for the %s reply path after playback",
+it.each(["auto", "always", "no handler", "late transcript", "previous turn", "echo"])(
+  "preserves exactly the suppressed reply after playback (%s)",
   async (policy) => {
     const { handler, call, request, ws, triggerGreeting, acknowledgePlayback } = await connectCall(
       "CA-after",
       {
-        ...(policy === "always" ? { consultPolicy: "always" as const } : {}),
+        ...(policy === "always" || policy === "no handler"
+          ? { consultPolicy: "always" as const }
+          : {}),
         interruptResponseOnInputAudio: false,
       },
     );
+    if (policy === "always") {
+      handler.registerToolHandler("openclaw_agent_consult", async () => ({ text: "An answer." }));
+    }
     request.onReady?.();
     handler.speak(call.callId, twoPassages, "statement");
     completePassage(request, "first");
@@ -426,17 +481,27 @@ it.each(["auto", "always"])(
     playback.signal.addEventListener("abort", () => {
       requested = playback.shouldReplyAfterPlayback?.();
     });
-    await sendFrames(ws, 4);
-    request.onTranscript?.("user", "What time is it?", true);
+    if (policy !== "echo") {
+      await sendFrames(ws, 4);
+    }
+    if (policy !== "previous turn") {
+      request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_stopped" });
+    }
+    if (policy !== "late transcript") {
+      request.onTranscript?.("user", "What time is it?", true);
+    }
     expect(requested).toBeUndefined();
     await acknowledgePlayback();
-    expect(requested).toBe(policy === "auto");
+    if (policy === "late transcript") {
+      request.onTranscript?.("user", "What time is it?", true);
+    }
+    expect(requested).toBe(["auto", "no handler", "late transcript"].includes(policy));
   },
 );
 
 it("keeps a pending opening when a caller question triggers an early consult", async () => {
   const sendUserMessage = vi.fn();
-  const { handler, request, triggerGreeting, acknowledgePlayback } = await connectCall(
+  const { handler, call, request, triggerGreeting, acknowledgePlayback } = await connectCall(
     "CA-early-consult",
     {
       call: makeCall("CA-early-consult", { metadata: { initialMessage: twoPassages } }),
@@ -449,10 +514,17 @@ it("keeps a pending opening when a caller question triggers an early consult", a
   request.onTranscript?.("user", "What time is it?", true);
   await vi.advanceTimersByTimeAsync(500);
   expect(sendUserMessage).not.toHaveBeenCalled();
+  handler.speak(call.callId, twoPassages, "statement");
   completePassage(request, "first");
   await acknowledgePlayback();
   expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
   completePassage(request, "last");
+  await acknowledgePlayback();
+  expect(sendUserMessage).not.toHaveBeenCalled();
+  completePassage(request, "queued");
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[3]?.[0]).toContain("One last sentence.");
+  completePassage(request, "queued-last");
   await acknowledgePlayback();
   expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
 });

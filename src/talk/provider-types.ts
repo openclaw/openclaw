@@ -88,6 +88,7 @@ export type RealtimeVoiceBridgeEvent = {
   detail?: string;
   itemId?: string;
   responseId?: string;
+  responseStatus?: RealtimeVoiceResponseOutcome["status"];
 };
 
 export type RealtimeVoiceResponseError = {

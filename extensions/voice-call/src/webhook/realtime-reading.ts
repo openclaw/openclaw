@@ -84,6 +84,10 @@ export function createRealtimeReading(params: {
     }
   };
   const onDeadline = () => {
+    if (active?.phase === "playing" && params.audioPacer.hasPlaybackAudio(1_000)) {
+      deadline = setTimeout(onDeadline, 250).unref();
+      return;
+    }
     if (active?.opening && active.hasAudio && params.audioPacer.hasPlaybackAudio(0)) {
       active.remaining = "";
       deadline = setTimeout(onDeadline, 250).unref();
@@ -178,9 +182,9 @@ export function createRealtimeReading(params: {
     completion: () => completion?.promise,
     isGreetingPlaying: () => protectingOpening,
     isOpening: () => active?.opening === true,
-    noteCallerTurn(needsReply: boolean) {
-      if (active && !active.opening && !params.canInterrupt()) {
-        pendingReply = needsReply;
+    noteCallerTurn() {
+      if (active && active.phase !== "queued" && !active.opening && !params.canInterrupt()) {
+        pendingReply = true;
       }
     },
     responseStarted(id?: string) {
@@ -198,7 +202,7 @@ export function createRealtimeReading(params: {
         }
       }
     },
-    responseDone(outcome: RealtimeVoiceResponseOutcome) {
+    responseDone(outcome: Pick<RealtimeVoiceResponseOutcome, "status" | "responseId">) {
       const current = active;
       if (current?.phase === "requested" && !outcome.responseId && outcome.status !== "completed") {
         cancel();
