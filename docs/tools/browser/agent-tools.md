@@ -31,6 +31,10 @@ How it maps:
   does not need a follow-up snapshot call. Batch `act` results that report a
   cross-document navigation include the same fresh page state. Navigations
   that resolve to a download skip it.
+- `action=download` (required `ref` and `path`) and `action=waitfordownload`
+  (optional `path`) return the saved download URL, suggested filename, and
+  guarded local path. They require a managed Playwright profile; existing-session
+  profiles return an unsupported-operation error.
 - `browser act` uses the snapshot `ref` IDs to click/type/drag/select.
   When a captured control disappears, its bound ref fails. Take a new snapshot
   before retrying the action.

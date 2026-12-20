@@ -51,7 +51,6 @@ export function createAgentValidationObservation(
         void revalidate();
       }
     });
-    // Retained proof outlives native handles; its cache owns observation cleanup.
     const ready = revalidate();
     validationObservations.set(pathname, {
       revalidate,
@@ -61,7 +60,6 @@ export function createAgentValidationObservation(
         validationObservations.delete(pathname);
       },
     });
-    // The first subscriber must not retain a file replaced before observation began.
     return ready.finally(() => {
       const observation = validationObservations.get(pathname);
       if (observation?.ready === ready) {

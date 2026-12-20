@@ -521,7 +521,6 @@ describe("operator model discovery at registered reads", () => {
       expect(startupMessage).not.toHaveProperty("model");
       expect(startupMessage).not.toHaveProperty("provider");
 
-      // Roster reads also apply the model ceiling when the caller holds their registered read scope.
       f.role.scopes = [READ_SCOPE];
       tentativeRole.scopes = [READ_SCOPE];
       f.client.connect.scopes = [READ_SCOPE];

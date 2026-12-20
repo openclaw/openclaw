@@ -150,6 +150,12 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
     to replace such a skill anyway.
   - Config mode patches `skills.entries.<skillKey>` values such as `enabled`,
     `apiKey`, and `env`.
+- `models.authStatus` (`operator.read`) returns provider sign-in and usage
+  status. `refresh: true` re-reads sign-ins and refetches usage;
+  `refreshUsage: true` waits for due usage.
+- `models.authLogout` (`operator.admin`) removes required `provider` sign-ins,
+  narrowed by `profileIds`. `revoke: true` needs one listed OAuth profile and
+  provider support; failed revocation keeps it.
 
 ### `models.list` views
 
@@ -210,6 +216,9 @@ catalog consumers, retaining cancellation and any explicit request deadline.
 - Rows include `contextWindow` (the model's maximum) and the effective
   `contextTokens` budget when those values are known, so pickers can show the
   active budget without session metadata.
+- Rows omit `available` when model readiness is unknown, in every view. Provider
+  discovery success does not establish model readiness; `available: false`
+  reports known unavailability.
 - `includeDetails: true` also includes available input modalities and a `local`
   endpoint classification. It does not expose endpoint URLs, headers,
   credentials, costs or runtime request parameters.

@@ -246,7 +246,7 @@ The refresh flow is automatic; you generally do not need to manage tokens manual
 
 Auth health distinguishes access-token expiry from the end of your sign-in:
 
-- Automatically renewable OAuth stays healthy even when its access token expires.
+- Automatically renewable OAuth stays healthy even when its access token expires. If an embedded request gets a temporary authentication error for a superseded access token, the refreshed token stays available. A permanent account rejection can still disable the profile.
 - If the provider supplies a refresh-grant expiry, status and Doctor warn within 24 hours of that date. Sign in again by the displayed date. The account is expired when the grant ends.
 - OAuth without automatic refresh and static tokens still use their access-token expiry.
 - A permanent refresh failure reports `refresh_failed` and requires you to sign in again, even without a known grant expiry.
@@ -269,7 +269,15 @@ Then configure auth per-agent (wizard) and route chats to the right agent.
 ### 2) Advanced: multiple profiles in one agent
 
 The auth profile store supports multiple profile IDs for the same provider.
-Pick which one is used:
+When an interactive CLI login or **Settings → Models** adds a second account
+for the same provider, OpenClaw offers an optional name such as **Work**.
+Press Enter to keep the suggested label, or enter your own. Skipping the name
+does not remove the saved sign-in. Older clients and non-interactive CLI
+sign-ins skip the prompt. Reconnecting keeps the saved name when
+OpenClaw can identify the same account. Chat `/login` adds accounts without
+asking for a name.
+
+Pick which profile is used:
 
 - globally via config ordering (`auth.order`)
 - per-session via `/model ...@<profileId> -s`

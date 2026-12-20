@@ -4,9 +4,10 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   fetchMcpAppView,
   getMcpAppViewLease,
@@ -144,6 +145,7 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
   withoutHostSql(async () => {
     using connection = createSessionFileDownloadClient();
     const options = {
+      req: { type: "req", id: "actor-file-view", method: "mcp.app.launch" },
       client: {
         connId: "actor-file-view",
         connect: { role: "operator", scopes: ["operator.admin"] },
@@ -195,7 +197,7 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
       assert(view);
       const read = () => readMcpAppHostFile(options, view, { uri: file.resourceUri });
       const download = await files.ok("download", "example.txt", undefined, connection);
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const original = workspaceFs.readWorkspaceFile;
       vi.spyOn(workspaceFs, "readWorkspaceFile").mockImplementationOnce(async (...args) => {
@@ -206,11 +208,7 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
       const reading = read();
       const rejected = expect(reading).rejects.toThrow(/Incognito|incognito/);
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          reading,
-          "MCP read skipped its file boundary",
-        );
+        await entered.waitBefore(reading, "MCP read skipped its file boundary");
         memorySessionActorOwners.closeDatabase({ agentId: "main", path: storePath });
       } finally {
         release.resolve();

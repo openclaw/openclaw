@@ -1,12 +1,13 @@
 import { MODEL_CATALOG_THINKING_LEVELS } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ProviderThinkingProfile } from "../plugins/provider-thinking.types.js";
 export {
+  isGoogleGemini25ThinkingBudgetModel,
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
   isGoogleGemini3ThinkingLevelModel,
+  isGoogleThinkingLevelModel,
 } from "@openclaw/ai/internal/google-model-family";
 
-// Provider policies load eagerly; keep this module free of streaming runtime imports.
 export function resolveEffortThinkingProfile(
   efforts: readonly string[] | null | undefined,
 ): ProviderThinkingProfile | undefined {

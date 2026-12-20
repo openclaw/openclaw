@@ -56,7 +56,6 @@ export function createStaleWhileRevalidateCache<T>(options: {
         key,
         () => {
           active += 1;
-          // Start synchronously; settle only after the promise is installed in the map.
           return (async () => load(cached?.kind === "value" ? cached.value : undefined))()
             .then((value) => {
               if (loads.get(key) !== refresh) {
@@ -99,7 +98,6 @@ export function createStaleWhileRevalidateCache<T>(options: {
         return { value: stale.value, stale: true };
       }
       const value = await racePromiseWithAbortSignal(refresh, readOptions.signal, (signal) => {
-        // Existing readers can still finish; a retry must not join the abandoned load.
         if (loads.get(key) === refresh) {
           loads.delete(key);
           entries.delete(key);
@@ -113,7 +111,6 @@ export function createStaleWhileRevalidateCache<T>(options: {
       pending.delete(key);
     },
     deleteValue(value: T) {
-      // Retire these facts without superseding an already-running replacement.
       for (const [key, entry] of values) {
         if (entry.kind === "value" && entry.value === value) {
           values.delete(key);
@@ -121,7 +118,6 @@ export function createStaleWhileRevalidateCache<T>(options: {
       }
     },
     clear() {
-      // Existing loads may settle, but only into the retired maps they captured.
       values = new Map();
       pending = new Map();
     },

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -8,8 +9,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
-import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
-import { attachWorkspaceFile } from "./attachment-file.js";
+import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
@@ -21,10 +21,16 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
+  dailyNoteClaims,
   hasMemorySourceSelection,
-  listDailyMemoryPaths,
+  importLanceDbMemories,
+  listMemoryImportPaths,
+  memoryImportWorkspaceDir,
+  type PendingImportDates,
+  reconcileImportDates,
   resolveMemoryImportFile,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
@@ -32,6 +38,8 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { correctionRequest } from "./mutation-contract.js";
+import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
 import {
   deriveMemoryFlushRequestId,
@@ -40,6 +48,11 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
+import {
+  NOTHING_SAVED,
+  REMEMBER_ATTRIBUTION_MAX_CHARS,
+  RememberInput,
+} from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -50,7 +63,6 @@ import type { StoreState } from "./stores-contract.js";
 import { Stores } from "./stores.js";
 
 type Handlers = FeatureHandlers<FullOutputContract>;
-// StorageClient.call with its per-operation input tuple erased, for calls made with a generic Op.
 type StorageCall<Op extends keyof StorageOperations> = (
   op: Op,
   access: VaultAccess,
@@ -94,7 +106,6 @@ export function createKnowledgeService(
   api: OpenClawPluginApi,
   events?: FeatureEventEmitter<typeof contract>,
 ): Handlers {
-  // Metadata-only registration has no runtime entry and never starts storage.
   if (api.runtimeSource) {
     locatePluginFiles(api.runtimeSource);
   }
@@ -104,18 +115,12 @@ export function createKnowledgeService(
   const stores = new Stores(api, policy, () => {
     try {
       events?.emit("changed", {});
-    } catch {
-      /* Reload/reconnect snapshots recover missed hints. */
-    }
+    } catch {}
   });
   if (typeof api.registerMemoryCapability === "function") {
     api.registerMemoryCapability({
       providerRuntime: createKnowledgeMemoryRuntime(stores),
       recallToolNames: ["knowledge_grep", "knowledge_lookup", "knowledge_record"],
-      // Every agent has an effective store, so every agent gets the guidance.
-      // A read-only owner grant keeps save guidance out of that conversation's
-      // prompt; its write tools still refuse. The session key only selects
-      // guidance here, never access.
       promptBuilder: (params) =>
         buildKnowledgeMemoryPrompt({
           ...params,
@@ -125,13 +130,10 @@ export function createKnowledgeService(
               ? params.availableTools
               : new Set([...params.availableTools].filter((t) => !WRITE_TOOLS.has(t))),
         }),
-      // The selected provider owns persistence through the host-completed resolver;
-      // write-disabled installs suppress Memory Core's append-only file plan with an explicit null.
       providerFlushPlanResolver: () =>
         policy.writesEnabled ? buildKnowledgeMemoryFlushPlan() : null,
     });
   }
-  // Write-disabled installs contribute no /learn guidance; Skill Workshop still can.
   if (policy.writesEnabled && typeof api.registerLearnContribution === "function") {
     api.registerLearnContribution(knowledgeLearnContribution);
   }
@@ -145,8 +147,6 @@ export function createKnowledgeService(
     info: (m) => api.logger?.info?.(m),
     warn: (m) => api.logger?.warn?.(m),
   });
-  // The host service scheduler owns maintenance timing for this service
-  // lifetime; stop() retires its jobs. No cron job or conversation hook.
   api.registerService?.({
     apiVersion: 2,
     id: "knowledge:live-state",
@@ -165,19 +165,12 @@ export function createKnowledgeService(
         }
       }
     },
-    // Initialization and passes write through the registry, which closes only
-    // after both have settled; the stores are fenced immediately.
     stop() {
       return stores.stop(maintenance.stop());
     },
   });
-  // Instance disposal runs after the host drains admitted calls. Knowledge ends
-  // for good and resolves only once its workers have exited and maintenance has
-  // stopped, so a replacement generation never opens a store this one holds.
   api.lifecycle?.onDispose?.(() => stores.dispose(maintenance.stop()));
 
-  /** Handlers bound to one operator viewing selection. Tools always resolve
-   * their store from the host audience; `agent` only applies to operators. */
   const storeHandlers = (agent?: string): StoreHandlers => {
     const withStore = async <T>(
       context: FeatureInvocationContext,
@@ -209,6 +202,7 @@ export function createKnowledgeService(
       }
       const access = {
         ...opened.access,
+        signal: context.source === "tool" ? context.signal : undefined,
         ...(context.source === "tool" &&
         context.tool.sessionKey &&
         context.tool.sessionId &&
@@ -234,10 +228,12 @@ export function createKnowledgeService(
       withStore(
         context,
         mode,
-        (runtime, access) => runtime.enqueue(access.assertCurrent, () => work(runtime, access)),
+        (runtime, access) =>
+          runtime.enqueue(access.assertCurrent, () => work(runtime, access), {
+            signal: access.signal,
+          }),
         options,
       );
-    // A plain storage call: one worker operation in the resolved store.
     const call =
       <Op extends keyof StorageOperations, I = unknown>(
         op: Op,
@@ -253,7 +249,6 @@ export function createKnowledgeService(
             (runtime.client.call as StorageCall<Op>)(op, access, input),
           whenEmpty && { whenEmpty: () => whenEmpty(input) },
         );
-    // Agent-only changes reject (never throw synchronously) for other callers.
     const agentChange =
       <Op extends keyof StorageOperations>(op: Op) =>
       (input: unknown, context: FeatureInvocationContext) =>
@@ -291,15 +286,14 @@ export function createKnowledgeService(
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
       attach: call("attach", true),
       attach_file: (input, context) =>
-        use(context, "write", (runtime, access) =>
-          attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
+        use(context, "write", async (runtime, access) => {
+          const { attachWorkspaceFile } = await import("./attachment-file.js");
+          return attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
             runtime.client.call("attach", access, chunk),
-          ),
-        ),
+          );
+        }),
       attachment: call("attachment"),
       evidence_read: call("evidenceRead"),
-      // Inside a host pre-compaction flush, a missing requestId is derived from
-      // the flush and title so the flush's retries replay instead of duplicating.
       save_page: (input, context) => {
         const flushId = context.source === "tool" ? context.tool.memoryFlush?.flushId : undefined;
         if (input.requestId === undefined && !flushId) {
@@ -323,11 +317,26 @@ export function createKnowledgeService(
         }
         const request = rememberRequest(input, context);
         try {
-          return await call("remember", true)(request, context);
+          return await use(context, "write", async (runtime, access) => {
+            const authoredExcerpt =
+              typeof input.attribution === "string" ||
+              input.items.some((item) => item.origin === "user_belief")
+                ? (context.tool.resolveUserMessageExcerpt?.(input.excerpt) ?? null)
+                : undefined;
+            return runtime.client.call("remember", access, {
+              ...request,
+              authoredExcerpt,
+              workspace:
+                typeof input.attribution !== "string" && "filePath" in input.attribution
+                  ? attachmentWorkspace(context.tool)
+                  : undefined,
+            });
+          });
         } catch (error) {
           if (
             input.requestId !== undefined ||
             !(error instanceof Error) ||
+            error.message.startsWith(NOTHING_SAVED) ||
             context.signal?.aborted
           ) {
             throw error;
@@ -376,7 +385,30 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        const workspace = memoryImportWorkspaceDir(tool);
+        const sourceRoot = tool.sandbox
+          ? createSandboxMemoryDiscovery(tool, tool.sandbox, context.signal, workspace).sourceRoot
+          : !tool.sandboxed && workspace
+            ? resolve(workspace)
+            : undefined;
         const selection = tool.toolBindings?.knowledge_scribe;
+        let savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
+        if (input.operation === "import_lancedb") {
+          if (!hasMemorySourceSelection(selection) || !selection.sources.includes("lancedb")) {
+            throw new Error(
+              "Saved memories weren’t selected. Start again and select this agent’s saved memories.",
+            );
+          }
+          const result = await withStore(
+            context,
+            "write",
+            (runtime, access) => importLanceDbMemories(tool, runtime, access, context.signal),
+            { requiredVisibility: "private" },
+          );
+          const next = typeof observe === "function" ? await observe(result) : undefined;
+          return typeof next === "string" ? { ...result, nextAction: next } : result;
+        }
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
@@ -385,32 +417,61 @@ export function createKnowledgeService(
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
-        let dailyInventory: Promise<string[] | undefined> | undefined;
-        const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
-        assertMemoryImportPathsSelected(
-          selection,
-          finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
-        );
+        let inventory: Promise<string[] | undefined> | undefined;
+        const listSources = () => (inventory ??= listMemoryImportPaths(tool, context.signal));
         const result = await withStore(
           context,
           learning ? "write" : "progress",
           async (runtime, access) => {
+            const checkedSource: unknown =
+              finishing && typeof observe === "function"
+                ? await observe({ completed: [], requireSource: finishing.file })
+                : undefined;
+            const explicitFiles = finishing ? [finishing.file] : requestedFiles;
+            const sources =
+              checkedSource === true && finishing
+                ? [finishing.file.path]
+                : !hasMemorySourceSelection(selection) && explicitFiles !== undefined
+                  ? undefined
+                  : await listSources();
+            assertMemoryImportPathsSelected(
+              selection,
+              finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
+              sources,
+            );
+            if (finishing && typeof observe === "function" && checkedSource !== true) {
+              if (finishing.operation === "complete") {
+                return {
+                  completed: [],
+                  nextAction:
+                    typeof checkedSource === "string"
+                      ? checkedSource
+                      : "Check the selected memory file before completing it.",
+                };
+              }
+              throw new Error(
+                typeof checkedSource === "string"
+                  ? checkedSource
+                  : "Check the selected memory file before saving its facts.",
+              );
+            }
+            if (finishing && sources && !sources.includes(finishing.file.path)) {
+              throw new Error(
+                "The selected memory file is no longer available. Check the source files before continuing.",
+              );
+            }
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
-              const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
+              const selected = await selectedMemoryFilePage(selection, check.cursor, listSources);
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
+            let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
             if (finishing && decision) {
-              if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
-              ) {
-                throw new Error(
-                  "Use the existing file-only or Dreaming diary workflow for this source.",
-                );
+              if (!hasMemorySourceSelection(selection)) {
+                throw new Error("Use the file-only import for this source.");
               }
-              await verifyMemoryImportSource(
+              source = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
@@ -418,7 +479,7 @@ export function createKnowledgeService(
               );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
-              const progress = api.runtime.state.openKeyedStoreV2<string>(
+              const progress = api.runtime.state.openKeyedStoreV2<string | PendingImportDates>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
@@ -427,37 +488,120 @@ export function createKnowledgeService(
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
+                const checkpoint = await progress.lookup(sourceKey);
+                if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (
-                  !learning &&
-                  !reviewReason &&
-                  path !== "DREAMS.md" &&
-                  hasMemorySourceSelection(selection)
-                ) {
+                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
+                if (finishing.operation === "complete") {
+                  const read: unknown =
+                    typeof observe === "function" &&
+                    (await observe({
+                      completed: [],
+                      requireRead: finishing.file,
+                      completion: finishing,
+                      sourceRoot,
+                    }));
+                  if (read !== true) {
+                    return {
+                      completed: [],
+                      nextAction:
+                        typeof read === "string"
+                          ? read
+                          : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
+                    };
+                  }
+                }
+                const pendingKey = key(path + ":pending-dates");
+                const prior = await progress.lookup(pendingKey);
+                const sourceHash = source?.sha256;
+                const current =
+                  typeof prior === "object" &&
+                  (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
+                    ? prior
+                    : undefined;
+                const pending = current?.pendingDates ?? [];
+                const settled = new Set(current?.settledClaims);
                 let counts;
                 if (learning) {
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
-                  );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
-                  });
+                  const checked = dailyNoteClaims(path, learning);
+                  let results;
+                  if (checked.items.length) {
+                    const publication = {
+                      excerpt: checked.excerpt,
+                      items: checked.items.map(
+                        ({ sourceRelativeDates: _relative, ...item }) => item,
+                      ),
+                    };
+                    const requestId = publicationRequestId(
+                      canonical(["memory-import", sourceKey, sha256, publication]),
+                    );
+                    const saved = await runtime.client.call("remember", access, {
+                      value: {
+                        ...publication,
+                        attribution: Check(RememberInput.properties.attribution, path)
+                          ? path
+                          : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
+                        requestId,
+                      },
+                    });
+                    if (
+                      saved.items.length !== checked.items.length ||
+                      (saved.receipt && saved.receipt.state !== "published")
+                    ) {
+                      throw new Error(
+                        `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                      );
+                    }
+                    results = saved.items;
+                    const inserted = saved.items.filter(
+                      (item) => item.status === "inserted" && !settled.has(item.id),
+                    ).length;
+                    counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                  }
                   if (
-                    saved.items.length !== learning.items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
+                    pending.length ||
+                    checked.items.length !== learning.items.length ||
+                    finishing.operation === "save"
                   ) {
-                    throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                    await reconcileImportDates(
+                      pending,
+                      learning,
+                      checked.items,
+                      results ?? [],
+                      settled,
+                      async (query) => {
+                        const found = await runtime.client.call("lookup", access, {
+                          query,
+                          kind: "page",
+                          limit: 10,
+                        });
+                        return found.outcome === "found" ? found.hits[0]!.record.id : query;
+                      },
+                      source?.offset,
                     );
                   }
-                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                }
+                if (pending.length || finishing.operation === "save") {
+                  await progress.register(pendingKey, {
+                    ...(sourceHash && { sourceHash }),
+                    pendingDates: pending,
+                    settledClaims: [...settled],
+                  });
+                } else if (prior) {
+                  await progress.delete(pendingKey);
+                }
+                if (pending.length) {
+                  return {
+                    completed: [],
+                    ...counts,
+                    unresolvedDate: true as const,
+                    nextAction: `Some dates in ${path} are still pending. Read the file again and resubmit each affected claim with its supporting statement as result.excerpt. For a relative date, resolve it against this note’s filename date and supply sourceRelativeDates for that date field. Its quote must be the verbatim phrase about this event, without surrounding calendar dates or other events, and contain the relative expression. Keep supported dates; omit only dates not stated or implied by the source.`,
+                  };
                 }
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
@@ -469,12 +613,22 @@ export function createKnowledgeService(
                   ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                 };
               }
+              if (!savedMemories && tool.toolBindings?.knowledge_memory_import_lancedb) {
+                savedMemories = await runtime.client.call("memoryImportPending", access);
+              }
               const files: Array<{ path: string; sha256?: string }> = [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
+                  if (sources && !sources.includes(file.path)) {
+                    continue;
+                  }
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
                   if (resolved) {
                     files.push(resolved);
+                  } else if (sources?.includes(file.path)) {
+                    throw new Error(
+                      "A selected memory file disappeared while checking it. Restore the source before continuing.",
+                    );
                   }
                 }
               }
@@ -498,15 +652,16 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            result,
-            input.operation === "complete" ? input.file : undefined,
+            { ...result, sourceRoot, expectsLanceDb: savedMemories },
+            input.operation === "complete" || "unresolvedDate" in result
+              ? finishing?.file
+              : undefined,
             requestedFiles?.map((file) => file.path),
-            listDaily,
+            async () => (await listSources())?.filter((file) => file !== "MEMORY.md"),
           );
-          if (typeof nextAction === "string") {
+          if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };
           }
         }
@@ -526,7 +681,18 @@ export function createKnowledgeService(
           : agentChange("relink")(input, context),
       create_claim: authored("createClaim"),
       create_relationship: authored("createRelationship"),
-      correct: agentChange("correct"),
+      correct: (value, context) =>
+        context.source !== "tool"
+          ? Promise.reject(chatOnly())
+          : use(context, "write", (runtime, access) =>
+              runtime.client.call("correct", access, {
+                value: correctionRequest(value),
+                authoredExcerpt:
+                  value.replacement?.userExcerpt && !context.tool.memoryFlush
+                    ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
+                    : undefined,
+              }),
+            ),
       withdraw: agentChange("withdraw"),
       supersede: agentChange("supersede"),
       merge: agentChange("merge"),
@@ -537,9 +703,6 @@ export function createKnowledgeService(
             "Automatic recall approval is available only through an agent tool call; browser and operator actions are not allowed.",
           );
         }
-        // The owner's own conversations approve recall, and so do conversations
-        // the owner let save to private knowledge; a read-only grant refuses
-        // below like any other save. Grants load with the registry.
         await stores.ensure();
         if (
           context.tool.memoryAudience?.kind !== "owner-private" &&
@@ -593,7 +756,6 @@ export function createKnowledgeService(
             recordResponseBytes: RECORD_RESPONSE_MAX_BYTES,
           },
         };
-        // Whether this caller may write here: the plugin gate plus its own grant.
         const canWrite =
           policy.writesEnabled &&
           ((context.source === "tool" && toolGrant(context, stores.grantFor) !== "read") ||
@@ -619,9 +781,6 @@ export function createKnowledgeService(
           agent: agentId,
           store,
           scope,
-          // A never-written store is created by the caller's first Knowledge tool
-          // call, so it reports the access that call will have. Any other
-          // non-ready store cannot take writes.
           writesEnabled: store === "unprovisioned" && canWrite,
           live: "stopped" as const,
           records: 0,
@@ -638,11 +797,12 @@ export function createKnowledgeService(
         const { runtime, access } = opened;
         let catalog;
         try {
-          catalog = await runtime.enqueue(access.assertCurrent, () =>
-            runtime.client.call("catalog", access),
+          catalog = await runtime.enqueue(
+            access.assertCurrent,
+            () => runtime.client.call("catalog", access),
+            { background: true },
           );
         } catch (e) {
-          // A provisioned store that fails its identity checks is reported, never replaced.
           // SAFETY: the store runtime and storage client reject only with Error objects.
           if (!(e as Error).message.includes("identity or storage is unavailable")) {
             throw e;
@@ -682,6 +842,28 @@ export function createKnowledgeService(
         nextOffset: null,
         freshness: queryFreshness(now()),
       })),
+      notify_record: async (input, context) => {
+        if (context.source !== "session-action") {
+          throw operatorOnly();
+        }
+        const page = await use(context, "read", async (runtime, access) => {
+          const result = await runtime.client.call("record", access, {
+            id: input.id,
+            view: "summary",
+            metadataView: "none",
+          });
+          if (!result.record) {
+            throw new Error("This Knowledge page is unavailable.");
+          }
+          return recordPageTarget(access.agentId, runtime.vaultId, result.record.id);
+        });
+        return api.runtime.gateway.notifyPage({
+          sessionKey: input.sessionKey,
+          profileId: input.profileId,
+          page,
+          idempotencyKey: input.requestId,
+        });
+      },
       record_detail: call("record"),
       ontology: call("ontology"),
       diagnostics: call("diagnostics", false, () => ({
@@ -694,9 +876,6 @@ export function createKnowledgeService(
   };
 
   const defaults = storeHandlers();
-  // Operator-only proxy: run one ordinary operation against a selected agent's
-  // effective store. Validates the inner input and output with the operation's
-  // own schemas, and never serves agent tools.
   const proxy =
     (kind: "query" | "action") =>
     async (
@@ -730,7 +909,6 @@ export function createKnowledgeService(
       }
       return output;
     };
-  // Operator inspection of the plugin-wide maintenance schedule and last pass.
   const maintenance_status = async (_: unknown, context: FeatureInvocationContext) => {
     if (
       context.source !== "session-action" ||

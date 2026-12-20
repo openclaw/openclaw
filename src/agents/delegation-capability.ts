@@ -4,6 +4,7 @@ import {
   isCompletionReportInputProvenance,
   normalizeInputProvenance,
 } from "../sessions/input-provenance.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { ModelFallbackAttemptProvenance } from "./model-fallback.types.js";
 import { hasVerifiedRequesterCompletionHandoff } from "./requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
@@ -15,8 +16,6 @@ import { ToolAuthorizationError } from "./tools/common.js";
 
 const log = createSubsystemLogger("agents/delegation-capability");
 
-// Host-only continuations retain tools fenced by OpenClaw at their final effect;
-// native collaboration cannot inherit that settlement authority.
 export type DelegationCapability = "full" | "host_only" | "report_only";
 
 const NEW_DELEGATION_TOOL_NAMES = new Set([
@@ -37,7 +36,6 @@ const REPORT_ONLY_TOOL_ACTIONS: ReadonlyMap<string, ReadonlySet<string>> = new M
 const REPORT_ONLY_ERROR =
   "New delegation is unavailable while reporting a completion through a fallback model.";
 
-/** Retries and a sticky rate-limit fallback tried first both run a fallback model. */
 export function isFallbackAttempt(params: {
   isFallbackRetry: boolean;
   modelRoutingProvenance: Pick<ModelFallbackAttemptProvenance, "stage">;
@@ -49,7 +47,7 @@ export function resolveDelegationCapability(params: {
   fallbackActive: boolean;
   inputProvenance: unknown;
   disableTools?: boolean;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   requesterContinuation?: Omit<
     Parameters<typeof hasVerifiedRequesterCompletionHandoff>[0],
     "inputProvenance"
@@ -64,9 +62,6 @@ export function resolveDelegationCapability(params: {
   const permitted = params.fallbackActive ? "host_only" : "full";
   if (params.fallbackActive) {
     const continuation = params.requesterContinuation;
-    // A private live settle batch resumes the requester's unfinished work, not
-    // a frozen result relay. Keep its existing lineage/policy and effect-time
-    // revocation fences; provenance or an active Goal alone grants nothing.
     if (
       !continuation?.trustedInternalHandoff?.settleBatch ||
       !hasVerifiedRequesterCompletionHandoff({
@@ -81,15 +76,12 @@ export function resolveDelegationCapability(params: {
     return permitted;
   }
 
-  // Native harness delegation is outside the dynamic-tool allowlist, so carry
-  // its actual launch authority through the shared attempt capability.
   const delegationAllowed = [...NEW_DELEGATION_TOOL_NAMES].some(
     createRuntimeToolMatcher(params.toolsAllow),
   );
   return delegationAllowed ? permitted : "report_only";
 }
 
-/** Prepare lineage through its worker owner only for supported requester continuations. */
 export function prepareDelegationCapability(params: {
   fallbackActive: boolean;
   run: Pick<
@@ -97,7 +89,7 @@ export function prepareDelegationCapability(params: {
     "config" | "inputProvenance" | "trustedInternalHandoff"
   > & {
     disableTools?: boolean;
-    toolsAllow?: string[];
+    toolsAllow?: ToolGrant;
   };
   sessionKey: string;
   sessionId: string;
@@ -151,18 +143,10 @@ function wrapReportOnlyTool(tool: AnyAgentTool, allowedActions: ReadonlySet<stri
       };
     },
   });
-  // Plugin ownership lives in a WeakMap keyed by tool identity, so the proxy
-  // needs its own entry; otherwise plugin-owned report-only tools drop out of
-  // the effective cron-creator allowlist for the rest of the run.
   copyPluginToolMeta(tool, wrapped);
   return wrapped;
 }
 
-/**
- * Enforces the run's delegation capability after ordinary tool authorization.
- * Tool names and safe actions here are explicit built-in/plugin contracts: the
- * gate removes task launchers while retaining status, history, and cleanup.
- */
 export function applyDelegationCapability(
   tools: AnyAgentTool[],
   capability: DelegationCapability | undefined,
@@ -186,9 +170,6 @@ export function applyDelegationCapability(
     return [wrapReportOnlyTool(tool, allowedActions)];
   });
   if (removed.length > 0 || narrowed.length > 0) {
-    // Removal is otherwise invisible: the model simply never sees the tool and
-    // no error is raised. Record it so a fallback completion turn stays
-    // auditable after the fact.
     log.debug("delegation capability restricted run tools", {
       removed,
       narrowed,

@@ -10,7 +10,6 @@ export type ProgramContext = {
   agentChannelOptions: string;
 };
 
-/** Create a program context that resolves channel options once on first use. */
 export function createProgramContext(
   prepared: Pick<ProgramContext, "doctorDatabasePreflight" | "runtimeRecoveryEnv"> = {},
 ): ProgramContext {

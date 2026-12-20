@@ -30,8 +30,6 @@ function supportsNativeChart(block: MessagePresentationChartBlock): boolean {
   return block.chartType === "pie" || block.chartType === "bar";
 }
 
-// Core advertises charts as one capability. When all data falls back and there
-// are no controls, let core deliver the author's fallback text.
 export function hasOnlyFallbackMSTeamsCharts(presentation: MessagePresentation): boolean {
   return (
     presentation.blocks.some((block) => block.type === "chart") &&
@@ -100,7 +98,6 @@ export function buildMSTeamsPresentationCard(params: {
       if (series && block.series.length === 1) {
         const needsSeriesHeading = Boolean(block.yLabel && block.yLabel !== series.name);
         const title = needsSeriesHeading ? `${block.title} (${series.name})` : block.title;
-        // Teams web exposes the chart title to assistive technology but hides it visually.
         if (needsSeriesHeading) {
           body.push({ type: "TextBlock", text: title, weight: "Bolder", wrap: true });
         }

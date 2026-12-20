@@ -178,8 +178,6 @@ describe("Beam authenticated uploader identity", () => {
         expect(new Set(profileIds).size).toBe(2);
       });
 
-      // Re-register after closing SQLite: the uploader must come from the saved
-      // snapshot, never a retained request or the reader's current identity.
       await withBeamHttpServer(tokenAuth, async (origin, { catalog }) => {
         const read = (threadId: string) =>
           catalog.read({ agentId: "main", hostId: "gateway", threadId });

@@ -20,7 +20,7 @@ function containerFor(cssText: string) {
   return container;
 }
 
-describe.runIf("__vitest_browser__" in globalThis)("tool activity layout", () => {
+describe("tool activity layout", () => {
   it("derives details only for a visible generic row while retaining command identity and transitions", () => {
     const direct: ToolCard = {
       id: "retained-row",
@@ -170,7 +170,6 @@ describe.runIf("__vitest_browser__" in globalThis)("tool activity layout", () =>
     rerenderObserver.observe(preview);
     await vi.waitFor(() => expect(rerendered).toBe(true));
 
-    // Resize the observed ancestor after delivery; doing it in the callback creates a loop.
     for (const [width, edge] of [
       [480, "right"],
       [420, "top"],

@@ -156,6 +156,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.GppMaybe
@@ -390,6 +391,12 @@ internal fun ChatScreen(
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
+  val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
+  val refreshChat: () -> Unit = {
+    viewModel.refreshChat()
+    viewModel.refreshChatSessions(limit = 100)
+  }
   val talkStatusText by viewModel.talkModeStatusText.collectAsState()
   val talkMicrophoneMuted by viewModel.talkMicrophoneMuted.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
@@ -926,10 +933,8 @@ internal fun ChatScreen(
         dismissDetails()
         startNewChat(true)
       },
-      onRefresh = {
-        viewModel.refreshChat()
-        viewModel.refreshChatSessions(limit = 100)
-      },
+      modelDiscoveryRetrying = modelDiscoveryRetrying,
+      onRefresh = refreshChat,
       onOpenDashboard = {
         dismissDetails()
         onOpenDashboard(sessionKey)
@@ -966,7 +971,19 @@ internal fun ChatScreen(
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
-        body = userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        trailingContent =
+          if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
+            {
+              ClawSecondaryButton(
+                text = if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh"),
+                onClick = refreshChat,
+                enabled = !modelDiscoveryRetrying,
+              )
+            }
+          } else {
+            null
+          },
       )
     }
     if (talkActive) {
@@ -1543,6 +1560,7 @@ private fun ChatHeader(
   branches: List<SessionBranch>,
   branchSwitchEnabled: Boolean,
   onNewChatInWorktree: () -> Unit,
+  modelDiscoveryRetrying: Boolean,
   onRefresh: () -> Unit,
   onOpenDashboard: () -> Unit,
   onOpenBrowser: (() -> Unit)?,
@@ -1676,7 +1694,15 @@ private fun ChatHeader(
           onDismissRequest = { actionsMenuExpanded = false },
           items =
             buildList {
-              add(FoldAwareMenuItem("refresh", nativeString("Refresh chat"), onRefresh, Icons.Default.Refresh))
+              add(
+                FoldAwareMenuItem(
+                  "refresh",
+                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                  onRefresh,
+                  Icons.Default.Refresh,
+                  enabled = !modelDiscoveryRetrying,
+                ),
+              )
               add(
                 FoldAwareMenuItem(
                   "context",
@@ -1712,7 +1738,7 @@ private fun ChatHeader(
               add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
               onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
               if (workspaceGit) {
-                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, enabled = newChatEnabled))
+                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
               }
             },
         )
@@ -2668,7 +2694,7 @@ private fun ToolActivityDisclosure(
   item: ChatTimelineItem.ToolActivity,
   sessionKey: String,
 ) {
-  val tools = item.tools
+  val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
   if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
@@ -2757,9 +2783,10 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        (if (showAll) tools else tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEachIndexed { index, tool ->
-          val toolKey = item.toolKeys[index]
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 } ?: item.liveTools[toolKey]?.presentationId ?: toolKey
+        (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
+          val tool = entry.activity
+          val toolKey = entry.identity
+          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
             ToolActivityItem(
               tool = tool,
@@ -2804,7 +2831,7 @@ private fun ToolActivityDisclosure(
 private fun ToolActivityItem(
   tool: ChatToolActivity,
   live: ChatPendingToolCall?,
-  saveableKey: String,
+  saveableKey: Pair<String, String?>,
   parentStableKey: String,
 ) {
   val kind = completedToolKind(tool.name)

@@ -88,7 +88,6 @@ async function fetchLiveGroups(
 ): Promise<ChannelDirectoryEntry[]> {
   try {
     const groups = await sock.groupFetchAllParticipating();
-    // Canonical forms compare equal here; group subjects keep their original spelling.
     const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
     const limit = typeof params.limit === "number" && params.limit > 0 ? params.limit : undefined;
     const entries = Object.entries(groups)
@@ -159,7 +158,6 @@ async function finishStandaloneCleanupOrThrow(
   try {
     await completeStandaloneCleanup(cleanup);
   } catch (cleanupError) {
-    // Keep credentials exclusively owned; the next lookup retries cleanup.
     pendingStandaloneCleanups.set(cleanup.authDir, cleanup);
     const cause =
       operationError === undefined

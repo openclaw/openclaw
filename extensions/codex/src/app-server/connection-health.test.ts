@@ -14,7 +14,6 @@ let stopService: (() => void | Promise<void>) | undefined;
 const clients: ReturnType<typeof createClientHarness>["client"][] = [];
 
 beforeAll(async () => {
-  // Complete lazy-module fixture preparation before measuring connection and retry behavior.
   await Promise.all([import("./config-runtime.js"), import("./client.js")]);
 });
 

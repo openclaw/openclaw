@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 
 vi.mock("../cli/daemon-cli/diagnostic-readiness.js", () => ({
   waitForGatewayDiagnosticReadiness: vi.fn(async () => undefined),
@@ -97,10 +98,7 @@ describe("checkGatewayHealth", () => {
     note.mockReset();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it("keeps a starting Gateway non-failing without running diagnostics or prompting recovery", async () => {
     vi.mocked(waitForGatewayDiagnosticReadiness).mockImplementationOnce(async (opts) => {

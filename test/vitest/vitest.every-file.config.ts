@@ -1,4 +1,3 @@
-// Secretless scheduled coverage for explicit files without another scheduled owner.
 import { defineConfig } from "vitest/config";
 import {
   loadPatternListFromEnv,

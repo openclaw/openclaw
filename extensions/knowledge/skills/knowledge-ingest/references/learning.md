@@ -31,10 +31,9 @@ Test on 3–5 items before the rest.
 
 ## Scribe runs
 
-Both scribes apply the rules above. For Memory, save single-passage lessons with
-`knowledge_remember`, its `excerpt` the cited passage and its `attribution`
-the source and date; do not attach whole transcripts or files. When a lesson
-changes what an existing page's State says, rewrite that topic too.
+Both scribes apply the rules above. Use the source-specific save and completion
+steps below. When a lesson changes what an existing page’s State says, rewrite
+that topic too.
 
 ### Learn from conversations
 
@@ -50,7 +49,10 @@ owner's time zone).
    progress. If an entry is ambiguous, verify its original time and normalize
    only that entry before continuing.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
-   active only or `"all"` to include archived, and `excludeSubagents: true`. Follow
+   active only or `"all"` to include archived, and `excludeSubagents: true`.
+   List across channels without `relationship`, `ownerId`, or `creatorId`:
+   an authorized chat need not be linked to the dashboard profile. If `visibility.mode`
+   is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
    activity is inside the prompt's window. Exclude this run, sessions whose
    `displayName` or `label` starts with `Scribe · `. For each page, send all eligible keys
@@ -58,11 +60,11 @@ owner's time zone).
    (`sessionKey`, `updatedAt`). An empty inventory is an empty plan. Only keys
    it returns as `pending` need work. A `covered` entry is already learned;
    count zero new writes for it and continue. A later plan cannot cancel earlier work.
-3. **Learn.** Read only keys returned by this run's in-scope list with
-   `sessions_history`, only messages after the corresponding checkpoint. A checkpoint
-   is a cursor, not a source list: ignore old entries that do not match a listed
-   key, including entries for other agents. Leave those entries and existing
-   claims unchanged for the owner to review.
+3. **Learn.** Use `sessions_history` only for pending keys from this run's
+   in-scope list. Learn only from messages newer than the corresponding checkpoint.
+   A checkpoint is a cursor, not a source list: ignore old entries that do not
+   match a listed key, including entries for other agents. Leave those entries
+   and existing claims unchanged for the owner to review.
    If `sessions_history` returns the error `No session found` for a listed key,
    count that conversation as skipped, leave its checkpoint unchanged, and
    continue with the next listed conversation without retrying. This is not a
@@ -84,6 +86,12 @@ owner's time zone).
    publish lessons or a checkpoint for any part of that incomplete window, even
    if newer messages are readable. Do not retry it again in this run. This is
    not a failed step, but it is not a learned or missing conversation either.
+   If this key's entry in `previousCursors` has `recoverBoundary: true` and the
+   complete read returns only the message at its saved `through` timestamp,
+   call `knowledge_finish_conversation` with that `sessionKey`, the same `through`
+   and `lessons: []`. This refreshes listing activity, not the lessons. Do not
+   learn from that message again. Go directly to step 5. The cursor alone
+   is not enough: an empty history is still a skip.
    Make required corrections and subject-page updates only after the entire new
    window is readable. Never advance past a gap or unresolved write.
 4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
@@ -112,10 +120,7 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`), and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
-saved by `/new` or `/reset`.
+The tool lists the selected Memory files from the agent’s configured memory folders, including daily and reset notes. Search can be off. Use the returned paths rather than assuming a filename or folder.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
@@ -125,20 +130,48 @@ completed path with the same hash is already covered. Leave all originals intact
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending file with `read`. A daily note’s date dates its facts unless
-   the text gives another.
+2. Read each pending file through its final page with `read`, following each
+   continuation. A daily note’s filename dates the note and anchors relative
+   expressions in its text, not undated facts. Resolve relative dates against
+   that source date, never the import date, and preserve their precision.
+   For each resolved field, include `sourceRelativeDates` on its item, keyed
+   by that field (`occurred_at`, `due_at`, `valid_from`, or `expires_at`), with
+   the verbatim supporting phrase as `quote` and its exact relative
+   `expression`. Quote only the relevant event, not surrounding calendar dates
+   or other events. This applies in any source language. Only `occurred_at`
+   supports year/month precision. A commitment’s `due_at` needs a calendar day
+   or offset timestamp. Put resolved month/year-only deadlines in the claim
+   text and retain the original excerpt. Omit `due_at` and
+   `sourceRelativeDates.due_at`; do not invent a day or move the deadline to
+   `occurred_at`. Do not invent a time or time zone. `valid_from` and
+   `expires_at` still require source-supported UTC timestamps; omit them if
+   only a day is known.
+   Explicit event dates take precedence:
+   remembering an older event today does not date that event today.
+   When an explicit date matches the filename, quote it with the claim it
+   describes. Omit unstated dates, not supported relative dates. If a date is
+   unresolved, reread the file before completing it and retain the original
+   claim wording and supporting passage when correcting its date evidence.
+   Invalid relative evidence saves nothing from that call. Correct it and
+   resubmit the whole batch, not only the affected claim.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
-   `operation: "complete"`, the returned `file: {path, sha256}`, and
-   `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
-   the excerpt. Give each supported decision, preference, fact, commitment or
+   `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
+   `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from
+   **that source** as the excerpt. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
    citation, then records completion. For a large source, use `operation: "save"`
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path and hash. A legacy file-only
-   import that exposes `knowledge_remember` uses it for workspace claims and
-   retains its original path-and-hash completion call.
-5. Follow each `nextAction`. Finish the other files if a source cannot be read
+4. A legacy file-only import that exposes `knowledge_remember`
+   can save a file excerpt in one call. Set
+   `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
+   `end_line`. For previously retained files, use `evidence.source` as `source`
+   in place of `filePath`.
+   In both cases, complete with the original path and hash and the final page’s `readReceipt`.
+5. Follow each `nextAction`. When it requests a saved-memory import, call
+   `knowledge_memory_import_progress` with `{"operation":"import_lancedb"}`.
+   Knowledge copies the selected agent’s saved rows directly. Do not supply claims,
+   excerpts or workspace files in that call. Keep any recovery instructions in the final report.
+   Finish the other files if a source cannot be read
    and report the gap. End with `done` only when all selected files are accounted for.

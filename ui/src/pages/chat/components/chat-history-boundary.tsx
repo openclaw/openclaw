@@ -1,5 +1,4 @@
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
-// In-flow "earlier history" boundary rendered above the virtualized transcript.
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
@@ -14,8 +13,6 @@ export type ChatHistoryBoundaryProps = {
   onSearchEarlier?: () => Promise<boolean>;
 };
 
-// Keep the original scroll margin: a taller retiring header can require a
-// negative scroll offset when a short final page arrives at the top edge.
 export const CHAT_HISTORY_BOUNDARY_HEIGHT_PX = 44;
 
 export function ChatHistoryBoundary(

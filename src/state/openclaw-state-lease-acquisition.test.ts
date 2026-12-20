@@ -294,7 +294,6 @@ it.each(["maintenance", "generic", "cancelled"] as const)(
         .spyOn(stateDatabaseOpen, "openUnpublishedStateDatabase")
         .mockImplementation((options) => {
           const database = open(options);
-          // Keep initialization and ownership real; only its elapsed cost is simulated.
           if (clock) {
             clock.mockReturnValue(2_500);
             controller.abort(new Error("cancel preparation"));
@@ -398,7 +397,6 @@ it.each(["acquired", "held", "store-unavailable"] as const)(
           expect(error).toMatchObject({ cause: { errcode: 5 } });
           throw error;
         } finally {
-          // The caller ends before the awaiting lease owner consumes the worker's result.
           controller.abort(new Error("cancel pending acquisition"));
         }
       });

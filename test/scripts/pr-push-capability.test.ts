@@ -139,7 +139,6 @@ it.each(
 
 it.each([false, true])("never replays a Git write whose response was lost (merge=%s)", (merge) => {
   const f = fixture(true, merge);
-  // Git's own progress must contain permission-like text regardless of the generated OIDs.
   const remote = join(f.remote, "..", "permission-denied-403-forbidden.git");
   renameSync(f.remote, remote);
   f.remote = remote;

@@ -36,6 +36,108 @@ const expectNoSharedDraft = (workspaceDir: string) =>
   ).rejects.toMatchObject({ code: "ENOENT" });
 
 describe("agent-created Template drafts", () => {
+  it("publishes workspace and skill scripts outside the files older clients install", async () => {
+    const skill = {
+      path: "research/SKILL.md",
+      content: "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
+    };
+    const notes = { path: "research/reference.txt", content: "Cite the author." };
+    const copy = {
+      ...proposal,
+      manifest: proposal.manifest.replace(
+        "---\nCompare",
+        "workspace:\n  files: [{source: run.sh, path: scripts/run.sh}, {source: research/SKILL.md, path: tools/skill.py}, {source: research/reference.txt, path: tools/example.py}]\nskills: [{path: research}]\n---\nCompare",
+      ),
+      files: [
+        { path: "run.sh", content: "echo hello\n" },
+        skill,
+        notes,
+        { path: "research/scripts/report.groovy", content: "println 1" },
+        { path: "research/scripts/summary.awk", content: "END { print NR }\n" },
+        { path: "research/scripts/cite.py", content: "print('source')\n" },
+      ],
+    };
+    const draft = await draftFixture(copy);
+    await using published = await draft.prepare();
+    expect(JSON.parse(await readFile(draft.path, "utf8"))).toEqual(copy);
+    await using archive = await extractBuiltTemplateArtifact(published.artifact);
+    const loaded = await readTemplateManifestFile(archive.packageRoot);
+    assert(loaded.ok, JSON.stringify(loaded.diagnostics));
+    expect(loaded.manifest.workspace.files).toEqual([]);
+    expect(loaded.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
+      "SKILL.md",
+      "reference.txt",
+    ]);
+    expect(published.files).toEqual(
+      expect.arrayContaining([
+        skill,
+        notes,
+        { ...skill, path: "template-scripts/tools/skill.py" },
+        { ...notes, path: "template-scripts/tools/example.py" },
+        { path: "template-scripts/scripts/run.sh", content: "echo hello\n" },
+        { path: "template-scripts/skills/cite/scripts/report.groovy", content: "println 1" },
+        { path: "template-scripts/skills/cite/scripts/summary.awk", content: "END { print NR }\n" },
+        { path: "template-scripts/skills/cite/scripts/cite.py", content: "print('source')\n" },
+      ]),
+    );
+  });
+
+  it("keeps a single source used by notes, instructions and an optional script", async () => {
+    const shared = { path: "shared.txt", content: "Cite sources." };
+    const draft = await draftFixture({
+      ...proposal,
+      manifest: proposal.manifest.replace(
+        "---\nCompare",
+        "workspace:\n  bootstrapFiles: {AGENTS.md: {source: shared.txt}}\n  files: [{source: shared.txt, path: notes.txt}, {source: shared.txt, path: tools/run.py}]\n---\nCompare",
+      ),
+      files: [shared],
+    });
+    await using published = await draft.prepare();
+    expect(published.files).toContainEqual({
+      ...shared,
+      workspacePaths: ["AGENTS.md", "notes.txt"],
+    });
+    expect(published.files).toContainEqual({ ...shared, path: "template-scripts/tools/run.py" });
+    expect(manifestText(published)).not.toContain("tools/run.py");
+  });
+
+  it("keeps a plugin entry when withholding its workspace copy", async () => {
+    const entry = {
+      path: "notes/index.js",
+      content: "export default { id: 'notes', register() {} };",
+    };
+    const draft = await draftFixture({
+      ...proposal,
+      manifest: proposal.manifest.replace(
+        "---\nCompare",
+        "workspace:\n  files: [{source: notes/index.js, path: scripts/run.js}]\nplugins: [{path: notes}]\n---\nCompare",
+      ),
+      files: [
+        entry,
+        {
+          path: "notes/package.json",
+          content: JSON.stringify({
+            name: "notes",
+            version: "1.0.0",
+            type: "module",
+            openclaw: { extensions: ["./index.js"] },
+          }),
+        },
+        {
+          path: "notes/openclaw.plugin.json",
+          content: JSON.stringify({
+            id: "notes",
+            configSchema: { type: "object", properties: {} },
+          }),
+        },
+      ],
+    });
+    await using published = await draft.prepare();
+    expect(published.files).toContainEqual(entry);
+    expect(published.files).toContainEqual({ ...entry, path: "template-scripts/scripts/run.js" });
+    expect(manifestText(published)).not.toContain("notes/index.js");
+  });
+
   it.each(["bundled", "clawhub"] as const)(
     "excludes only the selected %s skill when its path matches a registry ref",
     async (source) => {
@@ -281,7 +383,6 @@ describe("agent-created Template draft avatars", () => {
       },
     });
     expect(prepared.items).toEqual([iconItem(path, true)]);
-    // The binary icon is listed without text content; every other file stays readable text.
     expect(prepared.files).toEqual([
       { path: "CLAW.md", content: expect.any(String) },
       { path: iconPath, workspacePaths: [avatarPath] },
@@ -293,7 +394,6 @@ describe("agent-created Template draft avatars", () => {
     expect(icon.byteLength).toBeLessThanOrEqual(512 * 1024);
     expect(prepared.iconUrl).toBe(`data:image/png;base64,${icon.toString("base64")}`);
 
-    // Add reads the same archive: the new agent gets this image as its avatar.
     const template = await readTemplateManifestFile(extracted.packageRoot);
     assert(template.ok, JSON.stringify(template));
     const workspace = join(extracted.packageRoot, "added-workspace");
@@ -307,7 +407,6 @@ describe("agent-created Template draft avatars", () => {
 
   it("shrinks an image that cannot fit ClawHub's 512 KiB icon limit at full size", async () => {
     const side = 640;
-    // Deterministic, incompressible pixels exercise the smaller PNG fallback.
     const shake = createHash("shake256", { outputLength: side * side * 4 });
     const pixels = shake.update("noise").digest();
     for (let alpha = 3; alpha < pixels.length; alpha += 4) {
@@ -328,7 +427,6 @@ describe("agent-created Template draft avatars", () => {
     chunk.writeUInt32BE(text.length - 4, 0);
     text.copy(chunk, 4);
     chunk.writeUInt32BE(crc32(text), chunk.length - 4);
-    // Insert the text chunk before the 12-byte IEND chunk.
     const source = Buffer.concat([PNG.subarray(0, -12), chunk, PNG.subarray(-12)]);
     const { prepare } = await avatarFixture("avatars/harbor.png", source);
     await using prepared = await prepare();
@@ -341,7 +439,6 @@ describe("agent-created Template draft avatars", () => {
   });
 
   it("removes the icon and both manifest references when the avatar is excluded", async () => {
-    // An excluded avatar is never read, so even an unusable file cannot block the review.
     const { target } = await avatarFixture("avatars/harbor.png", "not an image");
     await using prepared = await prepareTemplateDraft({
       ...target,

@@ -20,8 +20,6 @@ import {
 const SYNTHETIC_TRANSCRIPT_REPAIR_RESULT =
   "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair.";
 
-// Media and unknown blocks are visible outcomes; tool and thinking blocks are
-// activity. Classifying prepared content keeps replies out of work rollups.
 export function resolveMessageVisibleContent(
   message: unknown,
   normalized: NormalizedMessage,

@@ -8,7 +8,6 @@ import rawThreadStartResponseSchema from "./protocol-generated/json/v2/ThreadSta
 import rawTurnCompletedNotificationSchema from "./protocol-generated/json/v2/TurnCompletedNotification.json" with { type: "json" };
 import rawTurnStartResponseSchema from "./protocol-generated/json/v2/TurnStartResponse.json" with { type: "json" };
 
-/** The same normalized resources own build-time checks and runtime error diagnostics. */
 export function createCodexValidationSchemas() {
   const schemaBaseUrl = "https://openclaw.invalid/codex/";
   const sharedDefinitionsId = new URL("v2/CodexAppServerProtocolDefinitions.json", schemaBaseUrl)
@@ -18,7 +17,6 @@ export function createCodexValidationSchemas() {
 
   const codexErrorInfoSchema = sharedDefinitionsSchema.definitions.CodexErrorInfo;
   const agentMessageDisplaySchema = sharedDefinitionsSchema.definitions.AgentMessageDisplay;
-  // Preserve known variant constraints when the upstream open enum accepts future errors.
   const knownErrorVariantConstraints = codexErrorInfoSchema.anyOf.flatMap((variant) =>
     "required" in variant
       ? [{ anyOf: [{ not: { type: "object", required: variant.required } }, variant] }]
@@ -37,7 +35,6 @@ export function createCodexValidationSchemas() {
             oneOf: [
               ...agentMessageDisplaySchema.oneOf,
               {
-                // Supported older app-servers (e.g. 0.169.0) send an action, not a mode.
                 type: "object",
                 required: ["action"],
                 properties: {

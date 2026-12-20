@@ -312,8 +312,6 @@ async function main(): Promise<number> {
   const runtimePackPlan = resolveRuntimePackPlan(args);
   const runtimePackEnv = runtimePackPlan ? resolveRuntimePackEnvironment(npmEnv) : null;
   if (runtimePackPlan && runtimePackEnv && supportsPreparedRuntimePack(runtimePackEnv)) {
-    // This adapter-only archive is installed into OCM and never published.
-    // Standard npm pack still runs the full package build.
     const { withNpmPackSource } = await import("./lib/package-bundled-links.mts");
     const cwd = process.cwd();
     return runPreparedRuntimePack(

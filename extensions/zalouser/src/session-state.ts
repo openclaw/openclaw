@@ -171,7 +171,6 @@ export async function refreshStoredZaloCredentials(
   };
   let observed = await store.observe(key);
   while (isCurrent()) {
-    // Logout's durable marker also fences a refresh already dispatched to the worker.
     const next = prepare(observed.value);
     if (!next) {
       return null;
@@ -206,7 +205,6 @@ export async function clearStoredZaloCredentials(
   for (;;) {
     const hadCredentials =
       normalizeStoredZaloCredentials(observed.value, normalizedProfile) !== null;
-    // Revocation and the returned presence flag describe the same committed row.
     const result = await store.compareAndApply(key, observed.comparison, {
       operation: "update",
       action: "set",

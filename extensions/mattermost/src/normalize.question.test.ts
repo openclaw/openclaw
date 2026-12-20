@@ -1,4 +1,3 @@
-// Mattermost tests cover ask_user question encoding in presentations.
 import { describe, expect, it } from "vitest";
 import { parseMattermostQuestionContext, resolveMattermostPresentation } from "./normalize.js";
 
@@ -48,7 +47,6 @@ describe("resolveMattermostPresentation question actions", () => {
     const payload = questionPayload();
     payload.presentation.blocks[1]!.buttons!.push({
       label: "Other…",
-      // The Gateway has no option index for free-form input.
       action: { type: "question", questionId: QUESTION_ID, intent: "custom-input" },
     } as never);
 

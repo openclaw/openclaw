@@ -14,7 +14,6 @@ import { formatTokenCount } from "../utils/token-format.js";
 import type { SessionInfo } from "./tui-types.js";
 
 const REPLACEMENT_CHAR_RE = /\uFFFD/g;
-// Preserve TAB, LF, and CR for Markdown layout; remove every other C0/DEL/C1 control.
 const RENDER_CONTROL_CHARS_RE = new RegExp(
   String.raw`[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]`,
   "g",
@@ -27,7 +26,6 @@ const BIDI_CONTROL_GLOBAL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 const RTL_ISOLATE_START = "\u2067";
 const RTL_ISOLATE_END = "\u2069";
 
-/** Format the compact TUI footer from authoritative session and process state. */
 export function formatTuiFooter(params: {
   agentLabel: string;
   sessionLabel: string;
@@ -36,7 +34,6 @@ export function formatTuiFooter(params: {
   deliver: boolean;
 }): string {
   const { sessionInfo } = params;
-  // Keep routing/provider/profile details in session state, not the compact footer.
   const model = splitTrailingAuthProfile(sessionInfo.model ?? "").model || "unknown";
   const thinkingLevel = params.thinkingLevel?.trim();
   const fastLabel =
@@ -128,7 +125,6 @@ export function sanitizeRenderableLine(text: string): string {
   return applyRtlIsolation(line);
 }
 
-/** Render error causes without exposing secrets or terminal control sequences. */
 export function formatTuiErrorMessage(error: unknown): string {
   return sanitizeRenderableText(formatErrorMessage(error));
 }
@@ -201,7 +197,6 @@ function resolveTuiAttachmentBlockKind(block: Record<string, unknown>): TuiAttac
   return mimeKind === "image" || mimeKind === "audio" || mimeKind === "video" ? mimeKind : "file";
 }
 
-/** Keep optimistic session projection aligned with the terminal's attachment renderer. */
 export function isTuiAssistantAttachmentBlock(block: unknown): boolean {
   const entry = asMessageRecord(block);
   return entry ? resolveTuiAttachmentBlockKind(entry) !== null : false;
@@ -219,7 +214,6 @@ function resolvePersistedTuiAttachmentKind(
   return "file";
 }
 
-/** Render attachment summaries and failures without exposing source metadata. */
 function formatTuiAssistantContent(message: unknown, contentText: string): string {
   const record = asMessageRecord(message);
   const content = record?.content;
@@ -244,8 +238,6 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
         code === "invalid-reference") &&
       (kind === "image" || kind === "audio" || kind === "video" || kind === "document")
     ) {
-      // Assistant attachment labels can contain private paths or capability URLs.
-      // Reuse the actionable receipt wording, but keep the TUI's generic labels.
       failures.push({ code, kind, label: `${kind === "document" ? "file" : kind} attachment` });
     }
   }
@@ -376,8 +368,6 @@ function extractUserAttachmentText(record: Record<string, unknown>): string {
     return attachments.join("\n");
   }
 
-  // Gateway-persisted attachment-only turns keep blank content and carry
-  // their authoritative attachments in __openclaw.media instead.
   return (readPersistedMediaFacts(record) ?? [])
     .filter((fact) => fact.path || fact.url || fact.contentType || fact.kind)
     .map((fact) => (isImageMediaFact(fact) ? "Attached image" : "Attached file"))
@@ -398,7 +388,6 @@ export function extractTextFromMessage(
     const contentText =
       [visible, pairingQr].filter(Boolean).join("\n\n") || formatAssistantErrorFromRecord(record);
     return composeThinkingAndContent({
-      // History is stateless; the stream assembler retains hidden thinking for later toggles.
       thinkingText: opts?.includeThinking ? extractThinkingFromMessage(record) : "",
       contentText:
         opts?.includeAttachments !== false
@@ -422,7 +411,6 @@ export function extractTextFromMessage(
   return formatAssistantErrorFromRecord(record);
 }
 
-/** Extract abort-visible text while keeping attachment-only aborts diagnostic-only. */
 export function extractTuiAbortedText(message: unknown, includeThinking: boolean): string {
   return extractTextFromMessage(message, { includeThinking, includeAttachments: false });
 }

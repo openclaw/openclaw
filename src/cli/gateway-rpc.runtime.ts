@@ -1,4 +1,5 @@
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -14,6 +15,7 @@ import { withProgress } from "./progress.js";
 export type GatewayRpcExtraOptions = {
   clientName?: Parameters<typeof callGateway>[0]["clientName"];
   mode?: Parameters<typeof callGateway>[0]["mode"];
+  caps?: Parameters<typeof callGateway>[0]["caps"];
   deviceIdentity?: Parameters<typeof callGateway>[0]["deviceIdentity"];
   signal?: Parameters<typeof callGateway>[0]["signal"];
   expectFinal?: boolean;
@@ -30,7 +32,6 @@ type GatewayCliTransportRpcOpts = Omit<GatewayRpcOpts, "timeout"> & {
 
 const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 30_000;
 
-/** Database-free RPCs do not need the local store's credentials. */
 export async function prepareCliGatewayStateAccess(): Promise<void> {
   if (getDatabaseEngineSelection()) {
     return;
@@ -72,7 +73,6 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
 ) {
   assertGatewayCliMessageContext(method);
   const localPortOverride = resolveGatewayLocalPortOverride(opts);
-  // Progress is disabled for JSON output so stdout stays parseable.
   const showProgress = extra?.progress ?? opts.json !== true;
   const timeoutMs =
     extra?.timeoutMs !== undefined
@@ -114,6 +114,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         localPortOverride,
         clientName: extra?.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
         mode: extra?.mode ?? GATEWAY_CLIENT_MODES.CLI,
+        caps: extra?.caps ?? [GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS],
       }),
   );
 }

@@ -6,7 +6,6 @@ import { requestBytes } from "./openclaw-state-read-request.js";
 import type { OpenClawStateReadRequest } from "./openclaw-state-read.types.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
-/** The existing read worker retains PostgreSQL's exporter until discovery readers drain. */
 export async function openPostgresStateReadSnapshot(
   context: OpenClawStateWorkerContext,
   signal: AbortSignal,
@@ -40,12 +39,10 @@ export async function openPostgresStateReadSnapshot(
     diagnosticOperation: "state.snapshot",
     signal: setup.signal,
     async onRequest(value) {
-      // This ID comes directly from PostgreSQL through the private read-worker channel.
       if (typeof value !== "string" || !/^[0-9A-Fa-f-]+$/.test(value)) {
         throw new Error("Invalid PostgreSQL discovery snapshot");
       }
       setup.signal.throwIfAborted();
-      // Once exported, the read scope keeps it alive through cancellation and drainage.
       signal.removeEventListener("abort", abortSetup);
       ready.resolve(value);
       await release.promise;

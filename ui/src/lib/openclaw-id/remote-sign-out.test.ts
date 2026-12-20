@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { signOutOfRemoteOpenClawId } from "./remote-sign-out.ts";
 
-// Model only the loader's public message/ack boundary; no live session is touched.
 function loader(ok: boolean | "never answers", logoutUrl?: string) {
   const assign = vi.fn();
   const close = vi.fn();

@@ -72,12 +72,11 @@ it("shares singleton index buckets without coupling alias collisions or removals
       { ...target, key: "agent:main:11111111-1111-4111-8111-111111111111" },
       original,
     ),
-    entry: original,
+    entry: { ...original, usageFamilySessionIds: [original.sessionId, "replacement"] },
   };
   first.parents.add("logical:main\0agent:main:parent");
   indexSessionRow(first, indexes);
   const buckets = Object.values(indexes).flatMap((index) => Array.from(index.values()));
-  // One retained bucket per row, not one copy per lookup alias.
   expect(new Set(buckets).size).toBe(1);
   const singleton = buckets[0]!;
   const second = { ...first, key: "agent:main:other" };
@@ -88,20 +87,26 @@ it("shares singleton index buckets without coupling alias collisions or removals
   expect([...indexes.byKey.get("id:session")!]).toEqual([firstId, secondId]);
   expect([...indexes.byKey.get(`key:${first.key}`)!]).toEqual([firstId]);
   expect([...singleton]).toEqual([firstId]);
+  expect(indexes.byKey.has("usage-history:session")).toBe(false);
+  expect([...indexes.byKey.get("usage-history:replacement")!]).toEqual([firstId, secondId]);
   const replaced = {
     ...first,
     storedEntry: { ...original, label: "Renamed" },
-    entry: { ...original, sessionId: "replacement", label: "Renamed" },
+    entry: { ...first.entry, sessionId: "replacement", label: "Renamed" },
     parents: new Set<string>(),
   };
   indexSessionRow(replaced, indexes, false, first);
   expect([...indexes.byAgent.get("main")!]).toEqual([firstId, secondId]);
   expect([...indexes.byKey.get("id:session")!]).toEqual([secondId]);
   expect([...indexes.byKey.get("id:replacement")!]).toEqual([firstId]);
+  expect([...indexes.byKey.get("usage-history:session")!]).toEqual([firstId]);
+  expect([...indexes.byKey.get("usage-history:replacement")!]).toEqual([secondId]);
   expect([...indexes.byParent.get("logical:main\0agent:main:parent")!]).toEqual([secondId]);
   expect(indexes.byKey.has("url-slug:synthetic-session")).toBe(false);
   expect([...indexes.byKey.get("url-slug:renamed")!]).toEqual([firstId]);
   indexSessionRow(first, indexes, false, replaced);
+  expect(indexes.byKey.has("usage-history:session")).toBe(false);
+  expect([...indexes.byKey.get("usage-history:replacement")!]).toEqual([secondId, firstId]);
   expect(indexes.byKey.has("url-slug:renamed")).toBe(false);
   indexSessionRow(first, indexes, true);
   expect(indexes.byKey.has(`key:${first.key}`)).toBe(false);
@@ -187,7 +192,7 @@ it("reuses search fields across equal reads and refreshes replaced entries", asy
       for (const [fields, query] of [
         [{ label: "Renamed session" }, "Renamed session"],
         [{ label: undefined, displayName: "New display title" }, "New display title"],
-        [{ modelProvider: "synthetic", model: "new-model" }, "synthetic/new-model"],
+        [{ modelProvider: "synthetic", model: "new-model" }, "synthetic/new-mo"],
       ] satisfies [Partial<SessionEntry>, string][]) {
         acquire({ ...row.entry!, ...fields });
         expect(search(query)).toEqual([target.key]);
@@ -241,7 +246,6 @@ it("keeps accepted facts and sharing revisions when database reads return equal 
     let next: records.Row | undefined;
     try {
       next = acquire(row, reread);
-      // One value comparison admits a fresh database snapshot; acquisition reuses that fact.
       expect(
         compare.mock.calls.filter(([left, right]) => left === reread || right === reread),
       ).toHaveLength(1);
