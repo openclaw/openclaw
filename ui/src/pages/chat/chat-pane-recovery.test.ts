@@ -601,15 +601,18 @@ it.each([
   ["event", "Hello!"],
   ["withdrawn", "Hello!", ""],
   ["corrected", "Hello!", "Hi"],
+  ["history", "Hello!", "Hi"],
+  ["tool saved", "Before tool\nDraft"],
   ["tool withdrawal", "Before tool\nDraft", ""],
+  ["tool prefix", "Before tool\nDraft", "Before tool"],
   ["tool correction", "Before tool\nDraft", "Before tool\nCorrected"],
   ["append", "Draft", "Draft expanded"],
   ["group", "Hello!"],
   ["placement", "Hello!"],
-  ["saved", "Hello!"],
+  ["saved", "Draft"],
+  ["saved toolUse", "Hello!"],
   ["absent", null],
-  ["empty", ""],
-  ["spaces", "   "],
+  ["blank", "   "],
   ["hidden", "HEARTBEAT_OK"],
 ] as const)(
   "keeps the visible reply until history replaces it after a terminal row %s",
@@ -634,14 +637,18 @@ it.each([
     };
     const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
     const tool = delivery.startsWith("tool ");
-    const reply = untimedMessage("assistant", text ?? "Hello!", { id: "reply", seq: 2, runId });
+    const savedFirst = delivery.startsWith("saved");
+    const savedText = delivery === "tool saved" ? "Before tool\nFinal" : (text ?? "Hello!");
+    const reply = {
+      ...untimedMessage("assistant", savedText, { id: "reply", seq: 2, runId }),
+      stopReason: delivery === "saved toolUse" ? "toolUse" : "stop",
+    };
     const saved = text === "" ? [prompt] : [prompt, reply];
     const host = makeChatHost({
       sessionKey: active.key,
       currentSessionId: active.sessionId,
       chatRunId: runId,
-      chatStream: stream,
-      chatMessages: delivery === "saved" ? [prompt, reply] : [prompt],
+      chatMessages: savedFirst ? [prompt, reply] : [prompt],
       sessionsResult: sessionsResult(active),
       requestHandlers: {
         "chat.history": { messages: saved, sessionId: idle.sessionId, sessionInfo: idle },
@@ -654,11 +661,41 @@ it.each([
     const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
     cleanups.push(unsubscribe);
 
+    const run = { sessionKey: active.key, runId };
+    const delta = (value: string, seq: number, replace: boolean) =>
+      emitGatewayEvent(pane.state, "chat", {
+        ...run,
+        state: "delta",
+        seq,
+        replace,
+        message: { role: "assistant", content: [{ type: "text", text: value }] },
+      });
+    if (stream !== null) {
+      delta(stream, 1, false);
+    }
     if (tool) {
-      pane.state.chatStreamSegments = [{ text: "Before tool", ts: 1, runId, toolCallId: "call" }];
+      emitGatewayEvent(pane.state, "agent", {
+        ...run,
+        seq: 2,
+        ts: 1,
+        stream: "tool",
+        data: {
+          phase: "start",
+          name: "read",
+          toolCallId: "call",
+          textLengthBeforeTool: "Before tool".length,
+        },
+      });
     }
     if (delivery === "publication") {
       host.sessions.reconcile(idle);
+    } else if (delivery === "history") {
+      host.request.mockResolvedValueOnce({
+        messages: [prompt],
+        sessionId: idle.sessionId,
+        sessionInfo: idle,
+      });
+      await loadChatHistory(pane.state);
     } else {
       const row =
         delivery === "placement" ? { ...idle, lastRunId: undefined, status: undefined } : idle;
@@ -679,32 +716,39 @@ it.each([
     } else {
       expect(host).toMatchObject({ chatRunId: null, chatStream: null });
     }
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
-    expect(renderedTranscript(pane.state)).toEqual([
-      { role: "user", text: "Say hello" },
-      ...(tool
-        ? ["Before tool", "Draft"]
-        : stream === "Hello!" || stream === "Draft"
-          ? [stream]
-          : []
-      ).map((part) => ({ role: "assistant", text: part })),
-    ]);
-    if (text !== undefined) {
-      const run = { sessionKey: active.key, runId };
-      emitGatewayEvent(pane.state, "chat", {
+    expectRequestCounts(host.request, { "chat.history": 1 });
+    if (delivery === "tool saved") {
+      emitGatewayEvent(pane.state, "session.message", {
         ...run,
-        state: "delta",
-        replace: delivery !== "append",
-        deltaText: text,
-        message: { role: "assistant", content: [{ type: "text", text }] },
+        message: reply,
+        messageId: "reply",
+        messageSeq: 2,
+        hasActiveRun: false,
       });
-      const expected = [
+    }
+    if (savedFirst || delivery === "tool saved") {
+      delta("Outdated draft", 3, true);
+      expect(host.chatRunId).toBeNull();
+    }
+    const expectReply = (...answers: string[]) =>
+      expect(renderedTranscript(pane.state)).toEqual([
         { role: "user", text: "Say hello" },
-        ...(text ? [{ role: "assistant", text }] : []),
-      ];
-      expect(renderedTranscript(pane.state)).toEqual(expected);
-      emitGatewayEvent(pane.state, "chat", { ...run, state: "final" });
-      expect(renderedTranscript(pane.state)).toEqual(expected);
+        ...answers.filter(Boolean).map((answer) => ({ role: "assistant", text: answer })),
+      ]);
+    if (savedFirst || delivery === "tool saved") {
+      expectReply(savedText);
+    } else if (tool) {
+      expectReply("Before tool", "Draft");
+    } else {
+      expectReply(delivery === "hidden" || delivery === "blank" ? "" : (stream ?? ""));
+    }
+    if (text !== undefined) {
+      delta(text, 3, delivery !== "append");
+      const parts = text.split("\n");
+      expectReply(...parts);
+      emitGatewayEvent(pane.state, "chat", { ...run, state: "final", seq: 4 });
+      delta("Outdated draft", 3, true);
+      expectReply(...parts);
     }
     const history = getChatHistoryLoadState(host);
     if (history.phase === "in-flight") {
@@ -713,9 +757,9 @@ it.each([
     expect(host.chatMessages).toEqual(saved);
     expect(host).toMatchObject({ chatRunId: null, chatStream: null });
     pane.applySessionsState(host.sessions.state);
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
-      text !== undefined ? 2 : 1,
-    );
+    expectRequestCounts(host.request, {
+      "chat.history": text !== undefined || delivery === "tool saved" ? 2 : 1,
+    });
   },
 );
 

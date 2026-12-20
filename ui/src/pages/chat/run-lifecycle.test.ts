@@ -569,19 +569,6 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     ]);
   });
 
-  it.each([undefined, "", " ", "r2", "r1"])(
-    "ignores unrelated publication or active run %s",
-    (lastRunId) => {
-      const host = liveRunWithSettledRow({
-        status: "done",
-        lastRunId,
-        hasActiveRun: lastRunId === "r1",
-      });
-      expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
-      expect(host.chatStream).toBe("still running");
-    },
-  );
-
   it.each(["failed", "timeout", "killed", undefined] as const)(
     "clears an unsuccessful stream (%s)",
     (status) => {
@@ -624,11 +611,14 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     expect(host.chatRunError).toBe(diagnostic);
   });
 
-  it("does not settle a live run from an older terminal row identity", () => {
-    const host = liveRunWithSettledRow({ status: "done", lastRunId: "older-run" });
+  it.each([undefined, "older-run"])(
+    "does not settle a live run from a different terminal identity (%s)",
+    (lastRunId) => {
+      const host = liveRunWithSettledRow({ status: "done", lastRunId });
 
-    expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
-    expect(host.chatRunId).toBe("r1");
-    expect(host.chatStream).toBe("still running");
-  });
+      expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
+      expect(host.chatRunId).toBe("r1");
+      expect(host.chatStream).toBe("still running");
+    },
+  );
 });

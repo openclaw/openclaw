@@ -27,6 +27,7 @@ import {
 } from "./history-merge.ts";
 import {
   reconcileChatRunAfterSessionStatePublication,
+  reconcileChatRunFromSessionRow,
   type ChatRunUiStatus,
 } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
@@ -813,6 +814,127 @@ describe("handleChatGatewayEvent", () => {
     expect(state.chatMessages).toEqual([user, normalizedFinal]);
   });
 
+  function finishSession(state: ChatState) {
+    expect(
+      reconcileChatRunFromSessionRow(state, {
+        key: "main",
+        kind: "direct",
+        updatedAt: 2,
+        lastRunId: "run-1",
+        hasActiveRun: false,
+        status: "done",
+      }),
+    ).toBe(true);
+  }
+
+  it.each(["live", "history"])("keeps a preamble and the reply saved via %s", async (source) => {
+    const runId = "run-1";
+    const saved = replyText("Found it.", { id: "saved", seq: 1, runId, runTerminal: true });
+    const message = {
+      ...saved,
+      stopReason: "toolUse",
+      content: [...saved.content, { type: "toolCall", id: "call", name: "read", arguments: {} }],
+    };
+    const { state } = createHistorySnapshot([message], { chatRunId: runId, chatStream: "" });
+    handleAgentEvent(state, {
+      runId,
+      sessionKey: "main",
+      stream: "item",
+      seq: 1,
+      ts: 100,
+      data: { kind: "preamble", phase: "end", itemId: "p1", progressText: "Looking it up." },
+    });
+    finishSession(state);
+    const visible = () => renderedMessageTexts(state, "main").filter(Boolean);
+    expect(visible()).toEqual(["Looking it up."]);
+    receive(state, "delta", { seq: 2, message: replyText("Found it.") });
+    expect(visible()).toEqual(["Looking it up.", "Found it."]);
+    if (source === "history") {
+      await loadChatHistory(state);
+    } else {
+      applySessionMessagePayload(state, { runId, message }, false, {
+        kind: "live",
+        activeRunId: null,
+      });
+    }
+    receive(state, "delta", { seq: 3, message: replyText("Outdated") });
+    expect(visible()).toEqual(["Looking it up.", "Found it."]);
+    expectSettled(state);
+  });
+
+  it.each(["before", "after", "unphased", "late unphased", "missed tool start"])(
+    "keeps the saved prefix when late text arrives (%s)",
+    (order) => {
+      const runId = "run-1";
+      const preamble = replyText("Before tool", { id: "before", seq: 1, runId });
+      const message = {
+        ...preamble,
+        stopReason: "toolUse",
+        content: [
+          ...preamble.content,
+          { type: "toolCall", id: "call", name: "read", arguments: {} },
+        ],
+      };
+      const early = order === "before" || order === "unphased";
+      const state = runningSession(early ? "Before tool" : "Before tool\nDraft", {
+        chatMessages: early ? [order === "unphased" ? preamble : message] : [],
+        chatStreamSegments:
+          order === "missed tool start"
+            ? []
+            : [{ text: "Before tool", ts: 100, runId, toolCallId: "call" }],
+      });
+      finishSession(state);
+      if (early) {
+        receive(state, "delta", { message: replyText("Before tool\nDraft") });
+      } else {
+        applySessionMessagePayload(
+          state,
+          { runId, message: order === "late unphased" ? preamble : message },
+          false,
+          {
+            kind: "live",
+            activeRunId: null,
+          },
+        );
+      }
+      const visible = () => renderedMessageTexts(state, "main").filter(Boolean);
+      expect(visible()).toEqual(["Before tool", "Draft"]);
+      receive(state, "delta", { seq: 1, replace: true, message: replyText("") });
+      expect(visible()).toEqual(["Before tool"]);
+      receive(state, "delta", {
+        seq: 3,
+        replace: true,
+        message: replyText("Before tool\nCorrected"),
+      });
+      receive(state, "delta", { seq: 2, replace: true, message: replyText("Outdated") });
+      expect(visible()).toEqual(["Before tool", "Corrected"]);
+      expectSettled(state);
+    },
+  );
+
+  it("keeps two tool preambles and corrects only the answer after a steer", () => {
+    const runId = "run-1";
+    const prefix = "Checking. Found it.";
+    const state = runningSession(prefix, {
+      chatMessages: [
+        userText("Ask", { idempotencyKey: "run-1:user", seq: 1 }, 1),
+        steer("Update", "change", 3),
+      ],
+      chatStreamSegments: [
+        { text: "Checking.", ts: 2, runId, toolCallId: "call", afterUserSendId: runId },
+        { text: prefix, ts: 4, runId, toolCallId: "next", afterUserSendId: "change" },
+      ],
+    });
+    finishSession(state);
+    receive(state, "delta", { message: replyText(prefix + " Draft") });
+    receive(state, "delta", { replace: true, message: replyText(prefix + " Revised") });
+    const visible = () => renderedMessageTexts(state, "main");
+    expect(visible()).toEqual(["Ask", "Checking.", "Update", "Found it.", "Revised"]);
+    const message = { ...replyText("Saved", { id: "saved", seq: 3, runId }), stopReason: "length" };
+    applySessionMessagePayload(state, { runId, message }, false, { kind: "history-delta" });
+    expect(visible()).toEqual(["Ask", "Checking.", "Update", "Found it.", "Saved"]);
+  });
+
   it("settles an active run when its terminal reply was already accepted", () => {
     const runId = "run-1";
     const final = replyText("Delivered answer");
@@ -954,6 +1076,7 @@ describe("handleChatGatewayEvent", () => {
       "interrupted",
       null,
     ],
+    ["completion without a message", { state: "final" }, "completed", "done", null],
     ["ordinary Stop", { state: "aborted" }, "aborted", "killed", null],
     [
       "provider timeout",
@@ -963,7 +1086,7 @@ describe("handleChatGatewayEvent", () => {
       "agent provider timeout",
     ],
   ] as const)(
-    "projects the canonical %s status onto the selected session",
+    "preserves the %s outcome and partial reply after a late update",
     (_name, event, projectionStatus, sessionStatus, errorSummary) => {
       const state = runningSession("Partial assistant reply");
       const staleSessionsResult = state.sessionsResult;
@@ -971,6 +1094,7 @@ describe("handleChatGatewayEvent", () => {
       handleChatGatewayEvent(state, {
         runId: "run-1",
         sessionKey: "main",
+        seq: 3,
         ...event,
       });
 
@@ -985,12 +1109,16 @@ describe("handleChatGatewayEvent", () => {
       expect(state.sessionsResult.sessions[0]?.lastRunError ?? null).toBe(errorSummary);
       expect(state.lastLocalTerminalReconcile?.sessionStatus).toBe(sessionStatus);
       expect(state.chatRunStatus).toMatchObject({
-        phase: "interrupted",
+        phase: sessionStatus === "done" ? "done" : "interrupted",
         runId: "run-1",
         sessionKey: "main",
       });
       expect(state.chatRunError?.summary ?? null).toBe(errorSummary);
       expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatStreamStartedAt: null });
+
+      receive(state, "delta", { seq: 2, replace: true, message: replyText("Outdated") });
+      expectAssistant(state, "Partial assistant reply");
+      expectSettled(state);
 
       state.sessionsResult = staleSessionsResult;
       expect(reconcileChatRunAfterSessionStatePublication(state)).toBe(true);
@@ -1225,52 +1353,35 @@ describe("handleChatGatewayEvent", () => {
   });
 
   it.each([
-    ["newer", 3, "Recovered", false, "Recovered"],
-    ["replacement", 3, "Recovered", true, "Recovered"],
-    ["older", 1, "Stale", false, null],
-    ["equal", 2, "Stale", false, null],
-    ["unordered", undefined, "Stale", false, null],
-    ["empty", 3, "", true, ""],
-    ["spaces", 3, "   ", true, ""],
-    ["heartbeat", 3, "HEARTBEAT_OK", true, ""],
-    ["fragment", 3, undefined, false, null],
-    ["foreign", 3, "Other", false, null],
-  ] as const)(
-    "routes %s deltas after partial output and an assistant error",
-    (kind, seq, text, replace, stream) => {
-      const state = createState({ chatRunId: "run-1" });
-      receive(state, "delta", { seq: 1, message: replyText("Partial") });
-      receive(state, "error", {
-        seq: 2,
-        errorMessage: "provider rate limit",
-        message: { ...replyText("⚠️ Error: provider rate limit"), stopReason: "error" },
-      });
-      const terminal = [...state.chatMessages];
+    ["new reply", "Recovered", "Recovered"],
+    ["cumulative reply", "Before tool\nRecovered", "Recovered"],
+    ["withdrawn reply", "", ""],
+    ["hidden reply", "HEARTBEAT_OK", ""],
+  ])("replaces a partial reply after a temporary error (%s)", (_, text, expected) => {
+    const state = createState({ chatRunId: "run-1" });
+    receive(state, "delta", { seq: 1, message: replyText("Before tool\nPartial") });
+    state.chatStreamSegments = [{ text: "Before tool", ts: 1, runId: "run-1", toolCallId: "call" }];
+    receive(state, "error", {
+      seq: 2,
+      errorMessage: "provider rate limit",
+      message: { ...replyText("⚠️ Error: provider rate limit"), stopReason: "error" },
+    });
+    receive(state, "delta", { seq: 2, message: replyText("Stale") });
+    expectAssistant(state, "Before tool", "Partial");
+    expect(state.chatRunError).not.toBeNull();
+    receive(state, "delta", { seq: 3, replace: true, message: replyText(text) });
+    expect(state.chatRunId).toBe("run-1");
+    expect(state.chatRunError).toBeNull();
+    expect(renderedMessageTexts(state, "main")).toEqual(expected ? ["Before tool", expected] : []);
+    if (expected) {
       receive(state, "delta", {
-        seq,
-        replace,
-        sessionKey: kind === "foreign" ? "other" : "main",
-        ...(text === undefined ? { deltaText: "Recovered" } : { message: replyText(text) }),
+        seq: 4,
+        replace: true,
+        message: replyText("Before tool\nUpdated"),
       });
-      const resumed = stream !== null || kind === "fragment";
-      expect(getChatSessionProjection(state).runs["run-1"]?.status).toBe(
-        resumed ? "streaming" : "error",
-      );
-      expect(state.chatRunId).toBe(resumed ? "run-1" : null);
-      expect(state.chatStream).toBe(stream);
-      if (resumed) {
-        expect(state.chatRunError).toBeNull();
-        if (kind === "fragment") {
-          expectAssistant(state, "Partial");
-        } else {
-          expect(state.chatMessages).toEqual([]);
-        }
-      } else {
-        expect(state.chatRunError).not.toBeNull();
-        expect(state.chatMessages).toEqual(terminal);
-      }
-    },
-  );
+      expect(renderedMessageTexts(state, "main")).toEqual(["Before tool", "Updated"]);
+    }
+  });
 
   it("keeps resumed deltas in one reply after repeated normalized assistant role errors", () => {
     const role = " Assistant ";

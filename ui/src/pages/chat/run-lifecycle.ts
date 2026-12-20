@@ -13,7 +13,11 @@ import {
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
-import type { ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
+import {
+  accumulatedStreamText,
+  type ChatQueueItem,
+  type ChatReplyTarget,
+} from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
@@ -41,6 +45,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import type { ChatState } from "./chat-state-contract.ts";
 import { formatConnectError } from "./connect-error.ts";
 import {
   getChatSessionProjection,
@@ -50,7 +55,7 @@ import {
   setChatRunOwner,
 } from "./history-merge.ts";
 import { resetChatInputHistoryNavigation, type ChatInputHistoryState } from "./input-history.ts";
-import { materializeVisibleStreamState } from "./stream-reconciliation.ts";
+import { materializeVisibleStreamState, pendingStreamReply } from "./stream-reconciliation.ts";
 import type { ToolStreamHost, ToolStreamState } from "./tool-stream-contract.ts";
 import {
   resetToolStream,
@@ -99,6 +104,7 @@ export type ChatRunUiStatus = {
 type TerminalSessionRunStatus = Exclude<SessionRunStatus, "running">;
 
 export type LocalTerminalReconcile = {
+  pendingReply?: { prefix: string | null; seq?: number };
   sessionKey: string;
   agentId?: string;
   runId: string | null;
@@ -141,6 +147,7 @@ type ReconcileOptions = {
   clearRunStatus?: boolean;
   publishRunStatus?: boolean;
   armLocalTerminalReconcile?: boolean;
+  pendingReply?: LocalTerminalReconcile["pendingReply"];
   yielded?: boolean;
   publishRunState?: boolean;
 };
@@ -590,6 +597,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     reconcileSessionRows(host, sessionOptions, occurredAt);
     if (options.armLocalTerminalReconcile) {
       host.lastLocalTerminalReconcile = {
+        pendingReply: options.pendingReply,
         sessionKey,
         agentId,
         runId,
@@ -691,14 +699,16 @@ export function reconcileChatRunAfterSessionStatePublication(host: RunLifecycleH
   return canReconcile && reconcileChatRunFromCurrentSessionRow(host, { publishRunStatus: false });
 }
 
-function hasVisibleRunStream(host: RunLifecycleHost): host is RunLifecycleHost & {
-  chatMessages: unknown[];
-  chatStream: string;
-  chatStreamStartedAt: number | null;
-  settings?: { chatPersistCommentary?: boolean; gatewayUrl?: string | null };
-} {
+function hasVisibleRunStream(
+  host: RunLifecycleHost,
+): host is RunLifecycleHost &
+  Pick<ChatState, "chatMessages" | "chatStream" | "chatStreamStartedAt" | "settings"> {
   return Boolean(
-    host.chatMessages && host.chatStream?.trim() && host.chatStreamStartedAt !== undefined,
+    host.chatMessages &&
+    host.chatStream !== undefined &&
+    host.chatStreamStartedAt !== undefined &&
+    (host.chatStream?.trim() ||
+      host.chatStreamSegments.some((part) => part.runId === host.chatRunId && !part.persisted)),
   );
 }
 
@@ -725,7 +735,7 @@ export function reconcileChatRunFromSessionRow(
     row.lastRunId !== runId &&
     (row.lastRunId ||
       options.historyRun !== undefined ||
-      (row.status === undefined && host.chatStream?.trim()))
+      (row.status === undefined && hasVisibleRunStream(host)))
   ) {
     const historyRun = options.historyRun;
     if (
@@ -745,8 +755,14 @@ export function reconcileChatRunFromSessionRow(
     });
     return true;
   }
-  if (runId && row.lastRunId === runId && row.status === "done" && hasVisibleRunStream(host)) {
+  const completed = runId && row.lastRunId === runId && row.status === "done";
+  const prefix = completed
+    ? accumulatedStreamText(host.chatStreamSegments.filter((part) => part.runId === runId))
+    : null;
+  if (completed && hasVisibleRunStream(host)) {
     const messages = materializeVisibleStreamState(host.chatMessages, host, {
+      includeCurrent:
+        pendingStreamReply(getChatSessionProjection(host).entries, runId, prefix) !== null,
       persistCommentary: host.settings?.chatPersistCommentary !== false,
       isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
       isHiddenStreamText: isHiddenAssistantStreamText,
@@ -787,6 +803,7 @@ export function reconcileChatRunFromSessionRow(
     clearToolStreamForRun: true,
     publishRunStatus: options.publishRunStatus,
     armLocalTerminalReconcile: Boolean(host.chatRunId && row.lastRunId === host.chatRunId),
+    pendingReply: completed ? { prefix } : undefined,
   });
   return true;
 }
