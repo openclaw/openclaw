@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Inspect reply queue and child lineage
+    name: Check reply point read limits
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 4d20d48e1d562d328a4585b74cbfa4c53538cd08 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 803e0deb85e8dbaa5779cc8c30015e888733ad68 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,7 +897,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'd122d816707d28c08049fe85e6f3e0a5cc5c6f56687fa44b5919eeea4b01ef39  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo 'd73fa48b626aed93307aacc0515f5c0aaf87a6827c44900da4206432f775686e  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -967,17 +967,17 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "d122d816707d28c08049fe85e6f3e0a5cc5c6f56687fa44b5919eeea4b01ef39  $box/fixture.patch" | sha256sum -c -
+          echo "d73fa48b626aed93307aacc0515f5c0aaf87a6827c44900da4206432f775686e  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           test ! -e scripts/qa/chaos-claw/lineage-planner.ts && test ! -L scripts/qa/chaos-claw/lineage-planner.ts || exit 1
           install -D -m 0644 "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
           git add -- scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == dd41b310fe3c31b336f9efcd10dabfd507509e5f ]]
+          [[ "$(git write-tree)" == 41cefa5639bde7300fc069307c71ff337aaa41cb ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"dd41b310fe3c31b336f9efcd10dabfd507509e5f","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"5de23d4400c16c8e48b5dadaa9909f466db64719b890827727e4fe5f3a46e2b5","scripts/qa/chaos-claw/surface-study.test-support.ts":"9d4b7e05776558eeb4260d1e6edcdc7627ec0244edbe95afc6c27ec9d0ed836c","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"replans from witnessed payload routes before inspecting reply queue and child identities","seed":"cc-reply-identity-v1/cc-queue-clean-v1/cc-child-settle-v1","report":"CC_SURFACE_REPORT","patch":"d122d816707d28c08049fe85e6f3e0a5cc5c6f56687fa44b5919eeea4b01ef39"}
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"41cefa5639bde7300fc069307c71ff337aaa41cb","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"38d20747b2cf5e224edea6b320c432f4495e2420faaec3f5e1f0d10cae727382","src/gateway/server-methods/chat-message-get.reply-cap.test-support.ts":"b34925f31395a7029fbdf06dc1c14e9f2a179a6aa1a7d71f0b79806415f6a7a4","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"recovers a committed plain-text reply on both sides of the default point-read cap","seed":"reply-cap-inspection-v1","report":"CC_REPLY_CAP_REPORT","patch":"d73fa48b626aed93307aacc0515f5c0aaf87a6827c44900da4206432f775686e","capture":"be6644763aa287fa09318097925a38518057807f0bc9ef6c2d590645e9fafccb"}
           SPEC
       - name: Run one offline selector in a private network
         timeout-minutes: 19
@@ -985,6 +985,62 @@ jobs:
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/capture.mjs" <<'CAP'
+          import assert from "node:assert/strict";
+          import { readFileSync,writeFileSync,writeSync } from "node:fs";
+          const spec=JSON.parse(readFileSync("/opt/cc/spec.json","utf8"));
+          const root="/workspace", file=root+"/"+spec.file;
+          export default class ScopedCapture {
+            state={processTimedOut:false,closed:false};
+            onInit(ctx) {
+              const s=this.state;
+              assert.equal(ctx.config.root,root);
+              assert.equal(ctx.vite.config.configFile,root+"/"+spec.config);
+              assert.equal(ctx.config.outputFile.json,"/results/results.json");
+              assert(!ctx.config.watch && !ctx.config.coverage.enabled && !ctx.config.dangerouslyIgnoreUnhandledErrors);
+              Object.assign(s,{root,launcher:ctx.vite.config.configFile,ignoreUnhandledErrors:false});
+              ctx.onClose(()=>{
+                // Observe the existing cached close promise. Do not call close or join it from its own hook.
+                assert(ctx.closingPromise && typeof ctx.closingPromise.then==="function");
+                void ctx.closingPromise.then(()=>{s.closed=true;},()=>{s.closed=false;});
+              });
+              process.once("exit",code=>{
+                s.exit=code;
+                s.unhandledAtExit=ctx.state.getUnhandledErrors().length;
+                writeFileSync("/results/results.json.capture.json",JSON.stringify(s),{flag:"wx",mode:0o600});
+                writeSync(2,"\nCC_CAPTURE_END_01\n");
+              });
+            }
+            onProcessTimeout(){this.state.processTimedOut=true;}
+            onTestRunEnd(modules,errors,reason){
+              const s=this.state;
+              assert(!s.ended && modules.length===1);
+              const mod=modules[0], project=mod.project, leaf=mod.toTestSpecification();
+              assert.equal(leaf.moduleId,file);
+              assert.equal(project.config.root,root);
+              assert.equal(leaf.pool,"forks");
+
+              assert.equal(project.name,"gateway-server-isolated");
+              assert(!project.isBrowserEnabled());
+              s.modules=[{file,root,pool:leaf.pool,name:project.name,prefix:project.namePrefix}];
+              s.ended={reason,unhandledErrors:errors.length,failedModules:Number(!mod.ok()),
+                suiteErrors:[mod,...mod.children.allSuites()].reduce((n,x)=>n+x.errors().length,0)};
+              const cases=[...mod.children.allTests()].filter(t=>t.name===spec.title);
+              assert.equal(cases.length,1);
+              const r=cases[0].result();
+              s.caseState=r.state;
+              if(r.state==="failed" && r.errors?.length===1){
+                const err=r.errors[0], top=err.stacks?.[0];
+                const line='    expect(disposition, "reply-cap: reproduced exact-read/recovery disagreement").toBe("consistent");';
+                const body=readFileSync(file,"utf8").split("\n");
+                const val=(v,w)=>v===w || v==='"'+w+'"' || v==="'"+w+"'";
+                s.onlyMismatch=body.indexOf(line)>=0 && body.indexOf(line)===body.lastIndexOf(line) &&
+                  err.name==="AssertionError" && val(err.actual,"recovery_limit_mismatch") && val(err.expected,"consistent") &&
+                  top?.file===file && top.line===body.indexOf(line)+1 && top.column>0;
+              }
+            }
+          }
+          CAP
           cat > "$box/isolation.mjs" <<'GATE'
           import assert from "node:assert/strict";
           import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
@@ -996,8 +1052,8 @@ jobs:
           assert.deepEqual(readdirSync("/results"), []);
           step("environment");
           const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
-          assert.equal(inner.HOSTNAME,"qa-queue");
-          assert.equal(inner.CC_SURFACE_REPORT,"/results/observation.json");
+          assert.equal(inner.HOSTNAME,"qa-cap");
+          assert.equal(inner.CC_REPLY_CAP_REPORT,"/results/observation.json");
           assert.deepEqual({...process.env},inner);
           step("namespace");
           const hostNamespace = process.argv[2];
@@ -1085,11 +1141,23 @@ jobs:
             privateNetwork:true,onlyLoopback:true,localRoundTrip:true,elevated:false,node:process.version,
             pnpm:"12.15.0",resourceLimits:true,inputsVerified:true
           }) + "\n",{flag:"wx",mode:0o600});
-          process.execve(process.execPath, [process.execPath,"scripts/run-vitest.mjs","run",
+          import { spawnSync } from "node:child_process";
+          assert.equal(createHash("sha256").update(readFileSync("/opt/cc/capture.mjs")).digest("hex"),spec.capture);
+          // Listen inside the private container only. No stdout, stderr or diagnostics are exported.
+          const run=spawnSync(process.execPath, ["scripts/run-vitest.mjs","run",
             "--config",spec.config,"--configLoader=runner","--pool=forks","--isolate","--maxWorkers=1",
             "--no-file-parallelism","--retry=0",spec.file,"--testNamePattern="+pattern,
-            "--reporter=json","--reporter=/workspace/scripts/lib/vitest-report-capture.mts",
-            "--outputFile.json=/results/results.json"],inner);
+            "--reporter=json","--reporter=/opt/cc/capture.mjs",
+            "--outputFile.json=/results/results.json"],{env:inner,stdio:["ignore","pipe","pipe"],encoding:"utf8",maxBuffer:8*1024*1024,timeout:660000});
+          assert(!run.error && !run.signal && (run.status===0 || run.status===1));
+          const streams=run.stdout+"\n"+run.stderr;
+          assert.equal(streams.split("CC_CAPTURE_END_01").length,2);
+          const capture=JSON.parse(readFileSync("/results/results.json.capture.json","utf8"));
+          capture.runnerClosed=capture.closed===true && capture.exit===run.status && capture.unhandledAtExit===0 &&
+            capture.processTimedOut===false && !/error during close|close timed out|unhandled rejection|uncaught exception/i.test(streams);
+          writeFileSync("/results/results.json.capture.json",JSON.stringify(capture),{mode:0o600});
+          assert(capture.runnerClosed);
+          process.exitCode=run.status;
           GATE
           cat > "$box/container.mjs" <<'HOST'
           import assert from "node:assert/strict";
@@ -1100,6 +1168,7 @@ jobs:
           import { pathToFileURL } from "node:url";
 
           const root=process.cwd(), tmp=process.env.RUNNER_TEMP, box=path.join(tmp,"cc-stage");
+          assert(process.argv.length===2);
           const out=path.join(tmp,"cc-viewer"), info={stage:"setup",gatePassed:false,removed:false};
           const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
           const name="cc-"+randomUUID(), label="io.openclaw.qa";
@@ -1171,7 +1240,7 @@ jobs:
             const pin=JSON.parse(fs.readFileSync("scripts/lib/openclaw-bun.json","utf8")).artifacts["linux-x64"];
             assert.equal(createHash("sha256").update(bun).digest("hex"),pin.executableSha256);
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
-            for(const file of ["spec.json","isolation.mjs"]) fs.copyFileSync(box+"/"+file,tools+"/"+file);
+            for(const file of ["spec.json","isolation.mjs","capture.mjs"]) fs.copyFileSync(box+"/"+file,tools+"/"+file);
             info.stage="snapshot";
             const {copyIsolatedVitestSource,prepareIsolatedVitestDependencies}=await import(pathToFileURL(root+"/scripts/lib/vitest-isolated-source.mts"));
             const tracked=execFileSync("git",["ls-files","--cached","-z"],{encoding:"utf8",maxBuffer:32*1024*1024}).split("\0").filter(Boolean);
@@ -1192,13 +1261,13 @@ jobs:
               LANG:"C.UTF-8",LC_ALL:"C.UTF-8",CI:"1",container:"podman",COREPACK_ENABLE_NETWORK:"0",
               npm_config_manage_package_manager_versions:"false",npm_config_offline:"true",OPENCLAW_BUN_PATH:"/opt/cc/bun",
               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",
-              HOSTNAME:"qa-queue",CC_SURFACE_REPORT:"/results/observation.json"
+              HOSTNAME:"qa-cap",CC_REPLY_CAP_REPORT:"/results/observation.json"
             };
-            assert.equal(spec.report,"CC_SURFACE_REPORT");
+            assert.equal(spec.report,"CC_REPLY_CAP_REPORT");
             fs.writeFileSync(tools+"/environment.json",JSON.stringify(inner),{flag:"wx",mode:0o400});
             const entries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const hostNS=fs.readlinkSync("/proc/self/ns/net");
-            const args=["create","--name",name,"--label",label+"="+name,"--pull=never","--network=none","--hostname=qa-queue","--uts=private","--http-proxy=false",
+            const args=["create","--name",name,"--label",label+"="+name,"--pull=never","--network=none","--hostname=qa-cap","--uts=private","--http-proxy=false",
               "--cap-drop=all","--security-opt=no-new-privileges","--read-only","--read-only-tmpfs=false",
               "--userns=keep-id","--user="+user,"--pid=private","--init","--ipc=private","--cgroupns=private",
               "--cpus=2","--memory=6g","--memory-swap=6g","--pids-limit=512","--shm-size=512m",
@@ -1297,83 +1366,98 @@ jobs:
               f=box/name
               assert f.is_file() and not f.is_symlink() and f.stat().st_size<1048576
               return json.loads(f.read_bytes())
-          def digest(x):return hashlib.sha256(x.encode()).hexdigest()
-          def seal(x):return digest(json.dumps(x,separators=(',',':')))
-          def hex64(x):return isinstance(x,str) and bool(re.fullmatch('[0-9a-f]{64}',x))
-          def exact(x):
-              seed=spec['seed']
-              assert seed=='cc-reply-identity-v1/cc-queue-clean-v1/cc-child-settle-v1' and set(x)=={'seed','trials'} and x['seed']==seed and len(x['trials'])==2
-              def same(actual,expected):
-                  assert json.dumps(actual,sort_keys=True)==json.dumps(expected,sort_keys=True)
-              hist='chat.history'
-              expand='chat.message.get'
-              def tie(step,name):return seal([seed,step,'observed',name])
-              neutral=sorted(['reply','queue','child'],key=lambda i:tie(0,i))
-              assert neutral[0]=='queue'
-              tail=sorted(['queue','child'],key=lambda i:tie(1,i))
-              cases={
-                  'reply':[dict(tag=tag,calls=[hist]*(2 if tag=='A' else 1)+([expand] if i==0 else []),bytes=digest('equal')) for order in ('AB','BA') for i,tag in enumerate(order)],
-                  'child':[[True,False,False,False]]*4,
-                  'queue':dict(pages=[['D'],['B']],states=['consumed','pending','pending','pending'])
-              }
-              seen=set()
-              for trial in x['trials']:
-                  assert set(trial)=={'observations','decision','actions'}
-                  target=trial['observations'][0]['base']['occurrence']
-                  assert hex64(target) and target not in seen
-                  seen.add(target)
-                  evidence=[]
-                  for calls in ([hist],[hist,expand]):
-                      evidence.append({k:dict(calls=calls,bytes=digest('answer '+letter),occurrence=target) for k,letter in [('base','α'),('variant','β')]})
-                  same(trial['observations'],evidence)
-                  receipts=list(map(seal,evidence))
-                  def rank(i,n):
-                      a=n if i=='reply' else 0
-                      return dict(id=i,outstanding=receipts if a==2 else [],alternatives=a,knownCutWidth=a or None,transitions=0,classTries=0,operandTries=0,tie=tie(0,i))
-                  def ranking(n):
-                      order=neutral if n==1 else ['reply']+[i for i in neutral if i!='reply']
-                      return dict(ranks=[rank(i,n) for i in order],chosen=order[0])
-                  same(trial['decision'],dict(before=ranking(1),after=ranking(2),controls=['queue']*4))
-                  same(trial['actions'],[dict(id=i,result=cases[i]) for i in ['reply',*tail]])
+          def compare_cap(obs):
+            def needmatch(a,b):
+              assert json.dumps(a,sort_keys=True)==json.dumps(b,sort_keys=True)
+            def digest(s):return hashlib.sha256(s.encode()).hexdigest()
+            def count(s):return dict(length=len(s),sha256=digest(s))
+            choice=min(('above-first','below-first'),key=lambda k:digest(json.dumps(['reply-cap-inspection-v1',0,'inspect',k],separators=(',',':'))))
+            assert set(obs)=={'order','version','trials','disposition'} and type(obs['version']) is int and obs['version']==1 and obs['order']==choice
+            seq=[999999,1000001] if choice=='below-first' else [1000001,999999]
+            assert obs['disposition'] in ('recovery_limit_mismatch','consistent')
+            split=obs['disposition']=='recovery_limit_mismatch'
+            assert len(obs['trials'])==4
+            for t,n in zip(obs['trials'],seq*2):
+              text=('A short sentence. '*60000)[:n-1]+'Z'
+              exact=count(text)
+              whole=dict(status='ok',identity=True,truncated=False,reason='absent',text=exact,exact=True)
+              short=dict(status='ok',identity=True,truncated=True,reason='display-cap',text=count(text[:1000000]+"\n...(truncated)..."),exact=False)
+              over=n>1000000
+              miss=split and over
+              hist=t['history']['reason']
+              assert hist in ('oversized','display-cap')
+              default=short if over else whole
+              if not miss and over and t['defaultPoint']==whole:default=whole
+              assert type(t['helperDefault']) is bool
+              if miss:assert t['helperDefault'] is True
+              if t['helperDefault'] and not miss:assert default==whole
+              recovery=dict(output=None,exact=False,callback='none',status='full-message-unavailable') if miss else dict(output=exact,exact=True,callback='expected',status='output')
+              expected=dict(length=n,disposition='display_cap_split' if miss else 'exact',stage='finished',cleanup='released',oracle=exact,
+                history=dict(physical=True,prompt=True,answer=True,truncated=True,reason=hist),helperDefault=t['helperDefault'],
+                helperPoint=short if miss else whole,defaultPoint=default,explicitPoint=whole,recovered=recovery)
+              needmatch(t,expected)
+            needmatch(obs['trials'][:2],obs['trials'][2:])
+            return dict(outcome=obs['disposition'],order=choice)
           meta=json.loads((out/'container.json').read_bytes())
           assert meta['removed'] and meta['scratchRemoved'] and meta['gatePassed'] and meta['stage']=='reports'
-          state={'matched':False,'observed':False}
+          state={'matched':False,'observed':False,'verified':False}
           try:
-              if (box/'observation.json').is_file():
-                  obs=read('observation.json')
-                  assert len(json.dumps(obs,separators=(',',':')))<32000
-                  exact(obs)
-                  retain('observation.json',obs)
-                  state['observed']=True
-              doc=read('results.json')
-              cap=read('results.json.capture.json')
-              assert cap['root']=='/workspace' and cap['processTimedOut'] is False and cap['ignoreUnhandledErrors'] is False
-              path='/workspace/'+spec['file']
-              assert len(cap['modules'])==1 and cap['modules'][0]['file']==path
-              mod=cap['modules'][0]
-              assert mod['root']=='/workspace' and mod['config']=='/workspace/'+spec['config'] and mod['pool']=='forks'
-              assert len(doc['testResults'])==1 and not doc['snapshot'].get('failure')
-              suite=doc['testResults'][0]
-              assert suite['name']==path and not suite.get('message')
-              single=[]
-              for test in suite['assertionResults']:
-                  if test['title']==spec['title']:
-                      single.append(test)
-                  else:assert test['status'] in ('skipped','pending','todo') and not test.get('failureMessages')
-              assert len(single)==1 and single[0]['status'] in ('passed','failed')
-              state.update(matched=True,file=spec['file'],title=spec['title'],status=single[0]['status'])
-              end=cap['ended']
-              assert end['reason'] in ('passed','failed','interrupted')
-              assert all(type(end[k])==int and 0<=end[k]<=1024 for k in ('unhandledErrors','failedModules','suiteErrors'))
-              state.update(runner={k:end[k] for k in ('reason','unhandledErrors','failedModules','suiteErrors')})
-              assert end==dict(reason='passed',unhandledErrors=0,failedModules=0,suiteErrors=0)
-              assert suite['status']==single[0]['status']=='passed' and not single[0].get('failureMessages')
-              assert doc['success'] is True and doc['numPassedTests']==1 and doc['numFailedTestSuites']==doc['numFailedTests']==0
-              assert meta['reportsComplete'] and meta['exit']==0 and state['observed']
-              exact(obs)
-              state['verified']=True
+            obs=read('observation.json')
+            assert len(json.dumps(obs,separators=(',',':')))<16384 and meta['reportsComplete']
+            raw=obs.get('trials',[])
+            assert type(raw)==list and len(raw)<=4
+            state['stages']=[t.get('stage') if t.get('stage') in ('state','append','reopen','oracle','history','point','explicit','compare','finished') else 'unknown' for t in raw]
+            doc=read('results.json')
+            cap=read('results.json.capture.json')
+            assert cap['root']=='/workspace' and cap['processTimedOut'] is False and cap['ignoreUnhandledErrors'] is False
+            path='/workspace/'+spec['file']
+            assert len(cap['modules'])==1 and cap['modules'][0]['file']==path
+            mod=cap['modules'][0]
+            assert mod['root']=='/workspace' and cap['launcher']=='/workspace/'+spec['config'] and mod['pool']=='forks'
+            assert mod['name']=='gateway-server-isolated'
+            assert cap['runnerClosed'] is cap['closed'] is True and cap['unhandledAtExit']==0 and cap['exit']==meta['exit']
+            state.update(closed=True,leaf=mod['name'],launcher=spec['config'])
+            assert len(doc['testResults'])==1 and not doc['snapshot'].get('failure')
+            suite=doc['testResults'][0]
+            assert suite['name']==path and not suite.get('message')
+            single=[]
+            for test in suite['assertionResults']:
+              if test['title']==spec['title']:
+                single.append(test)
+              else:assert test['status'] in ('skipped','pending','todo') and not test.get('failureMessages')
+            assert len(single)==1 and single[0]['status'] in ('passed','failed')
+            assert cap['caseState']==single[0]['status']
+            state.update(matched=True,file=spec['file'],title=spec['title'],status=single[0]['status'])
+            end=cap['ended']
+            assert end['reason'] in ('passed','failed','interrupted')
+            assert all(type(end[k])==int and 0<=end[k]<=1024 for k in ('unhandledErrors','failedModules','suiteErrors'))
+            state.update(runner={k:end[k] for k in ('reason','unhandledErrors','failedModules','suiteErrors')})
+            summary=compare_cap(obs)
+            case=single[0]
+            if summary['outcome']=='recovery_limit_mismatch':
+              assert meta['exit']==1 and end==dict(reason='failed',unhandledErrors=0,failedModules=1,suiteErrors=0)
+              assert suite['status']==case['status']=='failed' and len(case['failureMessages'])==1
+              assert doc['success'] is False and doc['numPassedTests']==0 and doc['numFailedTests']==1
+              marker='    expect(disposition, "reply-cap: reproduced exact-read/recovery disagreement").toBe("consistent");'
+              lines=Path(spec['file']).read_text().splitlines()
+              assert lines.count(marker)==1
+              loc=spec['file']+':'+str(1+lines.index(marker))+':'
+              error=case['failureMessages'][0]
+              assert cap.get('onlyMismatch') is True and loc in error and 'AssertionError' in error
+              state['onlyMismatch']=True
+              assert not doc.get('numRuntimeErrorTestSuites')
+              retain('observation.json',obs)
+              state.update(observed=True,verified=False,summary=summary)
+              raise SystemExit(1)
+            assert summary['outcome']=='consistent'
+            assert meta['exit']==0 and end==dict(reason='passed',unhandledErrors=0,failedModules=0,suiteErrors=0)
+            assert suite['status']==case['status']=='passed' and not case.get('failureMessages')
+            assert doc['success'] is True and doc['numPassedTests']==1 and doc['numFailedTestSuites']==doc['numFailedTests']==0
+            assert not doc.get('numRuntimeErrorTestSuites')
+            retain('observation.json',obs)
+            state.update(observed=True,verified=True,summary=summary)
           finally:
-              retain('assertions.json',state)
+            retain('assertions.json',state)
           PY
           echo "$GITHUB_SHA" > "$out/checked"
 

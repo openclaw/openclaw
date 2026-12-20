@@ -1,252 +1,299 @@
-diff --git a/scripts/qa/chaos-claw/surface-study.test-support.ts b/scripts/qa/chaos-claw/surface-study.test-support.ts
+diff --git a/src/gateway/server-methods/chat-message-get.reply-cap.test-support.ts b/src/gateway/server-methods/chat-message-get.reply-cap.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0837662b473c80642274264b251d3ee17041d1fa
+index 0000000000000000000000000000000000000000..ce3058dd9364647da8630ec73461d65d8b9e3469
 --- /dev/null
-+++ b/scripts/qa/chaos-claw/surface-study.test-support.ts
-@@ -0,0 +1,230 @@
-+import assert from "node:assert/strict";
++++ b/src/gateway/server-methods/chat-message-get.reply-cap.test-support.ts
+@@ -0,0 +1,274 @@
++import { asRecord } from "@openclaw/normalization-core/record-coerce";
 +import { createHash, randomUUID } from "node:crypto";
-+import { writeFile } from "node:fs/promises";
-+import { isAbsolute } from "node:path";
++import { realpath, writeFile } from "node:fs/promises";
++import path from "node:path";
 +import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
-+import { makeSettledChild } from "../../../src/agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
-+import {
-+  buildRequesterSettleWakeIdentity,
-+  isRequesterSettleWakeForRun,
-+} from "../../../src/agents/subagents/registry/subagent-requester-settle-identity.js";
-+import { createSessionActorMemoryPending } from "../../../src/config/sessions/session-actor-memory-pending.js";
-+import { createMemoryTestState } from "../../../src/config/sessions/session-actor-memory-publication.test-support.js";
-+import { rankForward, verifyAblation, type DecisionInput, type Support } from "./lineage-planner.ts";
++import { rankForward } from "../../../scripts/qa/chaos-claw/lineage-planner.js";
++import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
++import { appendTranscriptMessage, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
++import { resolveSqliteTranscriptReadScope, toDatabaseOptions } from "../../config/sessions/session-accessor.sqlite-scope.js";
++import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
++import { closeOpenClawAgentDatabaseByPathAsync, resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
++import { serializeGatewayFrame } from "../serialized-json.js";
++import { historyRpc, seedHistorySession, withHistoryState } from "./chat-history-fixture.test-support.js";
++import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 +
-+const seed = "cc-reply-identity-v1/cc-queue-clean-v1/cc-child-settle-v1";
-+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
-+const fact = "matched-reply-payload";
-+const offers = [
-+  { id: "reply", observes: fact },
-+  { id: "queue", observes: "pending-receipts" },
-+  { id: "child", observes: "wake-ownership" },
-+].map((entry) => ({ ...entry, group: "inspect", safe: true, cost: 1 }));
++const cap = 1_000_000;
++const limits = [999_999, 1_000_001] as const;
++type Limit = (typeof limits)[number];
++type Point = ReturnType<typeof point>;
++type Trial = {
++  length: Limit;
++  disposition: "inconclusive" | "exact" | "display_cap_split" | "other_recovery_mismatch";
++  stage: "state" | "append" | "reopen" | "oracle" | "history" | "point" | "explicit" | "compare" | "finished";
++  cleanup: "unverified" | "released";
++  oracle?: ReturnType<typeof bytes>;
++  history?: { physical: boolean; prompt: boolean; answer: boolean; truncated: boolean; reason: ReturnType<typeof reason> };
++  helperDefault?: boolean;
++  helperPoint?: Point;
++  defaultPoint?: Point;
++  explicitPoint?: Point;
++  recovered?: { output: ReturnType<typeof bytes> | null; exact: boolean; callback: "expected" | "none" | "other"; status: "output" | "full-message-unavailable" | "other" };
++};
 +
-+function compare(input: DecisionInput, before: ReturnType<typeof rankForward>) {
-+  const [first, second] = input.supports;
-+  assert(first && second && first.receipt !== second.receipt);
-+  const rank = (supports: readonly Support[]) => rankForward({ ...input, supports });
-+  const after = rankForward(input);
-+  const reverse = rank([second]);
-+  assert(verifyAblation(input, second.receipt, after, before));
-+  assert(verifyAblation(input, first.receipt, after, reverse));
-+  assert(!verifyAblation(input, second.receipt, before, after));
-+  const controls = [
-+    reverse,
-+    rank([first, { ...second, members: first.members }]),
-+    rank(input.supports.map((s) => ({ ...s, members: ["history-envelope", ...s.members] }))),
-+    rank([first, { ...second, fact: "unrelated" }]),
-+  ];
-+  assert(controls.every((x) => x.chosen === before.chosen));
-+  assert.equal(before.chosen, "queue");
-+  assert.equal(after.chosen, "reply");
-+  assert.deepEqual(rankForward({ ...input, menu: input.menu.toReversed() }), after);
-+  return { before, after, controls: controls.map((x) => x.chosen) };
++function bytes(text: string) {
++  const value = Buffer.from(text, "utf8");
++  return { length: value.length, sha256: createHash("sha256").update(value).digest("hex") };
 +}
 +
-+function reader(sessionId: string, signal: AbortSignal) {
-+  const scope = { sessionId, sessionKey: "agent:main:study-" + sessionId };
-+  const turn = (tag: string) => sessionId + "-" + tag;
-+  const prompt = (tag: string) => ({
-+    role: "user", __openclaw: { idempotencyKey: turn(tag) + ":user" },
-+  });
-+  const row = (tag: string, content: string, truncated = false) => ({
-+    role: "assistant", content,
-+    __openclaw: { id: turn(tag) + "-answer", runId: turn(tag), truncated },
-+  });
-+  async function read(tag: string, inline: string | null, payload: string, expandedTag?: string) {
-+    const calls: string[] = [];
-+    const delivered: unknown[] = [];
-+    const answer = row(tag, payload);
-+    const projection = inline === null ? row(tag, "Preview", true) : row(tag, inline);
-+    const result = await recoverTerminalReply({
-+      runId: turn(tag), scope, signal,
-+      result: { terminalReceipt: { runId: turn(tag), sessionId }, terminalReply: { disposition: "visible" } },
-+      request: async (method, args) => {
-+        assert.equal(args.sessionKey, scope.sessionKey);
-+        calls.push(method);
-+        if (method === "chat.message.get") {
-+          assert.equal(args.messageId, answer.__openclaw.id);
-+          return { ok: true, message: answer };
-+        }
-+        assert.equal(method, "chat.history");
-+        if (!expandedTag) {
-+          return { sessionId, messages: [prompt(tag), projection] };
-+        }
-+        if (args.offset === undefined) {
-+          assert.equal(args.limit, 200);
-+          const newest = expandedTag === "B" ? row("B", "Preview", true) : row("B", payload);
-+          const filler = Array.from({ length: 99 }, (_, i) => [prompt("pad" + i), row("pad" + i, "equal")]).flat();
-+          return { sessionId, messages: [...filler, prompt("B"), newest], hasMore: true, nextOffset: 200 };
-+        }
-+        assert.equal(args.offset, 200);
-+        assert.equal(tag, "A");
-+        return { sessionId, messages: [prompt("A"), projection], hasMore: false };
-+      },
-+      onMessage: (message) => delivered.push(message),
-+    });
-+    assert.deepEqual(delivered, [answer]);
-+    assert.equal(result.outputText, payload);
-+    const history = expandedTag && tag === "A" ? 2 : 1;
-+    const expected = Array<string>(history).fill("chat.history");
-+    if (inline === null) expected.push("chat.message.get");
-+    assert.deepEqual(calls, expected);
-+    return { calls, bytes: digest(result.outputText), occurrence: digest(answer.__openclaw.id) };
++function oneBlock(value: unknown) {
++  const { content } = asRecord(value);
++  if (!Array.isArray(content) || content.length !== 1) {
++    return undefined;
 +  }
-+  const sample = async (expanded: boolean) => {
-+    const pull = (text: string) => read("target", expanded ? null : text, text);
-+    const base = await pull("answer α");
-+    const variant = await pull("answer β");
-+    assert.equal(base.occurrence, variant.occurrence);
-+    assert.notEqual(base.bytes, variant.bytes);
-+    assert.deepEqual(base.calls, variant.calls);
-+    const source = base.calls.at(-1);
-+    assert(source);
-+    const observation = { base, variant };
-+    const support: Support = { fact, members: [source], receipt: digest(JSON.stringify(observation)) };
-+    return { observation, support };
++  const block = asRecord(content[0]);
++  return block.type === "text" && typeof block.text === "string" ? block.text : undefined;
++}
++
++function reason(value: unknown) {
++  return value === undefined ? "absent" : value === "display-cap" || value === "oversized" ? value : "other";
++}
++
++function point(payload: Record<string, unknown>, id: string, run: string, original: string) {
++  const message = asRecord(payload.message);
++  const meta = asRecord(message.__openclaw);
++  const text = oneBlock(message);
++  return {
++    status: payload.ok === true ? "ok" as const : payload.unavailableReason === "oversized" ? "oversized" as const : "unavailable" as const,
++    identity: message.role === "assistant" && meta.id === id && meta.runId === run,
++    truncated: meta.truncated === true,
++    reason: reason(meta.reason),
++    text: text === undefined ? null : bytes(text),
++    exact: text !== undefined && Buffer.from(text).equals(Buffer.from(original)),
 +  };
-+  async function inspect() {
-+    const outputs = [];
-+    for (const order of [["A", "B"], ["B", "A"]]) {
-+      for (const tag of order) {
-+        const hit = await read(tag, tag === order[0] ? null : "equal", "equal", order[0]);
-+        outputs.push({ tag, calls: hit.calls, bytes: hit.bytes });
++}
++
++function exactPoint(p: Point) {
++  return p.status === "ok" && p.identity && !p.truncated && p.exact;
++}
++
++async function inspect(length: Limit, seen: Set<string>, signal: AbortSignal): Promise<Trial> {
++  const t: Trial = { length, disposition: "inconclusive", stage: "state", cleanup: "unverified" };
++  try {
++    await withHistoryState(async () => {
++      try {
++        signal.throwIfAborted();
++        await captureRuntimeConfigAsyncReader()();
++        const scope = await seedHistorySession(randomUUID());
++        const run = randomUUID();
++        const phrase = "A short sentence. ";
++        const body = phrase.repeat(Math.ceil(length / phrase.length)).slice(0, length - 1) + "Z";
++        t.stage = "append";
++        const prompt = await appendTranscriptMessage(scope, {
++          message: { role: "user", idempotencyKey: run + ":user", content: "Describe the scene." },
++        });
++        const reply = await appendTranscriptMessage(scope, {
++          message: { role: "assistant", stopReason: "stop", __openclaw: { runId: run }, content: [{ type: "text", text: body }] },
++        });
++        t.stage = "reopen";
++        await closeOpenClawAgentDatabaseByPathAsync(resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))));
++        clearSessionStoreCacheForTest();
++        t.stage = "oracle";
++        const events = (await loadTranscriptEvents(scope)).map((event) => asRecord(event));
++        const headers = events.filter((e) => e.type === "session");
++        const messages = events.filter((e) => e.type === "message");
++        const [u, a] = messages;
++        const physical = headers[0]?.id;
++        const id = a?.id;
++        const um = asRecord(u?.message);
++        const am = asRecord(a?.message);
++        const boundRun = asRecord(am.__openclaw).runId;
++        const original = oneBlock(am);
++        if (!prompt.appended || !reply.appended || headers.length !== 1 || typeof physical !== "string" ||
++            physical !== scope.sessionId || messages.length !== 2 || !u || !a || um.role !== "user" ||
++            typeof u?.id !== "string" || u.id !== prompt.messageId || um.idempotencyKey !== run + ":user" ||
++            typeof id !== "string" || id !== reply.messageId || a.parentId !== u.id ||
++            am.role !== "assistant" || am.stopReason !== "stop" || typeof boundRun !== "string" ||
++            boundRun !== run || original === undefined || !Buffer.from(original).equals(Buffer.from(body))) {
++          return;
++        }
++        const identities = [physical, u.id, id, boundRun];
++        if (new Set(identities).size !== identities.length || identities.some((v) => seen.has(v))) {
++          return;
++        }
++        identities.forEach((v) => seen.add(v));
++        t.oracle = bytes(original);
++
++        t.stage = "history";
++        const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
++        const wire = async (method: "chat.history" | "chat.message.get", params: Record<string, unknown>) => {
++          signal.throwIfAborted();
++          const respond = await rpc(method, params, { acceptsSerializedJson: true });
++          const call = respond.mock.calls[0];
++          if (!call) {
++            throw new Error("missing handler response");
++          }
++          const [ok, payload, error] = call;
++          const res = asRecord(JSON.parse(serializeGatewayFrame({ type: "res", id: "history-test", ok, payload, error }).toString()));
++          if (res.ok !== true || res.error !== undefined) {
++            throw new Error("unsuccessful handler response");
++          }
++          return asRecord(res.payload);
++        };
++        let visible: string | undefined;
++        let pages = 0;
++        let points = 0;
++        const callbacks: boolean[] = [];
++        const target = { sessionKey: scope.sessionKey, sessionId: physical };
++        const recovery = await recoverTerminalReply({
++          runId: boundRun,
++          scope: target,
++          result: {},
++          signal,
++          request: async (method, params, active) => {
++            active.throwIfAborted();
++            if (params.sessionKey !== scope.sessionKey || (method !== "chat.history" && method !== "chat.message.get")) {
++              throw new Error("unexpected recovery request");
++            }
++            const payload = await wire(method, params);
++            if (method === "chat.history") {
++              pages++;
++              const rows = Array.isArray(payload.messages) ? payload.messages.map((m) => asRecord(m)) : [];
++              const user = asRecord(rows[0]?.__openclaw);
++              const meta = asRecord(rows[1]?.__openclaw);
++              t.history = {
++                physical: payload.sessionId === physical,
++                prompt: rows.length === 2 && rows[0]?.role === "user" && user.id === u.id && user.idempotencyKey === boundRun + ":user",
++                answer: rows[1]?.role === "assistant" && meta.runId === boundRun && meta.id === id,
++                truncated: meta.truncated === true,
++                reason: reason(meta.reason),
++              };
++              if (t.history.physical && t.history.prompt && t.history.answer && t.history.truncated && typeof meta.id === "string") {
++                visible = meta.id;
++              }
++            } else {
++              points++;
++              t.helperDefault = !Object.hasOwn(params, "maxChars");
++              t.helperPoint = point(payload, id, boundRun, original);
++              if (!visible || params.messageId !== visible) {
++                throw new Error("unexpected point target");
++              }
++            }
++            return payload;
++          },
++          onMessage: (m) => callbacks.push(m.role === "assistant" && asRecord(m.__openclaw).id === id && asRecord(m.__openclaw).runId === boundRun),
++        });
++        const output = recovery.outputText;
++        t.recovered = {
++          output: output === undefined ? null : bytes(output),
++          exact: output !== undefined && Buffer.from(output).equals(Buffer.from(original)),
++          callback: callbacks.length === 0 ? "none" : callbacks.length === 1 && callbacks[0] ? "expected" : "other",
++          status: recovery.unavailable === undefined && output !== undefined ? "output" : recovery.unavailable === "full-message-unavailable" ? "full-message-unavailable" : "other",
++        };
++        if (pages !== 1 || !visible) {
++          return;
++        }
++        t.stage = "point";
++        const lookup = { sessionKey: scope.sessionKey, messageId: visible };
++        t.defaultPoint = point(await wire("chat.message.get", lookup), id, boundRun, original);
++        t.stage = "explicit";
++        t.explicitPoint = point(await wire("chat.message.get", { ...lookup, maxChars: 8_000_000 }), id, boundRun, original);
++        const d = t.defaultPoint;
++        if (!exactPoint(t.explicitPoint) || d.status !== "ok" || !d.identity || !d.text) {
++          return;
++        }
++        t.stage = "compare";
++        if (points !== 1 || !t.helperPoint || !t.helperPoint.identity || !t.helperPoint.text ||
++            t.helperPoint.status !== "ok") {
++          return;
++        }
++        const clipped = length > cap && d.truncated && d.reason === "display-cap" && !d.exact;
++        if (!exactPoint(d) && !clipped) {
++          return;
++        }
++        const h = t.helperPoint;
++        if (t.helperDefault && (h.truncated !== d.truncated || h.reason !== d.reason || h.text?.sha256 !== d.text.sha256)) {
++          return;
++        }
++        if (t.recovered.status === "output" && t.recovered.exact && t.recovered.callback === "expected") {
++          t.disposition = "exact";
++        } else if (clipped && t.helperDefault && t.recovered.status === "full-message-unavailable" &&
++            t.recovered.output === null && t.recovered.callback === "none") {
++          t.disposition = "display_cap_split";
++        } else if (t.recovered.status === "output") {
++          t.disposition = "other_recovery_mismatch";
++        } else {
++          return;
++        }
++        t.stage = "finished";
++      } catch {
++        t.disposition = "inconclusive";
++      }
++    });
++    t.cleanup = "released";
++  } catch {
++    t.disposition = "inconclusive";
++  }
++  return t;
++}
++
++export async function inspectReplyCap(signal: AbortSignal) {
++  const file = process.env.CC_REPLY_CAP_REPORT;
++  if (!file || !path.isAbsolute(file)) {
++    throw new Error("fresh absolute report path required");
++  }
++  const relative = path.relative(await realpath(process.cwd()), await realpath(path.dirname(file)));
++  if (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
++    throw new Error("report must be outside the checkout");
++  }
++  const { chosen } = rankForward({
++    seed: "reply-cap-inspection-v1", step: 0, state: "inspect", remaining: 2,
++    menu: ["below-first", "above-first"].map((id) => ({ id, group: "size-order", cost: 1, safe: true })),
++    history: [], witnesses: [], supports: [],
++  });
++  const order = chosen === "below-first" ? limits : [limits[1], limits[0]] as const;
++  const seen = new Set<string>();
++  const trials: Trial[] = [];
++  let disposition: "inconclusive" | "consistent" | "recovery_limit_mismatch" | "other_recovery_mismatch" = "inconclusive";
++  for (let pass = 0; pass < 2; pass++) {
++    for (const length of order) {
++      const trial = await inspect(length, seen, signal);
++      trials.push(trial);
++      if (trial.disposition === "inconclusive" || signal.aborted) {
++        break;
 +      }
 +    }
-+    return outputs;
-+  }
-+  return { sample, inspect };
-+}
-+
-+function inspectQueue(id: string) {
-+  const scope = { sessionKey: "agent:main:study-" + id, sessionId: id };
-+  const state = createMemoryTestState(scope.sessionKey, { sessionId: id, updatedAt: 1, incognito: true });
-+  const owner = createSessionActorMemoryPending(state, {
-+    agentId: "main", path: ":memory:study", admit() {},
-+  });
-+  const run = (tag: string) => id + "-" + tag;
-+  const message = (tag: string) => ({
-+    role: "user", timestamp: 1, content: "equal", idempotencyKey: run(tag) + ":user",
-+  });
-+  const event = { type: "message", id: run("saved"), message: message("A") };
-+  state.events.push({ rawSeq: 1, event, eventJson: JSON.stringify(event) });
-+  state.hot.transcript.idempotency.push({ key: event.message.idempotencyKey, eventId: event.id, rawSeq: 1 });
-+  for (const tag of ["B", "C", "D"]) {
-+    const target = { ...scope, idempotencyKey: message(tag).idempotencyKey };
-+    const expected = owner.read({ ...target, kind: "stage", trackCompletion: true });
-+    assert(expected.kind === "stage");
-+    owner.mutate({
-+      ...target, kind: "stage", expected, trackCompletion: true, inputId: run(tag) + "-input",
-+      requestHash: digest(run(tag)), lifecycleGeneration: id, runId: run(tag),
-+      messageJson: JSON.stringify(message(tag)),
-+    });
-+  }
-+  const query = { ...scope, limit: 1, queuedOnly: true as const, liveInputIds: [run("C") + "-input"] };
-+  const newest = owner.history(query);
-+  assert.equal(newest.total, 2);
-+  assert.notEqual(newest.nextBefore, undefined);
-+  const older = owner.history({ ...query, before: newest.nextBefore });
-+  assert.deepEqual([...newest.rows, ...older.rows].map((r) => r.run_id), [run("D"), run("B")]);
-+  assert.equal(older.nextBefore, undefined);
-+  const lookup = { ...scope, runIds: ["D", "A", "C", "B", "A"].map(run) };
-+  const rows = owner.receipts(lookup).toSorted((a, b) => a.runId.localeCompare(b.runId));
-+  assert.deepEqual(rows, [
-+    { runId: run("A"), state: "consumed", consumedByEventId: event.id },
-+    ...["B", "C", "D"].map((tag) => ({ runId: run(tag), state: "pending" })),
-+  ]);
-+  assert.deepEqual(owner.receipts({ ...lookup, sessionId: id + "-different" }), []);
-+  return { pages: [newest, older].map((p) => p.rows.map((r) => r.run_id.slice(-1))),
-+    states: rows.map((r) => r.state) };
-+}
-+
-+function inspectWake(id: string) {
-+  const owner = { requesterSessionKey: "agent:main:study-" + id, requesterAgentId: "main" };
-+  const batchRunIds = ["b", "a"].map((tag) => id + "-".repeat(105) + tag);
-+  const checks = [];
-+  for (const rearmGeneration of [1, 2]) {
-+    const wake = { batchRunIds, rearmGeneration, status: "pending" as const, attemptCount: 2, nextAttemptAt: 30_000 };
-+    const members = batchRunIds.map((runId) => makeSettledChild({
-+      ...owner, runId, requesterSettleWake: structuredClone(wake),
-+    }));
-+    const runsById = new Map(members.map((m) => [m.runId, m]));
-+    const identify = (gen: number, ids: string[]) => buildRequesterSettleWakeIdentity({
-+      ...owner, batchRunIds: ids, rearmGeneration: gen, retainedWake: wake,
-+    });
-+    const current = identify(rearmGeneration, batchRunIds);
-+    assert.deepEqual(identify(rearmGeneration, batchRunIds.toReversed()), current);
-+    const previous = current.retainedRunId;
-+    assert(previous && previous.length <= 256 && previous.endsWith(":yield-" + rearmGeneration + ":retry-1"));
-+    const other = identify(3 - rearmGeneration, batchRunIds).retainedRunId;
-+    const sibling = identify(rearmGeneration, [batchRunIds[0], batchRunIds[1] + "-other"]).retainedRunId;
-+    assert(other && sibling);
-+    for (const entry of members) {
-+      const observed = [previous, current.runId, other, sibling].map((runId) =>
-+        isRequesterSettleWakeForRun({ ...owner, entry, runId, runsById }),
-+      );
-+      assert.deepEqual(observed, [true, false, false, false]);
-+      checks.push(observed);
++    if (trials.at(-1)?.disposition === "inconclusive" || signal.aborted) {
++      break;
 +    }
 +  }
-+  return checks;
-+}
-+
-+async function episode(signal: AbortSignal) {
-+  const id = randomUUID();
-+  const source = reader(id, signal);
-+  const one = await source.sample(false);
-+  const input: DecisionInput = {
-+    seed, step: 0, state: "observed", menu: offers, history: [], witnesses: [],
-+    supports: [one.support], remaining: offers.length,
-+  };
-+  const before = rankForward(input);
-+  const two = await source.sample(true);
-+  assert.equal(one.observation.base.occurrence, two.observation.base.occurrence);
-+  assert.equal(one.observation.base.bytes, two.observation.base.bytes);
-+  const live = { ...input, supports: [one.support, two.support] };
-+  const decision = compare(live, before);
-+  const history: Array<DecisionInput["history"][number]> = [];
-+  const actions = [];
-+  while (history.length < offers.length) {
-+    signal.throwIfAborted();
-+    const menu = offers.filter((o) => !history.some((p) => p.id === o.id));
-+    const ranked = rankForward({ ...live, menu, step: history.length, history, remaining: menu.length });
-+    if (!history.length) assert.deepEqual(ranked, decision.after);
-+    const choice = menu.find((o) => o.id === ranked.chosen);
-+    assert(choice);
-+    const result = choice.id === "reply" ? await source.inspect() :
-+      choice.id === "queue" ? inspectQueue(id) : inspectWake(id);
-+    actions.push({ id: choice.id, result });
-+    history.push({ id: choice.id, group: choice.group, state: input.state });
++  if (!signal.aborted && trials.length === 4 &&
++      JSON.stringify(trials.slice(0, 2)) === JSON.stringify(trials.slice(2))) {
++    const low = trials.find((t) => t.length === limits[0]);
++    const high = trials.find((t) => t.length === limits[1]);
++    if (low?.disposition === "exact" && high?.disposition === "exact") {
++      disposition = "consistent";
++    } else if (low?.disposition === "exact" && high?.disposition === "display_cap_split") {
++      disposition = "recovery_limit_mismatch";
++    } else if (trials.some((t) => t.disposition === "other_recovery_mismatch")) {
++      disposition = "other_recovery_mismatch";
++    }
 +  }
-+  return { observations: [one.observation, two.observation], decision, actions };
-+}
-+
-+export async function inspectSurfaces(signal: AbortSignal, path: string) {
-+  assert(isAbsolute(path));
-+  const trials = [await episode(signal), await episode(signal)];
-+  assert.notEqual(trials[0].observations[0].base.occurrence, trials[1].observations[0].base.occurrence);
-+  assert.deepEqual(trials[0].actions, trials[1].actions);
-+  await writeFile(path, JSON.stringify({ seed, trials }) + "\n", { flag: "wx", mode: 0o600 });
++  await writeFile(file, JSON.stringify({ version: 1, order: chosen, disposition, trials }) + "\n", { flag: "wx", mode: 0o600 });
++  return disposition;
 +}
 diff --git a/src/gateway/session-restart-resume.queued-input.product.test.ts b/src/gateway/session-restart-resume.queued-input.product.test.ts
-index d7053b2d5e4f943ca734d12944261b350eac438b..6e5d8d8556b142b5e097aa20d3c993ee3a5088ab 100644
+index d7053b2d5e4f943ca734d12944261b350eac438b..f38c2e766f38a5cdb0480d89dc2f2768b2200767 100644
 --- a/src/gateway/session-restart-resume.queued-input.product.test.ts
 +++ b/src/gateway/session-restart-resume.queued-input.product.test.ts
-@@ -88,0 +89,11 @@ it(
-+
-+it.runIf(Boolean(process.env.CC_SURFACE_REPORT))(
-+  "replans from witnessed payload routes before inspecting reply queue and child identities",
-+  { timeout: 90_000, retry: 0 },
-+  async ({ signal }) => {
-+    const path = process.env.CC_SURFACE_REPORT;
-+    if (!path) throw new Error("Missing study destination");
-+    const { inspectSurfaces } = await import("../../scripts/qa/chaos-claw/surface-study.test-support.js");
-+    await inspectSurfaces(signal, path);
+@@ -11,0 +12,14 @@ import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
++it.runIf(Boolean(process.env.CC_REPLY_CAP_REPORT))(
++  "recovers a committed plain-text reply on both sides of the default point-read cap",
++  { timeout: 120_000, retry: 0 },
++  async (context) => {
++    const { inspectReplyCap } = await import("./server-methods/chat-message-get.reply-cap.test-support.js");
++    const disposition = await inspectReplyCap(context.signal);
++    if (disposition === "inconclusive") {
++      context.skip();
++      return;
++    }
++    expect(disposition, "reply-cap: reproduced exact-read/recovery disagreement").toBe("consistent");
 +  },
 +);
++
