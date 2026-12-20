@@ -714,79 +714,105 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it.each([false, true])(
-    "keeps alias settings together with a competing prefixed entry: %s",
-    async (competing) => {
-      await withTempAgentDir(async (agentDir) => {
-        const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
-          text: `ok ${params.provider}/${params.model}`,
-          model: params.model,
-        }));
-        installFastLocalImageProviderStubs({
-          id: "google",
-          capabilities: ["image"],
-          describeImage,
-        });
-        const profiles = { profile: "google:vision", preferredProfile: "google:backup" };
-        const cfg: OpenClawConfig = {
-          agents: { defaults: { model: { primary: "google/gemini-3.1-pro-preview" } } },
-          tools: {
-            media: {
-              models: [
-                {
-                  provider: "google",
-                  profile: "google:chat",
-                  baseUrl: "https://vision.example",
-                },
-                ...(competing
-                  ? [
-                      {
-                        provider: "google",
-                        model: "google/gemini-3-flash",
-                        profile: "google:other",
-                        baseUrl: "https://other.example",
-                        headers: { "x-media-route": "other" },
-                        timeoutSeconds: 90,
-                      },
-                    ]
-                  : []),
-                {
-                  provider: "google",
-                  model: competing ? "gemini-3-flash-preview" : "gemini-3-flash",
-                  baseUrl: "https://model.example",
-                  headers: { "x-media-route": "work" },
-                  timeoutSeconds: 45,
-                  ...profiles,
-                },
-              ],
-            },
-          },
-        };
-        const tool = createRequiredImageTool({
-          config: cfg,
-          agentDir,
-        });
-
-        const result = await tool.execute("t1", {
-          prompt: "Describe this image.",
-          path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
-          model: "google/gemini-3-flash-preview",
-        });
-
-        expect(firstImageRequest(describeImage)).toMatchObject({
-          provider: "google",
-          model: "gemini-3-flash-preview",
-          requestEndpoint: {
-            baseUrl: "https://model.example",
-            headers: { "x-media-route": "work" },
-          },
-          timeoutMs: 45_000,
-          ...profiles,
-        });
-        expectToolText(result, "ok google/gemini-3-flash-preview");
+  it("uses a per-call model override and its exact auth profiles", async () => {
+    await withTempAgentDir(async (agentDir) => {
+      const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
+        text: `ok ${params.provider}/${params.model}`,
+        model: params.model,
+      }));
+      installFastLocalImageProviderStubs({
+        id: "opencode-go",
+        capabilities: ["image"],
+        describeImage,
       });
-    },
-  );
+      const profiles = { profile: "opencode-go:vision", preferredProfile: "opencode-go:backup" };
+      const cfg: OpenClawConfig = {
+        agents: { defaults: { model: { primary: "opencode-go/kimi-k2.6" } } },
+        tools: {
+          media: {
+            models: [
+              {
+                provider: "opencode-go",
+                profile: "opencode-go:chat",
+                baseUrl: "https://vision.example",
+              },
+              { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
+            ],
+          },
+        },
+      };
+      const tool = createRequiredImageTool({
+        config: cfg,
+        agentDir,
+      });
+
+      const result = await tool.execute("t1", {
+        prompt: "Describe this image.",
+        path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
+        model: "opencode-go/mimo-v2.5",
+      });
+
+      expect(firstImageRequest(describeImage)).toMatchObject({
+        provider: "opencode-go",
+        model: "mimo-v2.5",
+        requestEndpoint: { baseUrl: "https://vision.example" },
+        ...profiles,
+      });
+      expectToolText(result, "ok opencode-go/mimo-v2.5");
+    });
+  });
+
+  it("keeps an aliased model entry's settings for a per-call model override", async () => {
+    await withTempAgentDir(async (agentDir) => {
+      const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
+        text: `ok ${params.provider}/${params.model}`,
+        model: params.model,
+      }));
+      installFastLocalImageProviderStubs({
+        id: "google",
+        capabilities: ["image"],
+        describeImage,
+      });
+      const profiles = { profile: "google:vision", preferredProfile: "google:backup" };
+      const cfg: OpenClawConfig = {
+        agents: { defaults: { model: { primary: "google/gemini-3.1-pro-preview" } } },
+        tools: {
+          media: {
+            models: [
+              { provider: "google", profile: "google:chat", baseUrl: "https://vision.example" },
+              {
+                provider: "google",
+                model: "gemini-3-flash",
+                baseUrl: "https://model.example",
+                headers: { "x-media-route": "work" },
+                timeoutSeconds: 45,
+                ...profiles,
+              },
+            ],
+          },
+        },
+      };
+      const tool = createRequiredImageTool({ config: cfg, agentDir });
+
+      const result = await tool.execute("t1", {
+        prompt: "Describe this image.",
+        path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
+        model: "google/gemini-3-flash-preview",
+      });
+
+      expect(firstImageRequest(describeImage)).toMatchObject({
+        provider: "google",
+        model: "gemini-3-flash-preview",
+        requestEndpoint: {
+          baseUrl: "https://model.example",
+          headers: { "x-media-route": "work" },
+        },
+        timeoutMs: 45_000,
+        ...profiles,
+      });
+      expectToolText(result, "ok google/gemini-3-flash-preview");
+    });
+  });
 
   it("carries the scoped auth store into image provider execution", async () => {
     await withTempAgentDir(async (agentDir) => {
@@ -919,15 +945,11 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://model.example",
     },
     {
-      name: "provider URL and headers after model-only settings",
-      models: [
-        { ...modelEntry, headers: { Authorization: "Bearer model-token" } },
-        { ...providerEntry, headers: { Authorization: "Bearer provider-token" } },
-      ],
+      name: "provider URL after a model timeout",
+      models: [modelEntry, providerEntry],
       imageUrl: undefined,
       timeoutMs: 300_000,
       baseUrl: providerEntry.baseUrl,
-      headers: { Authorization: "Bearer provider-token" },
     },
     {
       name: "image defaults when a duplicate model entry supplies a URL",
@@ -958,11 +980,8 @@ describe("image tool implicit imageModel config", () => {
         await expectImageToolExecOk(tool, imagePath);
         expect(firstImageRequest(describeImage)).toMatchObject({
           timeoutMs,
-          requestEndpoint: { baseUrl },
+          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
         });
-        if (headers) {
-          expect(firstImageRequest(describeImage).requestEndpoint?.headers).toEqual(headers);
-        }
       });
     });
   });

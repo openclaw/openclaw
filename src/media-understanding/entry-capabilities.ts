@@ -67,17 +67,13 @@ export function mediaModelMatchRank(
   if (!model || !requested) {
     return 0;
   }
-  if (model === requested) {
+  const configured = stripRedundantProviderPrefix(provider, model);
+  const wanted = stripRedundantProviderPrefix(provider, requested);
+  if (configured === wanted) {
     return 2;
   }
-  return normalizeConfiguredProviderCatalogModelId(
-    provider,
-    stripRedundantProviderPrefix(provider, model),
-  ) ===
-    normalizeConfiguredProviderCatalogModelId(
-      provider,
-      stripRedundantProviderPrefix(provider, requested),
-    )
+  return normalizeConfiguredProviderCatalogModelId(provider, configured) ===
+    normalizeConfiguredProviderCatalogModelId(provider, wanted)
     ? 1
     : 0;
 }
@@ -87,22 +83,22 @@ export function preferredMediaModelRank(
   preferred: string,
 ): number {
   if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 4 : 0;
+    return preferred === `cli:${entry.command ?? ""}` ? 5 : 0;
   }
   const model = entry.model?.trim();
   if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 4 : 0;
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 5 : 0;
   }
   const configuredProvider = entry.provider?.trim() ?? "";
   if (preferred === `${configuredProvider}/${model}`) {
-    return 4;
+    return 5;
   }
   const provider = normalizeMediaExecutionProviderId(configuredProvider);
   const slash = preferred.indexOf("/");
   if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
     const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
     if (match) {
-      return 3;
+      return 2 + match;
     }
   }
   return mediaModelMatchRank(provider, model, preferred);
