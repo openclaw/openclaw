@@ -12,6 +12,7 @@ import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { prepareLocalWorkspaceCheckout } from "./local-workspace-checkout.js";
 import * as packOwner from "./workspace-git-base.js";
+import * as syncInventory from "./workspace-sync-inventory.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -51,12 +52,13 @@ it("refreshes independent checkouts without replacing unchanged files or depende
   const packDirectory = path.join(destination, ".git", "objects", "pack");
   let freshPackInode: number | undefined;
   vi.spyOn(packOwner, "prepareWorkerWorkspaceGitPack").mockImplementationOnce(async (params) => {
-    const pack = await preparePack(params);
+    const result = await preparePack(params);
+    const packPath = typeof result === "string" ? result : result.packPath;
     if (process.platform !== "win32") {
-      expect(path.dirname(pack)).toBe(packDirectory);
+      expect(path.dirname(packPath)).toBe(packDirectory);
     }
-    freshPackInode = (await fs.stat(pack)).ino;
-    return pack;
+    freshPackInode = (await fs.stat(packPath)).ino;
+    return result;
   });
   await prepareLocalWorkspaceCheckout(checkout);
   const packFiles = await fs.readdir(packDirectory);
@@ -144,6 +146,12 @@ it.each([
       withGitConfig(cwd, false, guard, run),
     );
     vi.spyOn(packOwner, "prepareWorkerWorkspaceGitPack").mockImplementation(async (params) => {
+      if (params.outputPackPrefix) {
+        const stem = `${params.outputPackPrefix}-${params.baseCommit}`;
+        await fs.writeFile(`${stem}.pack`, "fixture");
+        await fs.writeFile(`${stem}.idx`, "fixture");
+        return { packPath: `${stem}.pack`, indexedPackId: params.baseCommit };
+      }
       const output = params.outputPackPath ?? path.join(params.temporaryRoot, "fixture.pack");
       await fs.writeFile(output, "fixture");
       return output;
@@ -204,23 +212,27 @@ it.each([
       expect(options?.baseEnv).toEqual(cleanEnv);
       expect(options?.env).toEqual(cleanEnv);
     }
-    const streamedOptions = stream.mock.calls[0]?.[1];
-    assert(streamedOptions && typeof streamedOptions !== "number");
-    const streamedEnv = streamedOptions.baseEnv;
-    expect(
-      Object.fromEntries(
-        Object.entries(streamedEnv!).filter(
-          ([key]) => !/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/u.test(key),
+    if (platform === "win32") {
+      const streamedOptions = stream.mock.calls[0]?.[1];
+      assert(streamedOptions && typeof streamedOptions !== "number");
+      const streamedEnv = streamedOptions.baseEnv;
+      expect(
+        Object.fromEntries(
+          Object.entries(streamedEnv!).filter(
+            ([key]) => !/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/u.test(key),
+          ),
         ),
-      ),
-    ).toEqual(cleanEnv);
-    const config = Object.fromEntries(
-      Array.from({ length: Number(streamedEnv?.GIT_CONFIG_COUNT) }, (_, i) => [
-        streamedEnv?.[`GIT_CONFIG_KEY_${i}`],
-        streamedEnv?.[`GIT_CONFIG_VALUE_${i}`],
-      ]),
-    );
-    expect(config).toMatchObject({ "core.hooksPath": os.devNull, "core.fsmonitor": "false" });
+      ).toEqual(cleanEnv);
+      const config = Object.fromEntries(
+        Array.from({ length: Number(streamedEnv?.GIT_CONFIG_COUNT) }, (_, i) => [
+          streamedEnv?.[`GIT_CONFIG_KEY_${i}`],
+          streamedEnv?.[`GIT_CONFIG_VALUE_${i}`],
+        ]),
+      );
+      expect(config).toMatchObject({ "core.hooksPath": os.devNull, "core.fsmonitor": "false" });
+    } else {
+      expect(stream).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -354,11 +366,11 @@ it.for(["mkdir", "index-pack"] as const)(
     });
     const preparePack = packOwner.prepareWorkerWorkspaceGitPack;
     vi.spyOn(packOwner, "prepareWorkerWorkspaceGitPack").mockImplementation(async (params) => {
-      const pack = await preparePack(params);
+      const result = await preparePack(params);
       if (phase === "index-pack") {
         await retarget();
       }
-      return pack;
+      return result;
     });
     await expect(
       prepareLocalWorkspaceCheckout({
@@ -382,3 +394,150 @@ it.for(["mkdir", "index-pack"] as const)(
     }
   },
 );
+
+it("installs a pre-indexed pack directly without running git index-pack on fresh POSIX checkouts", async ({
+  signal,
+  skip,
+}) => {
+  if (process.platform === "win32") {
+    skip();
+  }
+  const root = dirs.make("local-checkout-direct-pack-");
+  const source = path.join(root, "source");
+  const destination = path.join(root, "workspace");
+  await fs.mkdir(source);
+  const git = (...args: string[]) => worktreeGit.requireGit(source, args);
+  await git("init", "--quiet", "--template=", "-b", "main");
+  await git("config", "user.name", "Checkout Test");
+  await git("config", "user.email", "checkout@example.invalid");
+  await fs.writeFile(path.join(source, "file.txt"), "hello direct pack\n");
+  await git("add", ".");
+  await git("commit", "--quiet", "-m", "base");
+  const baseCommit = await git("rev-parse", "HEAD");
+  const runCommandSpy = vi.spyOn(execution, "runCommandWithTimeout");
+  await prepareLocalWorkspaceCheckout({
+    source,
+    destination,
+    temporaryRoot: root,
+    baseCommit,
+    branch: "direct",
+    signal,
+    assertCurrent: () => signal.throwIfAborted(),
+  });
+  const indexPackCalls = runCommandSpy.mock.calls.filter(([argv]) => argv.includes("index-pack"));
+  expect(indexPackCalls).toEqual([]);
+  expect(await worktreeGit.requireGit(destination, ["rev-parse", "HEAD"])).toBe(baseCommit);
+  expect(await fs.readFile(path.join(destination, "file.txt"), "utf8")).toBe("hello direct pack\n");
+  await worktreeGit.requireGit(destination, ["fsck", "--full"]);
+});
+
+it("cleans partial direct pack output and falls back to bounded stdout packing on direct failure", async ({
+  signal,
+  skip,
+}) => {
+  if (process.platform === "win32") {
+    skip();
+  }
+  const root = dirs.make("local-checkout-bind-mount-");
+  const source = path.join(root, "source");
+  const destination = path.join(root, "workspace");
+  await fs.mkdir(source);
+  const git = (...args: string[]) => worktreeGit.requireGit(source, args);
+  await git("init", "--quiet", "--template=", "-b", "main");
+  await git("config", "user.name", "Checkout Test");
+  await git("config", "user.email", "checkout@example.invalid");
+  await fs.writeFile(path.join(source, "file.txt"), "hello direct fallback\n");
+  await git("add", ".");
+  await git("commit", "--quiet", "-m", "base");
+  const baseCommit = await git("rev-parse", "HEAD");
+  const realInventory = syncInventory.runWorkspaceInventoryCommandToFile;
+  let capturedObjectDir: string | undefined;
+  let capturedAlternates: string | undefined;
+  let partialPackPath: string | undefined;
+  vi.spyOn(syncInventory, "runWorkspaceInventoryCommandToFile").mockImplementation(
+    async (params) => {
+      if (params.argv.includes("pack-objects") && !params.argv.includes("--stdout")) {
+        capturedObjectDir = params.baseEnv?.GIT_OBJECT_DIRECTORY;
+        capturedAlternates = params.baseEnv?.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+        const directPrefix = params.argv.at(-1);
+        assert(directPrefix);
+        partialPackPath = `${directPrefix}-${baseCommit}.pack`;
+        await fs.writeFile(partialPackPath, "partial-direct-pack");
+        throw new Error(
+          "fatal: unable to rename temporary file: Invalid cross-device link (EXDEV)",
+        );
+      }
+      return await realInventory(params);
+    },
+  );
+  const runCommandSpy = vi.spyOn(execution, "runCommandWithTimeout");
+  await prepareLocalWorkspaceCheckout({
+    source,
+    destination,
+    temporaryRoot: root,
+    baseCommit,
+    branch: "bind-mount",
+    signal,
+    assertCurrent: () => signal.throwIfAborted(),
+  });
+  expect(capturedObjectDir).toBe(path.join(destination, ".git", "objects"));
+  expect(capturedAlternates).toBeTruthy();
+  assert(partialPackPath);
+  await expect(fs.stat(partialPackPath)).rejects.toMatchObject({ code: "ENOENT" });
+  const indexPackCalls = runCommandSpy.mock.calls.filter(([argv]) => argv.includes("index-pack"));
+  expect(indexPackCalls).toHaveLength(1);
+  const packFiles = await fs.readdir(path.join(destination, ".git", "objects", "pack"));
+  expect(packFiles.every((name) => name.startsWith("pack-"))).toBe(true);
+  expect(await worktreeGit.requireGit(destination, ["rev-parse", "HEAD"])).toBe(baseCommit);
+  expect(await fs.readFile(path.join(destination, "file.txt"), "utf8")).toBe(
+    "hello direct fallback\n",
+  );
+  await worktreeGit.requireGit(destination, ["fsck", "--full"]);
+});
+
+it("falls back to bounded stdout packing when the object-size pre-check fails", async ({
+  signal,
+  skip,
+}) => {
+  if (process.platform === "win32") {
+    skip();
+  }
+  const root = dirs.make("local-checkout-size-probe-");
+  const source = path.join(root, "source");
+  const destination = path.join(root, "workspace");
+  await fs.mkdir(source);
+  const git = (...args: string[]) => worktreeGit.requireGit(source, args);
+  await git("init", "--quiet", "--template=", "-b", "main");
+  await git("config", "user.name", "Checkout Test");
+  await git("config", "user.email", "checkout@example.invalid");
+  await fs.writeFile(path.join(source, "file.txt"), "hello size probe fallback\n");
+  await git("add", ".");
+  await git("commit", "--quiet", "-m", "base");
+  const baseCommit = await git("rev-parse", "HEAD");
+  const realInventory = syncInventory.runWorkspaceInventoryCommandToFile;
+  vi.spyOn(syncInventory, "runWorkspaceInventoryCommandToFile").mockImplementation(
+    async (params) => {
+      if (params.argv.includes("cat-file")) {
+        throw new Error("simulated cat-file timeout");
+      }
+      return await realInventory(params);
+    },
+  );
+  const runCommandSpy = vi.spyOn(execution, "runCommandWithTimeout");
+  await prepareLocalWorkspaceCheckout({
+    source,
+    destination,
+    temporaryRoot: root,
+    baseCommit,
+    branch: "size-probe-fallback",
+    signal,
+    assertCurrent: () => signal.throwIfAborted(),
+  });
+  const indexPackCalls = runCommandSpy.mock.calls.filter(([argv]) => argv.includes("index-pack"));
+  expect(indexPackCalls).toHaveLength(1);
+  expect(await worktreeGit.requireGit(destination, ["rev-parse", "HEAD"])).toBe(baseCommit);
+  expect(await fs.readFile(path.join(destination, "file.txt"), "utf8")).toBe(
+    "hello size probe fallback\n",
+  );
+  await worktreeGit.requireGit(destination, ["fsck", "--full"]);
+});

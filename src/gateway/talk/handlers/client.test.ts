@@ -222,6 +222,41 @@ function expectErrorResponse(respond: ReturnType<typeof vi.fn>, message: unknown
   expect(respond).toHaveBeenLastCalledWith(false, undefined, expect.objectContaining({ message }));
 }
 
+it("mints a provider-specific WebRTC session only for clients supporting its signaling", async () => {
+  const fixture = browserFixture(true);
+  const protocol = "fixture-webrtc-signaling";
+  voiceMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+    provider: fixture.provider,
+    providerConfig: {},
+    capabilities: { ...fixture.provider.capabilities, browserSessionProtocol: protocol },
+  });
+  const result = { ...browserSession, protocol, providerSessionId: "fixture-interaction" };
+  fixture.createBrowserSession.mockResolvedValue(result);
+  await fixture.create({ transport: "webrtc" });
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+  expect(fixture.respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      message: expect.stringContaining("gateway-relay"),
+    }),
+  );
+  Object.assign(fixture.client.connect, { caps: [protocol] });
+  const pinned = {
+    ...fixture.context.getRuntimeConfig(),
+    talk: { realtime: { transport: "gateway-relay" } },
+  };
+  const policy = vi.spyOn(fixture.context, "getRuntimeConfig").mockReturnValue(pinned);
+  await fixture.create();
+  policy.mockRestore();
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+  expectErrorResponse(fixture.respond, expect.stringContaining("talk.session.create"));
+  await fixture.create();
+  expect(fixture.createBrowserSession).toHaveBeenCalledOnce();
+  expectBrowserResponse(fixture.respond, { protocol, providerSessionId: "fixture-interaction" });
+  ownedVoiceSessionId = fixture.respond.mock.calls.at(-1)?.[1].voiceSessionId;
+});
+
 function expectBrowserResponse(
   respond: ReturnType<typeof vi.fn>,
   extra: Record<string, unknown> = {},

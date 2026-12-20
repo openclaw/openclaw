@@ -381,9 +381,9 @@ export function memoizedSidebarHome(
   host: SidebarProjectionHost,
   row: GatewaySessionRow,
   agentId: string,
+  navigationState: SidebarSessionNavigationState,
 ) {
   const result = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource?.result : undefined;
-  const navigationState = host.getSessionNavigationState();
   return memo.read(
     () => [
       row,
