@@ -746,11 +746,11 @@ default image-understanding model:
   </Accordion>
 
   <Accordion title="CPU threads in containers">
-    llmman starts each `llama-server` with `--threads` set to the CPUs its cgroup quota or affinity mask allows (half of them above 8), so a CPU-limited container is not oversubscribed. The startup log prints it: `llama-server gets --threads 2` under a 2-CPU quota. `LLAMA_ARG_THREADS` in the daemon's environment replaces that value; keep it at or below the quota.
+    llmman sets each `llama-server`'s `--threads` to the CPUs its cgroup quota or affinity mask allows (half of them above 8) and logs it (`--threads 2` under a 2-CPU quota).
 
-    A request's thread count wins over both. On the native Ollama route, a configured `params.num_thread` goes with every request and llmman applies it as given, so leave it unset there or keep it within the quota. llmman 0.1.777 and later logs a warning when it exceeds the quota.
+    `LLAMA_ARG_THREADS` in the daemon's environment replaces that, and a request's thread count wins over both; keep either within the quota. On the native Ollama route, `params.num_thread` is applied as given, and llmman 0.1.777 and later warns when it exceeds the quota.
 
-    Thread counts and the warning apply only when a model loads. A running model keeps its threads, so after changing `num_thread` run `llmman stop <model>` and send the request again.
+    Threads apply only when a model loads, so after changing `num_thread` run `llmman stop <model>` and retry.
 
   </Accordion>
 
