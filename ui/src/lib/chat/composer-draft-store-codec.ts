@@ -33,10 +33,6 @@ export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" |
     pendingDictationIds?: readonly string[];
   };
 
-export function draftRecordKey(scope: DurableComposerDraftScope): string {
-  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
-}
-
 function isStoredAttachment(value: unknown): value is StoredAttachment {
   const attachment = asOptionalObjectRecord(value);
   return (

@@ -1,3 +1,4 @@
+import { readStoredComposerRecord } from "../lib/chat/control-ui-database.runtime.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 
@@ -16,6 +17,21 @@ let scroll: readonly [left: number, top: number] = [0, 0];
 let stopHistory: (() => void) | undefined;
 let stopReloadGuard: (() => void) | undefined;
 const committedBootRegions = new Set<"sidebar" | "transcript">();
+
+let bootDraftRead: { key: string; record: Promise<unknown> } | undefined;
+
+export function prewarmBootDraft(key: string) {
+  bootDraftRead = { key, record: readStoredComposerRecord(key).catch(() => undefined) };
+}
+
+export function takeBootDraftRead(key: string) {
+  if (bootDraftRead?.key !== key) {
+    return undefined;
+  }
+  const { record } = bootDraftRead;
+  bootDraftRead = undefined;
+  return record;
+}
 
 export function finishBootFrame(region?: "sidebar" | "transcript"): void {
   if (!region || committedBootRegions.add(region).size === 2) {
@@ -90,6 +106,7 @@ export function takeBootComposer(): BootComposerDraft | null {
 }
 
 export function retireBootComposer(): void {
+  bootDraftRead = undefined;
   stopReloadGuard?.();
   stopReloadGuard = undefined;
   stopHistory?.();

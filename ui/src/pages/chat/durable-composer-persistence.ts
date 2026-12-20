@@ -2,7 +2,6 @@ import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { StoredAttachment } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
-import { draftRecordKey as durableComposerScopeIdentity } from "../../lib/chat/composer-draft-store-codec.ts";
 import type {
   DurableComposerDraft,
   DurableComposerDraftScope,
@@ -13,6 +12,7 @@ import {
   loadExistingComposerStore,
   readInitialChatDraft,
 } from "../../lib/chat/composer-draft-store.ts";
+import { draftRecordKey as durableComposerScopeIdentity } from "../../lib/chat/control-ui-database.runtime.ts";
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
 import { generateAttachmentId, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
 
@@ -226,7 +226,7 @@ export class DurableChatComposerPersistence {
       if (scope.scopeKey.startsWith("chat:v3:")) {
         const recovery = await store.prepareDurableComposerRecovery(scope);
         if (recovery.status === "storage-failed") {
-          return;
+          return undefined;
         }
       }
       return store.readDurableComposerDraft(scope);

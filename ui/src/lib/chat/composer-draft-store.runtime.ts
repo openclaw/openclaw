@@ -10,12 +10,12 @@ import type {
 import { notifyDurableComposerDraftChanges } from "./composer-draft-changes.ts";
 import {
   DRAFT_EXPIRY_MS,
-  draftRecordKey as recordKey,
   parseStoredDraft,
   restoreStoredDraft,
   type StoredDurableComposerDraft,
 } from "./composer-draft-store-codec.ts";
 import {
+  draftRecordKey as recordKey,
   openControlUiDatabase,
   requestResult,
   transactionComplete,

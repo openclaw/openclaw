@@ -1,4 +1,5 @@
 import { listen } from "../reactive/listener.ts";
+import type { DurableComposerDraftScope } from "./chat-types.ts";
 
 const DATABASE_NAME = "openclaw-control-ui";
 const DATABASE_VERSION = 2;
@@ -104,6 +105,10 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
   });
   databasePromise = opening;
   return opening;
+}
+
+export function draftRecordKey(scope: DurableComposerDraftScope): string {
+  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
 }
 
 export async function readStoredComposerRecord(key: string): Promise<unknown> {

@@ -9,6 +9,8 @@ import {
   useNodeFakeTimers,
   wsInstances,
 } from "../api/gateway-socket.test-support.ts";
+import { readInitialChatDraft } from "../lib/chat/composer-draft-store.ts";
+import * as composerDatabase from "../lib/chat/control-ui-database.runtime.ts";
 import type { startControlUi } from "../main.runtime.ts";
 import {
   discardPrewarmedChatSnapshot,
@@ -285,6 +287,26 @@ async function connectWarmGateway() {
   await vi.advanceTimersByTimeAsync(0);
   return socket;
 }
+
+it("shares the pending startup draft read only with the matching account and chat", async () => {
+  const read = vi.spyOn(composerDatabase, "readStoredComposerRecord").mockResolvedValue(undefined);
+  const key = (account: string) =>
+    JSON.stringify([loadSettings().gatewayUrl, account, "chat:v3:agent:main:warm\u0000agent:main"]);
+  document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+  try {
+    const warm = prepareWarmSnapshot();
+    expect(read).toHaveBeenCalledExactlyOnceWith(key("account-a"));
+    await readInitialChatDraft(key("account-b"));
+    await readInitialChatDraft(key("account-a"));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(key("account-b"));
+    await readInitialChatDraft(key("account-a"));
+    expect(read).toHaveBeenCalledTimes(3);
+    await warm.resolve();
+  } finally {
+    document.documentElement.removeAttribute("data-openclaw-boot-chat");
+  }
+});
 
 it.each(["before", "after"])(
   "requests warm cursor history prepared %s hello before mounting the pane",

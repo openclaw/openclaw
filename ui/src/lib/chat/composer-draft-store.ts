@@ -1,10 +1,11 @@
+import { takeBootDraftRead } from "../../app/boot-composer.ts";
 import {
   DRAFT_EXPIRY_MS,
-  draftRecordKey,
   parseStoredDraft,
   restoreStoredDraft,
 } from "./composer-draft-store-codec.ts";
 import {
+  draftRecordKey,
   hasStoredComposerDrafts,
   readStoredComposerRecord,
 } from "./control-ui-database.runtime.ts";
@@ -43,7 +44,9 @@ export const listDurableChatDraftPresence: DraftStore["listDurableChatDraftPrese
 
 export async function readInitialChatDraft(key: string) {
   try {
-    const record = parseStoredDraft(await readStoredComposerRecord(key));
+    const record = parseStoredDraft(
+      await (takeBootDraftRead(key) ?? readStoredComposerRecord(key)),
+    );
     if (
       record &&
       (record.text || record.attachments.length) &&
