@@ -2,47 +2,11 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { readLatestSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
-import { readSavedTaskResults } from "../../shared/subagent-saved-results.js";
+import { readSavedTaskResults, selectSavedTasks } from "../../shared/subagent-saved-results.js";
 import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
 import { handleTrustedInternalChatSend } from "./chat-send-handler.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
-
-function remainingContent(content: string, details: unknown, stopped: readonly string[]) {
-  if (!stopped.length) {
-    return content;
-  }
-  const { childRunIds, childLengths } = asOptionalRecord(details) ?? {};
-  if (
-    !Array.isArray(childRunIds) ||
-    !Array.isArray(childLengths) ||
-    childRunIds.length !== childLengths.length ||
-    !stopped.every((id) => childRunIds.includes(id))
-  ) {
-    return undefined;
-  }
-  const parts: string[] = [];
-  let offset = 0;
-  for (const [index, id] of childRunIds.entries()) {
-    const length = childLengths[index];
-    if (
-      typeof id !== "string" ||
-      !Number.isSafeInteger(length) ||
-      length < 0 ||
-      (index && content.slice(offset, offset + 2) !== "\n\n")
-    ) {
-      return undefined;
-    }
-    if (index) {
-      offset += 2;
-    }
-    if (!stopped.includes(id)) {
-      parts.push(content.slice(offset, offset + length));
-    }
-    offset += length;
-  }
-  return offset === content.length ? parts.join("\n\n") : undefined;
-}
 
 export const chatSavedResultsHandlers: GatewayRequestHandlers = {
   "chat.tasks.resume": async (invocation) => {
@@ -176,10 +140,7 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const stopped = notice.value?.recovery?.stoppedRunIds ?? [];
-      const remaining = results.tasks.filter(
-        (task) => !task.stopped && !stopped.includes(task.runId),
-      );
+      const { remaining, ranges, ready } = selectSavedTasks(results, notice.value?.recovery);
       if (!remaining.length) {
         respond(
           false,
@@ -191,8 +152,8 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const content = remainingContent(saved.value.content, saved.value.details, stopped);
-      if (!content?.trim() || remaining.some((task) => task.question)) {
+      const original = saved.value.content;
+      if (!ready || ranges.some((range) => range.end > original.length)) {
         respond(
           false,
           undefined,
@@ -203,6 +164,9 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const content = ranges.length
+        ? ranges.map(({ start, end }) => original.slice(start, end)).join("\n\n")
+        : original;
       readGatewayRequestMutationAuthority(invocation).assertCurrent();
       sessionAccessAuthority.assertCurrent();
       const runId =

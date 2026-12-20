@@ -327,6 +327,11 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
       const question = "Should the parser accept trailing commas?";
       const waiting = notice("unknown", question);
+      waiting.details.savedResults.tasks[0]!.resultRange = { start: 0, end: question.length };
+      waiting.details.savedResults.tasks[1]!.resultRange = {
+        start: question.length + 2,
+        end: question.length + 20,
+      };
       const stopped = notice("unknown");
       stopped.timestamp = now + 1;
       stopped.details.runId = stopped.details.savedResults.id = "stopped-report";
@@ -355,6 +360,26 @@ suite.define(() => {
       await gateway.resolveDeferred(method, { status: "started", runId: "sibling-turn" });
       await expect.poll(() => button.count()).toBe(0);
       await task.getByLabel("Review parser changes stopped", { exact: true }).waitFor();
+    });
+  });
+
+  it("keeps older mixed batches readable without offering an unsafe continuation", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const saved = notice("unknown");
+      saved.details.savedResults.tasks[0]!.stopped = true;
+      saved.details.savedResults.tasks[1]!.canOpen = true;
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [request, saved],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      await task.getByText("Check documentation", { exact: true }).waitFor();
+      await task.getByRole("button", { name: "View task", exact: true }).waitFor();
+      expect(
+        await task.getByRole("button", { name: /^Continue from saved results:/u }).count(),
+      ).toBe(0);
     });
   });
 

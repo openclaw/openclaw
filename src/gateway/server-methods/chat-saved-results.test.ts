@@ -41,9 +41,7 @@ async function seed(
         content: sibling ? [text, sibling].join("\n\n") : text,
         details: {
           runId: id,
-          ...(sibling
-            ? { childRunIds: ["parser", "docs"], childLengths: [text.length, sibling.length] }
-            : {}),
+          childRunIds: sibling ? ["parser", "docs"] : ["parser"],
           savedResults: {
             id,
             sessionId: f.scope.sessionId,
@@ -55,9 +53,20 @@ async function seed(
                 label: "Fix the parser",
                 ...(stopped ? { stopped: true } : {}),
                 ...(text.endsWith("?") ? { question: text } : {}),
+                resultRange: { start: 0, end: text.length },
               },
               ...(sibling
-                ? [{ runId: "docs", label: "Review docs", sessionKey: "agent:main:subagent:docs" }]
+                ? [
+                    {
+                      runId: "docs",
+                      label: "Review docs",
+                      sessionKey: "agent:main:subagent:docs",
+                      resultRange: {
+                        start: text.length + 2,
+                        end: text.length + 2 + sibling.length,
+                      },
+                    },
+                  ]
                 : []),
             ],
           },
@@ -219,6 +228,19 @@ it.each([false, true])(
     expect(body).not.toContain(question);
   },
 );
+
+it("continues only the sibling when the original report already includes a stopped task", async () => {
+  await using f = await createFixture({ active: false, preserveContent: true });
+  const cancelled = "The parser work was stopped.";
+  const sibling = "Documentation completed.";
+  await seed(f, "saved-parser", cancelled, true, sibling);
+  const response = await resume(f);
+  expect(response.mock.calls[0]?.[0]).toBe(true);
+  const body = dispatchInboundMessageMock.mock.calls[0]![0].ctx.BodyForAgent;
+  await f.finishDispatch();
+  expect(body).toContain(sibling);
+  expect(body).not.toContain(cancelled);
+});
 
 it("refuses continuation of stopped-only work", async () => {
   await using f = await createFixture({ active: false });

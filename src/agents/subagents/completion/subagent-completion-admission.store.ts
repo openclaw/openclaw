@@ -194,14 +194,24 @@ async function prepareChildStatus(shown: readonly SubagentRunRecord[]) {
     Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
   );
   const reports = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
-  const content = reports.map((report) => report.content).join("\n\n");
+  let content = "";
+  const tasks: SavedTaskResults["tasks"] = [];
+  for (const report of reports) {
+    if (content) {
+      content += "\n\n";
+    }
+    const start = content.length;
+    content += report.content;
+    if (report.noticeLabel) {
+      tasks.push({ ...report.task, resultRange: { start, end: content.length } });
+    }
+  }
   const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
   return {
     runId,
     content,
-    childLengths: reports.map((report) => report.content.length),
     noticeLabels,
-    tasks: reports.filter((report) => report.noticeLabel).map((report) => report.task),
+    tasks,
     waiting: shown.some(isSubagentPausedByYield),
   };
 }
@@ -287,11 +297,7 @@ async function appendChildStatusToRequester(
                 customType: CHILD_STATUS_CUSTOM_TYPE,
                 display: false,
                 content,
-                details: {
-                  runId,
-                  childRunIds: shown.map((child) => child.runId),
-                  ...(shown.length > 1 ? { childLengths: status.childLengths } : {}),
-                },
+                details: { runId, childRunIds: shown.map((child) => child.runId) },
               },
       }),
     ),

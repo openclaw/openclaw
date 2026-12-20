@@ -5,6 +5,7 @@ import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { readSavedTaskResults } from "../../../shared/subagent-saved-results.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { clearPromptCacheObservations } from "../../embedded-agent-runner/prompt-cache-observability.js";
 import { beginOpenAIObservation } from "../../embedded-agent-runner/prompt-cache-observability.test-support.js";
@@ -166,6 +167,42 @@ it("tells an idle parent's chat that a refused child result missed it, without t
       outcome: { delivered: false, path: "direct", error: refusal },
     });
     await expectIdleParentNotice(scope);
+  }));
+
+it("keeps each sibling's exact result boundaries in a combined saved report", () =>
+  withOpenClawTestState({ label: "child-status-result-ranges" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const docs = "📄 Docs checked.\n\nNo changes needed.";
+    const entries = [
+      completedChild(scope),
+      {
+        ...completedChild(scope),
+        runId: "docs-run",
+        childSessionKey: "agent:main:subagent:docs",
+        label: "Check documentation",
+        completion: { required: true, resultText: docs },
+      },
+    ];
+    const runIds = entries.map((child) => child.runId);
+    for (const subagent of entries) {
+      seedSubagentCompletionOwner(armRequesterWake({ subagent }, runIds));
+    }
+    await settleRequesterCompletionBatch({
+      entries,
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    const [status] = await customRows(scope, "subagent-completion");
+    const [notice] = await customRows(scope, "subagent-completion-notice");
+    const report = readSavedTaskResults(
+      isRecord(notice?.details) ? notice.details.savedResults : undefined,
+    );
+    const range = report?.tasks.find((task) => task.runId === "docs-run")?.resultRange;
+    expect(range).toBeDefined();
+    const slice = String(status?.content).slice(range?.start, range?.end);
+    expect(slice).toContain(docs);
+    expect(slice).not.toContain("PARSER FIXED");
+    expect(JSON.stringify(notice)).not.toContain("Docs checked.");
   }));
 
 it("gives the announce give-up's provider failure as a plain reason, never the raw error", () =>

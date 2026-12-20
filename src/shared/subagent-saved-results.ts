@@ -80,8 +80,21 @@ export type SavedTaskResults = {
     canOpen?: true;
     stopped?: true;
     question?: string;
+    resultRange?: { start: number; end: number };
   }[];
 };
+
+export function selectSavedTasks(report: SavedTaskResults, recovery?: SavedTaskRecovery) {
+  const tasks = report.tasks.filter((task) => !recovery?.stoppedRunIds?.includes(task.runId));
+  const remaining = tasks.filter((task) => !task.stopped);
+  const partial = remaining.length !== report.tasks.length;
+  const ranges = partial ? remaining.flatMap((task) => task.resultRange ?? []) : [];
+  const ready =
+    remaining.length > 0 &&
+    !remaining.some((task) => task.question) &&
+    (!partial || ranges.length === remaining.length);
+  return { tasks, remaining, ranges, ready };
+}
 
 export function readSavedTaskResults(value: unknown): SavedTaskResults | undefined {
   const record = asOptionalRecord(value);
@@ -115,7 +128,20 @@ export function readSavedTaskResults(value: unknown): SavedTaskResults | undefin
     ) {
       return undefined;
     }
+    const range = asOptionalRecord(task.resultRange);
+    const start = range?.start;
+    const end = range?.end;
+    const resultRange =
+      typeof start === "number" &&
+      typeof end === "number" &&
+      Number.isSafeInteger(start) &&
+      Number.isSafeInteger(end) &&
+      start >= 0 &&
+      end > start
+        ? { start, end }
+        : undefined;
     tasks.push({
+      ...(resultRange ? { resultRange } : {}),
       runId: task.runId,
       label: task.label,
       sessionKey: task.sessionKey,

@@ -1,6 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { resolveSavedTaskRecovery } from "../../../../../src/shared/subagent-saved-results.js";
+import {
+  resolveSavedTaskRecovery,
+  selectSavedTasks,
+} from "../../../../../src/shared/subagent-saved-results.js";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { registerChatNoticeContentEnglish } from "../../../i18n/locales/en-chat-notice-content.ts";
 import { nativeHistoryMessageSourceId } from "../../../lib/chat/history-message-identity.ts";
@@ -34,8 +37,8 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
   const saved = () => props.item.savedTaskResults!;
   const agentId = () => props.recovery?.fullMessageAgentId ?? props.recovery?.currentAgentId;
   const names = () =>
-    tasks()
-      .map((task) => task.label)
+    selection()
+      .remaining.map((task) => task.label)
       .join(", ");
   const recovery = createMemo(() => {
     const messages = props.recovery?.messages ?? [];
@@ -61,10 +64,8 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
       );
     });
   });
-  const tasks = createMemo(() => {
-    const stopped = recovery().stoppedRunIds;
-    return stopped ? saved().tasks.filter((task) => !stopped.includes(task.runId)) : saved().tasks;
-  });
+  const selection = createMemo(() => selectSavedTasks(saved(), recovery()));
+  const tasks = () => selection().tasks;
   const current = () =>
     Boolean(
       props.presented !== false &&
@@ -75,8 +76,8 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
       (props.recovery.historyState?.currentSessionId ??
         props.recovery.selectedSession?.sessionId) === saved().sessionId,
     );
-  const hasPendingResults = () => tasks().some((task) => !task.stopped);
-  const ready = () => hasPendingResults() && !tasks().some((task) => task.question);
+  const hasPendingResults = () => selection().remaining.length > 0;
+  const ready = () => selection().ready;
   const canContinue = () =>
     current() &&
     ready() &&
