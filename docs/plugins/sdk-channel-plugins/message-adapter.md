@@ -158,7 +158,13 @@ OpenClaw cannot tell what the alias means. When both message IDs are
 present and differ, OpenClaw passes them to the handler unchanged and
 omits the preview root. Set the delivery list to make the roles explicit.
 
-Two roots or two declared resources must agree. OpenClaw compares IDs using the SDK's
+When a native hook declares both fields as resources, they can hold
+different IDs. Neither becomes the preview root. Read each by its exact
+key. A typed reply adapter must return a single message anchor or keep
+the two spellings consistent. Only the resolver can set preview metadata,
+including when a hook changes the action to `reply`.
+
+Two unaliased roots must agree. OpenClaw compares IDs using the SDK's
 `readStringOrNumberParam`, which trims strings and converts finite numbers
 to strings. For example, `7` matches `" 7 "` but conflicts with `"007"`.
 Conflicts stop preview and delivery. Only the thread anchor appears

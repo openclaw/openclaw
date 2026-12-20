@@ -162,17 +162,20 @@ describe("channel thread operations", () => {
           },
           "thread-reply",
           { target: "room", replyTo: "005", dryRun },
-        ).args;
-      expect(adapt()).toStrictEqual({ target: "room/001", [field]: "005" });
+        );
+      expect(adapt().args).toStrictEqual({ target: "room/001", [field]: "005" });
       expect(adapt(" 007 ")).toStrictEqual({
-        target: "room/001",
-        messageId: "007",
-        cliThreadRootMessageId: "007",
+        action: "thread-reply",
+        args: { target: "room/001", messageId: "007" },
+        rootMessageId: "007",
       });
-      expect(adapt(" 007 ", false)).toStrictEqual({ target: "room/001", messageId: "007" });
+      expect(adapt(" 007 ", false)).toStrictEqual({
+        action: "thread-reply",
+        args: { target: "room/001", messageId: "007" },
+      });
       for (const dryRun of [true, false]) {
         expect(() => adapt(undefined, dryRun, "009")).toThrow("Use one message ID");
-        expect(adapt(undefined, dryRun, "005")).toStrictEqual({
+        expect(adapt(undefined, dryRun, "005").args).toStrictEqual({
           target: "room/001",
           messageId: "005",
           message_id: "005",

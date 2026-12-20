@@ -37,29 +37,29 @@ export function resolveCliThreadAction(
   plugin: Pick<ChannelPlugin, "actions" | "threading"> | undefined,
   action: CliThreadAction,
   args: Record<string, unknown>,
-): { action: ChannelMessageActionName; args: Record<string, unknown> } {
+): { action: ChannelMessageActionName; args: Record<string, unknown>; rootMessageId?: string } {
   const operations = plugin?.threading?.operations;
-  const adapt = () =>
-    plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? { action, args };
+  const adapt = () => {
+    const request = plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? {
+      action,
+      args,
+    };
+    const { cliThreadRootMessageId: _preview, ...options } = request.args;
+    return { action: request.action, args: options };
+  };
   const aliases =
     action === "thread-reply"
       ? plugin?.actions?.messageActionTargetAliases?.[operations?.reply?.action ?? action]
       : undefined;
-  // The same roles govern typed replacement and native preview. A resolver
-  // without a delivery list owns all aliases. Mixed roles need an explicit list.
   const deliveryAliases =
     aliases?.deliveryTargetAliases ?? (aliases?.resolveDeliveryTarget ? aliases.aliases : []);
   function finishReply(request: ReturnType<typeof adapt>, typedRoot?: string) {
-    const { cliThreadRootMessageId: _preview, ...options } = request.args;
-    // SDK readers prefer an own camel-case key, even when unset. Remove
-    // absent values from the dispatch payload before comparing the IDs.
+    const options = request.args;
     for (const key of messageIdKeys) {
       if (options[key] == null) {
         delete options[key];
       }
     }
-    // Dispatch checks destinations against the target. Keep them out of
-    // the ID comparison, even when the other spelling carries the root.
     const ids = messageIdKeys
       .filter((key) => Object.hasOwn(options, key) && !deliveryAliases.includes(key))
       .map((key) => ({
@@ -69,29 +69,17 @@ export function resolveCliThreadAction(
     const [first, second] = ids;
     if (first && second) {
       const different = first.id !== second.id;
-      // Without a delivery list a native alias has no declared role. Keep both
-      // values for the hook's handler, but never guess a root from a mixed pair.
-      const unspecified =
-        !operations?.reply && !aliases?.deliveryTargetAliases && (first.aliased || second.aliased);
-      if (
-        !first.id ||
-        !second.id ||
-        (different && !unspecified && first.aliased === second.aliased)
-      ) {
+      const twoRoots = !first.aliased && !second.aliased;
+      if (!first.id || !second.id || (different && (operations?.reply || twoRoots))) {
         throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
       }
-      if (different && unspecified) {
-        return { action: request.action, args: options };
+      if (different && !aliases?.deliveryTargetAliases) {
+        return request;
       }
     }
     const root =
       typedRoot ?? (!operations?.reply ? ids.find((field) => !field.aliased)?.id : undefined);
-    // Only this resolver can supply the preview anchor. A hook can copy
-    // its input, but cannot turn a resource alias into a routing decision.
-    if (args.dryRun === true && root) {
-      options.cliThreadRootMessageId = root;
-    }
-    return { action: request.action, args: options };
+    return args.dryRun === true && root ? { ...request, rootMessageId: root } : request;
   }
   if (action === "thread-reply") {
     const { target, threadId } = args;
@@ -117,9 +105,7 @@ export function resolveCliThreadAction(
       ) {
         throw new Error("The channel could not resolve a thread destination.");
       }
-      // The hook validates and translates plugin options. A copied alias must
-      // never restore a second destination after the adapter resolved it.
-      const options = { ...adapt().args };
+      const options = adapt().args;
       for (const key of [
         "to",
         "channelId",
@@ -130,8 +116,6 @@ export function resolveCliThreadAction(
       ]) {
         delete options[key];
       }
-      // A translated quote can be a resource. Only an explicit root from
-      // resolveTarget owns both message ID spellings and the preview anchor.
       for (const key of messageIdKeys) {
         if (messageId || !aliases?.aliases.includes(key)) {
           delete options[key];

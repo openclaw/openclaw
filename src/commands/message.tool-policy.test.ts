@@ -161,10 +161,17 @@ it.each(["messageId", "message_id"] as const)(
       };
       const live = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun: false });
       expect(live.args).toStrictEqual({ target: opts.target, ...ids });
-      const { action, args } = resolveCliThreadAction(plugin, "thread-reply", opts);
+      const { action, args, rootMessageId } = resolveCliThreadAction(plugin, "thread-reply", opts);
+      expect(args).not.toHaveProperty("cliThreadRootMessageId");
       const output = createThrowingTestRuntime();
       await messageCommand(
-        { ...opts, cliThreadAction: "thread-reply", action, ...args },
+        {
+          ...opts,
+          cliThreadAction: "thread-reply",
+          action,
+          ...args,
+          cliThreadRootMessageId: rootMessageId,
+        },
         {},
         output,
       );
@@ -210,14 +217,22 @@ it.each([
     };
     const dispatch = registerPreviewChannel(adapter);
     const invoke = async (dryRun: boolean, target = opts.target) => {
-      const { action, args } = resolveCliThreadAction(
+      const { action, args, rootMessageId } = resolveCliThreadAction(
         { actions: { describeMessageTool: () => ({ actions: [] }), ...adapter } },
         "thread-reply",
         { ...opts, dryRun },
       );
       const output = createThrowingTestRuntime();
       await messageCommand(
-        { ...opts, ...args, target, action, dryRun, cliThreadAction: "thread-reply" },
+        {
+          ...opts,
+          ...args,
+          target,
+          action,
+          dryRun,
+          cliThreadAction: "thread-reply",
+          cliThreadRootMessageId: rootMessageId,
+        },
         {},
         output,
       );
@@ -248,13 +263,11 @@ it.each(["messageId", "message_id"] as const)(
     const root = quote === "messageId" ? "message_id" : "messageId";
     for (const [value, rootId, spec] of [
       ["005", "007", "neither"],
-      ["005", "007", "both"],
       [" ", "007", "resource"],
       [5, "007", "neither"],
       [" ", "007", "unspecified"],
       [Number.NaN, "007", "unspecified"],
-      [7, "007", "both"],
-      [7.5, "7", "both"],
+      [Number.NaN, "007", "both"],
       [Number.POSITIVE_INFINITY, "Infinity", "resource"],
     ] as const) {
       const plugin = {
@@ -282,6 +295,10 @@ it.each(["messageId", "message_id"] as const)(
 );
 
 it.each([
+  ["native resources", "both", "005", "007", false],
+  ["native resources", "both", "007", "005", false],
+  ["native resources", "both", 7, "007", false],
+  ["native resources", "both", 7.5, "7", false],
   ["unspecified roles", "messageId", "005", " 007 ", false],
   ["unspecified roles", "message_id", " 007 ", "005", false],
   ["unspecified roles", "messageId", 5, "007", false],
@@ -341,12 +358,22 @@ it.each([
     };
     const dispatch = registerPreviewChannel(plugin.actions);
     const invoke = async (dryRun: boolean) => {
-      const { action, args } = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun });
+      const { action, args, rootMessageId } = resolveCliThreadAction(plugin, "thread-reply", {
+        ...opts,
+        dryRun,
+      });
       expect(Object.hasOwn(args, "messageId")).toBe(camel != null);
       expect(Object.hasOwn(args, "message_id")).toBe(snake != null);
       const output = createThrowingTestRuntime();
       await messageCommand(
-        { ...opts, action, dryRun, cliThreadAction: "thread-reply", ...args },
+        {
+          ...opts,
+          action,
+          dryRun,
+          cliThreadAction: "thread-reply",
+          ...args,
+          cliThreadRootMessageId: rootMessageId,
+        },
         {},
         output,
       );
@@ -365,7 +392,7 @@ it.each([
       expect(params.messageId).toBe(camel ?? undefined);
       expect(params.message_id).toBe(snake ?? undefined);
       expect(readStringOrNumberParam(params, "messageId")).toBe(expectedId);
-      if (_case.startsWith("unspecified")) {
+      if (_case.startsWith("unspecified") || _case === "native resources") {
         expect(readStringOrNumberParam(params, "message_id")).toBe(String(snake).trim());
       }
       if (_case === "distinct roles") {
@@ -384,6 +411,49 @@ it.each([
     expect(dispatch).toHaveBeenCalledTimes(1);
   },
 );
+
+it("keeps hook metadata out of a remapped native reply", async () => {
+  pinConfig({ profile: "full" });
+  const plugin = {
+    actions: {
+      describeMessageTool: () => ({ actions: [] }),
+      resolveCliActionRequest: () => ({
+        action: "reply" as const,
+        args: {
+          target: opts.target,
+          messageId: "007",
+          replyTo: "003",
+          postId: "008",
+          cliThreadRootMessageId: "005",
+        },
+      }),
+    },
+  };
+  const dispatch = registerPreviewChannel(plugin.actions);
+  const invoke = async (dryRun: boolean) => {
+    const request = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun });
+    const output = createThrowingTestRuntime();
+    await messageCommand(
+      { ...opts, ...request.args, dryRun, action: request.action, cliThreadAction: "thread-reply" },
+      {},
+      output,
+    );
+    expect(request.args).not.toHaveProperty("cliThreadRootMessageId");
+    return JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
+  };
+  expect((await invoke(true)).threadPreview).toStrictEqual({
+    target: opts.target,
+    rootMessageId: "007",
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+  dispatch.mockImplementationOnce(async ({ params }) => {
+    expect(params).toMatchObject({ messageId: "007", replyTo: "003", postId: "008" });
+    expect(params).not.toHaveProperty("cliThreadRootMessageId");
+    return { content: [], details: { ok: true } };
+  });
+  await invoke(false);
+  expect(dispatch).toHaveBeenCalledOnce();
+});
 
 it("keeps a quoted message resource out of the thread preview", async () => {
   pinConfig({ profile: "full" });
