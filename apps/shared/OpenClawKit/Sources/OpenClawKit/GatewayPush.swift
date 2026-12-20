@@ -5,6 +5,7 @@ public enum GatewayServerCapability: String, CaseIterable, Sendable {
     case iosAgentFinished = "ios-agent-finished-v1"
     case chatInputCustody = "chat-input-custody-v1"
     case chatSendRoutingContract = "chat-send-routing-contract"
+    case sessionSideChat = "session-side-chat-v1"
     case sessionScopedChatMetadata = "session-scoped-chat-metadata"
     case sessionScopedStreamDeltas = "session-scoped-stream-deltas"
     case skillPluginCatalogNames = "skill-plugin-catalog-names"

@@ -144,7 +144,6 @@ describe("buildStatusMessageParts presentation", () => {
     );
     const hidden = endpointRow("file:///private/relay");
     expect(hidden).toBe("unknown · cache key: not sent");
-    expect(hidden).not.toContain("private");
   });
 
   it("does not infer endpoints from a model or credential label without route facts", () => {
@@ -230,6 +229,9 @@ describe("buildStatusMessage cache usage", () => {
   it.each([
     [{ inputTokens: 1100, cacheRead: 900, cacheUnmeasuredInput: 1000 }, "90% hit"],
     [{ inputTokens: 100, cacheRead: 0, cacheWrite: 0 }, "0% hit"],
+    [{ inputTokens: 0, cacheRead: 0, cacheWrite: 100 }, "0% hit"],
+    [{ inputTokens: 0, outputTokens: 125, cacheRead: 0, cacheWrite: 0 }, undefined],
+    [{ inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 }, undefined],
     [{ inputTokens: 100, cacheRead: 0, cacheUnmeasuredInput: 100 }, undefined],
     [{ inputTokens: 100 }, "25% hit"],
   ] as const)(
@@ -242,6 +244,7 @@ describe("buildStatusMessage cache usage", () => {
         sessionEntry: { sessionId: "coverage", updatedAt: 0, ...usage },
         transcriptUsage: { inputTokens: 300, outputTokens: 1, cacheRead: 100, cacheWrite: 0 },
       });
+      expect(statusRows(parts).has("🗄️ Cache")).toBe(expected !== undefined);
       if (expected) {
         expect(parts.text).toContain("Cache: " + expected);
       } else {
@@ -320,7 +323,7 @@ describe("buildStatusMessage cache usage", () => {
 });
 
 describe("buildStatusMessage context window", () => {
-  function windowStatus(entry: Partial<SessionEntry>, overrides: Partial<StatusArgs> = {}) {
+  function windowStatus(entry: Partial<SessionEntry>, overrides: Partial<StatusArgs>) {
     return buildStatusMessage({
       ...displayParams,
       modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.6-luna" }),
@@ -355,7 +358,7 @@ describe("buildStatusMessage context window", () => {
   function cloudStatus(
     model: string,
     entry: Partial<SessionEntry>,
-    overrides: Partial<StatusArgs> = {},
+    overrides: Partial<StatusArgs>,
   ) {
     return buildStatusMessage({
       ...displayParams,

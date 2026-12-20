@@ -105,8 +105,8 @@ it("checks an unpublished staged package offline after its original archive was 
   await fs.writeFile(configPath, "{}");
   const result = spawnNodeEvalSync(
     `import { checkRelease } from ${JSON.stringify(pathToFileURL(path.join(candidate, "dist/check-release.mjs")).href)};
-     console.log(JSON.stringify(await checkRelease({ configPath: ${JSON.stringify(configPath)} })));`,
-    { cwd: candidate, env, timeout: 20_000 },
+     console.log(JSON.stringify(await checkRelease()));`,
+    { cwd: candidate, env: { ...env, OPENCLAW_CONFIG_PATH: configPath }, timeout: 20_000 },
   );
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout), result.stdout).toMatchObject({ ok: true });

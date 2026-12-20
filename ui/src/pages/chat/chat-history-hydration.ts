@@ -91,6 +91,7 @@ export async function hydrateChatHistory(
     cursor: string | undefined,
     history: ReturnType<typeof readChatHistoryState>,
   ) => string,
+  fresh = false,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   requests.historyRead?.abort();
@@ -162,6 +163,7 @@ export async function hydrateChatHistory(
       historyState,
       initialHistory,
       compactOpening,
+      fresh,
     );
   };
   try {

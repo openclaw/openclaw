@@ -186,7 +186,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-Open **Home** from the sidebar's **Pages** menu, or select a session in the sidebar. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Dreaming, Terminal, or Desktop.
+Open **Home** from the sidebar's **Pages** menu, or select a session in the sidebar. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.
@@ -282,7 +282,7 @@ The Wear OS companion uses the paired phone's Gateway connection; the watch neve
 
 - Messages stay with the chat where you started them, even if you switch Gateways on the phone. If that Gateway is unavailable, the text stays as a draft.
 - **Reply not sent** on a notification offers **Send again**. If the phone could not confirm delivery, the first reply may still arrive.
-- An unconfirmed message stays in its original chat; reconnect, reopen it, and tap **Send again**. A confirmed failure or cancellation starts a fresh attempt; otherwise the original request is retried and may still arrive. Pressing Stop during the retry prevents a replacement.
+- An unconfirmed message stays in its original chat; reconnect, reopen it, and tap **Send again**. If the chat confirms that it failed, the text stays in an editable draft; tap **Send** to try again. A retry that confirms failure or cancellation starts a fresh attempt; otherwise the original request is retried and may still arrive. Pressing Stop during the retry prevents a replacement.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
 
 ## Assistant entrypoints

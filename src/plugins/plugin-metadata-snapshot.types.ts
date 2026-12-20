@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
+import type { ChannelAccountKeyPolicyInput } from "../routing/account-lookup.js";
 import type { PluginDiscoveryResult } from "./discovery.types.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.types.js";
@@ -37,7 +37,8 @@ export type PluginProviderAuthContribution = {
 
 export type PluginMetadataSnapshotOwnerMaps = {
   channels: ReadonlyMap<string, readonly string[]>;
-  channelAccountKeyPolicies?: ReadonlyMap<string, ChannelAccountKeyPolicy>;
+  channelAccountKeyPolicies?: ReadonlyMap<string, ChannelAccountKeyPolicyInput>;
+  enabledCanonicalAccountKeyChannels?: ReadonlySet<string>;
   channelConfigs: ReadonlyMap<string, readonly string[]>;
   providers: ReadonlyMap<string, readonly string[]>;
   modelCatalogProviders: ReadonlyMap<string, readonly string[]>;

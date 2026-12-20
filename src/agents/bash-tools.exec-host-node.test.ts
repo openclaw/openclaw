@@ -27,6 +27,7 @@ type MockAllowlistSegment = {
   argv: string[];
 };
 type MockAllowlistResult = {
+  uncertainCwd?: boolean;
   allowlistMatches: unknown[];
   analysisOk: boolean;
   allowlistSatisfied: boolean;
@@ -945,6 +946,64 @@ describe("executeNodeHostCommand", () => {
     expectNoSystemRun();
   });
 
+  const sshNodes = { Lab: { host: "lab.example", user: "dev", port: 22 } };
+  const lab = { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"], connected: false };
+
+  it.each([
+    ["removed", {}],
+    ["changed", { ssh: { Lab: { ...sshNodes.Lab, port: 2222 } } }],
+    ["blocked", { ssh: sshNodes, commands: { deny: ["system.run"] } }],
+  ] satisfies [string, import("../config/types.gateway.js").GatewayNodesConfig][])(
+    "does not dispatch when an SSH destination is %s during approval",
+    async (_, next) => {
+      const ssh = await import("./bash-tools.exec-ssh.js");
+      using run = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      using config = vi
+        .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+        .mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+      const decision = createDeferred<string | null>();
+      setHostPolicy("full", "always");
+      approvalDecisionMock.mockReturnValueOnce(decision.promise);
+      listNodesMock.mockResolvedValueOnce([lab]);
+      const result = await runNode({
+        requestedNode: lab.nodeId,
+        sshNodes,
+        approvalFollowupMode: "agent",
+      });
+      expect(result.details?.status).toBe("approval-pending");
+      config.mockReturnValue({ gateway: { nodes: next } });
+      decision.resolve("allow-once");
+      await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+      expect(run).not.toHaveBeenCalled();
+      expect(followupMock.mock.calls[0]?.[1]).toContain("Exec denied");
+    },
+  );
+
+  it.each([
+    { success: false, timedOut: true },
+    { success: false, hostKeyFailed: true, exitCode: null },
+  ])("keeps SSH outcome uncertain after approval for %j", async (payload) => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi.spyOn(ssh, "runSshMachineCommand");
+    run.mockResolvedValue(payload);
+    setHostPolicy("full", "always");
+    const observe = vi.fn();
+    using config = vi.spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig");
+    config.mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+    listNodesMock.mockResolvedValueOnce([lab]);
+    await runNode({
+      requestedNode: "ssh:Lab",
+      sshNodes,
+      approvalFollowupMode: "agent",
+      admitShellDispatch: async () => observe,
+    });
+    await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+    expect(followupMock.mock.calls[0]?.[1]).toContain("Exec outcome unknown (node=ssh:Lab");
+    expect(observe).not.toHaveBeenCalled();
+  });
+
   it("keeps multiline direct node approval follow-up output intact", async () => {
     const observe = vi.fn();
     setHostPolicy("full", "always");
@@ -1311,6 +1370,33 @@ describe("executeNodeHostCommand", () => {
     expect(evalEnvs.length).toBeGreaterThanOrEqual(2);
     expect(evalEnvs.every((env) => env?.PATH === "" && env?.Path === "")).toBe(true);
     await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("withholds node command markers and reusable coverage after a directory change", async () => {
+    const command = "cd /tmp && /bin/pwd";
+    mockGateway({ approvals: { version: 1, agents: {} } });
+    nodeApprovalsMock.mockReturnValue(
+      createNodeApprovals([
+        { pattern: nodeCommandMarker, source: "allow-always" },
+        { pattern: "/bin/pwd", source: "allow-always" },
+      ]),
+    );
+    allowlistMock.mockReturnValue({
+      ...analysis([segment(["cd", "/tmp"]), segment(["/bin/pwd"])], {
+        segmentAllowlistEntries: [null, null],
+      }),
+      uncertainCwd: true,
+    });
+    patternCoverageMock.mockReturnValue({ complete: true, patterns: [{ pattern: "/bin/pwd" }] });
+    setHostPolicy("allowlist", "on-miss");
+    approvalDecisionMock.mockRejectedValue(new Error("approval request failed"));
+    await expect(runNode({ command, security: "allowlist", ask: "on-miss" })).rejects.toThrow(
+      "exec denied: request-failed",
+    );
+    expect(commandMarkerMock).not.toHaveBeenCalled();
+    expect(persistenceMock).toHaveBeenCalledWith(expect.objectContaining({ uncertainCwd: true }));
+    expect(registerApprovalMock).toHaveBeenCalledTimes(1);
+    expectNoSystemRun();
   });
 
   it("reuses exact node allow-always command entries for prechecks", async () => {

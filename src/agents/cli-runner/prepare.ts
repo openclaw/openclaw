@@ -822,6 +822,13 @@ async function prepareCliRunContextWithinReadFence(
           ...scopedMcpTools,
           authProfileStore: mcpToolAuth?.store,
           authProfileStoreAgentDir: mcpToolAuth?.agentDir,
+          getCurrentUserMessages: () => {
+            if (params.promptOrigin === "host" || params.trigger === "memory") {
+              return [];
+            }
+            const message = params.userTurnTranscriptRecorder?.getPersistedMessage?.();
+            return message ? [message] : [];
+          },
         },
         forGrant: turnAudience.forGrant,
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
@@ -1658,6 +1665,10 @@ async function prepareCliRunContextWithinReadFence(
         capabilityToolNames: new Set(promptToolNames),
         sessionKey: params.sessionKey,
         agentId: sessionAgentId,
+        cfg: runConfig,
+        execOverrides: params.execOverrides,
+        sessionEntry: params.sessionEntry,
+        bashElevated: params.bashElevated,
         backend,
         isNewSession:
           !reusableCliSessionId?.trim() || reusableCliSession.mode === "reuse-with-drift",

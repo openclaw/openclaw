@@ -90,6 +90,12 @@ export async function runCodexIsolatedCompletion(
       "Prepared Codex API routes require a private stdio app-server; no direct fallback was attempted.",
     );
   }
+  const launchAdmission =
+    params.allowProcessReuse === undefined
+      ? undefined
+      : params.allowProcessReuse
+        ? "no-operator-authority"
+        : "operator";
   const result = await runBoundedCodexAppServerTurn({
     config: params.config,
     model: {
@@ -117,6 +123,7 @@ export async function runCodexIsolatedCompletion(
     options,
     taskLabel: "isolated completion",
     launchReason: params.purpose,
+    launchAdmission,
     privateClientScope: params.allowProcessReuse
       ? [
           params.agentId,

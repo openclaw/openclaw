@@ -34,6 +34,9 @@ export async function searchProjectedSessionTranscripts(params: {
   personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
+  onPhase?: (
+    phase: "prepareSelection" | "select" | "transcripts" | "titles" | "rows" | "response",
+  ) => void;
   onResult: (result: SessionsSearchResult) => void;
 }) {
   const projection = requireSessionRowProjection(params.context);
@@ -107,6 +110,7 @@ export async function searchProjectedSessionTranscripts(params: {
       );
   return projection.withSelectionPreparation(async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      params.onPhase?.("prepareSelection");
       do {
         await projection.prepareSelection(selection);
         if (params.scope.search?.trim()) {
@@ -116,7 +120,9 @@ export async function searchProjectedSessionTranscripts(params: {
         projection.needsSelectionPreparation(selection) ||
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
+      params.onPhase?.("select");
       const selected = select();
+      params.onPhase?.("transcripts");
       const pages = await Promise.all(
         Array.from(selected.stores, async ([path, { target, rows }]) => ({
           path,
@@ -145,6 +151,7 @@ export async function searchProjectedSessionTranscripts(params: {
       ) {
         continue;
       }
+      params.onPhase?.("select");
       const current = select();
       if (!sameSelection(selected, current)) {
         continue;
@@ -180,6 +187,7 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       const titles = new Map<HitRow, string>();
       if (untitledByStore.size) {
+        params.onPhase?.("titles");
         const { withSessionHistoryWorkerDatabase } =
           await import("../../config/sessions/session-transcript-worker-runtime.js");
         const signal = getAsyncWorkSignal();
@@ -216,6 +224,7 @@ export async function searchProjectedSessionTranscripts(params: {
           }),
         );
       }
+      params.onPhase?.("rows");
       const published = await withReadySessionRows(
         projection,
         () => {

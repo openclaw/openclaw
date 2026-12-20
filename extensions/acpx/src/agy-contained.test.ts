@@ -33,7 +33,10 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () => {
-  it("builds the contained gemini dir idempotently and restores tampered files", async () => {
+  it.each([true, false])("restores containment (token file: %s)", async (hasToken) => {
+    if (!hasToken) {
+      await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+    }
     const stateDir = path.join(root, "state");
     const contained = path.join(stateDir, "acpx", "agy-contained");
     const hooks = path.join(contained, "gemini", "config", "hooks.json");
@@ -96,13 +99,6 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       "settings.json",
     ]);
     expect(await fs.readdir(path.join(contained, "gemini", "config"))).toEqual(["hooks.json"]);
-  });
-
-  it("asks for sign-in when the Antigravity token is missing", async () => {
-    await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
-    await expect(
-      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining("Sign in with `agy --login`") });
   });
 
   it("checks the CLI version without the Gateway's environment", async () => {

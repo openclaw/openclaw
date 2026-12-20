@@ -1405,6 +1405,27 @@ it("runWithImageModelFallback preserves cancellation without starting a fallback
 });
 
 describe("model fallback live selection", () => {
+  it("redirects past an unrelated candidate to the exact literal sibling", async () => {
+    const calls: string[] = [];
+    const result = await runWithModelFallback({
+      cfg: { plugins: { enabled: false } },
+      provider: "lab",
+      model: "lab/vision",
+      requestedRouteResolution: "resolved",
+      manifestPlugins: [],
+      fallbacksOverride: ["lab/other", "lab/vision"],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => {
+        calls.push(model);
+        if (model === "lab/vision") {
+          throw new LiveSessionModelSwitchError({ provider, model: "vision" });
+        }
+        return model;
+      },
+    });
+    expect(calls).toEqual(["lab/vision", "vision"]);
+    expect(result).toMatchObject({ provider: "lab", model: "vision", attempts: [] });
+  });
   const switchTarget = { provider: "anthropic", model: "claude-sonnet-4-6" };
   it.each([true, false])(
     "handles a live switch on the last candidate (target selected=%s)",

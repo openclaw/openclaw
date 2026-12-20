@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { resolveRuntimeContextWindow } from "../agents/defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { NODE_WORKER_INFERENCE_SETUP_ERROR } from "../infra/node-runner-inventory.js";
 import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
@@ -58,7 +59,7 @@ export async function snapshotNodeWorkerNativeInference(
         api: configured.api ?? providerApi,
         baseUrl: configured.baseUrl ?? provider.baseUrl,
         name: configured.name,
-        contextWindow: configured.contextWindow,
+        contextWindow: resolveRuntimeContextWindow(configured),
         maxTokens: configured.maxTokens,
         reasoning: configured.reasoning,
         thinkingLevelMap: configured.thinkingLevelMap,

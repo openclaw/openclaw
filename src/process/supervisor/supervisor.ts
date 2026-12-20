@@ -191,12 +191,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       return settleConstructionResult(owner.terminationReason);
     }
 
-    if (input.mode !== "anchored-shell" && input.argv.length === 0) {
+    if ((input.mode === "child" || input.mode === "pty") && input.argv.length === 0) {
       throw new Error("spawn argv cannot be empty");
     }
     const resolvedArgs = input.mode === "child" ? input.resolveArgs?.() : undefined;
     const argv =
-      input.mode === "anchored-shell"
+      input.mode === "anchored-shell" || input.mode === "adapter"
         ? []
         : resolvedArgs
           ? [...input.argv, ...resolvedArgs]
@@ -342,45 +342,49 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         },
       };
       const startupPromise =
-        input.mode === "pty"
-          ? createPtyAdapter({
-              ...construction,
-              shell: expectDefined(argv[0], "spawn executable"),
-              args: argv.slice(1),
-            }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
-          : input.mode === "anchored-shell"
-            ? createChildAdapter({
+        input.mode === "adapter"
+          ? input
+              .start(constructionAbort.signal)
+              .then((adapter) => ({ adapter, ready: Promise.resolve() }))
+          : input.mode === "pty"
+            ? createPtyAdapter({
                 ...construction,
-                anchoredShellCommand: input.command,
-              })
-            : createChildAdapter({
-                ...construction,
-                ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
-                ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
-                retainNativeCustody:
-                  requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
-                argv,
-                argv0: input.argv0,
-                exactEnv: input.exactEnv,
-                sandboxTransport:
-                  external && input.executionIntent === "agent-tool" ? true : undefined,
-                windowsVerbatimArguments: input.windowsVerbatimArguments,
-                input: input.input,
-                prepareInput: input.prepareInput,
-                ...(input.onInputSubmitted && {
-                  onPendingLaunch: (mayHaveStarted) => {
-                    pendingLaunch = mayHaveStarted;
-                  },
-                  onInputSubmitted: () => {
-                    pendingLaunch = undefined;
-                    if (!resultSettled) {
-                      input.onInputSubmitted?.();
-                    }
-                  },
-                }),
-                stdinMode: input.stdinMode,
-                secretInput: input.secretInput,
-              });
+                shell: expectDefined(argv[0], "spawn executable"),
+                args: argv.slice(1),
+              }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
+            : input.mode === "anchored-shell"
+              ? createChildAdapter({
+                  ...construction,
+                  anchoredShellCommand: input.command,
+                })
+              : createChildAdapter({
+                  ...construction,
+                  ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
+                  ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                  retainNativeCustody:
+                    requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
+                  argv,
+                  argv0: input.argv0,
+                  exactEnv: input.exactEnv,
+                  sandboxTransport:
+                    external && input.executionIntent === "agent-tool" ? true : undefined,
+                  windowsVerbatimArguments: input.windowsVerbatimArguments,
+                  input: input.input,
+                  prepareInput: input.prepareInput,
+                  ...(input.onInputSubmitted && {
+                    onPendingLaunch: (mayHaveStarted) => {
+                      pendingLaunch = mayHaveStarted;
+                    },
+                    onInputSubmitted: () => {
+                      pendingLaunch = undefined;
+                      if (!resultSettled) {
+                        input.onInputSubmitted?.();
+                      }
+                    },
+                  }),
+                  stdinMode: input.stdinMode,
+                  secretInput: input.secretInput,
+                });
       const nativeExtinctionPromise = startupPromise
         .then(
           async ({ adapter: started, ready }) => {

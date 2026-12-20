@@ -3,32 +3,19 @@ import Testing
 @testable import OpenClawChatUI
 
 private func textContent(_ text: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(type: "text", text: text, mimeType: nil, fileName: nil, content: nil)
+    OpenClawChatMessageContent(type: "text", text: text)
 }
 
 private func typedTextContent(_ type: String?, _ text: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(type: type, text: text, mimeType: nil, fileName: nil, content: nil)
+    OpenClawChatMessageContent(type: type, text: text)
 }
 
 private func toolCallContent(name: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(
-        type: "toolCall",
-        text: nil,
-        mimeType: nil,
-        fileName: nil,
-        content: nil,
-        id: "call-1",
-        name: name)
+    OpenClawChatMessageContent(type: "toolCall", id: "call-1", name: name)
 }
 
 private func thinkingContent(_ thinking: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(
-        type: "thinking",
-        text: nil,
-        thinking: thinking,
-        mimeType: nil,
-        fileName: nil,
-        content: nil)
+    OpenClawChatMessageContent(type: "thinking", thinking: thinking)
 }
 
 @Suite("ChatMessageVisibleText")

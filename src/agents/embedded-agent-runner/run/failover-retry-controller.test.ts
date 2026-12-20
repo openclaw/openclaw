@@ -137,6 +137,49 @@ it("shares the retry index between scheduled and ordinary transient failures", a
   expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([1000, 4000, 8000]);
 });
 
+const connectionRetry = {
+  reason: "timeout",
+  code: "ECONNREFUSED",
+  failoverEligible: true,
+  connectionFailureReplaySafe: true,
+  maxRetryDelayMs: 60_000,
+} satisfies RetryInput;
+
+it.each<[string, Parameters<Controller["observeAttempt"]>[0]]>([
+  ["partial output", { assistantTexts: ["Still working"] }],
+  ["a settled read", { toolMetas: [{ toolName: "read", replaySafe: true }] }],
+  ["a zero-usage response", { hasSuccessfulModelResponse: true }],
+])("preserves recovery after %s across runtime refresh", async (_label, work) => {
+  const retryState = createProviderRetryState();
+  const previous = createRetryController({ retryState });
+  previous.observeAttempt(work);
+  controller = createRetryController({
+    retryState,
+    fallbackConfigured: true,
+    runParams: { isFinalFallbackAttempt: false },
+  });
+  controller.observeAttempt({});
+  for (let retry = 0; retry < 3; retry += 1) {
+    await checkRetry(connectionRetry);
+  }
+});
+
+it("does not rotate or cool an account when the time budget hands off a refused connection", async () => {
+  const advanceTime = clock();
+  const advanceAttemptAuthProfile = vi.fn(async () => true);
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runParams: { isFinalFallbackAttempt: false },
+    runtime: { advanceAttemptAuthProfile },
+  });
+  advanceTime(31_000);
+  await checkRetry(connectionRetry, false);
+  await expect(rotate("timeout")).resolves.toBe(false);
+  expect(advanceAttemptAuthProfile).not.toHaveBeenCalled();
+  expect(controller.resolveAuthProfileFailureReason("timeout")).toBeNull();
+  expectNoRetry();
+});
+
 const unboundedFallback = { fallbackConfigured: true, runParams: { timeoutMs: 2_147_483_647 } };
 
 it.each([

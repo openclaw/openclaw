@@ -29,8 +29,6 @@ const enCommandPalette = {
     tryAgain: "Try again",
     promptRequired: "Write a prompt to start a session.",
     attachmentPrompt: en.palette.attachmentPrompt,
-    searchingSessions: "Searching sessions…",
-    searchingCommands: "Searching commands…",
     archived: "Archived",
     filterLabel: "Filter search results",
     filters: { all: "All", sessions: "Sessions", messages: "Messages" },
@@ -41,7 +39,6 @@ const enCommandPalette = {
     pluginSearchFailed: "Couldn’t search plugins. Change your search to try again.",
     searchPartial:
       "OpenClaw couldn’t search messages. You can still search session titles and details.",
-    searchIndexing: "Results may be incomplete. Search again shortly.",
     categories: {
       search: "Search",
       navigation: en.palette.categories.navigation,
@@ -92,7 +89,7 @@ const enCommandPalette = {
       keyboardShortcuts: "Show keyboard shortcuts",
       toggleSidebar: "Toggle sidebar",
       debugOverlay: "Toggle debug overlay",
-      appearanceSettings: "Open appearance settings",
+      appearanceSettings: "Open settings",
       startNewSession: "Start new session (from the new-session page)",
       startNewSessionBackground: "Start new session in background (from the new-session page)",
       closeDialog: "Close dialog or exit settings",

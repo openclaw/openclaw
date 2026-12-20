@@ -23,6 +23,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
 import { createDiscoveredAgentModelNormalizer } from "../model-discovery-normalize.js";
+import { resolveAttemptProviderInput } from "../model-input.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { mergeProviderModels } from "../models-config.merge.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
@@ -128,6 +129,61 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("uses the selected endpoint input over stale configured audio in either direction", async () => {
+    const fixture = createCatalogFixture();
+    for (const audio of [true, false]) {
+      const config = providerConfig(catalogRoute, [
+        { ...configuredModel, input: audio ? ["text"] : ["text", "audio"] },
+      ]);
+      const options = createResolutionOptions(config, fixture);
+      const resolved = await resolveModelAsync(provider, configuredModel.id, agentDir, config, {
+        ...options,
+        authProfileMode: "api_key",
+        runtimeHooks: {
+          ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+          shouldPreferProviderRuntimeResolvedModel: () => true,
+          prepareProviderDynamicModel: async () => ({
+            ...fixture.catalogModel,
+            [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+              ...catalogRoute,
+              modalities: audio ? ["text", "audio"] : ["text"],
+            },
+          }),
+        },
+      });
+      assert(resolved.model);
+      expect(resolved.model.input).toEqual(["text"]);
+      expect(resolveAttemptProviderInput(resolved.model, config)).toEqual(
+        audio ? ["text", "audio"] : undefined,
+      );
+      expect(
+        resolveAttemptProviderInput({ ...resolved.model, ...customRoute }, config),
+      ).toBeUndefined();
+    }
+  });
+
+  it("only forwards declared native input on its supported transport", async () => {
+    const config = providerConfig(catalogRoute, [
+      { ...configuredModel, input: ["text", "image", "audio", "video"] },
+    ]);
+    const { model } = await resolveModelAsync(provider, configuredModel.id, agentDir, config, {
+      ...createResolutionOptions(config, createCatalogFixture()),
+      skipProviderRuntimeHooks: true,
+    });
+    assert(model);
+    expect(model.input).toEqual(["text", "image"]);
+    expect(resolveAttemptProviderInput(model, config)).toEqual(["text", "image", "audio"]);
+    expect(resolveAttemptProviderInput({ ...model, ...customRoute }, config)).toBeUndefined();
+    expect(
+      resolveAttemptProviderInput({ ...model, api: "openai-chatgpt-responses" }, config),
+    ).toBeUndefined();
+    expect(resolveAttemptProviderInput({ ...model, api: "openai-completions" }, config)).toEqual([
+      "text",
+      "image",
+      "video",
+    ]);
+  });
+
   it("keeps catalog tool exclusion through a same-route thinking override", async () => {
     const fixture = createCatalogFixture(catalogRoute, configuredModel.id, {
       reasoning: true,

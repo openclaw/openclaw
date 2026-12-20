@@ -285,7 +285,19 @@ async function startHeartbeat(
               processOwner?.identity,
             );
           },
-          { operationLabel: "state.lease.renew", logger: { warn() {} } },
+          {
+            operationLabel: "state.lease.renew",
+            databaseLabel: "shared-state",
+            logger: {
+              warn(message, meta) {
+                if (message === "slow SQLite transaction hold" && meta) {
+                  port.postMessage({
+                    slowHold: { ...meta, leaseHeartbeatPhase: path },
+                  } satisfies LeaseHeartbeatReply);
+                }
+              },
+            },
+          },
         );
       expiresAt = outcome
         ? outcome.expiresAt
@@ -353,7 +365,9 @@ async function startHeartbeat(
     if (
       (contentionError === undefined || retryAt !== undefined) &&
       processOwner === undefined &&
-      (!params.deferActivation || Atomics.load(shared, state.status) === state.ready)
+      (!params.deferActivation ||
+        path === "activation" ||
+        Atomics.load(shared, state.status) === state.ready)
     ) {
       retainedDatabase?.renewals.schedule(scheduledRenewal, expiresAt, retryAt);
       return expiresAt;

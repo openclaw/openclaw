@@ -7,6 +7,7 @@ import { runtimeAuthProfileRowsCache } from "../agents/auth-profiles/runtime-per
 import { loadAuthProfileStoreWithoutExternalProfiles } from "../agents/auth-profiles/store-runtime.js";
 import * as authProfileStoreUpdate from "../agents/auth-profiles/store-update.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   prepareModelRuntimeSnapshot,
   refreshPreparedModelRuntimeSnapshots,
@@ -122,8 +123,7 @@ it("the real reloader restores the working connection after failed credential ac
     },
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   });
-  const captureEntered = createDeferred();
-  const releaseCapture = createDeferred();
+  const captureGate = createEnteredGate();
   const completion = createDeferred<() => Promise<boolean>>();
   type Application = NonNullable<ReturnType<typeof getRuntimeConfigWriteApplication>>;
   const applied = createDeferred<Application>();
@@ -138,8 +138,7 @@ it("the real reloader restores the working connection after failed credential ac
       ...reader,
       async read() {
         const rows = await reader.read();
-        captureEntered.resolve();
-        await releaseCapture.promise;
+        await captureGate.hold();
         return rows;
       },
     };
@@ -149,7 +148,7 @@ it("the real reloader restores the working connection after failed credential ac
     async (...args) => {
       const result = await updateAuth(...args);
       if (recoveryApplication?.claimed) {
-        releaseCapture.resolve();
+        captureGate.release();
       }
       return result;
     },
@@ -175,7 +174,7 @@ it("the real reloader restores the working connection after failed credential ac
             captureUndo(async (options) => {
               recoveryApplication = getRuntimeConfigWriteApplication(options);
               const restored = await undo(options);
-              await captureEntered.promise;
+              await captureGate.entered;
               return restored;
             });
             return { nextConfig: candidate };
@@ -219,7 +218,7 @@ it("the real reloader restores the working connection after failed credential ac
       "openai/fixture-working",
     );
   } finally {
-    releaseCapture.resolve();
+    captureGate.release();
     try {
       await reloader.stop();
     } finally {

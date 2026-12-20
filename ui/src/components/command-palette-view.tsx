@@ -206,11 +206,9 @@ function PaletteSearch(props: {
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
-        : current().sessionSearchIndexing
-          ? t("palette.searchIndexing")
-          : current().sessionSearchPartial
-            ? t("palette.searchPartial")
-            : null,
+        : current().sessionSearchPartial
+          ? t("palette.searchPartial")
+          : null,
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&
@@ -246,11 +244,6 @@ function PaletteSearch(props: {
               </button>
             )}
           </For>
-        </div>
-      </Show>
-      <Show when={sessionSearchPending() || catalogSearchPending()}>
-        <div class="cmd-palette__empty" role="status">
-          {t(sessionSearchPending() ? "palette.searchingSessions" : "palette.searchingCommands")}
         </div>
       </Show>
       <div
@@ -558,13 +551,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     </div>
                   )}
                 >
-                  <Loading
-                    fallback={
-                      <div class="cmd-palette__empty" role="status">
-                        {t("palette.searchingSessions")}
-                      </div>
-                    }
-                  >
+                  <Loading>
                     <PaletteSearch
                       readProps={search}
                       readCurrentProps={readCurrent}

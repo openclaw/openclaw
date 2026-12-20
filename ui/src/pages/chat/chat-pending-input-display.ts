@@ -77,11 +77,7 @@ export function preparePendingInputQueueItems(
         createdAt: input.acceptedAt,
         pendingRunId: input.runId,
         serverQueued: true,
-        sendError: input.steerOutcome
-          ? preparation.t("chat.pendingInputs.steerRefused." + input.steerOutcome.reason)
-          : input.stuck
-            ? preparation.t("chat.pendingInputs.stuck")
-            : undefined,
+        sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,
@@ -183,7 +179,12 @@ export function createPendingSteerLookup(
       ? readPendingSendStatus(message)?.state === "sending"
       : readChatThreadMessageIdentity(message)?.sequence === null,
   );
-  const steers = pendingInputs.filter((input) => input.steerNow && input.runId);
+  const steers = pendingInputs.filter(
+    (input) =>
+      input.runId &&
+      input.steerNow &&
+      (input.queued || input.steerNow.status === "available" || input.steerNow.tools.length > 0),
+  );
   const sendable = steers.reduce<PendingInput | undefined>(
     (latest, input) =>
       input.steerNow?.status === "available" && (!latest || input.acceptedAt >= latest.acceptedAt)

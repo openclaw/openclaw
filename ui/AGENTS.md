@@ -15,6 +15,7 @@ Leaving Labs at either default: follow [Labs graduation](../.agents/skills/labs-
 ## State Ownership And Async Results
 
 - Gateway owns shared state and authorization. Use existing stores and contracts. Views own presentation, not session or config decisions.
+- Per-reply usage, prompt size and cost come from the Gateway's projected `usage` (canonical counters, `contextUsage`) or the session row; the session row names the current provider. Never rebuild them from transcript rows: a zero-usage notice broke the idle divider and context growth (#227821). `pnpm check:ui-server-owned-ratchet` enforces this.
 - Scope requests and caches by connection, agent and session. Check owner and generation before publishing. Background results may update their cache, never foreground selection. Reconcile optimistic edits with the [original target](../src/gateway/AGENTS.md#write-target-and-outcome). Show recovery without undoing newer edits.
 - Block only on first paint. Load, refresh and retry each source independently.
 

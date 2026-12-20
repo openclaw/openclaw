@@ -83,6 +83,19 @@ describe("DeepInfra generic embedding adapter", () => {
     },
   );
 
+  it.each([
+    ["deepinfra/deepinfra/custom-model", "deepinfra/custom-model"],
+    ["  deepinfra/org/embed  ", "org/embed"],
+    ["  ", defaultModel],
+  ])("uses the cold model once for %j", async (model, expected) => {
+    const { adapter, provider, runtime } = await createProvider({}, model);
+    expect(adapter.resolveIndexModel?.(model)).toBe(expected);
+    expect(provider.model).toBe(expected);
+    expect(runtime?.cacheKeyData).toEqual({ ...defaultIdentity, model: expected });
+    await provider.embed("doc");
+    expectEmbeddingRequest(expected, ["doc"]);
+  });
+
   it("keeps multiple query inputs in one request and returns vectors in input order", async () => {
     fetchMock.mockResolvedValueOnce(embeddingResponse(vectors));
     const { provider } = await createProvider();
