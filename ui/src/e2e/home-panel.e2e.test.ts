@@ -1,0 +1,251 @@
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
+import { HOME_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
+import {
+  controlUiSessionUrl,
+  installMockGateway,
+  type ControlUiMockGatewayScenario,
+} from "../test-helpers/control-ui-e2e.ts";
+import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
+import { openDetailsPullRequests } from "./chat-details.test-support.ts";
+import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  createControlUiE2eContextOptions,
+} from "./control-ui-e2e-suite.test-support.ts";
+import { installNativeWebChrome } from "./native-nav.test-support.ts";
+
+const suite = createControlUiE2eSuite({
+  name: "Control UI Home panel mocked Gateway E2E",
+  startServerBeforeBrowser: true,
+});
+const WORK_SESSION_KEY = "agent:main:work";
+const chatMethods = ["chat.metadata", "chat.startup", "chat.history", "chat.send"];
+const contextOptions = { colorScheme: "dark", ...createControlUiE2eContextOptions() } as const;
+
+async function openHome(page: Page, scenario: ControlUiMockGatewayScenario) {
+  const gateway = await installMockGateway(page, { sessionKey: WORK_SESSION_KEY, ...scenario });
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
+  await page.locator(".sidebar-footer-bar__home").click();
+  return { gateway, panel: page.locator("openclaw-assistant-panel") };
+}
+
+const homeScenario: ControlUiMockGatewayScenario = {
+  sessionKey: WORK_SESSION_KEY,
+  sessions: [{ key: WORK_SESSION_KEY, label: "Main", kind: "direct", updatedAt: Date.now() }],
+  featureMethods: chatMethods,
+};
+
+suite.define(() => {
+  it.each(["saved", "live"] as const)(
+    "keeps PRs and %s task progress in full-page Details, not above the Home composer",
+    async (progress) => {
+      await suite.withPage({ ...contextOptions, reducedMotion: "reduce" }, async ({ page }) => {
+        const homeKey = "agent:main:main";
+        const active = progress === "live";
+        const transcript =
+          "I finished checking the release notes. The changes are ready for review.";
+        const { gateway, panel } = await openHome(page, {
+          featureMethods: [
+            ...chatMethods,
+            "progressCard.get",
+            SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+          ],
+          sessions: [
+            { key: WORK_SESSION_KEY, kind: "direct", label: "Release notes", updatedAt: 2 },
+            {
+              key: homeKey,
+              kind: "main",
+              label: "Release planning",
+              updatedAt: 1,
+              hasActiveRun: active,
+              activeRunIds: active ? ["home-release-notes"] : [],
+            },
+          ],
+          sessionTranscripts: {
+            [homeKey]: {
+              messages: [
+                { role: "user", content: "Could you check the release notes?" },
+                { role: "assistant", content: transcript },
+              ],
+            },
+          },
+          methodResponses: {
+            [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
+            "progressCard.get": {
+              cases: [
+                {
+                  match: { sessionKey: homeKey },
+                  response: {
+                    card: {
+                      sessionKey: homeKey,
+                      revision: 1,
+                      updatedAt: active ? Date.now() : Date.now() - 2 * 86_400_000,
+                      markdown: "Checked the release notes and opened the changes for review.",
+                    },
+                  },
+                },
+              ],
+              fallback: { card: null },
+            },
+          },
+        });
+        const home = panel.locator("openclaw-home-session");
+        const reply = home.getByText(transcript, { exact: true });
+        const composer = home.getByRole("textbox", { name: "Chat composer", exact: true });
+        await reply.waitFor();
+        await composer.fill("Thanks. What should we check next?");
+        await waitForWatchedSessionKey(gateway, homeKey);
+        const pullRequest = {
+          number: 42,
+          owner: "example",
+          repo: "release-notes",
+          branch: "fix/release-notes",
+          title: "Clarify the release notes",
+          url: "https://github.com/example/release-notes/pull/42",
+          state: "open",
+        };
+        const emitPullRequest = () =>
+          gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
+            sessions: {
+              [homeKey]: { pullRequests: [pullRequest], rateLimited: false, status: "ready" },
+            },
+          });
+        await emitPullRequest();
+        await expect
+          .poll(async () => (await gateway.getRequests("progressCard.get")).map((r) => r.params))
+          .toContainEqual({ sessionKey: homeKey });
+        expect(await home.locator(".chat-prs, .agent-chat__progress-float").count()).toBe(0);
+
+        const link = panel.getByRole("link", { name: /^Open .+ chat$/ });
+        expect(await link.getAttribute("href")).toBe("/chat/main");
+        const agentName = await panel.locator(".assistant-panel-identity__name").textContent();
+        expect(agentName).toBeTruthy();
+        expect(await link.getAttribute("aria-label")).toBe(`Open ${agentName} chat`);
+        expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
+        await link.click();
+        await home.waitFor({ state: "hidden" });
+        await page.getByText(transcript, { exact: true }).waitFor();
+        await waitForWatchedSessionKey(gateway, homeKey);
+        await emitPullRequest();
+        const details = await openDetailsPullRequests(page);
+        await details.getByRole("link", { name: /Clarify the release notes/ }).waitFor();
+        await page.locator('[data-progress-card-placement="details"]').waitFor();
+        expect(
+          await page.getByRole("textbox", { name: "Chat composer", exact: true }).inputValue(),
+        ).toBe("Thanks. What should we check next?");
+      });
+    },
+  );
+
+  it("keeps Home free of an Ask OpenClaw tab", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const { panel } = await openHome(page, homeScenario);
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
+      expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
+        0,
+      );
+    });
+  });
+
+  it("fades the Mac Home header", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await installNativeWebChrome(page);
+      const { panel } = await openHome(page, homeScenario);
+      const background = (selector: string) =>
+        page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
+      const header = panel.locator(".assistant-panel-header");
+      const avatar = panel.locator(".assistant-panel-identity__avatar");
+      expect(
+        (await avatar.boundingBox())!.y - (await header.boundingBox())!.y,
+      ).toBeGreaterThanOrEqual(12);
+      const backdrop = await header.evaluate((element) => {
+        const fade = getComputedStyle(element, "::before");
+        return {
+          background: getComputedStyle(element).backgroundColor,
+          tint: fade.backgroundColor,
+          blur: fade.backdropFilter,
+          mask: fade.maskImage,
+          pointerEvents: fade.pointerEvents,
+        };
+      });
+      expect(backdrop).toMatchObject({
+        background: "rgba(0, 0, 0, 0)",
+        blur: expect.stringContaining("blur("),
+        mask: expect.stringContaining("linear-gradient("),
+        pointerEvents: "none",
+      });
+
+      const { tint } = await page.evaluate(resolveRenderedColors, { tint: backdrop.tint });
+      expect(tint!.alpha).toBeGreaterThan(0.5);
+      expect(tint!.alpha).toBeLessThan(1);
+
+      const media = await page.context().newCDPSession(page);
+      await media.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+      });
+      const solid = await header.evaluate((element) => {
+        const fade = getComputedStyle(element, "::before");
+        return { background: fade.backgroundColor, blur: fade.backdropFilter };
+      });
+      expect(solid).toEqual({ background: await background(".shell-nav"), blur: "none" });
+      await media.send("Emulation.setEmulatedMedia", { features: [] });
+      await media.detach();
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+    });
+  });
+
+  it("remembers the Home width and ignores old bottom requests", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      const { panel } = await openHome(page, homeScenario);
+      const sheet = panel.locator(".assistant-panel");
+      const width = async () => (await sheet.boundingBox())?.width;
+      const divider = sheet.getByRole("separator", { name: "Resize assistant sidebar" });
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await divider.press("Home");
+      await expect.poll(width).toBe(480);
+      await page.reload();
+      await expect.poll(width).toBe(480);
+      await page.evaluate(
+        (name) =>
+          window.dispatchEvent(new CustomEvent(name, { detail: { open: true, dock: "bottom" } })),
+        HOME_PANEL_TOGGLE_EVENT,
+      );
+      await expect.poll(width).toBe(480);
+      expect(await sheet.getAttribute("class")).toContain("assistant-panel--right");
+    });
+  });
+
+  it("fills the phone with Home without resizing the desktop sidebar", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const { panel } = await openHome(page, homeScenario);
+      const sheet = panel.locator(".assistant-panel");
+      await page.setViewportSize({ width: 560, height: 844 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(560);
+      await expect
+        .poll(() => page.locator("main.content").evaluate((el) => getComputedStyle(el).marginRight))
+        .toBe("0px");
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      expect(await panel.getByRole("button", { name: "Collapse assistant sidebar" }).count()).toBe(
+        0,
+      );
+      expect(await sheet.getByRole("separator", { name: "Resize assistant sidebar" }).count()).toBe(
+        0,
+      );
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(400);
+    });
+  });
+});

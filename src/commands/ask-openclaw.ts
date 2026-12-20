@@ -88,7 +88,12 @@ export async function runAskOpenClaw(
   const sessionKey = `agent:${agentId}:openclaw-${randomUUID()}`;
   const { launchTui, resolveBareRootLaunchTarget } =
     await import("../cli/run-main-launch-target.js");
-  const target = await resolveBareRootLaunchTarget();
+  const resolved = await resolveBareRootLaunchTarget();
+  // Inference was verified above, so pending onboarding still answers through the local agent.
+  const target =
+    resolved.kind === "onboarding" && !resolved.classic
+      ? ({ kind: "tui", local: true } as const)
+      : resolved;
   if (target.kind !== "tui") {
     return fail(
       opts,
