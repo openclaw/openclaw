@@ -48,17 +48,13 @@ describe("BrowserPanel tab and lifecycle ownership", () => {
   it("retires scheduled browser work before restoring the test environment", async () => {
     const { client, request } = createBrowserClient(async () => ({ running: true, tabs: [] }));
     const controller = createBrowserPanelTestController(client, "tab-a");
-    let refresh: (() => void) | undefined;
-    vi.spyOn(window, "setTimeout").mockImplementation((callback) => {
-      if (typeof callback !== "function") {
-        throw new Error("Expected a browser refresh callback");
-      }
-      refresh = () => callback();
-      return 0;
-    });
+    vi.useFakeTimers();
+    const scheduled = vi.spyOn(window, "setTimeout");
 
     await controller.runAction(async () => {});
 
+    const refresh = scheduled.mock.calls[0]?.[0];
+    scheduled.mockRestore();
     expect(refresh).toBeTypeOf("function");
     onTestFinished(async () => {
       refresh?.();
