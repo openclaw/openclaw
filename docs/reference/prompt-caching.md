@@ -72,7 +72,7 @@ A session gets prewarms only when all of these hold:
 
 Prewarms stop when the user sends a message, after a miss (the prewarm read less than half the prompt, wrote more than it read, or generated more than 16 output tokens), after an error (15-minute provider pause), after 12 hours, and after a budget that keeps all prewarms below half the cost of one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at most 24, or 3 when the route has no prices. A prewarm that cannot leave 10 seconds before expiry sends nothing.
 
-When a session with a settled prompt of at least 50,000 tokens is ruled out, the Gateway logs `Prompt cache keep-warm skipped` at info with the reason and a session-key hash, once per reason: `route changed`, `fast mode auto`, `model unavailable`, `near context limit`, `no known warmable lifetime`, `prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`, or `not interactive`. A failed prewarm logs a warning.
+When a session with a settled prompt of at least 50,000 tokens is ruled out, the Gateway logs `Prompt cache keep-warm skipped` at info with the reason and a session-key hash, once per reason: `route changed`, `fast mode auto`, `model unavailable`, `near context limit`, `no known warmable lifetime`, `prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`, `not interactive`, or `custom context engine` when a non-default context engine owns the assembled prefix. A failed prewarm logs a warning.
 
 The schedule survives a Gateway restart, and cache-TTL pruning treats a prewarm as a cache touch. The Control UI counts down to the cache expiry in the context ring's Usage table and in `/usage`.
 
