@@ -2,12 +2,6 @@ import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty as normalizeMarker } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import {
-  executeOpenClawStateWorker,
-  runOpenClawStateWorkerOperation,
-} from "../state/openclaw-state-worker-store.js";
 import type { TuiSessionList } from "./tui-backend.js";
 import { TUI_LAST_SESSION_STATE_KEY_PREFIX } from "./tui-last-session.contract.js";
 import { matchesOwnedTuiSession } from "./tui-session-events.js";
@@ -53,6 +47,8 @@ export async function readTuiLastSessionKey(params: {
   scopeKey: string;
   stateDir?: string;
 }): Promise<string | null> {
+  const { executeExistingOpenClawStateRead } =
+    await import("../state/openclaw-state-db-readonly.js");
   const result = await executeExistingOpenClawStateRead(stateDatabaseOptions(params.stateDir), {
     type: "tui.lastSession.read",
     stateKey: `${TUI_LAST_SESSION_STATE_KEY_PREFIX}${params.scopeKey}`,
@@ -77,6 +73,12 @@ export async function writeTuiLastSessionKey(params: {
   if (!sessionKey || sessionKey === "unknown" || isHeartbeatSessionKey(sessionKey)) {
     return;
   }
+  const [{ captureOpenClawStateWorkerContext }, { executeOpenClawStateWorker }] = await Promise.all(
+    [
+      import("../state/openclaw-state-worker-context.js"),
+      import("../state/openclaw-state-worker-store.js"),
+    ],
+  );
   await executeOpenClawStateWorker(
     captureOpenClawStateWorkerContext(stateDatabaseOptions(params.stateDir)),
     {
@@ -124,6 +126,11 @@ export async function clearTuiLastSessionPointers(params: {
   }
   const retiredSessionKeys = [...params.sessionKeys];
   const options = stateDatabaseOptions(params.stateDir);
+  const [{ captureOpenClawStateWorkerContext }, { runOpenClawStateWorkerOperation }] =
+    await Promise.all([
+      import("../state/openclaw-state-worker-context.js"),
+      import("../state/openclaw-state-worker-store.js"),
+    ]);
   const context = captureOpenClawStateWorkerContext(options);
   return (
     (await runOpenClawStateWorkerOperation(

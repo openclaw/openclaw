@@ -5,6 +5,7 @@ import {
   parseCommand,
   shouldSubmitExactArgumentCompletion,
 } from "./commands.js";
+import { parseTuiCommandFast } from "./tui-command-rows.js";
 
 type Options = Parameters<typeof getSlashCommands>[0];
 const levels = (...values: string[]) => values.map((value) => ({ id: value, label: value }));
@@ -36,6 +37,21 @@ describe("parseCommand", () => {
     });
     expect(getSlashCommands().map(({ name }) => name)).not.toContain("crestodian");
     expect(helpText()).not.toContain("/crestodian");
+  });
+  it("defers colon syntax to full parseCommand and matches leading whitespace", () => {
+    expect(parseTuiCommandFast("  /think high")).toEqual({
+      name: "think",
+      args: "high",
+      definite: true,
+    });
+    expect(parseTuiCommandFast("/tmp/file.txt")).toEqual({
+      name: "tmp/file.txt",
+      args: "",
+      definite: true,
+    });
+    for (const input of ["/exit: foo", "/stop: foo", "/think : high", "/compact: focus"]) {
+      expect(parseTuiCommandFast(input).definite).toBe(false);
+    }
   });
 });
 

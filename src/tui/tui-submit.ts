@@ -52,6 +52,10 @@ export function createEditorSubmitHandler(params: {
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
   admitMessage?: (value: string, snapshot?: TuiChatSubmitSnapshot) => TuiChatSubmitAdmission;
   onBlockedMessageSubmit?: (admission: TuiChatSubmitBlock) => void;
+  onStartupQueueSubmit?: (
+    value: string,
+    admission: TuiChatSubmitBlock,
+  ) => "queued" | "already-queued" | "decline";
 }) {
   const clearEditorIfEmpty = () => {
     if (!params.editor.getText?.()) {
@@ -99,6 +103,20 @@ export function createEditorSubmitHandler(params: {
       ? params.admitMessage?.(value, snapshot)
       : params.admitMessage?.(value)) ?? { status: "allowed" };
     if (admission.status === "blocked") {
+      if (admission.reason === "disconnected" || admission.reason === "session-loading") {
+        const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
+        if (queued === "queued") {
+          clearEditorIfEmpty();
+          if (!trimChangesAction) {
+            params.editor.addToHistory(value);
+          }
+          return;
+        }
+        if (queued === "already-queued") {
+          restoreBlockedEditor(trimChangesAction ? raw : value);
+          return;
+        }
+      }
       restoreBlockedEditor(trimChangesAction ? raw : value);
       params.onBlockedMessageSubmit?.(admission);
       return;

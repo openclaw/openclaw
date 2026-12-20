@@ -15,6 +15,7 @@ export function createTuiLastSessionRestore(params: {
   let applied = params.explicitSession;
   let lookupFailed = false;
   let missingAfterRetry = false;
+  let restoredDifferentSession = false;
   let provisionalSessionKey: string | null = null;
   let remembered: { scopeKey: string; key: string | null } | undefined;
   const resolveCandidate = async () => {
@@ -41,6 +42,12 @@ export function createTuiLastSessionRestore(params: {
     },
     get provisionalSessionKey() {
       return provisionalSessionKey;
+    },
+    get restoredDifferentSession() {
+      return restoredDifferentSession;
+    },
+    get hasRememberedCandidate() {
+      return provisionalSessionKey !== null || Boolean(remembered?.key);
     },
     async preview(): Promise<void> {
       if (applied) {
@@ -113,6 +120,7 @@ export function createTuiLastSessionRestore(params: {
           description.session && description.session.key !== "unknown" ? [description.session] : [],
       });
       if (restored) {
+        restoredDifferentSession = true;
         if (confirmingPreview) {
           state.currentSessionKey = restored;
         } else {
