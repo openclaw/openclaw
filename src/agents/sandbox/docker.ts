@@ -1,4 +1,6 @@
+import path from "node:path";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { MATERIALIZED_SANDBOX_DOCS } from "../../shared/sandbox-workspace-paths.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
@@ -305,6 +307,10 @@ async function ensureSandboxContainerLifecycle<T>(
               containerName: containerId,
               plan: mountPlan,
               mounts: state.mounts,
+              deferredResourceTarget: path.posix.join(
+                params.cfg.docker.workdir,
+                MATERIALIZED_SANDBOX_DOCS,
+              ),
             });
         if (
           mounts === "protected-mounts-added" &&

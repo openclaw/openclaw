@@ -58,11 +58,15 @@ it.each([
     );
     await writePackageFile("docs/docs.json", '{"name":"installed-release-docs"}\n');
     await writePackageFile("docs/guide.md", "PUBLIC_GUIDE\n");
+    await writePackageFile("docs/cli/agents.md", "PUBLIC_AGENTS_MANUAL\n");
     await writePackageFile("docs/reference/templates/AGENTS.md", "PUBLIC_TEMPLATE\n");
+    await writePackageFile("docs/reference/templates/CLAUDE.MD", "PUBLIC_TEMPLATE_VARIANT\n");
     for (const name of [
       "internal/private.md",
       "AGENTS.md",
+      "AGENTS.MD",
       "CLAUDE.md",
+      "nested/CLAUDE.MD",
       ".generated/private.md",
       "plugins/reference/private.md",
     ]) {
@@ -215,9 +219,13 @@ it.each([
         const readDocs = (name: string) =>
           read.execute("read-docs", { path: `${references.docsPath}/${name}` });
         expect(JSON.stringify(await readDocs("docs.json"))).toContain("installed-release-docs");
+        expect(JSON.stringify(await readDocs("cli/agents.md"))).toContain("PUBLIC_AGENTS_MANUAL");
         expect(JSON.stringify(await readDocs("guide.md"))).toContain("PUBLIC_GUIDE");
         expect(JSON.stringify(await readDocs("reference/templates/AGENTS.md"))).toContain(
           "PUBLIC_TEMPLATE",
+        );
+        expect(JSON.stringify(await readDocs("reference/templates/CLAUDE.MD"))).toContain(
+          "PUBLIC_TEMPLATE_VARIANT",
         );
         expect(JSON.stringify(await readDocs("plugins/reference/public.md"))).toContain(
           "PUBLIC_PLUGIN",
@@ -225,7 +233,9 @@ it.each([
         for (const name of [
           "internal/private.md",
           "AGENTS.md",
+          "AGENTS.MD",
           "CLAUDE.md",
+          "nested/CLAUDE.MD",
           ".generated/private.md",
           "plugins/reference/private.md",
           "escape.md",

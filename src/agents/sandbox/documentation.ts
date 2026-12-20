@@ -25,7 +25,7 @@ function isPublicDocumentationPath(relativePath: string): boolean {
     !parts.some((part) => part.startsWith(".") || part === "node_modules") &&
     parts[0] !== "internal" &&
     (relativePath.startsWith("reference/templates/") ||
-      !["AGENTS.md", "CLAUDE.md"].includes(parts.at(-1) ?? ""))
+      !["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"].includes(parts.at(-1) ?? ""))
   );
 }
 

@@ -340,6 +340,52 @@ it("distinguishes a mount-table timeout from an unrelated command abort", async 
 });
 
 describe("retained mount identity", () => {
+  it.each([
+    { scenario: "docs only", expected: "changed" },
+    { scenario: "docs-only ancestor", expected: "changed" },
+    { scenario: "docs and skills", expected: "protected-mounts-added" },
+    { scenario: "shared skill ancestor", expected: "protected-mounts-added" },
+    { scenario: "docs and security resource", expected: "protected-mounts-added" },
+  ])(
+    "classifies $scenario without making docs an upgrade trigger",
+    async ({ scenario, expected }) => {
+      const docs = "/workspace/.openclaw/sandbox-docs";
+      const skill = "/workspace/.openclaw/sandbox-skills/skills";
+      const other = scenario === "docs and security resource" ? "/managed-resource" : skill;
+      const hasOther = !scenario.startsWith("docs-only") && scenario !== "docs only";
+      const plan = {
+        binds: [
+          "/host/work:/workspace:z",
+          "/host/work/.openclaw:/workspace/.openclaw:z",
+          `/host/docs:${docs}:ro,z`,
+          ...(hasOther ? [`/host/protected:${other}:ro,z`] : []),
+        ],
+        protectedTargets: [docs, ...(hasOther ? [other] : [])],
+        pinnedAncestors: ["/workspace/.openclaw"],
+        skippedBinds: [],
+        readOnlyWorkspaceSkillMounts: [],
+        tmpfs: [],
+      };
+      await expect(
+        compareSandboxMountPlan({
+          engine,
+          containerName: "retained",
+          plan,
+          deferredResourceTarget: docs,
+          mounts: [
+            namespaceBind("/host/work", "/workspace"),
+            ...(scenario === "docs-only ancestor"
+              ? [namespaceBind("/host/docs", docs, false)]
+              : []),
+            ...(scenario === "shared skill ancestor"
+              ? [namespaceBind("/host/protected", skill, false)]
+              : []),
+          ],
+        }),
+      ).resolves.toBe(expected);
+    },
+  );
+
   it.runIf(process.platform !== "win32").each(["/host/a\\b", "/host/a/b"])(
     "compares literal POSIX source bytes for retained %s",
     async (source) => {

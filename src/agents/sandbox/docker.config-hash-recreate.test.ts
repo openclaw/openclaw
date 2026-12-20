@@ -740,6 +740,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
 
   it.each([
     { scenario: "Docker restart", backendId: "docker", replace: true },
+    { scenario: "Docker docs only", backendId: "docker", replace: false },
+    { scenario: "Podman docs only", backendId: "podman", replace: false },
+    { scenario: "docs and skills", backendId: "docker", replace: true },
     { scenario: "Podman restart", backendId: "podman", replace: true },
     { scenario: "current Gateway use", backendId: "docker", replace: false },
     { scenario: "writable root", backendId: "docker", replace: false },
@@ -753,6 +756,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     "handles protected skill mount upgrades with $scenario",
     async ({ scenario, backendId, replace }) => {
       fs.writeFileSync(path.join(workspaceDir, "work.txt"), "saved work");
+      const docsOnly = scenario === "Docker docs only" || scenario === "Podman docs only";
+      const readOnlyResourceMounts: Array<{ hostPath: string; containerPath: string }> = [];
+      const beforeCreate = vi.fn(async () => {});
       cfg = createSandboxConfig([], [], "none");
       cfg.backend = backendId;
       if (scenario === "user read-only skill bind") {
@@ -761,6 +767,8 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const params = {
         ...containerParams(),
         requireCurrentConfig: scenario === "restricted dispatch",
+        readOnlyResourceMounts,
+        beforeCreate,
         ...(backendId === "podman" ? { engine: harness.PODMAN_SANDBOX_ENGINE } : {}),
       };
       prepareCreation(true);
@@ -785,11 +793,22 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         lastUsedAtMs: Date.now() - 2_000,
         configHash: spawnState.labelHash,
       });
-      await ensureReadOnlyWorkspaceSkillMountSources({
-        ...params,
-        workdir: cfg.docker.workdir,
-        workspaceAccess: cfg.workspaceAccess,
-      });
+      if (!docsOnly) {
+        await ensureReadOnlyWorkspaceSkillMountSources({
+          ...params,
+          workdir: cfg.docker.workdir,
+          workspaceAccess: cfg.workspaceAccess,
+        });
+      }
+      if (docsOnly || scenario === "docs and skills") {
+        const hostPath = path.join(workspaceDir, ".openclaw/sandbox-docs/generation");
+        fs.mkdirSync(hostPath, { recursive: true });
+        readOnlyResourceMounts.push({
+          hostPath,
+          containerPath: "/workspace/.openclaw/sandbox-docs",
+        });
+      }
+      beforeCreate.mockClear();
       using startedAt = vi.spyOn(performance, "timeOrigin", "get");
       startedAt.mockReturnValue(Date.now() - (scenario === "current Gateway use" ? 60_000 : 100));
       using persistent =
@@ -807,6 +826,17 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         );
         expectNoMutation();
         expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+        expect(beforeCreate).not.toHaveBeenCalled();
+        if (docsOnly) {
+          spawnState.inspectRunning = false;
+          await expect(ensure(params)).resolves.toMatchObject({ currentConfig: true });
+          expect(calls("rm")).toHaveLength(1);
+          expect(beforeCreate).toHaveBeenCalledTimes(1);
+          expect(collectDockerFlagValues(calls("create")[0]!.args, "-v")).toContain(
+            `${readOnlyResourceMounts[0]!.hostPath}:/workspace/.openclaw/sandbox-docs:ro,z`,
+          );
+          expect(fs.readFileSync(path.join(workspaceDir, "work.txt"), "utf8")).toBe("saved work");
+        }
         return;
       }
       await expect(ensure(params)).resolves.toMatchObject({

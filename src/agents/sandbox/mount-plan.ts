@@ -170,6 +170,7 @@ export async function compareSandboxMountPlan(params: {
   containerName: string;
   plan: SandboxMountPlan;
   mounts?: readonly InspectedSandboxMount[];
+  deferredResourceTarget?: string;
 }): Promise<"match" | "protected-mounts-added" | "changed"> {
   const actual = params.mounts ?? (await inspectSandboxMounts(params));
   const expected = new Map(
@@ -216,7 +217,21 @@ export async function compareSandboxMountPlan(params: {
   const added = [...params.plan.protectedTargets, ...(params.plan.pinnedAncestors ?? [])].filter(
     (target) => !actualTargets.has(target),
   );
-  return actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") &&
+  const deferred = params.deferredResourceTarget;
+  const requiredProtection = params.plan.protectedTargets.filter(
+    (target) => !deferred || !isPathInsideContainerRoot(deferred, target),
+  );
+  const upgradesProtection = added.some(
+    (target) =>
+      !deferred ||
+      (!isPathInsideContainerRoot(deferred, target) &&
+        (!isPathInsideContainerRoot(target, deferred) ||
+          requiredProtection.some((protectedTarget) =>
+            isPathInsideContainerRoot(target, protectedTarget),
+          ))),
+  );
+  return upgradesProtection &&
+    actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") &&
     managed.length + added.length === expected.size + expectedTmpfs.size &&
     managed.every(mountMatches)
     ? "protected-mounts-added"
