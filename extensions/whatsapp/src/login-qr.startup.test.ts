@@ -6,7 +6,6 @@ import { createMockBaileys } from "../../../test/mocks/baileys.js";
 import { createAsyncGate } from "../../test-support/async-gate.test-support.js";
 import { resolveWhatsAppAuthDir } from "./accounts.js";
 import * as credsFiles from "./creds-files.js";
-import { enqueueCredsSave } from "./creds-persistence.js";
 import { startWebLoginWithQr, waitForWebLogin } from "./login-qr.js";
 import { renderQrPngDataUrl } from "./qr-image.js";
 import { readWebAuthExistsForDecision, waitForCredsSaveQueue } from "./session.js";
@@ -47,7 +46,7 @@ function holdNextCredentialRead() {
   return read;
 }
 
-function nextSocket() {
+function nextSocket(beforeOpen?: () => void) {
   const ws = {
     isClosed: false,
     close: vi.fn(() => {
@@ -57,6 +56,7 @@ function nextSocket() {
   const socket = { ev: new EventEmitter(), ws };
   const opened = Promise.withResolvers<typeof socket>();
   makeSocket.mockImplementationOnce(() => {
+    beforeOpen?.();
     setImmediate(() => opened.resolve(socket));
     return socket;
   });
@@ -245,22 +245,11 @@ it.each([
 });
 
 it.each(["auth", "socket"])("keeps early waits attached during %s startup", async (phase) => {
-  const checking = createAsyncGate();
-  if (phase === "auth") {
-    const { authDir } = resolveWhatsAppAuthDir({ cfg: {}, accountId });
-    enqueueCredsSave(authDir, checking.wait, (error) => {
-      throw error;
-    });
-    await checking.entered;
-  }
+  const checking = phase === "auth" ? holdNextCredentialRead() : undefined;
   const opening = nextSocket();
   const first = startWebLoginWithQr({ accountId });
-  if (phase === "auth") {
-    await nextTask();
-    expect(makeSocket).not.toHaveBeenCalled();
-  } else {
-    await opening;
-  }
+  await (checking?.entered ?? opening);
+  expect(makeSocket).toHaveBeenCalledTimes(phase === "auth" ? 0 : 1);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const early = waitForWebLogin({ accountId, timeoutMs: 1000 });
   await nextTask();
@@ -271,7 +260,7 @@ it.each(["auth", "socket"])("keeps early waits attached during %s startup", asyn
   const refresh = waitForWebLogin({ accountId, currentQrDataUrl: "previous" });
   const scan = waitForWebLogin({ accountId });
   await nextTask();
-  checking.release();
+  checking?.release();
   const socket = await opening;
   socket.ev.emit("connection.update", { qr: "first" });
   const shown = (await first).qrDataUrl;
@@ -281,6 +270,17 @@ it.each(["auth", "socket"])("keeps early waits attached during %s startup", asyn
   socket.ev.emit("connection.update", { connection: "open" });
   expect((await scan).connected).toBe(true);
   expect(socket.ws.close).toHaveBeenCalledOnce();
+});
+
+it("allows three minutes to scan after socket setup", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const opening = nextSocket(() => vi.setSystemTime(Date.now() + 9000));
+  const first = startWebLoginWithQr({ accountId });
+  const socket = await opening;
+  socket.ev.emit("connection.update", { qr: "first" });
+  expect((await first).qrDataUrl).toBeTruthy();
+  vi.setSystemTime(Date.now() + 175_000);
+  await confirmScan(socket);
 });
 
 it("accepts a QR received before the timeout even if rendering finishes later", async () => {

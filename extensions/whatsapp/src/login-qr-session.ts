@@ -19,7 +19,7 @@ export type QrLogin = {
   start: LoginStart;
   authDir: string;
   sock?: WaSocket;
-  startedAt: number;
+  expiresAt?: number;
   qrDataUrl?: string;
   qrRenderPromise?: Promise<string>;
   connected: boolean;
@@ -124,7 +124,8 @@ export function closeLogin(login: QrLogin | undefined) {
   }
 }
 
-export const isLoginFresh = (login: QrLogin) => Date.now() - login.startedAt < ACTIVE_LOGIN_TTL_MS;
+export const isLoginFresh = ({ expiresAt }: QrLogin) =>
+  expiresAt !== undefined && Date.now() < expiresAt;
 
 async function updateLoginQrState(login: QrLogin, qr: string) {
   const render = renderQrPngDataUrl(qr);
@@ -182,7 +183,6 @@ export async function openQrLogin(opts: {
     lifetime: new AbortController(),
     start: opts.start,
     authDir,
-    startedAt: Date.now(),
     connected: false,
     waitPromise: Promise.resolve(),
     qrUpdate: createDeferred<void>(),
@@ -228,6 +228,7 @@ export async function openQrLogin(opts: {
       onQr: (qr) => onInitialQr?.(qr),
     });
     attach(sock);
+    login.expiresAt = Date.now() + ACTIVE_LOGIN_TTL_MS;
     login.waitPromise = waitForConnection(login, {
       sock,
       authDir,
@@ -256,7 +257,6 @@ export async function openQrLogin(opts: {
       },
     });
     await opts.beforeBootstrapPersistence();
-
     while (true) {
       const update = login.qrDataUrl ? undefined : login.qrUpdate.promise;
       const outcome = await Promise.race([ready.promise, update]);
