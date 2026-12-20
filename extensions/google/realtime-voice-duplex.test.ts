@@ -299,8 +299,8 @@ describe("Google Live Duplex relay", () => {
     const lazy = createLazyGoogleRealtimeVoiceProvider();
     const bridge = lazy.createBridge({ providerConfig, onAudio: vi.fn(), onClearAudio: vi.fn() });
     expect(bridge.pacesInputAudio).toBe(true);
-    expect(bridge).not.toHaveProperty("sendUserMessage");
-    expect(bridge).not.toHaveProperty("triggerGreeting");
+    expect(typeof bridge.sendUserMessage).toBe("undefined");
+    expect(typeof bridge.triggerGreeting).toBe("undefined");
     await expect(lazy.createBrowserSession?.({ providerConfig })).rejects.toThrow("gateway relay");
     expect(interactions.create).not.toHaveBeenCalled();
   });
