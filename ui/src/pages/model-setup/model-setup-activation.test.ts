@@ -586,7 +586,7 @@ describe("ModelSetupPage utility roles", () => {
   it.each([false, true])(
     "reopens and repairs a configured utility (primary: %s)",
     async (primary) => {
-      const { context, request, mount } = createUtilityContext();
+      const { request, mount } = createUtilityContext();
       request.mockResolvedValue(activatedUtility);
       const { page } = await mount({
         ...configuredUtility,
