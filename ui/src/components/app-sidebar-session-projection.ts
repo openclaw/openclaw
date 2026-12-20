@@ -24,6 +24,7 @@ import {
   catalogSessionActivity,
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
+import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
 import {
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
@@ -132,7 +133,12 @@ type SidebarPresentationHost = Pick<
   reconciledSidebarZone(): SidebarPinZone;
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
   mainSessionRow(agentId: string): GatewaySessionRow | null;
-  projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
+  getSessionNavigationState(): SidebarSessionNavigationState;
+  projectHomeSession(
+    row: GatewaySessionRow,
+    agentId: string,
+    navigationState: SidebarSessionNavigationState,
+  ): SidebarRecentSession;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
   agentUnreadCount(agentId: string): number;
   otherAgentsHaveUnread(): boolean;
@@ -208,12 +214,15 @@ export class SidebarSessionProjection {
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
     const tree = sessionsVisible ? readers.tree() : [];
-    const homes = [...new Set([host.expandedAgentId(), ...(roster?.agentIds ?? [])])].flatMap(
-      (id) => {
-        const row = host.mainSessionRow(id);
-        return row ? [host.projectHomeSession(row, id)] : [];
-      },
-    );
+    let navigationState: SidebarSessionNavigationState | undefined;
+    const homes: SidebarRecentSession[] = [];
+    for (const id of new Set([host.expandedAgentId(), ...(roster?.agentIds ?? [])])) {
+      const row = host.mainSessionRow(id);
+      if (row) {
+        navigationState ??= host.getSessionNavigationState();
+        homes.push(host.projectHomeSession(row, id, navigationState));
+      }
+    }
     const presentation = [
       host.navigationView,
       railRows.map(({ children: _children, ...row }) => row),
@@ -408,13 +417,16 @@ export class SidebarSessionProjection {
         }
       }
     }
+    let navigationState: SidebarSessionNavigationState | undefined;
     for (const agentId of homeAgents) {
       const mainRow = host.mainSessionRow(agentId);
       if (mainRow?.sidebarMoves) {
         moved?.add(mainRow.key);
       }
       if (mainRow?.childSessions?.length || mainRow?.sidebarMoves) {
-        for (const key of host.projectHomeSession(mainRow, agentId).childLoadParentKeys ?? []) {
+        navigationState ??= host.getSessionNavigationState();
+        const home = host.projectHomeSession(mainRow, agentId, navigationState);
+        for (const key of home.childLoadParentKeys ?? []) {
           revalidating.add(key);
         }
       }
