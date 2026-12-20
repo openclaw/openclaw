@@ -178,3 +178,59 @@ it("uses the opened inode when rotation follows metadata sampling", async () => 
   await tail(masked, { cursor: initial.cursor, limit: 1 });
   expect(rotated).toBe(true);
 });
+
+it.each(["message", "tslog"] as const)(
+  "preserves serialized pass prose on the log-tail route owner (%s)",
+  async (kind) => {
+    const prose =
+      "At 17:34 the review found one thing for the UX pass: settings screen shows two buttons.";
+    const raw = JSON.stringify(
+      kind === "message"
+        ? { message: prose }
+        : {
+            "0": JSON.stringify({ subsystem: "test/clock-pass" }),
+            "1": prose,
+            _meta: { date: "2026-12-20T13:59:52.558Z", logLevelName: "INFO" },
+            time: "2026-12-20T13:59:52.559+00:00",
+            message: prose,
+          },
+    );
+    const stored = raw + "\n";
+    await seed(stored);
+    const result = await readConfiguredLogTail({ limit: 20 });
+    expect(result.lines).toEqual([raw]);
+    expect(result.cursor).toBe(Buffer.byteLength(stored));
+    expect(await fs.readFile(file, "utf8")).toBe(stored);
+  },
+);
+
+it("masks serialized pass assignments and adjacent credential controls on the route owner", async () => {
+  const secret = "SYNTHETIC_CLOCK_PASS_CREDENTIAL";
+  const records = [
+    { message: `At 17:34 user=fixture pass: ${secret}` },
+    { message: `At 17:34 user:fixture pass: ${secret}` },
+    { message: `17:34 pass: ${secret}` },
+    { message: `pass: ${secret}` },
+    { message: "At 17:34 public prose pass: ordinary", password: secret },
+    { message: JSON.stringify({ password: secret }) },
+    { message: `17:34 token=${secret}` },
+  ];
+  const stored = records.map((value) => JSON.stringify(value)).join("\n") + "\n";
+  await seed(stored);
+  const result = await readConfiguredLogTail({ limit: 20 });
+  expect(result.lines).toHaveLength(records.length);
+  expect(result.lines.join("\n")).not.toContain(secret);
+  expect(await fs.readFile(file, "utf8")).toBe(stored);
+});
+
+it("retains raw-line and multiline pass credential masking on the route owner", async () => {
+  const prose =
+    "At 17:34 the review found one thing for the UX pass: settings screen shows two buttons.";
+  await seed(
+    `${prose}\nuser=fixture pass: SYNTHETIC_RAW_CREDENTIAL\npass:\n  SYNTHETIC_MULTILINE_CREDENTIAL\n`,
+  );
+  const result = await readConfiguredLogTail({ limit: 20 });
+  expect(result.lines[0]).toBe(prose);
+  expect(result.lines.join("\n")).not.toContain("SYNTHETIC_RAW_CREDENTIAL");
+  expect(result.lines.join("\n")).not.toContain("SYNTHETIC_MULTILINE_CREDENTIAL");
+});
