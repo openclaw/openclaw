@@ -11,9 +11,10 @@ import {
   type ClawSuccession,
   type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { OpenClawIdSetupError } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
 import type { ClientTrust, SetupRequest } from "./client-trust.js";
-import { loadGatewaySigner } from "./gateway-key.js";
+import { GatewayKeyRefusedError, loadGatewaySigner } from "./gateway-key.js";
 
 type Handover = { unlink: SignedStatement<"ClawUnlink">; succession: ClawSuccession };
 export type UpgradeSwitch = Handover & {
@@ -64,7 +65,7 @@ export async function prepareSwitch(
     !Number.isSafeInteger(expiresAtMs) ||
     expiresAtMs <= Date.now()
   ) {
-    throw new Error("OpenClaw ID upgrade requires a confirmed setup for this linked claw");
+    throw new OpenClawIdSetupError("upgrade_binding_changed");
   }
   const plan = await prepareClawBinding(pending.request);
   const { bindingDigest, clawId, generation, rootPin } = successor.binding;
@@ -77,9 +78,16 @@ export async function prepareSwitch(
     pending.target.checkpoint.bindingDigest !== bindingDigest ||
     pending.target.route.bindingDigest !== bindingDigest
   ) {
-    throw new Error("OpenClaw ID upgrade binding changed");
+    throw new OpenClawIdSetupError("upgrade_binding_changed");
   }
-  const { signer } = await loadGatewaySigner(stateDir, binding.body.k_gw);
+  const { signer } = await loadGatewaySigner(stateDir, binding.body.k_gw).catch(
+    (error: unknown) => {
+      if (error instanceof GatewayKeyRefusedError) {
+        throw new OpenClawIdSetupError("upgrade_gateway_key_unavailable");
+      }
+      throw error;
+    },
+  );
   const { binding_seq } = binding.body;
   const unlink = await signStatement("ClawUnlink", { claw_id, binding_seq }, signer);
   const succession = await signClawSuccession(

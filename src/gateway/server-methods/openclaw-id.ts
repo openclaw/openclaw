@@ -9,7 +9,7 @@ import {
   type OpenClawIdSignIn,
   type OpenClawIdSignInRefusal,
 } from "../openclaw-id/account-sign-in.js";
-import type { AuthorityRefusal } from "../openclaw-id/authority-result.js";
+import { OpenClawIdSetupError, type AuthorityRefusal } from "../openclaw-id/authority-result.js";
 import {
   resolveOpenClawIdClientChannel,
   resolveOpenClawIdClientPeerKey,
@@ -737,7 +737,15 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
           opts.respond(true, result);
           return;
         }
-      } catch {
+      } catch (error) {
+        const failure = error instanceof OpenClawIdSetupError ? error : null;
+        opts.context.logGateway.warn(
+          `openclaw-id: setup failed (${failure?.code ?? "setup_unavailable"})`,
+        );
+        if (failure) {
+          refuse(opts, { code: failure.code, detail: failure.message });
+          return;
+        }
         opts.respond(
           false,
           undefined,

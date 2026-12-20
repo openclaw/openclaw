@@ -1,4 +1,5 @@
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import { OpenClawIdSetupError } from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, remotePaused, type StoredClaw } from "./claw-store.js";
 import type { ResetScheduler } from "./client-trust.js";
@@ -74,6 +75,9 @@ export async function stageUpgrade(params: {
     hostname: original.hostname,
     accountId: original.discovery.owner_account_id,
     async prepare(guard) {
+      if (new URL(audience).protocol !== "https:") {
+        throw new OpenClawIdSetupError("upgrade_requires_https");
+      }
       const record = check();
       await owner.transitionUpgrade(record, { ...record, upgrade: { state: "preparing" } }, () => {
         check();
@@ -123,7 +127,7 @@ export async function stageUpgrade(params: {
           !scheduler?.suspendOpenClawIdJobs ||
           !scheduler.stopOpenClawIdRuns
         ) {
-          throw new Error("OpenClaw ID upgrade requires a current automation inventory");
+          throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
         }
         await owner.transitionUpgrade(
           confirmed,
@@ -137,7 +141,7 @@ export async function stageUpgrade(params: {
               inventory.enabled !== jobs?.enabled ||
               inventory.disabled !== jobs.disabled
             ) {
-              throw new Error("OpenClaw ID automation inventory changed");
+              throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
             }
           },
         );

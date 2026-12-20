@@ -8,6 +8,9 @@ import {
   signStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./service.js";
@@ -24,13 +27,16 @@ const config = {
   relayUrl: "https://relay.example.test",
 } as const;
 
-async function start(inventory = true) {
-  const { authority, prep, stateDir, w1 } = await linkedClaw();
+async function start(inventory = true, discoveryUrl: string = config.discoveryUrl) {
+  const { authority, prep, stateDir, w1 } = await linkedClaw({
+    read: readStoredClaw,
+    write: writeStoredClaw,
+  });
   await authority.recordDiscovery({
     owner_account_id: account.sub,
     published_binding_seq: prep.binding_seq,
   });
-  await writeStoredClaw(authority.current()!);
+
   const suspend = vi.fn(async () => ({ enabled: 2, disabled: 0, stopRequested: 0 }));
   const close = vi.fn();
   const cancel = vi.fn(async () => 1);
@@ -40,6 +46,7 @@ async function start(inventory = true) {
     const service = createOpenClawIdService({
       getConfig: () => ({
         ...config,
+        discoveryUrl,
         enabled: enabled(),
         protocol,
         ...(offline ? { relayUrl: undefined } : {}),
@@ -72,10 +79,46 @@ async function start(inventory = true) {
   const setup = (await owner.localSetup())!;
   setup.signedIn(connection.signal, account);
   const run = (params: unknown) => setup.run(connection.signal, params, () => {});
-  return { owner, restart, begin, run, close, cancel, stopJobs, suspend, w1, reconcileNodes };
+  const gateway = createContext([], () => ({
+    gateway: { openclawId: { ...config, discoveryUrl } },
+  }));
+  const rpc = async (params: Record<string, unknown>) => {
+    const respond = vi.fn();
+    const method = "openclawId.authority";
+    await openclawIdHandlers[method]!({
+      req: { type: "req", method, id: "upgrade", params },
+      params,
+      client: {
+        connect: gatewayConnect(["operator.admin"]),
+        connectionSignal: connection.signal,
+        internal: { isLocalClient: true },
+      },
+      context: { ...gateway, openclawIdService: owner },
+      respond,
+      isWebchatConnect: () => false,
+    });
+    return respond.mock.calls[0]!;
+  };
+  return {
+    owner,
+    restart,
+    begin,
+    run,
+    close,
+    cancel,
+    stopJobs,
+    suspend,
+    w1,
+    reconcileNodes,
+    rpc,
+    setup,
+    log: gateway.logGateway,
+  };
 }
 
-it("keeps v1 admission until switch and discards cancelled or interrupted preparations", async () => {
+it("keeps v1 admission until switch and discards cancelled or interrupted preparations", async ({
+  state: _state,
+}) => {
   const { owner, run, begin, restart, w1 } = await start();
   try {
     expect(await owner.protocolStatus()).toMatchObject({
@@ -115,9 +158,23 @@ for (const scenario of [
   "conflict",
   "no-inventory",
 ] as const) {
-  it(`upgrades at the same hostname through local setup: ${scenario}`, async () => {
-    const { owner, run, begin, restart, close, cancel, stopJobs, suspend, w1, reconcileNodes } =
-      await start(scenario !== "no-inventory");
+  it(`upgrades at the same hostname through local setup: ${scenario}`, async ({
+    state: _state,
+  }) => {
+    const {
+      owner,
+      run,
+      begin,
+      restart,
+      close,
+      cancel,
+      stopJobs,
+      suspend,
+      w1,
+      reconcileNodes,
+      rpc,
+      log,
+    } = await start(scenario !== "no-inventory");
     let current = owner;
     try {
       const context = await run(begin);
@@ -199,23 +256,34 @@ for (const scenario of [
       if (scenario === "retiring") {
         suspend.mockRejectedValueOnce(new Error("interrupted"));
       }
-      const submitted = run({
+      const commit = {
         action: "setup_commit",
         bindingDigest: plan.bindingDigest,
         confirmed: true,
         idToken: "test-token",
         enrollmentCode: "code",
         ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
-      });
+      };
       if (scenario === "no-inventory") {
-        await expect(submitted).rejects.toThrow(/automation inventory/);
+        const [ok, , failure] = await rpc(commit);
+        expect(ok).toBe(false);
+        expect(failure).toMatchObject({ details: { code: "upgrade_inventory_unavailable" } });
+        expect(log.warn).toHaveBeenCalledWith(
+          "openclaw-id: setup failed (upgrade_inventory_unavailable)",
+        );
         expect(posts).toHaveLength(0);
         expect(close).not.toHaveBeenCalled();
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
         expect((await readStoredClaw())?.upgrade).toBeUndefined();
         return;
       }
-      const result = await submitted;
+      const result =
+        scenario === "success"
+          ? await rpc(commit).then(([ok, value]) => {
+              expect(ok).toBe(true);
+              return value;
+            })
+          : await run(commit);
       if (scenario === "refused") {
         expect(result).toBeNull();
         expect(network).toHaveBeenCalledTimes(2);
@@ -294,7 +362,9 @@ for (const scenario of [
   });
 }
 
-it("offers first setup over a prepared v1 record without losing pending unlinks", async () => {
+it("offers first setup over a prepared v1 record without losing pending unlinks", async ({
+  state: _state,
+}) => {
   const { owner, restart } = await start();
   await owner.stop();
   const record = (await readStoredClaw())!;
@@ -323,5 +393,47 @@ it("offers first setup over a prepared v1 record without losing pending unlinks"
     expect(await fresh.localSetup()).toBeTruthy();
   } finally {
     await fresh.stop();
+  }
+});
+
+it("refuses HTTP Discovery before creating an upgrade kit or closing v1 sessions", async ({
+  state: _state,
+}) => {
+  const { owner, begin, rpc, log, close, w1 } = await start(true, "http://127.0.0.1:48662");
+  try {
+    const network = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("unexpected network"));
+    const [ok, , failure] = await rpc(begin);
+    expect(ok).toBe(false);
+    expect(failure).toMatchObject({
+      code: "INVALID_REQUEST",
+      details: { code: "upgrade_requires_https" },
+      message: expect.stringContaining("HTTPS Discovery"),
+    });
+    expect(log.warn).toHaveBeenCalledWith("openclaw-id: setup failed (upgrade_requires_https)");
+    expect(network).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
+    expect((await owner.protocolStatus()).upgrade?.state).toBe("available");
+    expect((await readStoredClaw())?.upgrade).toBeUndefined();
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("omits exception text from setup diagnostics", async ({ state: _state }) => {
+  const { owner, setup, rpc, log, begin } = await start();
+  try {
+    vi.spyOn(setup, "run").mockRejectedValueOnce(new Error("sensitive-fixture-text"));
+    const [ok, , failure] = await rpc(begin);
+    expect(ok).toBe(false);
+    expect(failure.code).toBe("UNAVAILABLE");
+    expect(JSON.stringify(failure)).not.toContain("sensitive-fixture-text");
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith(
+      "openclaw-id: setup failed (setup_unavailable)",
+    );
+  } finally {
+    await owner.stop();
   }
 });

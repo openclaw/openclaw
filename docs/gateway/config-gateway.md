@@ -408,7 +408,7 @@ A linked v1 claw keeps serving v1 until you [upgrade remote access](/cli/id#upgr
 
 Back up Gateway state and the `openclaw-id/` keys together. Store the recovery kit separately. Missing or mismatched keys block remote access. Restore the originals.
 
-Configure `issuerUrl`, `discoveryUrl`, `loaderDomain` and `relayUrl` or `relayUrls`. Local sign-in also needs `clientId`. Discovery must support v2 ceremonies and use the origin of `discoveryUrl` as its audience. The loader serves the bound claw hostname under `loaderDomain`.
+Configure `issuerUrl`, `discoveryUrl`, `loaderDomain` and `relayUrl` or `relayUrls`. Local sign-in also needs `clientId`. Discovery must support v2 ceremonies and use the origin of `discoveryUrl` as its audience. Upgrades require HTTPS even on localhost. The loader serves the bound claw hostname under `loaderDomain`.
 
 For first setup, sign in locally, save the kit and confirm the binding. Run `openclawId.authority` actions `setup_key`, `setup_prepare` and `setup_commit` on one local admin connection.
 
