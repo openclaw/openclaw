@@ -178,7 +178,6 @@ const sendableSteers = new WeakMap<PendingInput, PendingSteer>();
 export function createPendingSteerLookup(
   inputs: ChatPendingInputsPage["items"] | undefined,
   messages: readonly unknown[] = [],
-  activeRunId?: string,
 ) {
   if (!inputs?.length) {
     return undefined;
@@ -190,10 +189,7 @@ export function createPendingSteerLookup(
       : readChatThreadMessageIdentity(message)?.sequence === null,
   );
   const steers = pendingInputs.filter(
-    (input) =>
-      input.runId &&
-      input.state === "queued" &&
-      (input.steerNow || (activeRunId && input.runId !== activeRunId)),
+    (input) => input.state === "queued" && input.steerNow && input.runId,
   );
   const sendable = steers.reduce<PendingInput | undefined>(
     (latest, input) =>

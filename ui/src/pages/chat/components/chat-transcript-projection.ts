@@ -187,11 +187,7 @@ export function projectChatTranscript(
     props.runActive && !props.runFinishing
       ? (props.runId ?? chatItemsInput.soleActiveRunId)
       : undefined;
-  const pendingSteerForMessage = createPendingSteerLookup(
-    props.pendingInputs,
-    props.messages,
-    activeInputRunId,
-  );
+  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const {
     workingIndicator,
     activityRunId,

@@ -128,7 +128,7 @@ describe("grouped chat rendering", () => {
     expectPresent(".chat-group-footer .chat-steer-now button");
     expectAbsent(".chat-steer-now [role=status]");
   });
-  it("keeps a recovered turn opener bright and dims only the input waiting behind it", () => {
+  it("distinguishes a recovered correction from a queued turn opener", () => {
     const input = (id: string) => ({
       id,
       runId: id,
@@ -139,13 +139,15 @@ describe("grouped chat rendering", () => {
       }),
     });
     const first = input("current");
+    const correction = {
+      ...input("correction"),
+      steerNow: { status: "blocked" as const, tools: ["exec"] },
+    };
     const next = input("next");
-    const inputs = [first, next];
-    const lookup = createPendingSteerLookup(inputs, [], first.runId);
+    const lookup = createPendingSteerLookup([first, correction, next]);
     expect(lookup?.(first.message)).toBeUndefined();
-    expect(lookup?.(next.message)).toBe(next);
-    expect(createPendingSteerLookup([next], [], next.runId)?.(next.message)).toBeUndefined();
-    expect(createPendingSteerLookup([first])?.(first.message)).toBeUndefined();
+    expect(lookup?.(correction.message)).toBe(correction);
+    expect(lookup?.(next.message)).toBeUndefined();
   });
   it("keeps the delivered user footer", () => {
     const delivered = createUserMessage("Use the shorter approach.", {
