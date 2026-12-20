@@ -174,6 +174,20 @@ describe("chat transcript entry lifecycle", () => {
     expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
   });
 
+  it("does not retarget a turn-opening steer to a later run during replay", async () => {
+    const view = await setupEntryTranscript();
+    const opener = { ...pendingSend("Start a turn"), queueMode: "steer" as const, sendAttempts: 1 };
+    view.set({ queue: [opener], runId: opener.sendRunId, runActive: true });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    view.set({ queue: [{ ...opener, sendState: "waiting-reconnect" }] });
+    view.startReply("later", "Someone else started another turn.");
+    view.set({ queue: [{ ...opener, sendAttempts: 2 }] });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
+  });
+
   it("keeps a retried explicit correction dimmed while the original run is active", async () => {
     const view = await setupEntryTranscript();
     view.startReply("working", "Waiting for a tool.");

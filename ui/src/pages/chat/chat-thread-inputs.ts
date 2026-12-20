@@ -32,7 +32,7 @@ type InputBlock = {
   beforeKey?: string;
 };
 
-export type ChatInputOrderState = { keys: string[]; targets?: Map<string, string> };
+export type ChatInputOrderState = { keys: string[]; targets?: Map<string, string | null> };
 
 export type ChatInputPlacementProps = PendingInputDisplayOptions &
   Pick<ChatThreadDisplayProps, "runId" | "soleActiveRunId"> & {
@@ -180,26 +180,32 @@ export function placeChatInputs(
     if (!shouldRenderQueuedSendInThread(queued)) {
       continue;
     }
-    const canSteer =
-      queued.queueMode === "steer" ||
-      (!queued.queueMode &&
-        !queued.intent &&
-        !queued.offlineTarget &&
-        (queued.sendAttempts ?? 0) <= 1);
-    const message = queuedSendThreadMessage(
-      queued,
-      canSteer && activeRunId && activeRunId !== queued.sendRunId ? activeRunId : undefined,
-    );
+    const message = queuedSendThreadMessage(queued);
     if (!message) {
       continue;
     }
     const key = queued.sendRunId
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
+    const canSteer =
+      queued.queueMode === "steer" ||
+      (!queued.queueMode &&
+        !queued.intent &&
+        !queued.offlineTarget &&
+        (queued.sendAttempts ?? 0) <= 1);
+    const target = previousTargets?.has(key)
+      ? previousTargets.get(key)
+      : canSteer && activeRunId && activeRunId !== queued.sendRunId
+        ? activeRunId
+        : null;
+    (orderState.targets ??= new Map()).set(key, target ?? null);
+    if (target) {
+      message["__openclaw"].steerTargetRunId = target;
+    }
     const block: InputBlock = {
       items: [{ kind: "message", key, message }],
       runId: queued.sendRunId,
-      targetRunId: queued.queueMode === "steer" ? rememberTarget(key, queued.sendRunId) : undefined,
+      targetRunId: queued.queueMode === "steer" ? (target ?? undefined) : undefined,
       initial: queued.id === props.initialTurnId,
       local: true,
       bypassesQueue: queued.queueMode === "steer" || queued.queueMode === "interrupt",
