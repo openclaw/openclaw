@@ -1017,8 +1017,9 @@ class MainViewModel internal constructor(
           replaceAuth = persistAuth,
           changeProxy = plan.proxyAuthAction != GatewayProxyAuthAction.Keep,
           proxyCredentials = proxyCredentials,
+          setupTlsFingerprint = provided.setupTlsFingerprint,
           clearComposer = { clearChatComposerGateway(endpoint.stableId) },
-        ) {
+        ) { saveGatewayLogin ->
           prefs.setManualEnabled(true)
           prefs.setManualHost(config.host)
           prefs.setManualPort(config.port)
@@ -1026,7 +1027,7 @@ class MainViewModel internal constructor(
 
           // A blank same-endpoint save means "keep access". Secrets remain runtime-owned,
           // including password-only setups that Compose deliberately cannot read back.
-          if (persistAuth) prefs.saveGatewayCredentials(endpoint.stableId, provided)
+          if (saveGatewayLogin) prefs.saveGatewayCredentials(endpoint.stableId, provided)
           prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
         }
       }

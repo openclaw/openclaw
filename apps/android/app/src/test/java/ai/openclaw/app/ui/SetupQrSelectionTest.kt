@@ -540,6 +540,19 @@ class SetupQrSelectionTest {
     }
   }
 
+  @Test
+  fun returningToHttpsKeepsAnExistingBasicPassword() {
+    val local = GatewayEndpoint.manual("127.0.0.1", 18789, true, "/direct")
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(local.copy(tlsEnabled = false), null))
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(local, GatewayProxyCredentials("synthetic", "kept")))
+    holdSockets()
+    drainWithMainLooper {
+      val operation = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+      assertTrue(runtime.configureGatewayAndConnect(local, null, operation, replaceAuth = false, clearComposer = {}) {})
+    }
+    assertEquals("kept", prefs.loadGatewayProxyCredentials(local)?.password)
+  }
+
   @Test fun connectedGatewaySurvivesLostDiscoveryDuringSignIn() = checkDirectReturn(team.copy(stableId = "discovered-team"))
 
   @Test fun cancellingFirstSignInReconnectsTheSelectedDirectGateway() = checkDirectReturn(team)

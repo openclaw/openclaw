@@ -2902,6 +2902,7 @@ class NodeRuntime internal constructor(
   private suspend fun resetGatewaySetupAuthLocked(
     stableId: String,
     isCurrent: () -> Boolean,
+    keepCommittedLogin: Boolean = false,
   ): Boolean {
     return withGatewayAuthReset {
       disconnectSecondaryGatewayConnection(stableId)?.disconnectAndJoin()
@@ -2924,7 +2925,7 @@ class NodeRuntime internal constructor(
       if (!cacheCleared) return false
       synchronized(gatewayLifecycleIntentLock) {
         if (!isCurrent()) return false
-        prefs.clearGatewayCredentials(stableId)
+        if (!keepCommittedLogin) prefs.clearGatewayCredentials(stableId)
         clearAppearancePreferenceOwner(stableId)
         deviceAuthStore.clearGateway(stableId)
         true
@@ -3559,15 +3560,18 @@ class NodeRuntime internal constructor(
     replaceAuth: Boolean,
     changeProxy: Boolean = false,
     proxyCredentials: GatewayProxyCredentials? = null,
+    setupTlsFingerprint: String? = null,
     clearComposer: suspend () -> Unit,
-    persistConfig: () -> Unit,
+    persistConfig: (saveGatewayLogin: Boolean) -> Unit,
   ): Boolean {
     val intent = beginGatewayReplacementOperation(operation) ?: return false
     return connectGateway(endpoint, explicitAuth, intent) {
       val stableId = endpoint.stableId
       val leavingBrowser = (changeProxy || !endpoint.tlsEnabled) && hasBrowserAccount(stableId)
       val retirePending = !endpoint.tlsEnabled || (replaceAuth && operation.browserTarget == null)
-      val keepDirect = endpoint.tlsEnabled && operation.browserTarget == null && pairedGateways.value.any { it.stableId == stableId && !it.tls }
+      val keepDirect =
+        endpoint.tlsEnabled && operation.browserTarget == null &&
+          pairedGateways.value.any { it.stableId == stableId && !it.tls } && prefs.usesBrowserIdentity(stableId)
       val saveProxy = changeProxy || leavingBrowser || keepDirect
       val changingProxy = saveProxy || (retirePending && browserSessions?.isPending(stableId) == true)
       if (changingProxy && (connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId)) {
@@ -3575,7 +3579,8 @@ class NodeRuntime internal constructor(
       }
       if (!intent()) return@connectGateway false
       if (saveProxy) {
-        val saved = saveProxyChange(endpoint, proxyCredentials, leavingBrowser, replaceAuth, { clearComposer() }, operation)
+        val setup = if (leavingBrowser && replaceAuth) GatewayCredentials(explicitAuth?.token, explicitAuth?.bootstrapToken, explicitAuth?.password, setupTlsFingerprint) else null
+        val saved = saveProxyChange(endpoint, proxyCredentials, leavingBrowser, setup, { clearComposer() }, operation)
         if (!operation() || !persistGatewayConfigOrReportFailure { check(saved == GatewayProxySaveResult.SAVED) }) return@connectGateway false
       } else if (changingProxy) {
         cancelPendingBrowserLogin(stableId)
@@ -3586,7 +3591,7 @@ class NodeRuntime internal constructor(
       }
       synchronized(gatewayLifecycleIntentLock) {
         if (!operation()) return@synchronized false
-        if (!persistGatewayConfigOrReportFailure(persistConfig)) return@synchronized false
+        if (!persistGatewayConfigOrReportFailure { persistConfig(replaceAuth && !leavingBrowser) }) return@synchronized false
         resumeSecondaryProxyConnectionLocked(endpoint.stableId)
         true
       }
@@ -5476,7 +5481,7 @@ class NodeRuntime internal constructor(
     endpoint: GatewayEndpoint,
     credentials: GatewayProxyCredentials?,
     leavingBrowser: Boolean,
-    replacingAuth: Boolean,
+    replacement: GatewayCredentials?,
     clearComposer: suspend (String) -> Unit,
     isCurrent: () -> Boolean,
   ): GatewayProxySaveResult {
@@ -5486,27 +5491,30 @@ class NodeRuntime internal constructor(
       val saved =
         synchronized(gatewayLifecycleIntentLock) {
           if (!isCurrent()) return GatewayProxySaveResult.FAILED
-          prefs.saveGatewayProxyCredentials(endpoint, credentials, stageBrowserExit = leavingBrowser)
+          prefs.saveGatewayProxyCredentials(endpoint, credentials, stageBrowserExit = leavingBrowser, replacement = replacement)
         }
       if (saved != GatewayProxySaveResult.SAVED) return saved
-      rollback = leavingBrowser
+      rollback = leavingBrowser && replacement == null
       cancelPendingBrowserLogin(stableId)
       if (!leavingBrowser) return saved
       if (!isCurrent()) return GatewayProxySaveResult.FAILED
-      if (replacingAuth) {
-        if (!resetGatewaySetupAuthLocked(stableId, isCurrent)) return GatewayProxySaveResult.FAILED
+      if (replacement != null) {
+        if (!resetGatewaySetupAuthLocked(stableId, isCurrent, keepCommittedLogin = true)) return GatewayProxySaveResult.FAILED
         clearComposer(stableId)
       } else {
-        clearBrowserGatewayData(stableId, null, clearComposer)
+        clearBrowserGatewayData(stableId, null) { id ->
+          clearComposer(id)
+          rollback = false
+        }
       }
       synchronized(gatewayLifecycleIntentLock) {
         if (!isCurrent()) return GatewayProxySaveResult.FAILED
-        rollback = false
         if (!prefs.finishBrowserProxyEdit(stableId, activate = true)) return GatewayProxySaveResult.FAILED
       }
       browserSessions?.forgetGateway(stableId, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
       GatewayProxySaveResult.SAVED
     } catch (cancelled: CancellationException) {
+      rollback = false
       throw cancelled
     } catch (_: Exception) {
       GatewayProxySaveResult.FAILED
@@ -5599,7 +5607,7 @@ class NodeRuntime internal constructor(
       disconnectSecondaryGatewayConnection(stableId)?.disconnectAndJoin()
       if (active) drainPrimaryGatewaySessions()
       val saved =
-        saveProxyChange(endpoint, credentials, hasBrowserAccount(stableId), false, clearComposer) {
+        saveProxyChange(endpoint, credentials, hasBrowserAccount(stableId), null, clearComposer) {
           intent() && matchesGatewayProxyEditDestination(endpoint)
         }
       synchronized(gatewayLifecycleIntentLock) {

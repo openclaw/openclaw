@@ -237,11 +237,20 @@ class SecurePrefsCommitTest {
     assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, basic))
   }
 
-  @Test
-  fun confirmedProxyChangeRecoversIfActivationFailsAfterCleanup() {
+  @Test fun confirmedProxyChangeRecoversIfActivationFailsAfterCleanup() = checkProxyRecovery()
+
+  @Test fun confirmedProxyChangeRetainsItsGatewayReplacement() = checkProxyRecovery(setup = replacement)
+
+  @Test fun confirmedProxyChangeSurvivesSupersessionDuringCleanup() = checkProxyRecovery(supersede = true)
+
+  private fun checkProxyRecovery(
+    setup: GatewayCredentials? = null,
+    supersede: Boolean = false,
+  ) {
     val (prefs, backing) = fixture()
     val id = endpoint.stableId
     prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    prefs.saveGatewayCredentials(id, original)
     val owner = ReverseProxyBrowserSessions(prefs, backend)
     val login = owner.begin(target, endpoint)
     runBlocking { owner.admitBrowserOperator(login, endpoint) }
@@ -249,8 +258,20 @@ class SecurePrefsCommitTest {
     val basic = GatewayProxyCredentials("synthetic", "replacement")
     withBrowserRuntime(prefs, owner) { runtime ->
       drainWithMainLooper {
-        val result = runtime.updateGatewayProxyCredentials(endpoint, basic, clearComposer = { backing.failNextCommit = true })
-        assertEquals(GatewayProxySaveResult.FAILED, result)
+        var current = true
+        val interrupt: suspend () -> Unit = { if (supersede) current = false else backing.failNextCommit = true }
+        if (setup == null) {
+          val result = runtime.updateGatewayProxyCredentials(endpoint, basic, clearComposer = { interrupt() }, isCurrent = { current })
+          assertEquals(GatewayProxySaveResult.FAILED, result)
+        } else {
+          val operation = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+          val auth = NodeRuntime.GatewayConnectAuth(setup.token, setup.bootstrapToken, setup.password)
+          assertFalse(
+            runtime.configureGatewayAndConnect(endpoint, auth, operation, replaceAuth = true, changeProxy = true, proxyCredentials = basic, clearComposer = interrupt) {
+              prefs.saveGatewayCredentials(id, setup)
+            },
+          )
+        }
       }
       assertFalse(prefs.hasGatewayProxyCredentials(id))
     }
@@ -262,6 +283,7 @@ class SecurePrefsCommitTest {
         withTimeout(5_000) { reopened.signedInOrigins.first { it.isEmpty() } }
       }
       assertEquals(basic.username, restored.loadGatewayProxyCredentials(endpoint)?.username)
+      assertEquals(setup ?: original, restored.loadGatewayCredentials(id))
     }
   }
 
