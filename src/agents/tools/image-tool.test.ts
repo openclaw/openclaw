@@ -906,47 +906,33 @@ describe("image tool implicit imageModel config", () => {
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
     },
-    {
-      name: "image defaults for a China call with global MiniMax entries",
-      provider: "minimax-cn",
-      models: [
-        { provider: "minimax", baseUrl: "https://provider.example" },
-        { provider: "minimax", model: visionModel, baseUrl: "https://model.example" },
-      ],
-      imageUrl: "https://vision.example",
-      timeoutMs: 180_000,
-      baseUrl: "https://vision.example",
-    },
-  ])(
-    "uses $name for provider calls",
-    async ({ provider = "ollama", models, imageUrl, timeoutMs, baseUrl, headers }) => {
-      await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
-        await withTempAgentDir(async (agentDir) => {
-          const describeImage = vi.fn(replyImageOk);
-          installFastLocalImageProviderStubs({
-            id: provider,
-            capabilities: ["image"],
-            describeImage,
-          });
-          const cfg: OpenClawConfig = {
-            agents: { defaults: { imageModel: { primary: `${provider}/${visionModel}` } } },
-            tools: {
-              media: {
-                image: { baseUrl: imageUrl, timeoutSeconds: 180 },
-                models,
-              },
+  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl, headers }) => {
+    await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
+      await withTempAgentDir(async (agentDir) => {
+        const describeImage = vi.fn(replyImageOk);
+        installFastLocalImageProviderStubs({
+          id: "ollama",
+          capabilities: ["image"],
+          describeImage,
+        });
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
+          tools: {
+            media: {
+              image: { baseUrl: imageUrl, timeoutSeconds: 180 },
+              models,
             },
-          };
-          const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
-          await expectImageToolExecOk(tool, imagePath);
-          expect(firstImageRequest(describeImage)).toMatchObject({
-            timeoutMs,
-            requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
-          });
+          },
+        };
+        const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
+        await expectImageToolExecOk(tool, imagePath);
+        expect(firstImageRequest(describeImage)).toMatchObject({
+          timeoutMs,
+          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
         });
       });
-    },
-  );
+    });
+  });
 
   it.each([
     { provider: "acme", model: "vision-1", prefixed: false, checkTool: true },

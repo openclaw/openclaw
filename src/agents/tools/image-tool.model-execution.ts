@@ -1,8 +1,5 @@
 import { findCapabilityProviderById } from "../../../packages/media-generation-core/src/capability-model-ref.js";
-import {
-  normalizeMediaExecutionProviderId,
-  normalizeMediaProviderId,
-} from "../../../packages/media-understanding-common/src/provider-id.js";
+import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "../../media-understanding/defaults.constants.js";
 import { matchesImageEntryCapability } from "../../media-understanding/entry-capabilities.js";
@@ -168,11 +165,11 @@ export async function runImagePrompt(params: {
           modelOverride: { provider, model: modelId },
         });
         const exact = selected?.configuredModelIndex !== undefined ? selected.entry : undefined;
-        const providerId = normalizeMediaExecutionProviderId(provider);
+        const providerId = normalizeMediaProviderId(provider);
         const providerEntry = media?.models?.find(
           (entry) =>
             !entry.model?.trim() &&
-            normalizeMediaExecutionProviderId(entry.provider ?? "") === providerId &&
+            normalizeMediaProviderId(entry.provider ?? "") === providerId &&
             matchesImageEntryCapability({ entry, providerRegistry }),
         );
         const endpointEntry =
