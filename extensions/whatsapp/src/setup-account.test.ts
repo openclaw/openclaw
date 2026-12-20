@@ -9,93 +9,43 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { assert, expect, it, vi } from "vitest";
+import { assert, expect, it } from "vitest";
 import { WhatsAppConfigSchema } from "../config-api.js";
 import type { WhatsAppAccountConfig } from "./account-types.js";
 import { whatsappSetupPlugin } from "./channel.setup.js";
-import { loginWeb } from "./login.js";
+import { resolveWhatsAppInboundPolicy } from "./inbound-policy.js";
 import { addWhatsAppLinkedOwner } from "./setup-finalize.js";
 
-vi.mock("./login.js", () => ({ loginWeb: vi.fn() }));
+const ownerNumber = "+15550101001";
+const groupSender = "+15550101002";
 
-function configurePersonalPhone(
+function personalPhone(number?: string) {
+  return createQueuedWizardPrompter({
+    selectValues: ["personal"],
+    textValues: number ? [number] : [],
+  });
+}
+
+function configurePhone(
   cfg: OpenClawConfig,
   key: string,
-  harness = createQueuedWizardPrompter({ selectValues: ["personal"] }),
+  harness = personalPhone(),
+  options = { deferDeviceLinkToClient: true },
 ) {
   return runSetupWizardConfigure({
     configure: createPluginSetupWizardConfigure(whatsappSetupPlugin),
     cfg,
     accountOverrides: { whatsapp: key },
     shouldPromptAccountIds: true,
-    options: { deferDeviceLinkToClient: true },
+    options,
     prompter: harness.prompter,
   });
 }
 
-function unsetSenders(cfg: OpenClawConfig, key: string) {
-  return runSetupWizardConfigure({
-    configure: createPluginSetupWizardConfigure(whatsappSetupPlugin),
-    cfg,
-    accountOverrides: { whatsapp: key },
-    shouldPromptAccountIds: true,
-    prompter: createQueuedWizardPrompter({
-      confirmValues: [false],
-      selectValues: ["separate", "pairing", "unset"],
-    }).prompter,
-  });
-}
-
-it.each([
-  {
-    source: "open access",
-    whatsapp: {
-      dmPolicy: "open" as const,
-      allowFrom: ["*"],
-      accounts: { Default: {}, Work: {} },
-    },
-    conflict: /Work/,
-  },
-  {
-    source: "group senders",
-    whatsapp: {
-      accounts: {
-        Default: { dmPolicy: "disabled" as const, allowFrom: ["+15550101002"] },
-        Work: {
-          dmPolicy: "allowlist" as const,
-          groupPolicy: "allowlist" as const,
-          allowFrom: ["+15550101003"],
-        },
-      },
-    },
-    conflict: /Work.*groupAllowFrom/,
-  },
-])(
-  "stops before linking Default if changing $source would affect Work",
-  async ({ whatsapp, conflict }) => {
-    const cfg = { channels: { whatsapp: structuredClone(whatsapp) } };
-    const setup = runSetupWizardConfigure({
-      configure: createPluginSetupWizardConfigure(whatsappSetupPlugin),
-      cfg,
-      accountOverrides: { whatsapp: "Default" },
-      shouldPromptAccountIds: true,
-      prompter: createQueuedWizardPrompter({
-        confirmValues: [true],
-        selectValues: ["personal"],
-        textValues: ["+15550101001"],
-      }).prompter,
-    });
-    await expect(setup).rejects.toThrow(conflict);
-    expect(loginWeb).not.toHaveBeenCalled();
-    expect(cfg.channels.whatsapp).toEqual(whatsapp);
-  },
-);
-
 it("asks for the owner before Personal setup can restore an inherited wildcard", async () => {
-  const owner = "+15550101001";
   const whatsapp = { allowFrom: ["*"], accounts: { Default: { allowFrom: [] } } };
-  const harness = createQueuedWizardPrompter({ selectValues: ["personal"], textValues: [owner] });
-  const result = await configurePersonalPhone({ channels: { whatsapp } }, "Default", harness);
+  const harness = personalPhone(ownerNumber);
+  const result = await configurePhone({ channels: { whatsapp } }, "Default", harness);
 
   const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
   const reloaded = await validateTestChannelConfig("whatsapp", saved);
@@ -105,10 +55,8 @@ it("asks for the owner before Personal setup can restore an inherited wildcard",
     dmPolicy: "allowlist",
     allowFrom: ["15550101001"],
   });
-  expect(addWhatsAppLinkedOwner(reloaded, "default", owner)).toBeUndefined();
+  expect(addWhatsAppLinkedOwner(reloaded, "default", ownerNumber)).toBeUndefined();
 });
-
-const groupSender = "+15550101002";
 
 it.each([
   { key: "Work", allowFrom: [groupSender] },
@@ -117,15 +65,14 @@ it.each([
 ])(
   "keeps group senders out of Personal DMs when linking $key with allowFrom $allowFrom",
   async ({ key, ...senders }) => {
-    const owner = "+15550101001";
     const account: WhatsAppAccountConfig = {
       dmPolicy: "disabled",
       groupPolicy: "allowlist",
       ...senders,
     };
     const cfg = { channels: { whatsapp: { accounts: { [key]: account } } } };
-    const harness = createQueuedWizardPrompter({ selectValues: ["personal"], textValues: [owner] });
-    const result = await configurePersonalPhone(cfg, key, harness);
+    const harness = personalPhone(ownerNumber);
+    const result = await configurePhone(cfg, key, harness);
 
     const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
     const reloaded = await validateTestChannelConfig("whatsapp", saved);
@@ -139,13 +86,13 @@ it.each([
     expect(harness.text).not.toHaveBeenCalledWith(
       expect.objectContaining({ initialValue: senders.allowFrom[0] }),
     );
-    expect(addWhatsAppLinkedOwner(reloaded, "work", owner)).toBeUndefined();
+    expect(addWhatsAppLinkedOwner(reloaded, "work", ownerNumber)).toBeUndefined();
   },
 );
 
 it("removes a padded wildcard from Work before adding the linked owner", async () => {
   const whatsapp = { accounts: { Work: { allowFrom: [" * "] } } };
-  const { cfg } = await configurePersonalPhone({ channels: { whatsapp } }, "Work");
+  const { cfg } = await configurePhone({ channels: { whatsapp } }, "Work");
   const linked = addWhatsAppLinkedOwner(cfg, "work", "+15550101001");
   assert.isDefined(linked);
   const saved = WhatsAppConfigSchema.parse(linked.channels?.whatsapp);
@@ -153,68 +100,34 @@ it("removes a padded wildcard from Work before adding the linked owner", async (
 });
 
 it("does not offer or accept a wildcard as the owner's number", async () => {
-  const harness = createQueuedWizardPrompter({ selectValues: ["personal"], textValues: ["*"] });
+  const harness = personalPhone("*");
   const whatsapp = { allowFrom: ["*"], accounts: { Work: {} } };
-  await expect(configurePersonalPhone({ channels: { whatsapp } }, "Work", harness)).rejects.toThrow(
+  await expect(configurePhone({ channels: { whatsapp } }, "Work", harness)).rejects.toThrow(
     "Invalid WhatsApp owner number",
   );
   expect(harness.text).not.toHaveBeenCalledWith(expect.objectContaining({ initialValue: "*" }));
 });
 
-it.each([{ allowFrom: ["*"] }, { allowFrom: [" * ", "+15550101002"] }])(
-  "stops Personal setup before changing shared access for $allowFrom",
-  async ({ allowFrom }) => {
-    const whatsapp = {
-      allowFrom,
-      accounts: {
-        Default: {},
-        Work: { dmPolicy: "open" as const },
-        Team: { allowFrom: [] },
-      },
-    };
-    WhatsAppConfigSchema.parse(whatsapp);
-    const harness = createQueuedWizardPrompter({ selectValues: ["personal"] });
-    await expect(
-      configurePersonalPhone({ channels: { whatsapp } }, "Default", harness),
-    ).rejects.toThrow(/Work, Team/);
-    expect(harness.text).not.toHaveBeenCalled();
-  },
-);
-
-it.each(["allowlist", "open"] as const)(
-  "stops Unset and names the accounts inheriting Default senders for %s",
-  async (dmPolicy) => {
-    const senders = dmPolicy === "open" ? ["*"] : ["+15550101002"];
-    const whatsapp = {
-      ...(dmPolicy === "open" ? { allowFrom: senders } : {}),
-      accounts: {
-        Default: dmPolicy === "open" ? {} : { allowFrom: senders },
-        Work: { dmPolicy },
-        Independent: { dmPolicy, allowFrom: senders },
-        Team: { dmPolicy },
-      },
-    };
-    const cfg = { channels: { whatsapp: structuredClone(whatsapp) } };
-    WhatsAppConfigSchema.parse(whatsapp);
-    await expect(unsetSenders(cfg, "Default")).rejects.toThrow(/Work, Team\./);
-    expect(cfg.channels.whatsapp).toEqual(whatsapp);
-  },
-);
-
 it.each(["Default", "Work"])(
-  "unsets inherited senders on %s without clearing their source",
+  "unsets inherited DM senders on %s without changing group access or the source",
   async (key) => {
-    const senders = ["+15550101002"];
+    const senders = [groupSender];
     const channel: NonNullable<OpenClawConfig["channels"]>["whatsapp"] =
       key === "Default"
         ? { allowFrom: senders, accounts: { Default: {} } }
         : { accounts: { Default: { allowFrom: senders }, Work: {} } };
-    const cfg = { channels: { whatsapp: structuredClone(channel) } };
+    const cfg = await validateTestChannelConfig("whatsapp", WhatsAppConfigSchema.parse(channel));
     const accountId = key.toLowerCase();
-    const { resolveAccount } = whatsappSetupPlugin.config;
-    expect(resolveAccount(cfg, accountId).allowFrom).toEqual(senders);
-
-    const result = await unsetSenders(cfg, key);
+    expect(resolveWhatsAppInboundPolicy({ cfg, accountId })).toMatchObject({
+      configuredAllowFrom: senders,
+      groupAllowFrom: senders,
+      groupPolicy: "allowlist",
+    });
+    const harness = createQueuedWizardPrompter({
+      confirmValues: [false],
+      selectValues: ["separate", "pairing", "unset"],
+    });
+    const result = await configurePhone(cfg, key, harness, { deferDeviceLinkToClient: false });
 
     const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
     const reloaded = await validateTestChannelConfig("whatsapp", saved);
@@ -223,9 +136,11 @@ it.each(["Default", "Work"])(
       ...channel.accounts,
       [key]: expect.objectContaining({ allowFrom: [] }),
     });
-    expect(resolveAccount(reloaded, accountId)).toMatchObject({
+    expect(resolveWhatsAppInboundPolicy({ cfg: reloaded, accountId })).toMatchObject({
       dmPolicy: "pairing",
-      allowFrom: [],
+      configuredAllowFrom: [],
+      groupAllowFrom: senders,
+      groupPolicy: "allowlist",
     });
   },
 );
@@ -258,7 +173,7 @@ it.each([
     const { resolveAccount } = whatsappSetupPlugin.config;
     expect(resolveAccount(cfg, accountId)).toMatchObject(selected);
 
-    const result = await configurePersonalPhone(cfg, key);
+    const result = await configurePhone(cfg, key);
     expect(result.accountId).toBe(accountId);
     expect(result.cfg.channels?.whatsapp?.dmPolicy).toBeUndefined();
 

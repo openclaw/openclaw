@@ -34,17 +34,20 @@ export function isWildcardSender(entry: string): boolean {
   return entry.trim() === "*";
 }
 
+export function clearWhatsAppDmSenders(account: WhatsAppSenderConfig) {
+  if (account.allowFrom?.length && !account.groupAllowFrom?.length) {
+    return { allowFrom: [], groupAllowFrom: account.allowFrom };
+  }
+  return { allowFrom: [] };
+}
+
 export function resolveWhatsAppPersonalAccess(account: WhatsAppSenderConfig): WhatsAppDmAccess {
   const access: WhatsAppDmAccess = { selfChatMode: true, dmPolicy: "allowlist" };
   if (account.dmPolicy === "disabled") {
-    if (!account.groupAllowFrom?.length && account.allowFrom?.length) {
-      access.groupAllowFrom = account.allowFrom;
-    }
-    return access;
+    return { ...access, ...clearWhatsAppDmSenders(account) };
   }
   const numbers = account.allowFrom?.filter((entry) => !isWildcardSender(entry));
-  access.allowFrom = numbers?.length ? numbers : undefined;
-  return access;
+  return { ...access, allowFrom: numbers?.length ? numbers : undefined };
 }
 
 function normalizeOwnerNumber(value: string): string | null {

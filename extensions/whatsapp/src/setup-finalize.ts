@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   DEFAULT_ACCOUNT_ID,
   createSetupTranslator,
@@ -8,6 +9,7 @@ import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tool
 import { resolveMergedWhatsAppAccountConfig } from "./account-config.js";
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { hasWebCredsSync } from "./creds-files.js";
+import { resolveWhatsAppInboundPolicy } from "./inbound-policy.js";
 import {
   normalizeWhatsAppAllowFromEntries,
   normalizeWhatsAppAllowFromEntry,
@@ -18,6 +20,7 @@ import {
   resolveWhatsAppAccountWriteKey,
 } from "./setup-core.js";
 import {
+  clearWhatsAppDmSenders,
   isWildcardSender,
   promptWhatsAppDmAccess,
   resolveWhatsAppPersonalAccess,
@@ -28,6 +31,27 @@ const t = createSetupTranslator();
 
 type SetupPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
 type SetupRuntime = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["runtime"];
+
+function senderSet(entries: string[] = []) {
+  if (entries.some(isWildcardSender)) {
+    return new Set(["*"]);
+  }
+  return new Set(
+    entries.map((entry) => normalizeWhatsAppAllowFromEntry(entry.trim()) ?? entry.trim()),
+  );
+}
+
+function resolveAccountAccess(cfg: OpenClawConfig, accountId: string) {
+  const { dmPolicy, groupPolicy, configuredAllowFrom, groupAllowFrom } =
+    resolveWhatsAppInboundPolicy({ cfg, accountId });
+  const groupCommandSenders =
+    groupPolicy === "open" ? [...groupAllowFrom, ...configuredAllowFrom] : groupAllowFrom;
+  return {
+    dmPolicy,
+    dmSenders: dmPolicy === "disabled" ? undefined : senderSet(configuredAllowFrom),
+    groupSenders: groupPolicy === "disabled" ? undefined : senderSet(groupCommandSenders),
+  };
+}
 
 export function addWhatsAppLinkedOwner(
   cfg: OpenClawConfig,
@@ -135,21 +159,12 @@ export async function finalizeWhatsAppSetup(params: {
     return Boolean(inherited?.allowFrom?.length);
   }
 
-  function checkDefaultAccess(change: WhatsAppDmAccess) {
-    if (!isDefault) {
-      return;
-    }
-    const changesPolicy = (account.dmPolicy ?? "pairing") !== change.dmPolicy;
-    const changesSenders = change.selfChatMode || Boolean(account.allowFrom?.length);
-    const dependents = Object.entries(cfg.channels?.whatsapp?.accounts ?? {})
-      .filter(
-        ([key, entry]) =>
-          !isDefaultWhatsAppAccountKey(key) &&
-          ((changesSenders && entry?.allowFrom === undefined) ||
-            (change.groupAllowFrom && entry?.groupAllowFrom === undefined) ||
-            (changesPolicy && entry?.dmPolicy === undefined)),
-      )
-      .map(([key]) => key);
+  function checkDefaultAccess(next: OpenClawConfig) {
+    const dependents = Object.keys(cfg.channels?.whatsapp?.accounts ?? {}).filter(
+      (key) =>
+        !isDefaultWhatsAppAccountKey(key) &&
+        !isDeepStrictEqual(resolveAccountAccess(cfg, key), resolveAccountAccess(next, key)),
+    );
     if (dependents.length) {
       throw new Error(
         `Cannot save WhatsApp setup. Changing Default would also change access for ${dependents.join(", ")}. Set their inherited allowFrom, groupAllowFrom or dmPolicy explicitly first.`,
@@ -188,27 +203,29 @@ export async function finalizeWhatsAppSetup(params: {
     params.options?.deferDeviceLinkToClient && !forceAllowFrom
       ? await promptWhatsAppLinkedPhone()
       : await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom });
-  if (access.selfChatMode) {
-    const wasDisabled = account.dmPolicy === "disabled";
-    const needsOwner = !access.allowFrom?.length && (wasDisabled || hasInheritedSenders());
-    if (wasDisabled || needsOwner || account.allowFrom?.some(isWildcardSender)) {
-      checkDefaultAccess(access);
+  const wasDisabled = access.selfChatMode && account.dmPolicy === "disabled";
+  const removesWildcard = access.selfChatMode && account.allowFrom?.some(isWildcardSender);
+  const needsOwner =
+    access.selfChatMode && !access.allowFrom?.length && (wasDisabled || hasInheritedSenders());
+  const unset = !access.selfChatMode && "allowFrom" in access && access.allowFrom === undefined;
+  if (needsOwner) {
+    if (isDefault && removesWildcard) {
+      checkDefaultAccess(mergeWhatsAppConfig(cfg, accountKey, { ...access, allowFrom: [] }));
     }
-    if (needsOwner) {
-      access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true });
-    }
-  } else if ("allowFrom" in access && access.allowFrom === undefined) {
-    checkDefaultAccess(access);
-    if (hasInheritedSenders()) {
-      access.allowFrom = [];
-    }
-  }
-  if (!params.options?.deferDeviceLinkToClient) {
-    await promptDeviceLink();
+    access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true });
+  } else if (unset && hasInheritedSenders()) {
+    access = { ...access, ...clearWhatsAppDmSenders(account) };
   }
   const patch =
     accountKey !== undefined && !isDefault
       ? { ...access, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
       : access;
-  return { cfg: mergeWhatsAppConfig(cfg, accountKey, patch) };
+  const next = mergeWhatsAppConfig(cfg, accountKey, patch);
+  if (isDefault && (wasDisabled || removesWildcard || needsOwner || unset)) {
+    checkDefaultAccess(next);
+  }
+  if (!params.options?.deferDeviceLinkToClient) {
+    await promptDeviceLink();
+  }
+  return { cfg: next };
 }
