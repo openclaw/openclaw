@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { GrammyError, HttpError } from "grammy";
 import { acquireTestPortBlock } from "openclaw/plugin-sdk/test-env";
 import { Agent, type Dispatcher } from "undici";
 import { afterEach, expect, it, vi } from "vitest";
@@ -436,3 +437,139 @@ it("does not add media history to non-media failures or change their identity", 
   expect(String(logs.apiError.mock.calls[0]?.[0])).not.toContain('"transport":[');
   expect(String(logs.apiError.mock.calls[0]?.[0])).not.toContain('"apiAttempts":');
 });
+
+it.each([
+  [400, "Bad Request: chat not found", "chat not found"],
+  [403, "Forbidden: bot was blocked by the user", "bot was blocked by the user"],
+] as const)(
+  "preserves a fixed Telegram refusal for media (%s)",
+  async (code, description, reason) => {
+    const request = createTelegramNonIdempotentRequestWithDiag({ cfg: {}, retry: { attempts: 1 } });
+    const error = new GrammyError(
+      "sendDocument",
+      { ok: false, error_code: code, description },
+      "sendDocument",
+      { chat_id: "SYNTHETIC_PRIVATE_ID" },
+    );
+    for (const operation of ["sendDocument", "sendDocument-legacy-reply"]) {
+      const call = request(() => Promise.reject(error), operation);
+      if (code === 400) {
+        await expect(call).rejects.toMatchObject({ cause: error });
+      } else {
+        await expect(call).rejects.toBe(error);
+      }
+    }
+    expect(logs.apiError).toHaveBeenCalledTimes(2);
+    for (const [line] of logs.apiError.mock.calls) {
+      expect(line).toContain(`request failed (Telegram: ${reason}) transport=`);
+      expect(line).not.toContain("SYNTHETIC_PRIVATE_ID");
+    }
+    expect(readLog(0)).toMatchObject({ apiAttempts: 1, errorKinds: ["GrammyError"] });
+  },
+);
+
+it.each(["EPROTO", "ERR_TLS_CERT_ALTNAME_INVALID"])(
+  "retains known transport code %s through media wrapper",
+  async (code) => {
+    const error = new HttpError(
+      "SYNTHETIC_PRIVATE_OUTER",
+      Object.assign(new Error("SYNTHETIC_PRIVATE_NESTED"), { code }),
+    );
+    const request = createTelegramNonIdempotentRequestWithDiag({ cfg: {}, retry: { attempts: 1 } });
+    await expect(request(() => Promise.reject(error), "sendDocument")).rejects.toBe(error);
+    expect(logs.apiError).toHaveBeenCalledTimes(1);
+    expect(readLog(0)).toMatchObject({ apiAttempts: 1, codes: [code] });
+    expect(String(logs.apiError.mock.calls[0]?.[0])).not.toContain("SYNTHETIC_PRIVATE");
+  },
+);
+
+it.each([
+  [403, "Forbidden: bot was blocked by the user SYNTHETIC_PRIVATE_RESPONSE"],
+  [400, "Forbidden: bot was blocked by the user"],
+  [400, "Bad Request: chat not found\nSYNTHETIC_PRIVATE_RESPONSE"],
+  [400, "SYNTHETIC_PRIVATE_RESPONSE".repeat(1_000)],
+] as const)(
+  "does not echo unrecognized Telegram refusal text (%s, %#)",
+  async (code, description) => {
+    const error = new GrammyError(
+      "SYNTHETIC_PRIVATE_OUTER",
+      { ok: false, error_code: code, description },
+      "sendDocument",
+      {},
+    );
+    const request = createTelegramNonIdempotentRequestWithDiag({ cfg: {}, retry: { attempts: 1 } });
+    await expect(request(() => Promise.reject(error), "sendDocument")).rejects.toBe(error);
+    expect(logs.apiError).toHaveBeenCalledTimes(1);
+    const line = String(logs.apiError.mock.calls[0]?.[0]);
+    expect(line).toContain("request failed transport=");
+    expect(line).not.toContain("SYNTHETIC_PRIVATE");
+    expect(line).not.toContain("bot was blocked");
+    expect(line.length).toBeLessThan(1024);
+  },
+);
+
+it.each([
+  [400, "Bad Request: chat not found", "chat not found"],
+  [403, "Forbidden: bot was blocked by the user", "bot was blocked by the user"],
+] as const)(
+  "logs actionable refusal from real grammY media send (%s)",
+  async (code, description, reason) => {
+    useDirectLoopback();
+    const claim = await acquireTestPortBlock({ offsets: [0] });
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "telegram-refusal-"));
+    const media = path.join(dir, "synthetic.txt");
+    await fs.writeFile(media, "synthetic refusal fixture");
+    let requests = 0;
+    const server = createServer((request, response) => {
+      requests++;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(code, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error_code: code, description }));
+      });
+    });
+    try {
+      server.listen(claim.port, "127.0.0.1");
+      await once(server, "listening");
+      await expect(
+        sendMessageTelegram("0", "", {
+          cfg: {
+            channels: {
+              telegram: {
+                botToken: "123456:synthetic-refusal-token",
+                apiRoot: `http://127.0.0.1:${claim.port}`,
+              },
+            },
+          },
+          mediaUrl: media,
+          mediaLocalRoots: [dir],
+          forceDocument: true,
+        }),
+      ).rejects.toThrow();
+      expect(requests).toBe(1);
+      expect(logs.apiError).toHaveBeenCalledTimes(1);
+      expect(String(logs.apiError.mock.calls[0]?.[0])).toContain(
+        `request failed (Telegram: ${reason}) transport=`,
+      );
+      expect(readLog(0)).toMatchObject({
+        apiAttempts: 1,
+        observedTransportAttempts: 1,
+        transport: [
+          { mode: "direct", phase: "response_headers", requestStarted: true, httpStatus: code },
+        ],
+        errorKinds: ["GrammyError"],
+      });
+      expect(String(logs.apiError.mock.calls[0]?.[0])).not.toContain("synthetic");
+    } finally {
+      resetTelegramClientOptionsCacheForTests();
+      server.closeAllConnections();
+      if (server.listening) {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+      }
+      await claim.release();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);

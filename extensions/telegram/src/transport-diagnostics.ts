@@ -23,6 +23,8 @@ const errorCodes = new Set([
   "ENETUNREACH",
   "ENOTFOUND",
   "EPIPE",
+  "EPROTO",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
   "ETIMEDOUT",
   "EAI_AGAIN",
   "ABORT_ERR",

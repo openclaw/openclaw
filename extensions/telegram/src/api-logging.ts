@@ -55,6 +55,19 @@ export function formatTelegramTransportDiagnostics(error: unknown): string {
   return fields.code || fields.syscall ? ` transport=${JSON.stringify(fields)}` : "";
 }
 
+function formatTelegramApiRefusal(error: unknown): string {
+  if (!(error instanceof GrammyError)) {
+    return "";
+  }
+  if (error.error_code === 400 && error.description === "Bad Request: chat not found") {
+    return " (Telegram: chat not found)";
+  }
+  if (error.error_code === 403 && error.description === "Forbidden: bot was blocked by the user") {
+    return " (Telegram: bot was blocked by the user)";
+  }
+  return "";
+}
+
 export async function withTelegramApiErrorLogging<T>(
   params: TelegramApiLoggingParams<T>,
 ): Promise<T> {
@@ -67,7 +80,7 @@ export async function withTelegramApiErrorLogging<T>(
       const transport = scoped ?? formatTelegramTransportDiagnostics(err);
       const errText =
         scoped && !(err instanceof HttpError)
-          ? `request failed${transport}`
+          ? `request failed${formatTelegramApiRefusal(err)}${transport}`
           : err instanceof HttpError || transport
             ? `network request failed${transport}`
             : formatErrorMessage(err);
