@@ -40,6 +40,7 @@ import {
 } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { applyChatCacheSnapshot } from "./session-message-cache.ts";
+import { resetToolStream } from "./tool-stream-state.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 import { buildLocalUserMessage, buildInitialChatSubmission } from "./user-message-content.ts";
 
@@ -101,6 +102,35 @@ it.each([
   expect(state.chatRunError).toBeFalsy();
   expect(request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
 });
+
+it.each(["original", "replacement"])(
+  "keeps previous results separate from startup in the %s transcript",
+  async (sessionId) => {
+    const history = activeSnapshot("next");
+    history.sessionInfo!.sessionId = sessionId;
+    const state = createState(history);
+    state.currentSessionId = "original";
+    handleAgentEvent(
+      state,
+      event(3, "tool", {
+        phase: "result",
+        name: "exec",
+        toolCallId: "report",
+        result: "Missing template",
+        isError: true,
+      }),
+    );
+    resetToolStream(state, { preserveResults: true });
+    expect(state.chatToolMessages).toHaveLength(1);
+    adoptStartedChatRun(state, "next", 1000);
+    const waiting = { state: "status", phase: "starting_model", runId: "next" } as const;
+    state.chatRunStartup = waiting;
+    await loadChatHistory(state);
+    expect(state.currentSessionId).toBe(sessionId);
+    expect(state.chatToolMessages).toHaveLength(sessionId === "original" ? 1 : 0);
+    expect(state.chatRunStartup).toEqual(waiting);
+  },
+);
 
 it("retires an interrupted run after missing its live terminal", async () => {
   const history = activeHistory("run-interrupted");

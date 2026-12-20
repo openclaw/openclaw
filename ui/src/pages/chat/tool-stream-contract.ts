@@ -47,6 +47,7 @@ export type ToolStreamEntry = {
   isError?: boolean;
   exitCode?: number;
   resultReceived?: boolean;
+  retainedAfterSend?: true;
   resultTimestamp?: number;
   startedAt: number;
   receivedAt: number;

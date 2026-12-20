@@ -237,7 +237,7 @@ export async function sendPreparedChatQueueItem(
         host.chatSendingScopeKey = storedChatOutboxScopeKey(scope);
         host.chatSending = true;
         if (!host.chatRunId) {
-          resetToolStream(host);
+          resetToolStream(host, { preserveResults: true });
           host.providerPolicyNotice = null;
         }
         setChatError(host, null);
@@ -347,7 +347,7 @@ export async function sendPreparedChatQueueItem(
               sessionKey,
               clearIndicators: ownsLocalRun,
               clearLocalRun: ownsLocalRun,
-              clearToolStream: ownsLocalRun,
+              clearToolStreamForRun: ownsLocalRun,
               publishRunStatus: false,
               armLocalTerminalReconcile: (!host.chatRunId || ownsLocalRun) && ack.runId === runId,
             });
