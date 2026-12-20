@@ -60,6 +60,9 @@ function publishAcpMetadataRows(
     receipt.delete(key);
     receipt.set(key, row);
   }
+  while (receipt.size > MAX_RETAINED_ACP_SESSION_ROWS) {
+    receipt.delete(receipt.keys().next().value!);
+  }
   const commit = () => {
     pendingMetadataChanges.delete(anchor);
   };

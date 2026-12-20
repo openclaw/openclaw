@@ -7,6 +7,7 @@ import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as databaseAdmissions from "../../infra/sqlite-database-admission.js";
 import { admitSqliteSchema, runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../../infra/sqlite-schema-sql.js";
+import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import {
   closeRetainedOpenClawStateReadConnections,
   withOpenClawStateReadOnlyLocation,
@@ -15,6 +16,7 @@ import { assertSupportedStateSchemaVersion } from "../../state/openclaw-state-db
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js";
 import {
   buildAcpDatabaseSessionKey,
+  deleteAcpSessionMetaRows,
   readPublishedAcpSessionRows,
   upsertAcpSessionMetaRow,
 } from "./session-meta-keys.js";
@@ -87,6 +89,34 @@ it("matches missing rows and metadata beyond the first admission batch", () => {
   const result = read({ type: "acpSessions.metadata", entries });
   expect(result.rows.slice(0, 500)).toEqual(Array.from({ length: 500 }, () => null));
   expectName(result.rows[500], "last-cohort");
+});
+
+it("bounds staged deletion receipts without retaining deleted metadata", () => {
+  const { writer, read } = fixture();
+  const keys = Array.from({ length: 129 }, (_, index) =>
+    buildAcpDatabaseSessionKey("agent:main:acp:staged-" + index, "main"),
+  );
+  for (const sessionKey of keys) {
+    insert(writer, "staged-session", sessionKey);
+  }
+  const publication = vi.spyOn(databaseAdmissions, "publishSqliteDatabaseAdmission");
+  resources.defer(() => publication.mockRestore());
+  runSqliteImmediateTransactionSync(writer, () => {
+    deleteAcpSessionMetaRows(writer, keys);
+    const stagedSizes = publication.mock.calls.flatMap(([, fact, value]) =>
+      fact.name === "acp.metadata" && value instanceof Map ? [value.size] : [],
+    );
+    expect(stagedSizes.length).toBeGreaterThan(0);
+    expect(Math.max(...stagedSizes)).toBeLessThanOrEqual(128);
+  });
+  for (const sessionKey of keys) {
+    expect(
+      read({
+        ...command,
+        entries: [{ keys: [sessionKey], entry: command.entries[0]!.entry }],
+      }).rows,
+    ).toEqual([null]);
+  }
 });
 
 it.each([false, true])(
