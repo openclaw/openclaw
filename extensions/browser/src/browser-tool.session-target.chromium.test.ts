@@ -231,8 +231,14 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
           assertInvocationCurrent: () => {},
           assertLocalLoopbackCurrent: () => {},
         };
-        const sessionA = createBrowserTool({ agentSessionKey: "agent:main:session-a", ...loopback });
-        const sessionB = createBrowserTool({ agentSessionKey: "agent:main:session-b", ...loopback });
+        const sessionA = createBrowserTool({
+          agentSessionKey: "agent:main:session-a",
+          ...loopback,
+        });
+        const sessionB = createBrowserTool({
+          agentSessionKey: "agent:main:session-b",
+          ...loopback,
+        });
         await sessionA.execute("start", { action: "start", profile: PROFILE });
         const openedA = await sessionA.execute("open-a", {
           action: "open",
@@ -266,7 +272,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
           targetId: replacement,
           url: `${origin}/a-next`,
         });
-        const targets = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()) as Array<{
+        const targets = (await (
+          await fetch(`http://127.0.0.1:${cdpPort}/json/list`)
+        ).json()) as Array<{
           id: string;
           url: string;
         }>;

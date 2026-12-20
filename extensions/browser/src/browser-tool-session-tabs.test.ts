@@ -181,6 +181,7 @@ describe("browser tool tab persistence", () => {
         touchSessionBrowserTab: vi.fn(),
         trackSessionBrowserTab: vi.fn(),
         untrackSessionBrowserTab: vi.fn(),
+        sessionBrowserTabAliases: vi.fn(() => []),
       },
     });
 

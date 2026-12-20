@@ -59,6 +59,9 @@ export type RegistryModule = {
   latestSessionBrowserTabTargetId(
     params: Pick<TabIdentity, "sessionKey" | "route" | "profile">,
   ): Promise<string | undefined>;
+  sessionBrowserTabAliases(
+    params: Pick<TabIdentity, "sessionKey" | "route" | "profile"> & { targetId: string },
+  ): string[];
   closeTrackedBrowserTabsForSessions(
     params: CleanupParams & { sessionKeys: Array<string | undefined>; now?: number },
   ): Promise<number>;
