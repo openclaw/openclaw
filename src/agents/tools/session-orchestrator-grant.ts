@@ -71,6 +71,7 @@ export function captureOrchestratorGrant(
     agentId,
     isOriginalInput,
     consumeReview: review?.consume,
+    workerSource: source?.adapter.createSessionsAsUser?.source,
     profileId: grant.profileId,
     matchesCaller: (caller: ReturnType<typeof getGatewayToolCallerIdentity>) =>
       caller?.agentId === agentId &&

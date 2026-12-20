@@ -264,14 +264,23 @@ it("limits owner attribution to direct assignments and reviews of the same worke
         return { text: "NO_REPLY" };
       }
       if (
-        ["CHECK", "UNRELATED", "GUIDANCE", "REVISION", "ORDINARY", "OTHERWORKER", "STALE"].includes(
-          step,
-        )
+        [
+          "CHECK",
+          "UNRELATED",
+          "GUIDANCE",
+          "REVISION",
+          "ORDINARY",
+          "OTHERWORKER",
+          "STALE",
+          "AMEND",
+        ].includes(step)
       ) {
         return { text: "Worker ready" };
       }
-      if (step === "REVIEW") {
-        const action = ["ORDINARY", "OTHERWORKER", "REVISION", "STALE"][reviewStep++];
+      if (step === "REVIEW" || step === "CREATEREVIEW") {
+        const opening = step === "CREATEREVIEW";
+        const actions = opening ? ["AMEND"] : ["ORDINARY", "OTHERWORKER", "REVISION", "STALE"];
+        const action = actions[reviewStep++];
         if (!action) {
           return { text: "Done" };
         }
@@ -282,7 +291,9 @@ it("limits owner attribution to direct assignments and reviews of the same worke
               sessionKey: results.get(action === "OTHERWORKER" ? "EMPTY" : "CREATE")?.sessionKey,
               mode: "followup",
               message: `${marker}_${action}`,
-              ...(action !== "ORDINARY" && { revisionOf: results.get("SEND")?.runId }),
+              ...(action !== "ORDINARY" && {
+                revisionOf: results.get(opening ? "CREATE" : "SEND")?.runId,
+              }),
             },
           },
         };
@@ -377,6 +388,8 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
   const resultId = results.get("SEND")?.runId;
+  assert(typeof created?.runId === "string");
+  const openingId = created.runId;
   assert(typeof resultId === "string");
   await withPluginRuntimeGatewayRequestScope(
     {
@@ -386,14 +399,15 @@ it("limits owner attribution to direct assignments and reviews of the same worke
     },
     async () => {
       const enqueue = createSessionEventEnqueuer(enqueueSessionEventForHost);
-      for (const step of ["REVIEW", "REPLAY"]) {
+      for (const step of ["CREATEREVIEW", "REVIEW", "REPLAY"]) {
+        reviewStep = 0;
         const receipt = enqueue(`${marker}_${step}`, {
           agentId: "research",
           sessionKey: orchestrator,
           expectedTarget: await captureSessionEventTarget("research", orchestrator),
           presentation: "internal",
           idempotencyKey: step,
-          workerRevisionAsUser: resultId,
+          workerRevisionAsUser: step === "CREATEREVIEW" ? openingId : resultId,
         });
         expect(await receipt.settled).toMatchObject({ status: "completed" });
         await expectProofIdle();
@@ -403,6 +417,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   for (const step of ["ORDINARY", "OTHERWORKER", "STALE"]) {
     expect(prompts.get(step), step).toContain("[Inter-session message]");
   }
+  expect(prompts.get("CREATEREVIEW")).toContain(`revisionOf="${openingId}"`);
   expect(prompts.get("REVIEW")).toContain(`revisionOf="${resultId}"`);
   expect(prompts.get("REPLAY")).not.toContain("revisionOf=");
   await start(restricted, `${marker}_RESTRICTED`);
@@ -420,7 +435,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   await start(orchestrator, `${marker}_OTHER`);
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
-  for (const step of ["OPEN", "CHECK", "BRIEF", "GUIDANCE", "REVISION"]) {
+  for (const step of ["OPEN", "CHECK", "BRIEF", "GUIDANCE", "REVISION", "AMEND"]) {
     expect.soft(prompts.get(step), step).toContain(`${marker}_${step}`);
     expect.soft(prompts.get(step), step).not.toContain("[Owner-delegated request]");
     expect.soft(prompts.get(step), step).not.toContain("Handle this request on behalf of");
@@ -432,7 +447,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
     sessionKey,
   });
-  for (const step of ["OPEN", "CHECK", "GUIDANCE", "REVISION"]) {
+  for (const step of ["OPEN", "CHECK", "GUIDANCE", "REVISION", "AMEND"]) {
     const entry = history.messages.find(
       (message) =>
         isRecord(message) &&

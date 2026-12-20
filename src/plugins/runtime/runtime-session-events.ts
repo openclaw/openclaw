@@ -93,7 +93,8 @@ function enqueueSessionEvent(
   const resultId = options.workerRevisionAsUser;
   if (internal && expectedTarget && typeof resultId === "string" && resultId) {
     const gateway = scope?.resolveGatewayContext?.();
-    const key = `agent:${resultId}`;
+    const agentKey = `agent:${resultId}`;
+    const key = gateway?.dedupe.has(agentKey) ? agentKey : `chat:${resultId}`;
     const receipt = gateway?.dedupe.get(key);
     const assignment = receipt?.workerResult;
     if (
