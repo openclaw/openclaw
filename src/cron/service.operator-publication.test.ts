@@ -96,6 +96,18 @@ it.each(["save", "enable"])(
       if (endpoint === "repos/fixture-org/fixture-repo") {
         return commandResult(JSON.stringify(fixture.repository));
       }
+      if (
+        endpoint === `repos/fixture-org/fixture-repo/branches/${encodeURIComponent(branch)}` &&
+        argv.includes("GET")
+      ) {
+        return commandResult(
+          JSON.stringify({
+            name: branch,
+            commit: { sha: await git(bare, "rev-parse", `refs/heads/${branch}`) },
+            protected: false,
+          }),
+        );
+      }
       if (endpoint?.endsWith("/git/ref/heads/main")) {
         return commandResult(JSON.stringify({ ref: "refs/heads/main", sha: base }));
       }

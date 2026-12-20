@@ -69,6 +69,26 @@ describe("Crabbox CLI operations", () => {
     expect(pieces[2]).toMatchObject({ stdout: "", stderr: stderr.slice(48000 - stdout.length) });
     expect(pieces[2]).not.toHaveProperty("nextOffset");
   });
+  it.each(["agentId", "sessionKey", "sessionId"] as const)(
+    "keeps the original operation owner after a caller changes %s",
+    async (field) => {
+      const service = makeConsole(config, { run: async () => result("complete") });
+      const actor = { ...caller, toolName: "crabbox_fleet" };
+      const activity = { ...caller, toolName: "crabbox_activity" };
+      const receipt = await service.execute(actor, { action: "version" });
+      if (!("operationId" in receipt)) {
+        throw new Error("Missing operation ID");
+      }
+      actor[field] = "changed";
+      const changed = { ...actor, toolName: "crabbox_activity" };
+      const get = { action: "get", operationId: receipt.operationId };
+      await expect(service.execute(changed, { action: "recent" })).resolves.toEqual({
+        operations: [],
+      });
+      await expect(service.execute(changed, get)).rejects.toThrow(/not found/);
+      await expect(service.execute(activity, get)).resolves.toMatchObject({ stdout: "complete" });
+    },
+  );
   it("retains 32 operations per session without displacing another session's output", async () => {
     const service = makeConsole(config, { run: async () => result("complete") });
     const actor = { ...caller, toolName: "crabbox_fleet" };
@@ -154,6 +174,19 @@ describe("Crabbox CLI operations", () => {
     await expect(invoke()).rejects.toThrow(/approval/);
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]).toBeDefined();
+  });
+  it("consumes a one-time approval even when a replacement session cannot use it", async () => {
+    const run = vi.fn(async () => result("released"));
+    const service = makeConsole(config, { run });
+    const command = { action: "stop", id: "blue" };
+    const grant = await service.approval(caller, command);
+    expect(grant).toBeDefined();
+    grant?.onResolution("allow-once");
+    await expect(service.execute({ ...caller, sessionId: "replacement" }, command)).rejects.toThrow(
+      /approval/,
+    );
+    await expect(service.execute(caller, command)).rejects.toThrow(/approval/);
+    expect(run).not.toHaveBeenCalled();
   });
   it("does not sweep a changed inventory", async () => {
     const run = vi.fn().mockResolvedValueOnce(result("one")).mockResolvedValueOnce(result("two"));

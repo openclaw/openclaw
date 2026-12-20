@@ -3,9 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createSystemAgentTool } from "../../agents/tools/system-agent-tool.js";
 import { runConfigSet as runConfigSetCommand } from "../../cli/config-cli.js";
@@ -674,8 +675,7 @@ describe("Full Access delegated chat", () => {
       }
       const applyStarted = createDeferred();
       const releaseApply = createDeferred();
-      const historyStarted = createDeferred();
-      const releaseHistory = createDeferred();
+      const historyStartedGate = createEnteredGate();
       const execution = await setupInferenceMocks.resolvePersistentApplyInference();
       if (outcome === "afterDecision-failed") {
         setupInferenceMocks.resolvePersistentApplyInference.mockImplementationOnce(async () => {
@@ -730,10 +730,7 @@ describe("Full Access delegated chat", () => {
           sameOwner = fixture.callChat("Has it finished?");
           await runSystemAgentGatewayTask(async () => undefined);
           expect(await fixture.manager.listPendingRecords()).toHaveLength(1);
-          transcriptStoreMocks.appendTurn.mockImplementation(async () => {
-            historyStarted.resolve();
-            await releaseHistory.promise;
-          });
+          transcriptStoreMocks.appendTurn.mockImplementation(historyStartedGate.wait);
         }
         if (outcome === "expired") {
           await vi.advanceTimersByTimeAsync(SYSTEM_AGENT_APPROVAL_TIMEOUT_MS);
@@ -760,13 +757,12 @@ describe("Full Access delegated chat", () => {
           }
         }
         if (outcome === "allow") {
-          await awaitGateBeforeSettlement(
-            historyStarted.promise,
+          await historyStartedGate.waitForEntry(
             pending,
             "approval completed before history persistence",
           );
           expect(settled).toBe(false);
-          releaseHistory.resolve();
+          historyStartedGate.release();
         }
         const result = await pending;
         if (sameOwner) {
@@ -788,7 +784,7 @@ describe("Full Access delegated chat", () => {
           ).toHaveLength(1);
         }
       } finally {
-        releaseHistory.resolve();
+        historyStartedGate.release();
         releaseApply.resolve();
         controller.abort();
         for (const record of await fixture.manager.listPendingRecords()) {

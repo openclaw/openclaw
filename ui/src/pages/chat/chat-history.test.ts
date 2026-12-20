@@ -6,6 +6,7 @@ import { composeTranscriptDisplay } from "../../../../src/chat/transcript-displa
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsRewindResult } from "../../api/types.ts";
+import { buildChatApiAttachments } from "./attachment-api.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import {
   restoreChatEditorDraft,
@@ -215,6 +216,40 @@ it("restores an inline video above the image ceiling", () => {
   const data = "AAAA".repeat(2 * 1024 * 1024);
   const result = restoreChatEditorDraft({ editorAttachments: [{ mimeType: "video/mp4", data }] });
   expect(result.attachments[0]?.dataUrl).toBe("data:video/mp4;base64," + data);
+});
+
+it.each(["audio/wav", "audio/mpeg"])(
+  "restores and resends a 6 MiB native %s recording",
+  (mimeType) => {
+    const data = "AAAA".repeat(2 * 1024 * 1024);
+    const restored = restoreChatEditorDraft({
+      editorAttachments: [
+        { type: "native-audio", mimeType, data },
+        { mimeType, data },
+      ],
+    });
+    expect(restored.editorAttachmentsIncomplete).toBe(true);
+    expect(restored.attachments).toHaveLength(1);
+    const sent = buildChatApiAttachments(restored.attachments)?.[0];
+    expect(sent?.type).toBe("native-audio");
+    expect(sent?.mimeType).toBe(mimeType);
+    expect(sent?.content === data).toBe(true);
+  },
+);
+
+it("resends only the recorded WAV as native audio after rewind", async () => {
+  const wav = { mimeType: "audio/wav", fileName: "recording.wav", data: "UklGRg==" };
+  const state = rewindState(
+    { messages: [] },
+    Promise.resolve({ editorAttachments: [{ ...wav, type: "native-audio" as const }, wav] }),
+  );
+  await rewind(state);
+  expect(state.chatMessage).toBe("");
+  const payload = { mimeType: wav.mimeType, fileName: wav.fileName, content: wav.data };
+  expect(buildChatApiAttachments(state.chatAttachments)).toEqual([
+    { ...payload, type: "native-audio" },
+    { ...payload, type: "file" },
+  ]);
 });
 
 it("rewinds cached history and restores only valid composer attachments", async () => {
