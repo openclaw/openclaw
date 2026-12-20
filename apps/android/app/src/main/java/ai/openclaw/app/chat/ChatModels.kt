@@ -448,6 +448,7 @@ data class ChatSessionEntry(
   val ownerAgentId: String? = null,
   val createdActorType: String? = null,
   val createdVia: String? = null,
+  val createdSurface: String? = null,
   val subject: String? = null,
   val classification: String? = null,
   val accountId: String? = null,
@@ -629,6 +630,7 @@ data class ChatHistoryPosition(
   val source: String,
   val rawSeq: Long,
   val activity: ChatHistoryActivityPosition? = null,
+  val inherited: Boolean = false,
 )
 
 /**

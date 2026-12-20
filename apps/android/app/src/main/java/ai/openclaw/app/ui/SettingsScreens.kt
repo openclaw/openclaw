@@ -2789,7 +2789,7 @@ internal data class SettingsMetric(
 )
 
 @Composable
-private fun ExecApprovalCard(
+internal fun ExecApprovalCard(
   approval: GatewayExecApprovalSummary,
   onResolve: (String, String) -> Unit,
 ) {

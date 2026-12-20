@@ -1603,6 +1603,14 @@ class MainViewModel internal constructor(
 
   fun loadCurrentChat(): Unit = ensureRuntime().loadCurrentChat()
 
+  internal fun canOpenSideChat(): Boolean = runtimeRef.value?.canOpenSideChat() == true
+
+  internal suspend fun openSideChat(): ChatController? = ensureRuntime().openSideChat()
+
+  internal fun closeSideChat(child: ChatController) {
+    runtimeRef.value?.closeSideChat(child)
+  }
+
   fun refreshChat(): Unit = ensureRuntime().chat.refresh()
 
   internal fun chatSetMessageReaction(

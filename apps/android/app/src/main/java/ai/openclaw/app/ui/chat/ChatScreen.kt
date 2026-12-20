@@ -538,7 +538,9 @@ internal fun ChatScreen(
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
   val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
-  val activeSessionTitle = chatHeaderSessionTitle(activeSession) { nativeString("New chat") }
+  val sessionTitle = chatHeaderSessionTitle(activeSession) { nativeString("New chat") }
+  val isSideChat = activeSession?.createdSurface == "side-chat"
+  val activeSessionTitle = if (isSideChat) "${nativeString("Side chat")} · $sessionTitle" else sessionTitle
   val activeProjectLabel = chatHeaderProjectLabel(sessionKey = sessionKey, catalogs = headerCatalogState.catalogs)
   val workspaceGit = activeAgent?.workspaceGit == true
   val context = LocalContext.current
@@ -880,6 +882,51 @@ internal fun ChatScreen(
     }
   }
 
+  var showContext by remember(composerOwner, selectionGeneration) { mutableStateOf(false) }
+  val hasContext = isSideChat && messages.any { it.displayPosition?.inherited == true }
+  val visibleMessages =
+    remember(messages, hasContext, showContext) {
+      if (hasContext && !showContext) messages.filterNot { it.displayPosition?.inherited == true } else messages
+    }
+  val canOpenSideChat = composerOwnerReady && gatewayConnectionDisplay.isConnected && viewModel.canOpenSideChat()
+  var sideRequest by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatDraftTextGuard?>(null) }
+  var sideVisit by remember(composerOwner, selectionGeneration) { mutableStateOf<Pair<ChatController, SideChatDraft>?>(null) }
+
+  fun openSideChat(question: String?) {
+    if (!canOpenSideChat || sideRequest != null || sideVisit != null) return
+    if (!viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) return
+    val guard = inputDrafts.captureForRestore(composerOwner)
+    sideRequest = guard
+    scope.launch {
+      try {
+        val child = viewModel.openSideChat() ?: return@launch
+        if (!viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) {
+          viewModel.closeSideChat(child)
+          return@launch
+        }
+        sideVisit = child to SideChatDraft(question.orEmpty())
+        if (question != null && inputDrafts.takeRestoreOwner(guard) == composerOwner) inputDrafts[composerOwner] = ""
+      } finally {
+        sideRequest = null
+      }
+    }
+  }
+  sideVisit?.let { (child, draft) ->
+    val owner = checkNotNull(child.sideChatOwner)
+    val key by child.sessionKey.collectAsState()
+    DisposableEffect(child) {
+      onDispose {
+        inputDrafts.retainSideChatDraft(owner, draft.text, draft.commandId)
+        viewModel.closeSideChat(child)
+      }
+    }
+    if (key == owner.sessionKey) {
+      ChatSideChatSheet(viewModel, child, draft) { sideVisit = null }
+    } else {
+      LaunchedEffect(child) { sideVisit = null }
+    }
+  }
+
   val newChatEnabled =
     !sessionCreating && !modelSelectionLocked &&
       canStartNewChat(
@@ -935,6 +982,15 @@ internal fun ChatScreen(
       },
       modelDiscoveryRetrying = modelDiscoveryRetrying,
       onRefresh = refreshChat,
+      onOpenSideChat =
+        if (canOpenSideChat && sideRequest == null) {
+          {
+            dismissDetails()
+            openSideChat(null)
+          }
+        } else {
+          null
+        },
       onOpenDashboard = {
         dismissDetails()
         onOpenDashboard(sessionKey)
@@ -1019,7 +1075,7 @@ internal fun ChatScreen(
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
-    messages = messages,
+    messages = visibleMessages,
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
@@ -1111,6 +1167,11 @@ internal fun ChatScreen(
       onDetailsExpandedChange = { detailsExpanded = it },
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
       composerNotices = {
+        if (hasContext) {
+          TextButton(onClick = { showContext = !showContext }) {
+            Text(if (showContext) nativeString("Hide context") else nativeString("Show context"))
+          }
+        }
         if (!tabletop) conversationStatus()
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
@@ -1237,6 +1298,13 @@ internal fun ChatScreen(
         }
         val ownerSnapshot = composerOwner
         if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
+        if (canOpenSideChat && composerState.attachments.value[ownerSnapshot].isNullOrEmpty()) {
+          val question = sideChatQuestion(inputDrafts[ownerSnapshot])
+          if (question != null) {
+            openSideChat(question)
+            return@ChatComposer
+          }
+        }
         val result =
           viewModel.beginChatComposerSend(
             owner = ownerSnapshot,
@@ -1562,6 +1630,7 @@ private fun ChatHeader(
   onNewChatInWorktree: () -> Unit,
   modelDiscoveryRetrying: Boolean,
   onRefresh: () -> Unit,
+  onOpenSideChat: (() -> Unit)?,
   onOpenDashboard: () -> Unit,
   onOpenBrowser: (() -> Unit)?,
   onOpenReviewDiff: () -> Unit,
@@ -1721,6 +1790,7 @@ private fun ChatHeader(
                   },
                 ),
               )
+              onOpenSideChat?.let { add(FoldAwareMenuItem("side-chat", nativeString("Side chat"), it)) }
               if (branches.size > 1) {
                 add(
                   FoldAwareMenuItem(
@@ -1767,7 +1837,7 @@ private fun HeaderIcon(
 }
 
 @Composable
-private fun ChatMessageList(
+internal fun ChatMessageList(
   sessionKey: String,
   mainSessionKey: String,
   fullMessageOwner: ChatComposerOwner,
@@ -1807,7 +1877,7 @@ private fun ChatMessageList(
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
   speechState: MessageSpeechState?,
-  onToggleListen: (String, String) -> Unit,
+  onToggleListen: ((String, String) -> Unit)?,
   inlineMediaPlaybackBlocked: Boolean,
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   sourcePreviewConfig: GatewaySourcePreviewConfig?,
@@ -2314,7 +2384,7 @@ internal fun ChatBubble(
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
   speechState: MessageSpeechState?,
-  onToggleListen: (String, String) -> Unit,
+  onToggleListen: ((String, String) -> Unit)?,
   inlineMediaPlaybackBlocked: Boolean,
   inlineWidgetResolverReady: Boolean,
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
@@ -2389,7 +2459,7 @@ internal fun ChatBubble(
   val messageSpeech = speechState?.takeIf { it.messageId == messageId }
   val canListen = !live && messageId != null && normalizedRole == "assistant" && messageText.isNotBlank()
   val toggleListen: (() -> Unit)? =
-    if (canListen) {
+    if (canListen && onToggleListen != null) {
       { onToggleListen(checkNotNull(messageId), messageText) }
     } else {
       null
@@ -2530,7 +2600,7 @@ internal fun ChatBubble(
       messageSpeech?.let { speech ->
         FullChatSpeechIndicator(
           phase = speech.phase,
-          onToggle = { onToggleListen(checkNotNull(messageId), messageText) },
+          onToggle = { onToggleListen?.invoke(checkNotNull(messageId), messageText) },
         )
       }
       timestampMs?.let {
@@ -3314,7 +3384,7 @@ private fun minimumChatInputHeight(): Dp {
 }
 
 @Composable
-private fun ChatComposer(
+internal fun ChatComposer(
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
@@ -3347,7 +3417,7 @@ private fun ChatComposer(
   commands: List<ChatCommandEntry>,
   onOpenEffortPicker: () -> Unit,
   onOpenModelPicker: () -> Unit,
-  onOpenAttachments: () -> Unit,
+  onOpenAttachments: (() -> Unit)?,
   onRemoveAttachment: (String) -> Unit,
   voiceNoteState: VoiceNoteRecorderState,
   voiceNoteElapsedMs: Long,
@@ -3361,7 +3431,7 @@ private fun ChatComposer(
   dictationEnabled: Boolean,
   onToggleDictation: () -> Unit,
   talkActive: Boolean,
-  onToggleTalk: () -> Unit,
+  onToggleTalk: (() -> Unit)?,
   onFixConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
   onCopyDiagnostics: () -> Unit,
@@ -3557,8 +3627,10 @@ private fun ChatComposer(
                 Icon(Icons.Default.MoreVert, contentDescription = nativeString("Details"))
               }
             }
-            IconButton(onClick = onOpenAttachments, enabled = inputEnabled, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {
-              Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
+            if (onOpenAttachments != null) {
+              IconButton(onClick = onOpenAttachments, enabled = inputEnabled, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {
+                Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
+              }
             }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
               ChatComposerModelPicker(
@@ -3580,9 +3652,9 @@ private fun ChatComposer(
               }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-              if (talkActive) {
+              if (talkActive && onToggleTalk != null) {
                 LiveTalkButton(active = true, onClick = { if (ownerReady) onToggleTalk() })
-              } else {
+              } else if (onToggleTalk != null || dictationEnabled || recordVoiceNoteEnabled) {
                 Box {
                   ChatComposerMicButton(
                     dictationState = dictationState,
@@ -3606,7 +3678,7 @@ private fun ChatComposer(
               when (primaryAction) {
                 ChatComposerPrimaryAction.Send -> SendButton(enabled = inputEnabled && sendEnabled, onClick = onSend)
                 ChatComposerPrimaryAction.Stop -> StopButton(onClick = onAbort)
-                ChatComposerPrimaryAction.Talk -> LiveTalkButton(active = false, enabled = inputEnabled && !dictationState.isActive, onClick = { if (ownerReady) onToggleTalk() })
+                ChatComposerPrimaryAction.Talk -> if (onToggleTalk != null) LiveTalkButton(active = false, enabled = inputEnabled && !dictationState.isActive, onClick = { if (ownerReady) onToggleTalk() })
                 ChatComposerPrimaryAction.None -> Unit
               }
             }
@@ -4142,7 +4214,7 @@ internal fun branchMetadataText(branch: SessionBranch): String {
 }
 
 @Composable
-private fun ChatModelPickerContent(
+internal fun ChatModelPickerContent(
   models: List<GatewayModelSummary>,
   favorites: Set<String>,
   selectedModelLabel: String,

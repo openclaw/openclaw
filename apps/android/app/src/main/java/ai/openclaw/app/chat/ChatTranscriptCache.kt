@@ -56,6 +56,7 @@ private data class CachedMessagePayload(
   val turnBoundary: Boolean = false,
   val phase: String? = null,
   val isError: Boolean = false,
+  val displayPosition: ChatHistoryPosition? = null,
 )
 
 /**
@@ -378,6 +379,7 @@ class RoomChatTranscriptCache internal constructor(
         turnBoundary = payload.turnBoundary,
         phase = payload.phase,
         isError = payload.isError,
+        displayPosition = payload.displayPosition,
       )
     }
   }
@@ -496,6 +498,7 @@ class RoomChatTranscriptCache internal constructor(
               turnBoundary = message.turnBoundary,
               phase = message.phase,
               isError = message.isError,
+              displayPosition = message.displayPosition,
             )
           Triple(message, role, payload)
         }.take(MAX_CACHED_MESSAGES_PER_SESSION)
