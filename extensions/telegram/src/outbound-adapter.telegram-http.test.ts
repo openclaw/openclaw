@@ -785,6 +785,48 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
+    it.each(["-100123:topic:77", "77"])(
+      "pins the first Telegram message in the chat that accepted topic %s",
+      async (threadId) => {
+        const botToken = "654321:topic-owner";
+        actionCfg.channels!.telegram!.accounts = { work: { botToken } };
+        let lookups = 0;
+        fixture.responseFor = (method) =>
+          method === "getChat"
+            ? { id: ++lookups === 1 ? -100123 : -100456, type: "supergroup", title: "Builds" }
+            : undefined;
+        const result = await send(
+          {
+            to: "@builds_forum",
+            message: "Build complete",
+            threadId,
+            delivery: { pin: { enabled: true, required: true, notify: true } },
+          },
+          { accountId: "work" },
+        );
+        expect(result).toMatchObject({ details: { ok: true, chatId: "-100123", messageId: "2" } });
+        const methods = ["getChat", "sendMessage", "pinChatMessage"];
+        expectMethods(...methods);
+        expect(endpoints).toEqual(methods.map((method) => "/bot" + botToken + "/" + method));
+        expectFields({ chat_id: "@builds_forum" });
+        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 1);
+        expectFields({ chat_id: "-100123", message_id: 2, disable_notification: false }, 2);
+      },
+    );
+
+    it("refuses a pin outside the selected Telegram topic chat", async () => {
+      await expect(
+        telegramOutbound.pinDeliveredMessage!({
+          cfg: actionCfg,
+          target: { channel: "telegram", to: "@builds_forum", threadId: "-100123:topic:77" },
+          deliveredTarget: { kind: "chat", id: "-100456" },
+          messageId: "2",
+          pin: { enabled: true, required: true },
+        }),
+      ).rejects.toThrow(/belongs to another chat/);
+      expectMethods();
+    });
+
     it.each([
       ["requested topic", 77, false, "77"],
       ["non-forum reply chain", undefined, false, undefined],

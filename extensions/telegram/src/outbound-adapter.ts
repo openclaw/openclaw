@@ -29,6 +29,7 @@ import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import type { TelegramSendOpts } from "./send-message-types.js";
 import { loadTelegramSendModule, type TelegramSendModule } from "./send-runtime.js";
 import {
+  normalizeTelegramChatId,
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
   replaceTelegramTargetChatId,
@@ -472,16 +473,20 @@ export function createTelegramOutboundAdapter(
     pinDeliveredMessage: async ({
       cfg,
       target,
+      deliveredTarget,
       messageId,
       pin,
       gatewayClientScopes,
       assertDirectAdapterHandoff,
     }) => {
       const { pinMessageTelegram } = await loadSendModule();
-      const outboundTo = normalizeTelegramOutboundTarget(target.to);
-      const pinTarget = parseTelegramTarget(outboundTo);
-      await pinMessageTelegram(pinTarget.chatId, messageId, {
+      const deliveredChat =
+        deliveredTarget?.kind === "chat" ? normalizeTelegramChatId(deliveredTarget.id) : undefined;
+      const chatId =
+        deliveredChat ?? parseTelegramTarget(normalizeTelegramOutboundTarget(target.to)).chatId;
+      await pinMessageTelegram(chatId, messageId, {
         cfg,
+        expectedThreadChatId: parseTelegramOutboundThread(target.threadId).expectedThreadChatId,
         accountId: target.accountId ?? undefined,
         notify: pin.notify,
         verbose: false,
