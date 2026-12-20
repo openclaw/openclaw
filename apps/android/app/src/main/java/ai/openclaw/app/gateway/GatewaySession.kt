@@ -4,6 +4,7 @@ import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.i18n.nativeString
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -60,6 +61,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.security.cert.CertificateException
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -126,8 +128,6 @@ sealed interface GatewayLoadedMedia {
   data class Buffered(
     val bytes: ByteArray,
     val mimeType: String,
-    val headers: Map<String, String>,
-    val client: OkHttpClient,
   ) : GatewayLoadedMedia
 
   /** A short-lived gateway capability resolved with the exact socket's HTTP transport policy. */
@@ -1305,13 +1305,13 @@ class GatewaySession(
     fun bufferedMedia(
       bytes: ByteArray,
       mimeType: String,
-    ): GatewayLoadedMedia.Buffered =
-      GatewayLoadedMedia.Buffered(
+    ): GatewayLoadedMedia.Buffered {
+      mediaTransportHeaders()
+      return GatewayLoadedMedia.Buffered(
         bytes = bytes,
         mimeType = mimeType,
-        headers = mediaTransportHeaders(),
-        client = client,
       )
+    }
 
     suspend fun loadTicketedMedia(
       ticketedPath: String,
@@ -2471,11 +2471,27 @@ class GatewaySession(
               ErrorShape(err.code, err.message.orEmpty())
             }
 
-            is javax.net.ssl.SSLException -> {
-              if (conn?.hasBasicProxyAuthorization == true) {
-                ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
-              } else {
-                null
+            is javax.net.ssl.SSLException,
+            is CertificateException,
+            -> {
+              when {
+                conn?.hasBasicProxyAuthorization == true -> {
+                  ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
+                }
+
+                target.tls?.expectedFromSetupCode == true &&
+                  generateSequence<Throwable>(err) { it.cause }.any {
+                    it is CertificateException && it.message == GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE
+                  } -> {
+                  ErrorShape(
+                    GATEWAY_TLS_FINGERPRINT_MISMATCH,
+                    nativeString("The Gateway’s certificate doesn’t match the setup code. Check that you’re on the right network and connecting to the correct Gateway, then get a fresh setup code."),
+                  )
+                }
+
+                else -> {
+                  null
+                }
               }
             }
 
@@ -2621,7 +2637,7 @@ class GatewaySession(
     target: DesiredConnection,
     error: ErrorShape,
   ): Boolean =
-    (error.code.startsWith("PROXY_AUTH_") || error.code in setOf("EXTERNAL_AUTH_REQUIRED", "PROXY_TLS_FAILURE", "PROXY_REDIRECT", "HTTP_UPGRADE_REJECTED")) ||
+    (error.code.startsWith("PROXY_AUTH_") || error.code in setOf("EXTERNAL_AUTH_REQUIRED", "PROXY_TLS_FAILURE", "PROXY_REDIRECT", "HTTP_UPGRADE_REJECTED", GATEWAY_TLS_FINGERPRINT_MISMATCH)) ||
       (
         !(target.recoveringStoredBootstrap && error.details?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID") &&
           shouldPauseGatewayReconnectAfterAuthFailure(

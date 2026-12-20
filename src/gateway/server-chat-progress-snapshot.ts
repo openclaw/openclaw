@@ -13,6 +13,7 @@ import {
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { boundedJsonUtf8Bytes, jsonStringByteLengthUpToLimit } from "../infra/json-utf8-bytes.js";
 import { freezeTrustedJsonSnapshot, isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import { isCompletedModelFallback } from "../shared/model-fallback-notice.js";
 
 const STARTUP_PHASES = new Set<string>(ChatRunStartupPhaseSchema.anyOf.map((phase) => phase.const));
 const CHAT_RUN_PROGRESS_MAX_EVENTS = 50;
@@ -128,7 +129,7 @@ function isCanonicalImmutableOutput(value: unknown): boolean {
 
 function captureProgressEvent(
   event: AgentEventPayload,
-  mode: "scalars" | "output" | undefined,
+  mode: "scalars" | "tool-update" | undefined,
 ): CapturedProgressEvent | undefined {
   try {
     const plainEnvelope = mode !== undefined && !("toJSON" in event) && !("toJSON" in event.data);
@@ -148,14 +149,17 @@ function captureProgressEvent(
           typeof value === "string" ||
           typeof value === "boolean" ||
           (typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0)) ||
-          (mode === "output" && isCanonicalImmutableOutput(value)),
+          (mode === "tool-update" &&
+            event.data.outputOnly === true &&
+            isCanonicalImmutableOutput(value)),
       )
     ) {
       const size = boundedJsonUtf8Bytes(event, CHAT_RUN_PROGRESS_MAX_EVENT_BYTES);
       if (!size.complete) {
         return undefined;
       }
-      const captured = freezeTrustedJsonSnapshot(event);
+      Object.freeze(event.data);
+      const captured = Object.freeze(event);
       return { kind: "event", facts: captured, event: captured, byteLength: size.bytes };
     }
     const json = stringifyProgressEvent(event);
@@ -163,7 +167,7 @@ function captureProgressEvent(
     if (byteLength > CHAT_RUN_PROGRESS_MAX_EVENT_BYTES) {
       return undefined;
     }
-    if (mode === "output" && plainEnvelope) {
+    if (mode === "tool-update" && plainEnvelope) {
       const { partialResult: _partialResult, ...data } = event.data;
       return {
         kind: "output",
@@ -173,7 +177,6 @@ function captureProgressEvent(
       };
     }
     const captured: AgentEventPayload = JSON.parse(json);
-    freezeTrustedJsonSnapshot(captured);
     if (!asNullableRecord(captured.data)) {
       return undefined;
     }
@@ -193,11 +196,15 @@ export function readChatRunProgressEvents(
   snapshot: ChatRunProgressSnapshot | undefined,
   toolTextAfterSeq?: number,
 ): AgentEventPayload[] | undefined {
-  return snapshot?.entries.map((entry) => {
+  return snapshot?.entries.map((entry, index, entries) => {
     if (entry.kind === "output") {
-      return freezeTrustedJsonSnapshot<AgentEventPayload>(JSON.parse(entry.json));
+      const event = freezeTrustedJsonSnapshot<AgentEventPayload>(JSON.parse(entry.json));
+      entries[index] = { kind: "event", facts: entry.facts, event, byteLength: entry.byteLength };
+      return event;
     }
-    const { event } = entry;
+    const event = Object.isFrozen(entry.event)
+      ? entry.event
+      : freezeTrustedJsonSnapshot(entry.event);
     if (
       toolTextAfterSeq !== undefined &&
       event.seq > toolTextAfterSeq &&
@@ -206,7 +213,7 @@ export function readChatRunProgressEvents(
       typeof event.data.textLengthBeforeTool === "number"
     ) {
       const { textLengthBeforeTool: bufferEnd, ...data } = event.data;
-      return freezeTrustedJsonSnapshot({ ...event, data: { ...data, bufferEnd } });
+      return Object.freeze({ ...event, data: Object.freeze({ ...data, bufferEnd }) });
     }
     return event;
   });
@@ -241,7 +248,25 @@ export function updateChatRunProgressSnapshot(
     event.stream === "lifecycle" &&
     Boolean(approvalId) &&
     (phase === "waiting-approval" || phase === "approval-resolved");
-  const isFallbackStatus = event.stream === "lifecycle" && phase === "fallback_step";
+  const isFallbackResult = event.stream === "lifecycle" && isCompletedModelFallback(data);
+  const isFallbackCall =
+    event.stream === "lifecycle" &&
+    phase === "fallback" &&
+    !isFallbackResult &&
+    typeof data.selectedModel === "string" &&
+    Boolean(data.selectedModel.trim()) &&
+    typeof data.activeModel === "string" &&
+    Boolean(data.activeModel.trim());
+  const endsFallbackCall =
+    event.stream === "lifecycle" &&
+    (phase === "fallback_cleared" || isFallbackResult) &&
+    snapshot?.entries.some(
+      ({ facts }) => facts.stream === "lifecycle" && facts.data.phase === "fallback",
+    );
+  const isFallbackStatus =
+    isFallbackCall ||
+    endsFallbackCall ||
+    (event.stream === "lifecycle" && phase === "fallback_step");
   const isFinishing = event.stream === "lifecycle" && phase === "finishing";
   const isCompaction = event.stream === "compaction" && (phase === "start" || phase === "end");
   const isAssistant =
@@ -251,7 +276,9 @@ export function updateChatRunProgressSnapshot(
         ({ facts: candidate }) =>
           candidate.stream === "run_status" ||
           (candidate.stream === "lifecycle" &&
-            (candidate.data.phase === "fallback_step" || candidate.data.phase === "finishing")),
+            (candidate.data.phase === "fallback" ||
+              candidate.data.phase === "fallback_step" ||
+              candidate.data.phase === "finishing")),
       ),
     );
   const preambleItemId =
@@ -393,6 +420,9 @@ export function updateChatRunProgressSnapshot(
     isItem
   ) {
     removeWhere((candidate) => {
+      if (candidate.stream === "lifecycle" && candidate.data.phase === "fallback") {
+        return !isModelWait;
+      }
       if (
         candidate.stream === "run_status" ||
         candidate.stream === "assistant" ||
@@ -422,7 +452,10 @@ export function updateChatRunProgressSnapshot(
       }
       return asNullableRecord(candidate.data.review)?.id === reviewId;
     });
-    if (isPreamble && !(typeof data.progressText === "string" && data.progressText.trim())) {
+    if (
+      endsFallbackCall ||
+      (isPreamble && !(typeof data.progressText === "string" && data.progressText.trim()))
+    ) {
       return next;
     }
   } else if ((isStandaloneGuardian || resolvesStrictReview) && typeof data.reviewId === "string") {
@@ -458,7 +491,17 @@ export function updateChatRunProgressSnapshot(
               itemId: preambleItemId || undefined,
               progressText: data.progressText,
             }
-          : { ...previousUsage?.data, ...data };
+          : isFallbackCall
+            ? {
+                phase,
+                selectedProvider:
+                  typeof data.selectedProvider === "string" ? data.selectedProvider : undefined,
+                selectedModel: data.selectedModel,
+                activeProvider:
+                  typeof data.activeProvider === "string" ? data.activeProvider : undefined,
+                activeModel: data.activeModel,
+              }
+            : { ...previousUsage?.data, ...data };
   if (isTool && mode === "full") {
     for (const field of toolFields) {
       storedData[field] = data[field];
@@ -479,11 +522,7 @@ export function updateChatRunProgressSnapshot(
     ...(event.agentId ? { agentId: event.agentId } : {}),
   };
   const captureMode =
-    isTool && mode === "full"
-      ? phase === "update" && data.outputOnly === true
-        ? "output"
-        : undefined
-      : "scalars";
+    isTool && mode === "full" ? (phase === "update" ? "tool-update" : undefined) : "scalars";
   const retainCreationFacts = () => {
     if (!isTool || typeof data.name !== "string" || !isAutomationsToolName(data.name)) {
       return;

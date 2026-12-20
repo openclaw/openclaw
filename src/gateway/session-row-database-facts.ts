@@ -134,6 +134,7 @@ export async function withSessionRowDatabaseFacts(
     string,
     Awaited<ReturnType<typeof capturePluginStateReadDependencies>>
   >();
+  let ownershipAttempts = 0;
   try {
     await withSessionHistoryWorkerDatabases(
       readGroups.map(({ database }) => database),
@@ -189,6 +190,7 @@ export async function withSessionRowDatabaseFacts(
               continue;
             }
             try {
+              ownershipAttempts++;
               const ownership = await capturePluginStateReadDependencies(() =>
                 readSessionRuntimeOwnershipAsync({
                   config: owner.cfg,
@@ -210,9 +212,6 @@ export async function withSessionRowDatabaseFacts(
               prepared.runtimeOwnershipDependencies = [];
             }
           }
-        }
-        if (projectionWork.hasSubscribers) {
-          projectionWork.publish({ ownershipReads: ownershipReads.size });
         }
         const preparedFacts = new Map<string, PreparedSessionRowDatabaseFacts>();
         for (const [id, row] of facts) {
@@ -274,6 +273,9 @@ export async function withSessionRowDatabaseFacts(
   } finally {
     for (const ownership of ownershipReads.values()) {
       ownership.release();
+    }
+    if (ownershipAttempts && projectionWork.hasSubscribers) {
+      projectionWork.publish({ ownershipReads: ownershipAttempts });
     }
   }
 }

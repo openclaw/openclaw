@@ -5,7 +5,6 @@ import OpenClawProtocol
 import OSLog
 import Synchronization
 
-/// Avoid ambiguity with the app's own AnyCodable type.
 private typealias ProtoAnyCodable = OpenClawProtocol.AnyCodable
 
 public actor GatewayChannelActor {
@@ -37,8 +36,6 @@ public actor GatewayChannelActor {
         }
     }
 
-    /// Socket ownership epoch. Every callback and send stays bound to the task
-    /// that admitted it so a late failure cannot tear down a replacement socket.
     private var connectionGeneration: UInt64 = 0
     private var disconnectedConnectionGeneration: UInt64?
     private var disconnectError: Error?
@@ -53,6 +50,7 @@ public actor GatewayChannelActor {
     var connectFailureBackoffWaitTask: Task<Void, Error>?
     var connectFailureBackoff = GatewayConnectFailureBackoff()
     private var shouldReconnect = true
+    private var singleConnection = false
     private nonisolated let socketAdmission = Mutex(true)
     private var lastSeq: Int?
     private var liveTextProjection = GatewayLiveTextProjection()
@@ -64,8 +62,6 @@ public actor GatewayChannelActor {
     private var acceptedHTTPBearer: (generation: UInt64, token: String?)?
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
-    // Remote gateways (tailscale/wan) can take longer to deliver connect.challenge.
-    // Connect now requires this nonce before we send device-auth.
     var connectTimeoutSeconds: Double = 30
     #if DEBUG
     var testConnectAttemptFinishedHandler: (@Sendable () -> Void)?
@@ -78,11 +74,7 @@ public actor GatewayChannelActor {
     var testKeepaliveSleep: (@Sendable (Duration) async throws -> Void)?
     #endif
     private let connectChallengeTimeoutSeconds: Double = 6.0
-    // Some networks will silently drop idle TCP/TLS flows around ~30s. The gateway tick is server->client,
-    // but NATs/proxies often require outbound traffic to keep the connection alive.
     private let keepaliveIntervalSeconds: Double = 15.0
-    // A single lost pong can be a transient stall on a weak link. Two in a row retire the socket
-    // well before the tick watchdog (2x tickIntervalMs) would.
     private static let keepaliveMissLimit = 2
     private let networkPathUpdates: (@Sendable () -> AsyncStream<GatewayNetworkPath>)?
     private var networkPathTask: Task<Void, Never>?
@@ -93,23 +85,19 @@ public actor GatewayChannelActor {
     var networkPathProbeTimeout: Duration = .seconds(5)
     private var tickTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
-    /// Frames admitted by the receive loop; the keepalive treats any inbound frame as liveness.
     private var inboundFrameCount: UInt64 = 0
     private var pendingDeviceTokenRetry = false
     private var deviceTokenRetryBudgetUsed = false
     private var receivedDeviceAuthRoles = Set<String>()
     private var persistedDeviceAuthRoles = Set<String>()
     private var reconnectPausedForAuthFailure = false
+    private var finalCredentialRejection: GatewayConnectAuthError?
     private let defaultRequestTimeoutMs: Double = 15000
     private let extraHeadersProvider: (@Sendable () async throws -> [String: String])?
-    /// Fast state admission for clients that must inspect hello before their
-    /// first request. General push delivery remains asynchronous.
     private let connectSnapshotAdmissionHandler: (@Sendable (HelloOk, UInt64) async -> Void)?
     private let pushHandler: (@Sendable (GatewayPush, UInt64) async -> Void)?
     private var connectOptions: GatewayConnectOptions?
     private let disconnectHandler: (@Sendable (String, UInt64) async -> Void)?
-    /// Automatic reconnects have no caller to repair TLS trust. The owner may
-    /// repair and replace this channel, never retry on it.
     private let reconnectTLSFailureHandler: (@Sendable (GatewayTLSValidationError) async -> Void)?
 
     public init(
@@ -187,8 +175,6 @@ public actor GatewayChannelActor {
         return self.lastAuthBinding?.binding
     }
 
-    /// Native HTTP adapters reuse the credential accepted by this exact socket,
-    /// including stored device tokens that the hello response does not reissue.
     public func httpResourceBearer(ifCurrentConnectionGeneration expectedGeneration: UInt64) -> String? {
         guard self.authBinding(ifCurrentConnectionGeneration: expectedGeneration) != nil,
               self.acceptedHTTPBearer?.generation == expectedGeneration
@@ -224,8 +210,6 @@ public actor GatewayChannelActor {
         self.acceptedHTTPBearer = nil
         self.connectAttemptTask?.cancel()
         self.connectAttemptTask = nil
-        // Invalidate callbacks from the socket before cancellation can deliver
-        // its receive completion on another task.
         self.connectionGeneration &+= 1
 
         self.networkPathTask?.cancel()
@@ -305,7 +289,6 @@ public actor GatewayChannelActor {
                 if self.networkPathProbeGeneration == generation { self.networkPathProbeGeneration = nil }
             }
             do {
-                // A path change is only a hint; keep a socket that still answers its probe.
                 try await task.sendPing(timeout: self.networkPathProbeTimeout)
             } catch {
                 guard self.shouldReconnect, !self.reconnectPausedForAuthFailure,
@@ -325,16 +308,11 @@ public actor GatewayChannelActor {
     }
 
     public func clearConnectFailureBackoff() {
-        // The deadline covers both the late nonce and its hello. An ordinary, on-time
-        // handshake has not borrowed the cooldown and must not be interrupted by a wake.
         if self.connectFailureBackoff.isBorrowingCooldown() { self.recoveryHandshakeDeadline?.cancel() }
         self.connectFailureBackoff.resetDelay()
         self.connectFailureBackoffWaitTask?.cancel()
     }
 
-    /// Operator-supplied proxy credentials (Cloudflare Access-style) ride on the upgrade
-    /// request. Read from the provider at connect time so edits apply on the next reconnect
-    /// without re-pairing. Values are credentials: never log them.
     private var workerEdgeCredentials: [String: String]?
 
     func currentWorkerEdgeCredentials() -> [String: String]? {
@@ -344,8 +322,6 @@ public actor GatewayChannelActor {
     private func makeUpgradeRequest() async throws -> URLRequest {
         self.workerEdgeCredentials = nil
         var request = URLRequest(url: self.url)
-        // Custom headers can contain service tokens or Authorization values. Do not even read
-        // the provider for cleartext routes, where credentials would be exposed in transit.
         guard self.url.scheme?.lowercased() == "wss" else { return request }
         guard let headers = try await self.extraHeadersProvider?(), !headers.isEmpty else { return request }
         for (name, value) in GatewayCustomHeaders.sanitized(headers) {
@@ -357,6 +333,16 @@ public actor GatewayChannelActor {
             self.workerEdgeCredentials = ["clientId": clientID, "clientSecret": clientSecret]
         }
         return request
+    }
+
+    public func connectOnce() async throws -> UInt64 {
+        guard self.connectionGeneration == 0, self.connectAttemptTask == nil, !self.singleConnection else {
+            throw CancellationError()
+        }
+        self.singleConnection = true
+        try await self.connect()
+        guard let generation = self.currentConnectionGeneration() else { throw CancellationError() }
+        return generation
     }
 
     public func connect() async throws {
@@ -382,8 +368,6 @@ public actor GatewayChannelActor {
             do {
                 try await self.performConnectAttempt()
             } catch is RetryAfterRecoveryWake {
-                // The ordinary challenge deadline already passed. Readiness ended only the
-                // borrowed cooldown; carry the same callers to one attempt on the restored route.
                 try await self.performConnectAttempt()
             }
             self.finishConnectAttempt(error: nil)
@@ -392,8 +376,12 @@ public actor GatewayChannelActor {
                 error: error,
                 pendingDeviceTokenRetry: self.pendingDeviceTokenRetry,
                 supportedProtocols: self.supportedProtocols)
+            if self.finalCredentialRejection == nil || error is GatewayConnectAuthError {
+                self.reconnectPausedForAuthFailure = self.shouldPauseReconnectAfterAuthFailure(error)
+                self.finalCredentialRejection = self.reconnectPausedForAuthFailure
+                    ? self.finalCredentialRejection(error) : nil
+            }
             self.finishConnectAttempt(error: error)
-            self.reconnectPausedForAuthFailure = self.shouldPauseReconnectAfterAuthFailure(error)
             self.scheduleReconnect()
         }
         #if DEBUG
@@ -445,7 +433,6 @@ public actor GatewayChannelActor {
     }
 
     private func performConnectAttempt() async throws {
-        // Automatic reconnects bypass connect(); keep admission at both entry points.
         try self.validateTransportRole()
         guard self.shouldReconnect else { throw CancellationError() }
         if let disconnectError { throw disconnectError }
@@ -457,10 +444,6 @@ public actor GatewayChannelActor {
             if self.task?.state == .running { return }
             let staleGeneration = self.connectionGeneration
             let staleError = Self.failure(7, "gateway socket stopped before reconnect")
-            // URLSession may publish a terminal task state before its receive
-            // failure callback reaches this actor. Retire that generation first
-            // so pending requests and native input lifecycle cleanup cannot leak
-            // across the replacement socket.
             await self.transitionToDisconnected(
                 reason: staleError.localizedDescription,
                 error: staleError,
@@ -469,13 +452,10 @@ public actor GatewayChannelActor {
             guard self.shouldReconnect else { throw CancellationError() }
         }
 
-        // External authorization can suspend. A canceled route must never create a socket
-        // with a grant returned after its disconnect or replacement.
         let request: URLRequest
         do {
             request = try await self.makeUpgradeRequest()
         } catch let error as GatewayExternalAuthorizationError {
-            // No physical socket exists yet; pause the watchdog at this admission boundary.
             self.reconnectPausedForAuthFailure = true
             throw error
         }
@@ -483,10 +463,9 @@ public actor GatewayChannelActor {
         guard self.shouldReconnect else { throw CancellationError() }
         if let disconnectError { throw disconnectError }
         self.task?.cancel(with: .goingAway, reason: nil)
-        // Native route retirement cannot await this actor. Order it against the whole
-        // synchronous socket admission, including resume; keep transport cleanup outside.
         let (connectTask, connectionGeneration) = try self.socketAdmission.withLock { allowed in
             guard allowed else { throw CancellationError() }
+            if self.singleConnection { allowed = false }
             self.connectionGeneration &+= 1
             let connectTask = self.session.makeWebSocketTask(request: request)
             self.task = connectTask
@@ -500,8 +479,6 @@ public actor GatewayChannelActor {
                 connectionGeneration: connectionGeneration)
             try self.requireCurrentConnection(connectionGeneration)
         } catch is RetryAfterRecoveryWake {
-            // This socket never completed hello. Retire it without publishing a disconnect
-            // or exposing the private retry signal to callers joining during lifecycle cleanup.
             connectTask.cancel(with: .goingAway, reason: nil)
             if self.connectionGeneration == connectionGeneration {
                 self.task = nil
@@ -540,6 +517,7 @@ public actor GatewayChannelActor {
         else { throw CancellationError() }
         self.connected = true
         self.reconnectPausedForAuthFailure = false
+        self.finalCredentialRejection = nil
         self.connectFailureBackoff.reset()
         self.lastSeq = nil
         self.liveTextProjection.reset()
@@ -547,8 +525,6 @@ public actor GatewayChannelActor {
         self.listen(connectionGeneration: connectionGeneration)
         self.startTickWatchdog(connectionGeneration: connectionGeneration)
         self.startKeepalive(connectionGeneration: connectionGeneration)
-        // Snapshot callbacks may resolve a route through currentConnectionGeneration().
-        // Publish only after the physical socket is admitted and its receive loop is armed.
         Task { [weak self] in
             await self?.deliverPushIfCurrent(
                 .snapshot(connectHello),
@@ -571,15 +547,12 @@ public actor GatewayChannelActor {
             guard await self.sleepBeforeKeepalive() else { return }
             guard self.shouldReconnect, self.isConnected(connectionGeneration: connectionGeneration) else { return }
             guard let task = self.task else { continue }
-            // The ping keeps NAT/proxy state alive without RPC load and doubles as a liveness probe.
-            // Traffic between probes resets earlier misses; this ping still has its own deadline.
             if self.inboundFrameCount != inboundBeforePing { misses = 0 }
             inboundBeforePing = self.inboundFrameCount
             do {
                 try await task.sendPing()
                 misses = 0
             } catch {
-                // On a busy slow link the pong can queue behind inbound data; frames prove the socket alive.
                 guard self.inboundFrameCount == inboundBeforePing else {
                     misses = 0
                     continue
@@ -662,7 +635,6 @@ public actor GatewayChannelActor {
             "minProtocol": ProtoAnyCodable(protocols.lowerBound),
             "maxProtocol": ProtoAnyCodable(protocols.upperBound),
             "client": ProtoAnyCodable(client),
-            // The channel reconstructs rosters before delivery to macOS/iOS subscribers.
             "caps": ProtoAnyCodable(options.caps + (role == "operator" ? [
                 "presence-deltas",
                 "health-summary",
@@ -673,7 +645,6 @@ public actor GatewayChannelActor {
             "role": ProtoAnyCodable(role),
             "scopes": ProtoAnyCodable(scopes),
         ]
-        options.applyOptionalConnectParams(to: &params)
         self.applyConnectAuth(
             selectedAuth,
             deviceId: identity?.deviceId,
@@ -683,6 +654,7 @@ public actor GatewayChannelActor {
             task: task, connectionGeneration: connectionGeneration)
         try self.requireCurrentConnection(connectionGeneration)
         self.connectFailureBackoff.receivedChallenge()
+        options.applyOptionalConnectParams(to: &params, challenge: connectChallenge)
         let signedAtMs = connectChallenge.issuedAtMs
         let connectNonce = connectChallenge.nonce
         if let identity {
@@ -719,8 +691,6 @@ public actor GatewayChannelActor {
                 task: task,
                 connectionGeneration: connectionGeneration)
             try self.requireCurrentConnection(connectionGeneration)
-            // Claim the response before admission can publish credentials or suspend in an
-            // application callback. A readiness wake and this claim cannot both win.
             if self.recoveryHandshakeDeadline?.isCancelled == true { throw RetryAfterRecoveryWake() }
             self.recoveryHandshakeDeadline = nil
             let outcome = try await self.handleConnectResponse(
@@ -732,7 +702,6 @@ public actor GatewayChannelActor {
             self.receivedDeviceAuthRoles.formUnion(outcome.receivedRoles)
             self.persistedDeviceAuthRoles.formUnion(outcome.persistedRoles)
             if outcome.persistedRoles.contains(role) {
-                // Only a token persisted from this endpoint may unlock stored auth for its role.
                 self.connectOptions?.allowStoredDeviceAuth = true
             }
             self.pendingDeviceTokenRetry = false
@@ -745,8 +714,6 @@ public actor GatewayChannelActor {
                 explicitGatewayToken: self.token?.trimmedNonEmpty,
                 storedToken: selectedAuth.storedToken,
                 attemptedDeviceTokenRetry: selectedAuth.authDeviceToken != nil)
-            // A rejected Share token marks a revoked or removed companion. Keeping it prevents
-            // the paired app from automatically enrolling Share again.
             let clearsRejectedToken = options.deviceIdentityProfile != .shareExtension
             if shouldRetryWithDeviceToken {
                 self.pendingDeviceTokenRetry = true
@@ -758,7 +725,6 @@ public actor GatewayChannelActor {
                       detail == .authDeviceTokenMismatch || detail == .authDeviceTokenStale ||
                       detail == .authDeviceTokenLegacy
             {
-                // Retry failed with an explicit device-token mismatch; clear stale local token.
                 DeviceAuthStore.clearToken(
                     deviceId: identity.deviceId,
                     role: role,
@@ -772,15 +738,18 @@ public actor GatewayChannelActor {
                           explicitGatewayToken: self.token?.trimmedNonEmpty,
                           error: error)
             {
-                // The stored device token was the only credential and the gateway rejected it
-                // (device revoked or gateway state reset). Clear it so reconnect falls back to
-                // pairing instead of resending the same token until the auth rate limit trips.
                 DeviceAuthStore.clearToken(
                     deviceId: identity.deviceId,
                     role: role,
                     gatewayID: options.deviceAuthGatewayID,
                     profile: options.deviceIdentityProfile,
                     observedToken: rejectedToken)
+            } else if var authError = error as? GatewayConnectAuthError,
+                      authError.detail == .authTokenMismatch, authError.canRetryWithDeviceToken,
+                      self.token?.trimmedNonEmpty != nil
+            {
+                authError.canRetryWithDeviceToken = false
+                throw authError
             }
             throw error
         }
@@ -846,7 +815,6 @@ extension GatewayChannelActor {
         } else {
             nil
         }
-        // Fresh ingress may replace a retained credential without presenting it as authority.
         let storedEntry = options.allowStoredDeviceAuth ? observedEntry : nil
         let storedToken = storedEntry?.token
         let storedScopes = storedEntry?.scopes ?? []
@@ -858,16 +826,12 @@ extension GatewayChannelActor {
         let suppressedDeviceTokenRetry =
             options.includeDeviceIdentity && self.pendingDeviceTokenRetry &&
             requestedScopesExceedStoredToken && storedToken != nil && explicitToken != nil
-        // Scope upgrades must be judged from the requested scopes. A stale
-        // device-token retry carries the old grant and is rejected before pairing repair.
         let shouldUseDeviceRetryToken =
             options.includeDeviceIdentity && self.pendingDeviceTokenRetry &&
             !requestedScopesExceedStoredToken && storedToken != nil && explicitToken != nil &&
             self.isTrustedDeviceRetryEndpoint()
         let authToken =
             explicitToken ??
-            // A freshly scanned setup code should force the bootstrap pairing path instead of
-            // silently reusing an older stored device token.
             (options.includeDeviceIdentity && explicitPassword == nil && explicitBootstrapToken == nil
                 ? storedToken
                 : nil)
@@ -957,9 +921,6 @@ extension GatewayChannelActor {
             return true
         }
         guard scheme == "ws", let host = self.url.host else { return false }
-        // Setup codes intentionally allow plaintext WebSocket bootstrap on local networks
-        // for QR pairing. Persist the resulting server-bounded device token so reconnects do not
-        // fall back to auth=none after the single-use bootstrap token is cleared.
         return LoopbackHost.isLocalNetworkHost(host)
     }
 
@@ -1078,7 +1039,6 @@ extension GatewayChannelActor {
             receivedRoles.insert(authRole)
             let helloScopes = auth["scopes"]?.arrayValue?.compactMap(\.stringValue) ?? []
             let sameStoredToken = authRole == role && deviceToken == selectedAuth.storedToken
-            // Hello scopes describe this socket. Reissuing the stored token must not narrow its reusable grant.
             let scopes = sameStoredToken ? (selectedAuth.storedScopes ?? helloScopes) : helloScopes
             if let identity, options.allowsDeviceAuthPersistence, self.persistIssuedDeviceToken(
                 authSource: self.lastAuthSource,
@@ -1114,8 +1074,6 @@ extension GatewayChannelActor {
         }
         self.acceptedHTTPBearer = (connectionGeneration, selectedAuth.httpResourceBearer(hello: ok, role: role))
         self.lastTick = Date()
-        // Keep arbitrary push/lifecycle callbacks off the connect critical path.
-        // Clients needing immediate hello state get a dedicated short admission.
         if self.connectionGeneration == connectionGeneration,
            self.disconnectedConnectionGeneration != connectionGeneration
         {
@@ -1135,8 +1093,6 @@ extension GatewayChannelActor {
     }
 
     public func currentDeviceAuthRoles() -> (received: Set<String>, persisted: Set<String>) {
-        // Missing issuance and failed storage need different recovery guidance. Only
-        // persisted roles may authorize reconnecting with stored device credentials.
         (self.receivedDeviceAuthRoles, self.persistedDeviceAuthRoles)
     }
 }
@@ -1191,8 +1147,6 @@ extension GatewayChannelActor {
               self.disconnectedConnectionGeneration != connectionGeneration
         else { return }
 
-        // Claim this socket's transition before cancellation can deliver another
-        // receive failure. Only the owner notifies lifecycle cleanup or reconnects.
         self.disconnectedConnectionGeneration = connectionGeneration
         self.connected = false
         self.liveTextProjection.reset()
@@ -1201,11 +1155,7 @@ extension GatewayChannelActor {
         let disconnectedTask = self.task
         self.task = nil
         disconnectedTask?.cancel(with: .goingAway, reason: nil)
-        // Refuse reconnect until cleanup finishes, retaining the cause so callers
-        // can distinguish a retryable transport loss from an authoritative rejection.
         self.disconnectError = error
-        // Lifecycle callbacks may be awaiting an RPC on this same socket. Release
-        // those continuations before the callback barrier, or disconnect cycles.
         self.failPending(error, socketLost: shouldReconnect)
         await self.disconnectHandler?(reason, connectionGeneration)
         self.disconnectError = nil
@@ -1260,7 +1210,6 @@ extension GatewayChannelActor {
                     {
                         await self.pushHandler?(.event(terminal), connectionGeneration)
                     }
-                    // Terminal delivery can retire this socket while its callback is suspended.
                     guard self.isConnected(connectionGeneration: connectionGeneration) else { return }
                     await self.pushHandler?(
                         .seqGap(expected: last + 1, received: seq),
@@ -1299,7 +1248,6 @@ extension GatewayChannelActor {
             challengeSeconds: self.connectChallengeTimeoutSeconds,
             handshakeSeconds: seconds,
             pendingDeviceTokenRetry: self.pendingDeviceTokenRetry)
-        // Install the readiness handle before either racer runs. Keep it through a late hello.
         let deadline = canBorrow ? Task { try await Task.sleep(for: .seconds(seconds)) } : nil
         self.recoveryHandshakeDeadline = deadline
         defer {
@@ -1313,7 +1261,7 @@ extension GatewayChannelActor {
                 do {
                     try await withTaskCancellationHandler { try await deadline.value } onCancel: { deadline.cancel() }
                 } catch is CancellationError {
-                    try Task.checkCancellation() // The operation won or the caller cancelled.
+                    try Task.checkCancellation()
                     throw RetryAfterRecoveryWake()
                 }
             },
@@ -1326,8 +1274,6 @@ extension GatewayChannelActor {
         connectionGeneration: UInt64) async throws -> GatewayConnectChallenge
     {
         let normal = self.connectChallengeTimeoutSeconds
-        // Reuse connectHandshake's decision. Auth selection may have spent the retry since then,
-        // and borrowing without its readiness handle would wait the full handshake.
         let total = self.connectFailureBackoff.beginChallenge(
             timeoutSeconds: normal,
             handshakeTimeoutSeconds: self.connectTimeoutSeconds,
@@ -1415,7 +1361,8 @@ extension GatewayChannelActor {
     }
 
     private func scheduleReconnect() {
-        guard self.shouldReconnect, !self.reconnectPausedForAuthFailure, self.reconnectTask == nil else { return }
+        guard !self.singleConnection, self.shouldReconnect, !self.reconnectPausedForAuthFailure,
+              self.reconnectTask == nil else { return }
         self.reconnectTask = Task { [weak self] in
             await self?.reconnect()
         }
@@ -1462,9 +1409,6 @@ extension GatewayChannelActor {
         return authError.canRetryWithDeviceToken
     }
 
-    /// Returns the stored device token when it was sent as the only credential and the gateway
-    /// rejected it. The gateway cannot tell a stored device token from a shared token in
-    /// `auth.token`, so it may report either mismatch code.
     private static func rejectedStoredDeviceTokenOnlyAuth(
         selectedAuth: SelectedConnectAuth,
         explicitGatewayToken: String?,
@@ -1491,6 +1435,21 @@ extension GatewayChannelActor {
             authError.isNonRecoverable ||
             (authError.detail == .authTokenMismatch &&
                 self.deviceTokenRetryBudgetUsed && !self.pendingDeviceTokenRetry)
+    }
+
+    private func finalCredentialRejection(_ error: Error) -> GatewayConnectAuthError? {
+        guard let authError = error as? GatewayConnectAuthError else { return nil }
+        switch authError.detail {
+        case .authTokenMismatch where self.token?.trimmedNonEmpty != nil,
+             .authPasswordMismatch where self.password?.trimmedNonEmpty != nil:
+            return authError
+        default:
+            return nil
+        }
+    }
+
+    public var rejectedCredentialsAreFinal: Bool {
+        self.finalCredentialRejection != nil
     }
 
     private func isTrustedDeviceRetryEndpoint() -> Bool {
@@ -1539,8 +1498,6 @@ extension GatewayChannelActor {
             responseFormat: .payload)
     }
 
-    /// Sends a request only on an already-connected physical socket. Unlike
-    /// the unbound request above, a stale generation never reconnects.
     public func request(
         method: String,
         params: [String: AnyCodable]?,
@@ -1567,6 +1524,7 @@ extension GatewayChannelActor {
     {
         if expectedGeneration == nil {
             try Task.checkCancellation()
+            if let finalCredentialRejection { throw finalCredentialRejection }
             try await self.connect()
             try Task.checkCancellation()
         }
@@ -1588,7 +1546,6 @@ extension GatewayChannelActor {
             responseFormat: responseFormat)
     }
 
-    /// The generation is usable as a lease only while its socket is live.
     public func currentConnectionGeneration() -> UInt64? {
         let generation = self.connectionGeneration
         guard self.isConnected(connectionGeneration: generation),
@@ -1606,7 +1563,6 @@ extension GatewayChannelActor {
         reportSocketLoss: Bool,
         responseFormat: ResponseFormat) async throws -> Data
     {
-        // Zero leaves terminal-operation deadlines to the Gateway owner.
         let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
         let payload = try self.encodeRequest(method: method, params: params, kind: "request")
         let cancellationGate = Mutex(false)
@@ -1644,8 +1600,6 @@ extension GatewayChannelActor {
                         do {
                             try await task.sendRequest(.data(payload.data), lifetime: transportLifetime)
                         } catch is CancellationError {
-                            // Cancellation owns only this request. Treating it as socket loss
-                            // starts disconnect cleanup and can reject an immediate safe retry.
                             self.finishRequest(id: payload.id, result: .failure(CancellationError()))
                         } catch {
                             let wrapped = self.wrap(error, context: "gateway send \(method)")
@@ -1689,10 +1643,9 @@ extension GatewayChannelActor {
                 method: method, code: code, message: msg, details: details, retryable: frame.error?.retryable)
         }
         if let payload = frame.payload {
-            // Encode back to JSON with Swift's encoder to preserve types and avoid ObjC bridging exceptions.
             return try self.encoder.encode(payload)
         }
-        return Data() // Should not happen, but tolerate empty payloads.
+        return Data()
     }
 
     public func send(method: String, params: [String: AnyCodable]?) async throws {
@@ -1705,9 +1658,6 @@ extension GatewayChannelActor {
             connectionGeneration: self.connectionGeneration)
     }
 
-    /// Sends only on the socket generation that decoded the owning work. Unlike
-    /// the unbound send above, this never reconnects: a stale invoke result must
-    /// be dropped instead of crossing onto a replacement socket.
     public func send(
         method: String,
         params: [String: AnyCodable]?,
@@ -1752,7 +1702,6 @@ extension GatewayChannelActor {
         NSError(domain: "Gateway", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    /// Wrap low-level URLSession/WebSocket errors with context so UI can surface them.
     private func wrap(_ error: Error, context: String) -> Error {
         if error is CancellationError ||
             error is RetryAfterRecoveryWake ||
@@ -1775,7 +1724,6 @@ extension GatewayChannelActor {
         let fallback = error is URLError ? "cancelled" : "unknown"
         let desc = ns.localizedDescription.isEmpty ? fallback : ns.localizedDescription
         var userInfo = ns.userInfo
-        // Keep the producer's causal chain and metadata; only presentation gains context.
         userInfo[NSLocalizedDescriptionKey] = "\(context): \(desc)"
         return NSError(domain: ns.domain, code: ns.code, userInfo: userInfo)
     }
@@ -1786,7 +1734,6 @@ extension GatewayChannelActor {
         kind: String) throws -> (id: String, data: Data)
     {
         let id = UUID().uuidString
-        // Encode request using the generated models to avoid JSONSerialization/ObjC bridging pitfalls.
         let paramsObject = params.map(ProtoAnyCodable.init)
         let frame = RequestFrame(
             type: "req",
@@ -1813,7 +1760,6 @@ extension GatewayChannelActor {
 
     private func finishRequest(id: String, result: Result<RequestResponse, Error>) {
         guard let request = self.pending.removeValue(forKey: id) else { return }
-        // A deadline belongs to its pending request, including after caller cancellation or disconnect.
         request.timeoutTask?.cancel()
         request.transportLifetime.finish()
         request.continuation.resume(with: result)

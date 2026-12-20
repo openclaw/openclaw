@@ -117,13 +117,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         void inOwnerContext(() => catalog.refresh());
       }
     },
-    hasWork() {
-      const pending = needsMaterialization();
-      if (projectionWork.hasSubscribers) {
-        projectionWork.publish({ pending, dirty: dirty.size, invalidations: epoch });
-      }
-      return pending;
-    },
+    hasWork: () => needsMaterialization(),
     refresh: () => refreshBatch(),
     needsYield: () => dirty.size > 0 || topologyDirty,
     idle: () => (catalog.isRefreshing ? yieldSessionListWork() : Promise.resolve()),
@@ -400,6 +394,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         !broad && !change.factsInvalidated && (!("facts" in change) || facts?.kind === "unchanged");
       if (
         !presentationOnly &&
+        !catalogOnly &&
         change.scope !== "transcript" &&
         !turnProgress &&
         !livenessOnly &&
@@ -692,6 +687,32 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readSidebarMoveAncestors: (): ReadonlySet<string> => {
+      const parents = new Set<records.EntryRow>();
+      for (const id of byKey.get("sidebar:moved") ?? []) {
+        const child = rows.get(id);
+        const key = child?.entry?.$sidebarParentKey;
+        if (child && key) {
+          const parent = referenced(
+            records.parentReference(
+              cfg,
+              key,
+              child.agentId,
+              child.storeTarget.storePath,
+              referenced,
+            ),
+          );
+          if (records.hasEntry(parent)) {
+            parents.add(parent);
+          }
+        }
+      }
+      return records.readLinkedAncestorIds(projection.readLinkedWorkParents, [...parents]);
+    },
+    readSidebarChildren: (key: string) => {
+      const ids = byKey.get(`sidebar:${key}`);
+      return ids?.size ? Array.from(ids, (id) => rows.get(id)).filter(records.hasEntry) : undefined;
+    },
     readLinkedWorkParents: (row: records.EntryRow) =>
       Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,
@@ -881,6 +902,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     dispose,
   };
   stop.push(observeSessionRowProjectionRetention(rows, projection));
+  if (projectionWork.hasSubscribers) {
+    const sample = channel("openclaw.session.projection.sample");
+    const report = () =>
+      projectionWork.publish({
+        pending: projection.needsMaterialization,
+        dirty: projection.dirtyRowCount,
+        invalidations: epoch,
+      });
+    sample.subscribe(report);
+    stop.push(() => sample.unsubscribe(report));
+  }
   return projection;
 }
 

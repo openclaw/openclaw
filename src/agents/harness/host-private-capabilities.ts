@@ -19,7 +19,6 @@ import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
-import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
@@ -200,8 +199,6 @@ export type ReplyToolAuthorityContinuation = Readonly<{
   caller: Omit<ReplyToolAuthorityOverlay, "traceAuthorized" | "allowCollaborativeSteering">;
   config: OpenClawConfig;
   executionSelection: ReplyIncomingExecutionSelection;
-  selectedRoute: ReplyToolAuthorityRoute;
-  fallbackAvailability: ModelFallbackAvailability;
 }>;
 
 export type ReplyToolAuthorityCaller =
@@ -574,10 +571,23 @@ export function captureAgentQuestionAnswerAuthority(
   return authority;
 }
 
+export type NativeChildApprovalHost = Pick<
+  AgentHarnessHostCapabilities,
+  | "assertActive"
+  | "prepareMutableFileApproval"
+  | "runBeforeToolCall"
+  | "requestApproval"
+  | "waitForApproval"
+>;
+
 type RetainedBeforeToolCallRunner = Readonly<{
   assertActive: () => void;
   release: () => void;
   runBeforeToolCall: AgentHarnessHostCapabilities["runBeforeToolCall"];
+  withApproval: <T>(
+    signal: AbortSignal,
+    run: (host: NativeChildApprovalHost) => Promise<T>,
+  ) => Promise<T | undefined>;
 }>;
 
 const retainedBeforeToolCallRunners = new WeakMap<

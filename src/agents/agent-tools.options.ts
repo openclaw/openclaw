@@ -97,6 +97,7 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  exactToolGrant?: import("../shared/tool-grant.js").ExactToolGrant;
   childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };
   deferToolAbortWrapping?: true;
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
@@ -115,9 +116,16 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: () => boolean;
+  runWaitsForJobs?: true;
 };
 
 export type PluginCodingToolsOptions = Omit<
   OpenClawCodingToolsOptions,
-  "sessionReadScopeKey" | "onProgressCardPlanSaved" | "onWebSearchConfiguration"
+  | "sessionReadScopeKey"
+  | "onProgressCardPlanSaved"
+  | "onWebSearchConfiguration"
+  | "sessionEventSteerNarrowed"
+  | "runWaitsForJobs"
 >;

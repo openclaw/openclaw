@@ -27,6 +27,27 @@ function expectOutput(...fragments: string[]) {
   }
 }
 
+async function runApprovalsCommand(args: string[]) {
+  const program = new Command();
+  program.exitOverride();
+  registerExecApprovalsCli(program);
+  await program.parseAsync(args, { from: "user" });
+}
+
+async function runWidePendingCommand() {
+  const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+  Object.defineProperty(process.stdout, "columns", { configurable: true, value: 240 });
+  try {
+    await runApprovalsCommand(["approvals", "pending"]);
+  } finally {
+    if (columns) {
+      Object.defineProperty(process.stdout, "columns", columns);
+    } else {
+      Reflect.deleteProperty(process.stdout, "columns");
+    }
+  }
+}
+
 function pendingEntry(
   id: string,
   request: Record<string, string>,
@@ -109,13 +130,6 @@ function mockResolution(
 }
 
 describe("exec approvals pending and resolve CLI", () => {
-  const runApprovalsCommand = async (args: string[]) => {
-    const program = new Command();
-    program.exitOverride();
-    registerExecApprovalsCli(program);
-    await program.parseAsync(args, { from: "user" });
-  };
-
   beforeEach(() => {
     runtimeLogs.length = 0;
     runtimeErrors.length = 0;
@@ -285,6 +299,109 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(ids).toContain(" victim ");
     expect(ids).toContain("victim");
     expect(ids).not.toContain("bad-\uD800");
+  });
+
+  it.each(["C:\\x", "/home/qa/mcp"])(
+    "preserves the JSON command %s in summary and full request text",
+    async (command) => {
+      const savedHome = process.env.OPENCLAW_HOME;
+      process.env.OPENCLAW_HOME = "/home/qa";
+      const description = `set config mcp.servers.docs to ${JSON.stringify({ command })}`;
+      callGatewayFromCli.mockImplementation(async (method: string) => {
+        if (method === "openclaw.approval.list") {
+          return [pendingEntry("system-agent:json", { description }, 1_000)];
+        }
+        if (method === "exec.approval.list") {
+          return [pendingEntry("exec:json", { command }, 2_000)];
+        }
+        if (method === "plugin.approval.list") {
+          return [pendingEntry("plugin:json", { description: command }, 3_000)];
+        }
+        return [];
+      });
+
+      try {
+        await runWidePendingCommand();
+      } finally {
+        if (savedHome === undefined) {
+          delete process.env.OPENCLAW_HOME;
+        } else {
+          process.env.OPENCLAW_HOME = savedHome;
+        }
+      }
+
+      const full = runtimeLogs.find((line) => line.startsWith("system-agent:json: "));
+      expect(full).toBe(`system-agent:json: ${description}`);
+      expect(runtimeOutput().split(description)).toHaveLength(3);
+      const escapedCommand = command.replaceAll("\\", "\\\\");
+      expectOutput(`exec:json: ${escapedCommand}`, `plugin:json: ${escapedCommand}`);
+      expect(runtimeErrors).toHaveLength(0);
+    },
+  );
+
+  it("escapes raw terminal controls in system-agent request text", async () => {
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "openclaw.approval.list"
+        ? [
+            pendingEntry(
+              "system-agent:control",
+              { description: "safe\\n\u001b[31m\r\u202E" },
+              1_000,
+            ),
+          ]
+        : [],
+    );
+    await runApprovalsCommand(["approvals", "pending"]);
+    expectOutput("system-agent:control: safe\\n\\u001b[31m\\u000d\\u202e");
+    for (const control of ["\u001b", "\r", "\u202E"]) {
+      expect(runtimeOutput()).not.toContain(control);
+    }
+  });
+
+  it("preserves command JSON after a quoted config target", async () => {
+    const command = "C:\\tools\\runner.exe";
+    const prefix = "set config mcp.servers['docs\"'].command to ";
+    const description = `${prefix}${JSON.stringify(command)}`;
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "openclaw.approval.list"
+        ? [pendingEntry("system-agent:quoted", { title: "OpenClaw change", description }, 1_000)]
+        : [],
+    );
+    await runWidePendingCommand();
+    const fullPrefix = `system-agent:quoted: OpenClaw change: ${prefix}`;
+    const full = runtimeLogs.find((line) => line.startsWith(fullPrefix));
+    expect(full).toBe(`${fullPrefix}${JSON.stringify(command)}`);
+    expect(runtimeOutput().split(description)).toHaveLength(3);
+  });
+
+  it("preserves JSON values while escaping raw controls inside quoted strings", async () => {
+    const command = "x\u009b\u202e";
+    const description = `set config x to ${JSON.stringify({ command })}`;
+    const visible = 'set config x to {"command":"x\\u009b\\u202e"}';
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "openclaw.approval.list"
+        ? [pendingEntry("system-agent:json-control", { description }, 1_000)]
+        : [],
+    );
+    await runWidePendingCommand();
+    const full = runtimeLogs.find((line) => line.startsWith("system-agent:json-control: "));
+    expect(full).toBe(`system-agent:json-control: ${visible}`);
+    expect(runtimeOutput().split(visible)).toHaveLength(3);
+    expect(runtimeOutput()).not.toContain("\u009b");
+    expect(runtimeOutput()).not.toContain("\u202e");
+  });
+
+  it("preserves the Gateway's distinct encodings of literal text and controls", async () => {
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "openclaw.approval.list"
+        ? [
+            pendingEntry("system-agent:literal", { description: "literal \\\\u{1B}" }, 2_000),
+            pendingEntry("system-agent:raw", { description: "literal \\u{1B}" }, 1_000),
+          ]
+        : [],
+    );
+    await runApprovalsCommand(["approvals", "pending"]);
+    expectOutput("system-agent:literal: literal \\\\u{1B}", "system-agent:raw: literal \\u{1B}");
   });
 
   it("resolves an approval and prints the settled decision and resolver", async () => {

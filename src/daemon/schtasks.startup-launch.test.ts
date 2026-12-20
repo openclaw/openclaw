@@ -7,6 +7,7 @@ import {
   getWindowsCmdExePath,
   getWindowsPowerShellExePath,
 } from "../infra/windows-install-roots.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import "./test-helpers/schtasks-base-mocks.js";
 import { installScheduledTask } from "./schtasks-install.js";
 import { resolveStartupEntryPath, resolveTaskScriptPath } from "./schtasks-layout.js";
@@ -50,10 +51,7 @@ beforeEach(() => {
   spawn.mockReset().mockImplementation(() => createSpawnChild(childUnref));
   spawnSync.mockReset().mockImplementation(() => makeSpawnSyncResult());
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function writeCmdScript(env: Record<string, string | undefined>) {
   const scriptPath = resolveTaskScriptPath(env);

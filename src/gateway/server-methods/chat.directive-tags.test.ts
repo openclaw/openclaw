@@ -919,7 +919,10 @@ async function expectFailedChatReplay(request: { idempotencyKey: string; message
   expect(respond).toHaveBeenCalledExactlyOnceWith(
     false,
     expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
-    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({
+      code: "UNAVAILABLE",
+      details: { reason: "chat-input-failed" },
+    }),
     expect.objectContaining({ cached: true }),
   );
   expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
@@ -1589,6 +1592,78 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     }
   });
 
+  it.each([
+    { mixed: false, capable: false },
+    { mixed: true, capable: false },
+    { mixed: false, capable: true },
+    { mixed: true, capable: true },
+  ])(
+    "routes native recording steering by actual backend support (image: $mixed, capable: $capable)",
+    async ({ mixed, capable }) => {
+      const { send, respond } = await createSqliteChatRequest("openclaw-audio-cli-steer-");
+      mockState.config.gateway = { controlUi: { experimental: { audioRecordings: true } } };
+      mockState.finalText = "accepted";
+      mockState.modelCatalog = [
+        {
+          provider: TEST_TOOL_AUTHORITY_ROUTE.provider,
+          id: TEST_TOOL_AUTHORITY_ROUTE.model,
+          name: "Audio",
+          api: "openai-responses",
+          input: ["text", "image", "audio"],
+        },
+      ];
+      const clip = {
+        type: "native-audio",
+        mimeType: "audio/wav",
+        fileName: "clip.wav",
+        content: "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA",
+      };
+      setSavedMediaResults(["/tmp/clip.wav", "audio/wav", "clip.wav"]);
+      const queueMessage = vi.fn(
+        async (_text: string, _options?: ReplyBackendQueueMessageOptions) => {},
+      );
+      const operation = beginActiveReplyOperation({
+        bindToolAuthority: true,
+        originatingLeafEntryId: null,
+        backend: {
+          ...createChatDirectiveReplyBackend({
+            runId: capable ? "native-active" : "cli-fallback",
+            supportsQueueMessageImages: true,
+            queueMessage,
+          }),
+          kind: capable ? "embedded" : "cli",
+          supportsQueueMessageAudio: capable,
+        },
+      });
+      try {
+        await send({
+          idempotencyKey: "audio-cli-steer",
+          message: "What is making this sound?",
+          requestParams: {
+            queueMode: "steer",
+            attachments: mixed ? [clip, createImageAttachment()] : [clip],
+          },
+        });
+        if (capable) {
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(queueMessage.mock.calls[0]?.[1]?.media).toContainEqual(
+            expect.objectContaining({ nativeAudio: true, contentType: "audio/wav" }),
+          );
+          expect(mockState.lastDispatchCtx).toBeUndefined();
+          return;
+        }
+        expect(queueMessage).not.toHaveBeenCalled();
+        expect(lastRespondCall(respond)?.[0]).toBe(true);
+        expect(mockState.lastMessageInjectionDisposition).toBe("rejected");
+        expect(mockState.lastDispatchCtx?.media).toContainEqual(
+          expect.objectContaining({ nativeAudio: true, contentType: "audio/wav" }),
+        );
+      } finally {
+        operation.complete();
+      }
+    },
+  );
+
   it("records accepted steering once across transcript, hooks, audit, and finalization", async () => {
     const { context, send } = await createSqliteChatRequest("openclaw-chat-send-steer-accounting-");
     mockState.hasMessageReceivedHooks = true;
@@ -2073,6 +2148,23 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
             summary: errorMessage,
           });
         });
+        const replayRespond = vi.fn<RespondFn>();
+        await runNonStreamingChatSend({
+          context,
+          respond: replayRespond,
+          idempotencyKey: "idem-steer-unconfirmed",
+          requestParams: { queueMode: "steer" },
+          waitFor: "none",
+        });
+        expect(replayRespond).toHaveBeenCalledExactlyOnceWith(
+          false,
+          expect.objectContaining({ status: "error" }),
+          expect.objectContaining({ code: "UNAVAILABLE" }),
+          expect.objectContaining({ cached: true }),
+        );
+        expect(asOptionalRecord(replayRespond.mock.calls[0]?.[2]?.details)?.reason).not.toBe(
+          "chat-input-failed",
+        );
         expect(successor.result).toBeNull();
         expect(successorCancel).not.toHaveBeenCalled();
         expect(mockState.lastDispatchCtx).toBeUndefined();
@@ -3204,6 +3296,41 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     };
   }
 
+  it("leaves text a stopped queued follow-up already saved out of its display", async () => {
+    const context = createChatContext();
+    const runs = context.chatRunState;
+    runs.retireBuffer("queued-source", ["saved"]);
+    runs.updateBuffer("queued-source", { itemId: "saved", text: "Saved." });
+    runs.updateBuffer("queued-source", { itemId: "tail", text: "Tail." });
+    const finalize = createChatSendLateReplyFinalizer({
+      context,
+      accountId: undefined,
+      terminalEntry: undefined,
+      session: {
+        cfg: readChatDirectiveConfig(mockState),
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        backingSessionId: mockState.sessionId,
+        clientRunId: "queued-source",
+        sessionLoadOptions: { agentId: "main" },
+      },
+    });
+    await finalize({
+      runId: "queued-followup-run",
+      clientRunId: "queued-source",
+      payloads: [],
+      completion: { kind: "aborted", stopReason: "aborted" },
+      isCurrent: () => true,
+    });
+    expect(lastBroadcastPayload(context)).toMatchObject({
+      state: "aborted",
+      message: {
+        content: [{ type: "text", text: "Tail." }],
+        openclawDisplayContent: [{ type: "text", text: "Tail." }],
+      },
+    });
+  });
+
   it.each(["current", "stale-revision", "other-run", "cancelled"] as const)(
     "settles queued committed reply media through the bound settlement only while current (%s)",
     async (variant) => {
@@ -3400,6 +3527,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
 
   it.each([
     ["error payload before launch", false, "error", undefined],
+    ["recorded interruption with partial output", true, "partial", "aborted"],
     ["recorded failure with source reply", true, "source", "failed"],
     ["recorded success with a recoverable warning", true, "warning", "completed"],
     ["recorded success with only a tool warning", true, "warning-only", "completed"],
@@ -3410,6 +3538,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const fixtureDir = await createSqliteTranscriptFixture("openclaw-chat-send-agent-terminal-");
       const runId = `idem-agent-terminal-${name.replaceAll(" ", "-")}`;
       const failed = outcome === "failed" || presentation === "error";
+      const aborted = outcome === "aborted";
       const sourceReply = presentation === "source" || presentation === "source-warning";
       const replyText = presentation === "warning-only" ? "⚠️ Exec failed" : "Partial agent reply";
       const errorMessage =
@@ -3472,17 +3601,17 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const request = { idempotencyKey: runId, message: "please keep working" };
       await send({ ...request, waitFor: "none" });
       await waitForAssertion(() => {
-        expect(["ok", "error"]).toContain(
-          asOptionalRecord(context.dedupe.get(`chat:${runId}`)?.payload)?.status,
-        );
+        expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+          runId,
+          status: aborted ? "timeout" : failed ? "error" : "ok",
+          ...(failed ? { summary: errorMessage } : {}),
+        });
       });
       const dedupe = context.dedupe.get(`chat:${runId}`);
       expect(dedupe?.ok).toBe(!failed);
-      expect(dedupe?.payload).toMatchObject({
-        runId,
-        status: failed ? "error" : "ok",
-        ...(failed ? { summary: errorMessage } : {}),
-      });
+      if (aborted) {
+        expect(dedupe?.payload).toMatchObject({ stopReason: "aborted" });
+      }
       const waitRespond = vi.fn<RespondFn>();
       await agentWaitHandler({
         params: { runId, timeoutMs: 0 },
@@ -3494,7 +3623,11 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       });
       expect(waitRespond).toHaveBeenCalledWith(
         true,
-        expect.objectContaining({ runId, status: failed ? "error" : "ok" }),
+        expect.objectContaining({
+          runId,
+          status: failed || aborted ? "error" : "ok",
+          ...(aborted ? { stopReason: "aborted" } : {}),
+        }),
       );
       const broadcasts = context.broadcast.mock.calls
         .filter(([event]) => event === "chat")
@@ -3531,6 +3664,24 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
       if (outcome === "failed") {
         await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+        const replayRespond = vi.fn<RespondFn>();
+        const dispatches = dispatchInboundMessageMock.mock.calls.length;
+        await runNonStreamingChatSend({
+          ...request,
+          context,
+          respond: replayRespond,
+          waitFor: "none",
+        });
+        expect(replayRespond).toHaveBeenCalledExactlyOnceWith(
+          false,
+          dedupe?.payload,
+          {
+            ...dedupe?.error,
+            details: { ...asOptionalRecord(dedupe?.error?.details), reason: "chat-input-failed" },
+          },
+          { cached: true },
+        );
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
         await expectFailedChatReplay(request);
       }
       if (presentation === "error") {

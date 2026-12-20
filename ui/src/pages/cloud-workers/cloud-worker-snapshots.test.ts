@@ -8,6 +8,7 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { showToast } from "../../lib/toast.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -91,6 +92,39 @@ describe("Cloud environments", () => {
       expect(page.textContent).not.toContain("Synthetic save failure");
     },
   );
+
+  it("keeps a settled pool refusal on reconnect but retires it on connection replacement", async () => {
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request, client, harness, runtimeConfig } = mountTestPage(methods, {
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    change(input(page, "Pool limit"), "6");
+    click(page, "Save pool");
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledOnce());
+    const notice = vi.mocked(showToast).mock.calls[0]?.[0];
+    expect(notice?.message).toContain("Saving the pool limit didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(false, client, null);
+    harness.publish(true, client, gatewayHelloForMethods(methods));
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    expect(input(page, "Pool limit").value).toBe("6");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(
+      true,
+      { request } as unknown as GatewayBrowserClient,
+      gatewayHelloForMethods(methods),
+    );
+    await waitForSolid(() => expect(notice?.signal?.aborted).toBe(true));
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
 
   it("keeps snapshot absence unknown after a pending or failed first image read", async () => {
     const first = createDeferred<unknown>();
@@ -481,6 +515,62 @@ describe("Cloud environments", () => {
     },
   );
 
+  it("dismisses a repository refusal when another repository replaces the editor", async () => {
+    const result = localSnapshot();
+    result.images.push({
+      ...result.images[0]!,
+      checkpointId: "image-tools",
+      projectLabel: "github.com/acme/tools",
+      projectRoot: "/projects/tools",
+    });
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request } = mountTestPage(methods, {
+      result,
+      config: {
+        cloudWorkers: {
+          profiles: { "linux-build": machineProfile(), large: machineProfile("large") },
+          projectProfiles: {
+            "github.com/acme/app": "linux-build",
+            "github.com/acme/tools": "large",
+          },
+        },
+      },
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await waitForSolid(() => expect(button(sheet(page), "Change").disabled).toBe(false));
+    click(sheet(page), "Change");
+    change(
+      expectDefined(
+        sheet(page).querySelector<HTMLSelectElement>('select[aria-label="Default profile"]'),
+        "Default profile selector",
+      ),
+      "large",
+    );
+    await configPatch(request);
+    await waitForSolid(() => expect(showToast).toHaveBeenCalled());
+    const notice = vi.mocked(showToast).mock.calls.at(-1)?.[0];
+    expect(notice?.message).toContain("Changing this repository’s default profile didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    const tools = expectDefined(
+      [...page.querySelectorAll<HTMLButtonElement>(".cloud-environments__row")].find((row) =>
+        row.textContent?.includes("github.com/acme/tools"),
+      ),
+      "Tools repository row",
+    );
+    tools.click();
+    await waitForSolid(() =>
+      expect(sheet(page).getAttribute("aria-label")).toBe("github.com/acme/tools"),
+    );
+    expect(notice?.signal?.aborted).toBe(true);
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
+
   it.each([0, 1])("validates retention minima and saves keepPrevious=%s", async (keepPrevious) => {
     const { page, request } = mountTestPage(methods);
     await waitForSolid(() => expect(input(page, "Refresh after").disabled).toBe(false));
@@ -571,11 +661,11 @@ it("points invalid rebuild sources to the OpenClaw host without reporting a buil
     result: localSnapshot(),
     response: (method) => {
       if (method === "environments.prepare") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Project must be an accessible local Git checkout root with committed files",
-          details: { code: "invalid_project" },
-        });
+        throw gatewayRequestError(
+          "INVALID_REQUEST",
+          "Project must be an accessible local Git checkout root with committed files",
+          { details: { code: "invalid_project" } },
+        );
       }
       return undefined;
     },
@@ -710,11 +800,7 @@ it("refreshes rebuild eligibility after a machine save and shows capacity failur
         return result;
       }
       if (method === "environments.prepare") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "full",
-          details: { code: "capacity" },
-        });
+        throw gatewayRequestError("INVALID_REQUEST", "full", { details: { code: "capacity" } });
       }
       return undefined;
     },

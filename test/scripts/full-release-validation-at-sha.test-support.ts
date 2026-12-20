@@ -142,7 +142,7 @@ export function createDispatchFixture(
       plan?: unknown;
     }>;
     releaseNotes?: string;
-    npmLatest?: string;
+    npmLatest?: string | unknown[];
     notesBaseline?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;

@@ -73,9 +73,10 @@ type AttachmentProps = {
   onOpenSidebar?: (content: SidebarContent) => void;
   onAssistantAttachmentLoaded?: () => void;
 };
-export type MessageAttachmentProps = AttachmentProps & {
+type MessageAttachmentProps = AttachmentProps & {
   item: AssistantAttachmentItem;
   presentation?: "inline" | "card" | "preview";
+  gallery?: boolean;
   onPlay?: () => void;
 };
 
@@ -178,15 +179,18 @@ function attachmentFileSearch(
   if (
     item.type !== "attachment_error" ||
     item.attachment.code !== "file-too-large" ||
-    !item.attachment.label.trim() ||
-    !options.sessionKey ||
+    !options.sessionKey?.trim() ||
     !options.onFindWorkspaceFile
   ) {
     return undefined;
   }
+  const name = item.attachment.label.trim();
+  if (!name || /^Attachment [1-9][0-9]*$/u.test(name)) {
+    return undefined;
+  }
   return () =>
     options.onFindWorkspaceFile?.({
-      name: item.attachment.label,
+      name,
       sessionKey: options.sessionKey,
       agentId: options.agentId,
     });
@@ -218,6 +222,7 @@ export function MessageAttachment(props: MessageAttachmentProps): SolidJSX.Eleme
             onOpenSidebar={props.onOpenSidebar}
             onAssistantAttachmentLoaded={props.onAssistantAttachmentLoaded}
             presentation={props.presentation}
+            gallery={props.gallery}
             onPlay={props.onPlay}
             admission={admission}
           />
@@ -369,6 +374,7 @@ function AttachmentContent(
   props: AttachmentProps & {
     item: AttachmentItem;
     presentation?: "inline" | "card" | "preview";
+    gallery?: boolean;
     onPlay?: () => void;
     admission?: AttachmentAdmission;
   },
@@ -486,7 +492,9 @@ function AttachmentContent(
           prop:authToken={model().media?.authToken}
           prop:sizeBytes={model().media?.sizeBytes}
           prop:serverDurationMs={model().media?.durationMs}
-          prop:voiceNote={attachment().isVoiceNote === true}
+          prop:voiceNote={attachment().isVoiceNote === true || props.item.nativeAudio === true}
+          prop:recording={props.item.nativeAudio === true}
+          prop:caption={props.item.audioCaption}
           prop:onExpand={attachment().isVoiceNote ? undefined : model().openAttachmentSidebar}
           prop:onMediaLoaded={props.onAssistantAttachmentLoaded}
         />
@@ -517,7 +525,7 @@ function AttachmentContent(
           ready() &&
           props.presentation === "preview" &&
           attachment().kind === "video" &&
-          model().media?.playback === "native" &&
+          (props.gallery || model().media?.playback === "native") &&
           model().safeAttachmentUrl &&
           model().openAttachmentSidebar
         }
@@ -537,6 +545,7 @@ function AttachmentContent(
             225,
           ])}
           src={model().safeAttachmentUrl!}
+          native={model().media?.playback === "native"}
           label={attachment().label}
           onOpen={() => (props.onPlay ?? model().openAttachmentSidebar)?.()}
         />

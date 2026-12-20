@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
@@ -380,7 +380,7 @@ describe("sessions.title.prepare", () => {
       const connections = new Set([client]);
       const abort = new AbortController();
       const inference = createDeferredCore<{ text: string }>();
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       mocks.runIsolatedCompletion.mockImplementationOnce(() => {
         entered.resolve();
         return inference.promise;
@@ -396,12 +396,9 @@ describe("sessions.title.prepare", () => {
         { connections, signal: abort.signal },
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "Title preparation settled before entering the held inference",
-          ),
+        await entered.waitBefore(
+          pending,
+          "Title preparation settled before entering the held inference",
           signal,
         );
         expect(mocks.runIsolatedCompletion).toHaveBeenCalledOnce();

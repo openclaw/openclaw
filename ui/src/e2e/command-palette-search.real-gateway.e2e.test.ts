@@ -375,22 +375,6 @@ suite.define(() => {
         );
       }
       expect(uiDocument.ready, uiDocument.ready ? "ready" : uiDocument.reason).toBe(true);
-      await expect
-        .poll(
-          async () => {
-            const { indexing, results } = await client.request<SessionsSearchResult>(
-              "sessions.search",
-              {
-                query: "recorded",
-                limit: 1,
-                scope,
-              },
-            );
-            return !indexing && results.length === 1;
-          },
-          { message: "seeded transcript index is ready for palette search" },
-        )
-        .toBe(true);
       const handoff = await owner.cli(["dashboard", "--json"]);
       const result = requireRecord(JSON.parse(handoff.stdout));
       expect(
@@ -473,6 +457,22 @@ suite.define(() => {
           const results = palette.locator(".cmd-palette__results");
           const emptyState = palette.locator(".cmd-palette__no-results");
           await input.waitFor();
+          await expect
+            .poll(
+              async () => {
+                const { indexing, results: hits } = await client.request<SessionsSearchResult>(
+                  "sessions.search",
+                  {
+                    query: "recorded",
+                    limit: 1,
+                    scope,
+                  },
+                );
+                return !indexing && hits.length === 1;
+              },
+              { message: "seeded transcript index is ready for palette search" },
+            )
+            .toBe(true);
           const metadataReceipts = new Map<string, { revision: string; keys: string[] }>();
           const search = async (
             query: string,

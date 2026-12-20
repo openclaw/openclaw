@@ -37,8 +37,10 @@ worker, storage, or embedding provider must satisfy. Part of the
 | `api.registerWebFetchProvider(...)`              | Web fetch / scrape provider                                                       |
 | `api.registerWebSearchProvider(...)`             | Web search                                                                        |
 
-`openclaw/plugin-sdk/speech-provider` exports `buildGradiumSpeechRequestBody`
-and `DEFAULT_GRADIUM_VOICE_ID` for native unary speech. The payload helper
+`openclaw/plugin-sdk/speech-provider` exports `buildGradiumSpeechRequestBody`,
+`DEFAULT_GRADIUM_VOICE_ID`, and `resolveGradiumSpeechPlaybackFormat` for native
+unary speech. Direct and routed playback use the Gradium profile’s file format
+and select Opus for voice notes. The payload helper
 preserves `only_audio: true`, the native voice and output format, and encoded
 padding settings. Direct and catalog-scoped proxy providers share this payload;
 each transport retains its own credential and destination policy.
@@ -572,7 +574,13 @@ failures return to the caller without opening the shared provider circuit: anoth
 agent or a later evaluation may use a different credential. There are no host retries
 or health checks.
 
-Caller cancellation and closed consumer authority reject: do not start fallback.
+Input and route checks can return `unavailable` before profile evaluation. For
+example, a V2 route can reject an explicit `reasoning: "on"` as `unsupported-input`.
+Once preparation reaches the profile check, both SDK versions reject the promise
+if the profile is unknown, excludes decisions, or requires unsupported behavior.
+The host preserves the profile error, skips provider dispatch and leaves the
+configured model unchanged. This also applies to calls with optional priority.
+Caller cancellation and closed consumer authority reject. Do not start fallback.
 Provider retirement returns unavailable while a live consumer can fall back.
 Providers must honor the composed abort signal and physically settle transport
 and body cleanup; an uncooperative provider stays owned and fenced by normal

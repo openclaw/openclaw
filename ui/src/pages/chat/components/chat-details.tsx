@@ -11,6 +11,7 @@ import {
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuHandle } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -36,7 +37,7 @@ import {
   measureChatDetailsFrame,
   chatDetailsResizeTargets,
   observeChatDetailsDestination,
-  positionChatDetails,
+  measureChatDetailsPosition,
   type ChatDetailsElements,
 } from "./chat-details-geometry.ts";
 import { ChatDetailsLoading } from "./chat-details-loading.tsx";
@@ -283,11 +284,12 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       });
     }
   };
-  const position = (
+  const destinationLayout = {};
+  const measurePosition = (
     layout: ReturnType<typeof readLayout>,
+    phase?: "opening" | "side-transition",
     entries?: ResizeObserverEntry[],
-    sideTransition = false,
-  ) => {
+  ): (() => void) | void => {
     const [
       currentPresentation,
       open,
@@ -313,14 +315,11 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       props.emptySidebar &&
       pane &&
       frame &&
-      !sideTransition &&
+      phase !== "side-transition" &&
       !frame.style.getPropertyValue("--chat-details-frame-width")
     ) {
       const size = entries?.find((entry) => entry.target === pane)?.borderBoxSize[0];
-      if (size) {
-        publishDockingWidth(size.inlineSize, presented, true);
-      }
-      return;
+      return size ? () => publishDockingWidth(size.inlineSize, presented, true) : undefined;
     }
     const geometry = measureChatDetailsFrame({
       pane,
@@ -333,22 +332,38 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     if (!panel || !geometry) {
       return;
     }
-    const { bounds, dockingWidth } = geometry;
-    publishDockingWidth(dockingWidth, presented, isDesktop);
-    if (!open) {
-      return;
+    const { bounds, dockingWidth, applyFrameWidth } = geometry;
+    if (applyFrameWidth && phase !== "opening") {
+      return () => {
+        applyFrameWidth();
+        publishDockingWidth(dockingWidth, presented, isDesktop);
+        if (open) {
+          scheduleLayout(destinationLayout, measureDestination);
+        }
+      };
     }
-    positionChatDetails(
-      panel,
-      bounds,
-      isDesktop,
-      mobile,
-      conversationVisible,
-      elements,
-      docked,
-      () => focusSource(mobile, externalTrigger, currentPresentation),
-    );
+    applyFrameWidth?.();
+    const staticPanelWrite = open
+      ? measureChatDetailsPosition(
+          panel,
+          bounds,
+          isDesktop,
+          mobile,
+          conversationVisible,
+          elements,
+          docked,
+          () => focusSource(mobile, externalTrigger, currentPresentation),
+        )
+      : undefined;
+    return () => {
+      publishDockingWidth(dockingWidth, presented, isDesktop);
+      staticPanelWrite?.();
+    };
   };
+  const position = (layout: ReturnType<typeof readLayout>, entries?: ResizeObserverEntry[]) =>
+    measurePosition(layout, undefined, entries)?.();
+  const measureDestination = (sideTransition = false) =>
+    measurePosition(readLayout(), sideTransition ? "side-transition" : undefined);
   const hide = () => {
     progressMenu?.overlay.request(false);
     if (panel?.matches(":popover-open")) {
@@ -508,7 +523,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       dock ? `${DETAILS_WIDTH + (isDesktop ? DETAILS_DESKTOP_INLINE_INSET : 0)}px` : "0px",
     );
     if (open && (isDesktop || (!dock && !mobileHost))) {
-      position(layout);
+      measurePosition(layout, "opening")?.();
     }
     if (open && (!isDesktop || !conversationVisible) && !dock && !mobileHost) {
       if (!panel.matches(":popover-open")) {
@@ -518,10 +533,10 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       }
     }
   });
-  const reposition = (entries?: ResizeObserverEntry[], sideTransition = false) => {
+  const reposition = (entries?: ResizeObserverEntry[]) => {
     const layout = readLayout();
     mountSurface(layout);
-    position(layout, entries, sideTransition);
+    position(layout, entries);
   };
   const resizeTargets = createMemo(() => chatDetailsResizeTargets(props.elements), {
     lazy: true,
@@ -540,7 +555,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     const pane = layoutElements()?.pane;
     const stopLayout = observeChatDetailsDestination(
       pane && desktop() ? pane : undefined,
-      (sideTransition) => reposition(undefined, sideTransition),
+      measureDestination,
     );
     const initialLayout = readLayout();
     mountSurface(initialLayout);
@@ -576,6 +591,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     return () => {
       props.setRef(undefined);
       stopLayout();
+      cancelLayout(destinationLayout);
       stop.forEach((dispose) => dispose());
       hide();
       const frame = props.elements?.frame;

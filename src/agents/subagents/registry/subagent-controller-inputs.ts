@@ -13,11 +13,22 @@ const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
 export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
   `${SUBAGENT_COMPLETION_SOURCE_PREFIX}${entry.runId}:${entry.generation ?? 0}`;
 
+export const subagentLateExecCompletionSourceId = (entry: SubagentRunRecord) =>
+  entry.lateExecCompletion
+    ? `${subagentCompletionSourceId(entry)}:late-exec:${entry.lateExecCompletion.runId}`
+    : undefined;
+
+export const subagentLateExecCompletionRunId = (entry: SubagentRunRecord) =>
+  entry.lateExecCompletion
+    ? `announce:late-exec:${entry.taskRunId ?? entry.runId}:${entry.lateExecCompletion.runId}`
+    : undefined;
+
 export const isSubagentCompletionSourceId = (sourceTurnId: string | undefined): boolean =>
   sourceTurnId?.startsWith(SUBAGENT_COMPLETION_SOURCE_PREFIX) === true;
 
 function* subagentControllerInputs(entry: SubagentRunRecord) {
   const completionId = subagentCompletionSourceId(entry);
+  const correctionId = subagentLateExecCompletionSourceId(entry);
   const wake = entry.requesterSettleWake;
   const pause = isSubagentPausedByYield(entry) && Boolean(wake?.pauseNotice);
   const batchRunIds = (pause ? [entry.runId] : wake?.batchRunIds)?.filter((runId) => {
@@ -63,6 +74,7 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
             entry.requesterStorePath) &&
         input.phase !== "consumed" &&
         (input.sourceTurnId === completionId ||
+          (correctionId !== undefined && input.sourceTurnId === correctionId) ||
           (input.sourceTurnId !== undefined && batchIds.includes(input.sourceTurnId)))
       ) {
         yield input;

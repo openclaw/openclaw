@@ -49,6 +49,7 @@ interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
     "ownsView" | "ensure" | "frameRevision" | "releaseReplacedView"
   >;
   readonly activeTargetId: string | null;
+  readonly tabCheckFailed: boolean;
   readonly pendingInput: Pick<BrowserPanelPendingInput, "scheduleRefresh">;
   readonly mode: "interact" | "annotate" | "inspect";
   readonly operations: Pick<
@@ -118,8 +119,11 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
     const invocation = controller.operations.beginSnapshot(client);
     try {
       const snapshot = await listTabs(client);
+      if (!current()) {
+        return "rejected";
+      }
+      invocation.epoch = controller.operations.epoch;
       if (
-        current() &&
         controller.operations.acceptSnapshot(
           invocation,
           controller.activeTargetId,
@@ -255,7 +259,7 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
           if (!controller.clearUnavailableView()) {
             controller.reportError(error);
           }
-        } else {
+        } else if (!controller.tabCheckFailed) {
           controller.reportError(error);
         }
       }

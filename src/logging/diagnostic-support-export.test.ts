@@ -499,6 +499,111 @@ describe("diagnostic support export", () => {
     expect(sanitizedConfig).toHaveProperty("agents.entries.main.instructions", "<redacted>");
   });
 
+  it("keeps non-secret tool, message, secret-provider, and model settings in sanitized config", async () => {
+    const gatewayToken = "fixture-opaque-gateway-value";
+    const apiKey = "fixture-opaque-api-value";
+    const secretRefId = "FIXTURE_OPAQUE_REF_ID";
+    const header = "fixture-opaque-fetch-value";
+    const sender = "fixture-opaque-allowed-sender";
+    const providerEnv = "fixture-opaque-exec-env";
+    const template = "fixture-private-template-text";
+    const linkCommand = "fixture-link-command-marker";
+    const linkArgument = "fixture-link-argument-marker";
+    const providerCommand = "fixture-provider-command-marker";
+    const providerArgument = "fixture-provider-argument-marker";
+    const providerAlias = "fixture-provider-alias-marker";
+    const tools = {
+      profile: "coding",
+      exec: { security: "allowlist", ask: "on-miss" },
+      elevated: { enabled: true },
+    };
+    const messages = { ackReaction: "eyes" };
+    const envProvider = { source: "env" };
+    const execProvider = { source: "exec", timeoutMs: 500 };
+    writeJson(path.join(tempDir, "openclaw.json"), {
+      gateway: { auth: { mode: "token", token: gatewayToken } },
+      tools: {
+        ...tools,
+        elevated: { ...tools.elevated, allowFrom: { webchat: [sender] } },
+        links: { models: [{ command: `echo ${linkCommand}`, args: ["-n", linkArgument] }] },
+        web: { fetch: { headers: { "X-Fixture": header } } },
+      },
+      messages: { ...messages, usageTemplate: { custom: template } },
+      secrets: {
+        providers: {
+          "fixture-env": envProvider,
+          [providerAlias]: {
+            ...execProvider,
+            command: path.join(tempDir, providerCommand),
+            args: [providerArgument],
+            env: { OPAQUE: providerEnv },
+          },
+        },
+      },
+      models: {
+        providers: {
+          fixture: {
+            baseUrl: "https://example.invalid/v1",
+            api: "openai-completions",
+            apiKey,
+            models: [
+              {
+                id: "fixture-model",
+                name: "Fixture",
+                contextWindow: 128000,
+                contextTokens: 64000,
+                maxTokens: 8192,
+              },
+            ],
+          },
+          fixtureRef: {
+            baseUrl: "https://example.invalid/v1",
+            api: "openai-completions",
+            apiKey: { source: "env", provider: "fixture-env", id: secretRefId },
+            models: [],
+          },
+        },
+      },
+    });
+
+    const entries = await exportEntries();
+    const combined = Object.values(entries).join("\n");
+    for (const marker of [
+      gatewayToken,
+      apiKey,
+      secretRefId,
+      header,
+      sender,
+      providerEnv,
+      template,
+      linkCommand,
+      linkArgument,
+      providerCommand,
+      providerArgument,
+      providerAlias,
+    ]) {
+      expect(combined).not.toContain(marker);
+    }
+    const config = readJsonEntry(entries, "config/sanitized.json");
+    expect(config).toHaveProperty("tools", tools);
+    expect(config).toHaveProperty("messages", messages);
+    expect(config).toHaveProperty("secrets.providers", {
+      "<provider#1>": envProvider,
+      "<provider#2>": execProvider,
+    });
+    expect(config).toMatchObject({
+      models: {
+        providers: {
+          fixture: {
+            models: [
+              { id: "fixture-model", contextWindow: 128000, contextTokens: 64000, maxTokens: 8192 },
+            ],
+          },
+        },
+      },
+    });
+  });
+
   it("redacts credential arguments in config and service snapshots without changing config", async () => {
     const opaque = "Zx81SyntheticSupportCredential4f9a0c2e77b1";
     const configPath = path.join(tempDir, "openclaw.json");

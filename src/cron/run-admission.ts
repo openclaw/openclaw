@@ -1,6 +1,7 @@
 import {
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
+  type ExecutionGrant,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
@@ -29,10 +30,14 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
-import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
+import {
+  SCHEDULED_PARENT_UNAVAILABLE_ERROR,
+  type MintedScheduledExecution,
+} from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 
 export function prepareCronRunAdmission(params: {
@@ -48,23 +53,20 @@ export function prepareCronRunAdmission(params: {
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   channelRequester?: CronAuthenticatedChannelRequester;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   executionIdentity?: CronExecutionIdentityAdmission;
   ingressBoundary?: "cron.isolated-agent" | "cron.session-agent" | "cron.script";
   onAdmitted?: (context: AdmittedRunContext) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  executionGrant?: ExecutionGrant;
   resolveGatewayContext?: GatewayContextResolver;
   scheduledExecution: MintedScheduledExecution;
 }) {
   const { runId, scheduledToolPolicy } = params;
   const { result } = params.scheduledExecution;
   if (result.status !== "ready") {
-    throw new Error(
-      result.status === "fail"
-        ? result.error
-        : "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
-    );
+    throw new Error(result.status === "fail" ? result.error : SCHEDULED_PARENT_UNAVAILABLE_ERROR);
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =
@@ -81,6 +83,7 @@ export function prepareCronRunAdmission(params: {
     admissionSource: params.admissionSource,
     assertSourceCurrent: params.assertSourceCurrent,
     operatorAuthority: params.operatorAuthority,
+    executionGrant: params.executionGrant,
     cfg: params.cfg,
     facts: {
       runId,
@@ -150,7 +153,6 @@ export function prepareCronRunAdmission(params: {
               },
             }
           : {}),
-        expiresWithRun: true,
       })
     : undefined;
   inheritSessionMcpStoreOwner(params.storeAdmission, operationalRunInstance);

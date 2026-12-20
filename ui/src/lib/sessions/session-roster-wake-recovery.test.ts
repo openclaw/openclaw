@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
 import { advance, rosterReadFixture } from "./session-roster-refresh.test-support.ts";
@@ -20,9 +21,7 @@ const owners = [
   { source: "sidebar", agentId: "main", limit: 2 },
   { source: "sessions-page", agentId: "main", limit: 2, search: "review" },
 ] as const;
-const unavailable = new GatewayRequestError({
-  code: "UNAVAILABLE",
-  message: "Window busy",
+const unavailable = gatewayRequestError("UNAVAILABLE", "Window busy", {
   retryable: true,
   retryAfterMs: 7_000,
 });

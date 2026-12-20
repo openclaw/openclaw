@@ -164,12 +164,13 @@ describe("memory embedding policy", () => {
   });
 
   it.each([
-    ["index", "valid", 30_000, 30_000, 36_000],
-    ["index", "hostile", Number.MAX_SAFE_INTEGER, 48_000, 60_000],
-    ["query", "hostile", 60_000, 6400, 8000],
+    ["index", 30_000, 30_000, 36_000],
+    ["query", 6000, 6000, 7200],
+    ["query", 8000, 8000, 8000],
+    ["query", 0, 500, 600],
   ] as const)(
-    "honors and caps a $profile $name structured cooldown",
-    async (profile, _name, retryAfterMs, min, max) => {
+    "honors a %s cooldown of %i ms within its allowance",
+    async (profile, retryAfterMs, min, max) => {
       const run = vi
         .fn<() => Promise<string>>()
         .mockRejectedValueOnce(rateLimit(retryAfterMs))
@@ -187,10 +188,60 @@ describe("memory embedding policy", () => {
     },
   );
 
-  it("keeps query-path hostile cooldown waits within the interactive retry budget", async () => {
-    const waits = await expectRetryAttempts(rateLimit(60_000), 3, "query");
-    expect(waits.every((delayMs) => delayMs <= 8000)).toBe(true);
-    expect(waits.reduce((total, delayMs) => total + delayMs, 0)).toBe(8000);
+  it.each([
+    ["index", Number.MAX_SAFE_INTEGER],
+    ["query", 60_000],
+  ] as const)(
+    "does not shorten a %s cooldown of %i ms to fit its allowance",
+    async (profile, delay) => {
+      await expectRetryAttempts(rateLimit(delay), 1, profile);
+    },
+  );
+
+  it("stops when another provider minimum cannot fit the remaining query budget", async () => {
+    const first = rateLimit(6000);
+    const second = rateLimit(6000);
+    const run = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(first)
+      .mockRejectedValueOnce(second)
+      .mockResolvedValueOnce("unexpected retry");
+    const waits: number[] = [];
+
+    await expect(
+      runMemoryEmbeddingRetryLoop({
+        profile: "query",
+        run,
+        waitForRetry: async (delayMs) => void waits.push(delayMs),
+      }),
+    ).rejects.toBe(second);
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(waits).toHaveLength(1);
+    expectDelayBetween(waits[0], 6000, 7200);
+  });
+
+  it("honors successive provider minimums that fit the query budget", async () => {
+    const run = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(rateLimit(4000))
+      .mockRejectedValueOnce(rateLimit(3000))
+      .mockResolvedValueOnce("ok");
+    const waits: number[] = [];
+
+    await expect(
+      runMemoryEmbeddingRetryLoop({
+        profile: "query",
+        run,
+        waitForRetry: async (delayMs) => void waits.push(delayMs),
+      }),
+    ).resolves.toBe("ok");
+
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(waits).toHaveLength(2);
+    expectDelayBetween(waits[0], 4000, 4800);
+    expectDelayBetween(waits[1], 3000, 3600);
+    expect(waits.reduce((total, delayMs) => total + delayMs, 0)).toBeLessThanOrEqual(8000);
   });
 
   it.each([
@@ -205,6 +256,26 @@ describe("memory embedding policy", () => {
     });
     await expectRetryAttempts(quotaError, 1);
   });
+
+  it.each(["index", "query"] as const)(
+    "fails the %s request immediately when billing is inactive",
+    async (profile) => {
+      const failure = Object.assign(new Error("Your account is not active"), {
+        status: 429,
+        errorCode: "billing_not_active",
+        retryAfterMs: 1000,
+      });
+      const run = vi.fn(async () => {
+        throw failure;
+      });
+      const waitForRetry = vi.fn(async () => {});
+      await expect(runMemoryEmbeddingRetryLoop({ profile, run, waitForRetry })).rejects.toBe(
+        failure,
+      );
+      expect(run).toHaveBeenCalledOnce();
+      expect(waitForRetry).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["index", "query"] as const)(
     "keeps %s 5xx failures on the short retry budget",

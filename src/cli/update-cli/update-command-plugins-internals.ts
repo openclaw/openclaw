@@ -166,6 +166,14 @@ export function pluginPhaseConverged(plugins: PostCorePluginUpdateResult | undef
   );
 }
 
+/** True when the plugin phase converged and owes no plugin-convergence retry. */
+export function pluginConvergenceSettled(plugins: PostCorePluginUpdateResult | undefined): boolean {
+  return (
+    pluginPhaseConverged(plugins) &&
+    !listOwedPluginSteps(plugins).some(({ id }) => id === "plugin-convergence")
+  );
+}
+
 export function pluginConvergenceFailureBlocksUpdate(error: unknown): boolean {
   return (
     hasCommandProcessCleanupError(error) ||

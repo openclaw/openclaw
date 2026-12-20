@@ -22,6 +22,7 @@ import {
   buildGatewayBenchChildArgs,
   createGatewayBenchEnv,
   gatewayBenchCpuProfileArgs,
+  waitForInitialProbe,
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
@@ -31,9 +32,10 @@ const { values } = parseArgs({
   options: {
     port: { type: "string", default: "40967" },
     samples: { type: "string", default: "5" },
-    limit: { type: "string", default: "100" },
+    limit: { type: "string" },
     clients: { type: "string" },
     "cold-burst": { type: "boolean", default: false },
+    "archive-title-burst": { type: "boolean", default: false },
     "first-chat": { type: "boolean", default: false },
     "cpu-prof": { type: "boolean", default: false },
     "search-allocation": { type: "boolean", default: false },
@@ -52,9 +54,16 @@ if (port > 65535) {
   throw new Error("--port must be between 40000 and 65535");
 }
 const samples = integer(values.samples, "--samples");
-const limit = integer(values.limit, "--limit");
+const archiveTitleBurst = values["archive-title-burst"];
+const limit = integer(values.limit ?? (archiveTitleBurst ? "3" : "100"), "--limit");
 const firstChat = values["first-chat"];
-const coldBurst = values["cold-burst"] || firstChat;
+if (firstChat && archiveTitleBurst) {
+  throw new Error("--first-chat and --archive-title-burst require separate runs");
+}
+const coldBurst = values["cold-burst"] || archiveTitleBurst || firstChat;
+if (values["cpu-prof"] && !coldBurst) {
+  throw new Error("--cpu-prof requires --cold-burst, --archive-title-burst, or --first-chat");
+}
 const searchAllocation = values["search-allocation"];
 const clientCount = integer(values.clients ?? (coldBurst ? "65" : "35"), "--clients");
 const pollMs = integer(values["poll-ms"], "--poll-ms", 0);
@@ -200,12 +209,34 @@ async function measureFirstChat(keys: string[], started: number) {
     throw new Error("Expected a chat.send run ID");
   }
   let durableMs: number | undefined;
+  let historyRetries = 0;
   while (elapsed() - acknowledgedMs < 60_000) {
-    const page = await rpc(client, "chat.history", {
-      sessionKey,
-      limit: 20,
-      inputRunIds: [ack.runId],
-    });
+    const response = await client.request(
+      "chat.history",
+      {
+        sessionKey,
+        limit: 20,
+        inputRunIds: [ack.runId],
+      },
+      60_000,
+    );
+    if (!response.ok) {
+      const error = response.error;
+      if (
+        isRecord(error) &&
+        error.code === "UNAVAILABLE" &&
+        error.retryable === true &&
+        typeof error.retryAfterMs === "number" &&
+        error.retryAfterMs > 0 &&
+        elapsed() - acknowledgedMs + error.retryAfterMs < 60_000
+      ) {
+        historyRetries++;
+        await delay(error.retryAfterMs);
+        continue;
+      }
+      throw new Error(`chat.history: ${JSON.stringify(error)}`);
+    }
+    const page = response.payload;
     if (
       !isRecord(page) ||
       page.sessionId !== opened.sessionId ||
@@ -230,7 +261,14 @@ async function measureFirstChat(keys: string[], started: number) {
         page.sessionInfo.hasActiveRun === false &&
         stressAnswerMessages(page, id).length === 1
       ) {
-        return { openingMs, openedMs, acknowledgedMs, durableMs, settledMs: elapsed() };
+        return {
+          openingMs,
+          openedMs,
+          acknowledgedMs,
+          durableMs,
+          settledMs: elapsed(),
+          historyRetries,
+        };
       }
     }
     await delay(25);
@@ -323,7 +361,9 @@ import { channel } from 'node:diagnostics_channel';
 if (isMainThread) {
   let rows = [];
   const seen = new Set();
+  const sample = channel('openclaw.session.projection.sample');
   const work = { reads: 0, repeatedReads: 0, ownershipReads: 0 };
+  let projection;
   channel('openclaw.session.projection').subscribe(event => {
     if (event.reads) {
       for (const generation of event.reads) {
@@ -333,6 +373,8 @@ if (isMainThread) {
       }
     } else if (event.ownershipReads !== undefined) {
       work.ownershipReads += event.ownershipReads;
+    } else if (typeof event.pending === 'boolean') {
+      projection = event;
     } else {
       Object.assign(work, event);
     }
@@ -350,7 +392,10 @@ if (isMainThread) {
   process.on('message', message => {
     if (message?.channel !== 'cold-list-capture') return;
     process.channel?.ref();
-    process.send({ channel: 'cold-list-capture', rows, work, cpu: process.cpuUsage(), rss: process.memoryUsage.rss() }, () => process.channel?.unref());
+    projection = undefined;
+    sample.publish(undefined);
+    const snapshot = projection ? { ...work, ...projection } : { pending: null, dirty: null };
+    process.send({ channel: 'cold-list-capture', rows, work: snapshot, cpu: process.cpuUsage(), rss: process.memoryUsage.rss() }, () => process.channel?.unref());
     rows = [];
   });
   process.channel?.unref();
@@ -430,34 +475,24 @@ if (isMainThread) {
     );
     gateway.stdout?.pipe(log);
     gateway.stderr?.pipe(log);
-    let startup = "";
-    let listening = false;
-    const observe = (chunk: Buffer) => {
-      startup = (startup + chunk.toString()).slice(-4096);
-      listening ||= startup.includes("http server listening (");
-    };
-    gateway.stdout?.on("data", observe);
-    gateway.stderr?.on("data", observe);
-    const deadline = Date.now() + 180_000;
-    while (true) {
-      if (gateway.exitCode !== null || gateway.signalCode !== null) {
-        throw new Error(`Gateway exited: ${output}`);
-      }
-      if (Date.now() > deadline) {
-        throw new Error(`Gateway readiness timed out: ${output}`);
-      }
-      if (
-        listening &&
-        (await fetch(`http://127.0.0.1:${port}/readyz`).then(
-          (r) => r.ok,
-          () => false,
-        ))
-      ) {
-        break;
-      }
-      await delay(coldBurst ? 25 : 250);
+    const child = gateway;
+    const exited = () => child.exitCode !== null || child.signalCode !== null;
+    const readiness = await waitForInitialProbe({
+      port,
+      path: "/readyz",
+      startAt: processStarted,
+      deadlineAt: processStarted + 180_000,
+      isDone: exited,
+    });
+    if (exited()) {
+      throw new Error(`Gateway exited: ${output}`);
     }
-    readyMs = performance.now() - processStarted;
+    if (readiness.ms === null) {
+      throw new Error(
+        `Gateway readiness timed out: ${output} ${JSON.stringify(readiness.transitions)}`,
+      );
+    }
+    readyMs = readiness.ms;
     if (!coldBurst) {
       await readGatewayCpuUsage(gateway);
       await delay(10_000);
@@ -548,6 +583,16 @@ if (isMainThread) {
     return;
   }
   if (coldBurst) {
+    const request: SessionsListParams = archiveTitleBurst
+      ? {
+          source: "command-palette",
+          rowMode: "compact",
+          search: "investigation",
+          searchTitlesOnly: true,
+          archived: true,
+          limit,
+        }
+      : { source: "sidebar", rowMode: "sidebar", limit, archived: false };
     await connectCohort();
     const connectedMs = performance.now() - processStarted;
     const child = gateway;
@@ -582,15 +627,11 @@ if (isMainThread) {
     const results = [];
     const selections: Array<{ keys: string[]; totalCount: number }> = [];
     for (const phase of firstChat ? ["cold"] : ["cold", "warm"]) {
+      const replies: Record<string, unknown>[] | undefined = archiveTitleBurst ? [] : undefined;
       const cohort = await Promise.all(
-        clients.map(async (client) => {
+        clients.map(async (client, index) => {
           const at = performance.now();
-          const result = await rpc(client, "sessions.list", {
-            source: "sidebar",
-            rowMode: "sidebar",
-            limit,
-            archived: false,
-          });
+          const result = await rpc(client, "sessions.list", request);
           const finishedMs = performance.now() - processStarted;
           const latencyMs = performance.now() - at;
           if (
@@ -610,6 +651,9 @@ if (isMainThread) {
             return row.key;
           });
           selections.push({ keys, totalCount: result.totalCount });
+          if (replies) {
+            replies[index] = result;
+          }
           return { latencyMs, finishedMs, count: keys.length, totalCount: result.totalCount };
         }),
       );
@@ -619,6 +663,16 @@ if (isMainThread) {
       const { handlers, work } = await capture(clientCount);
       results.push({
         phase,
+        responseDigest:
+          replies &&
+          createHash("sha256")
+            .update(
+              JSON.stringify(
+                replies.map(({ ts: _ts, path: _path, ...page }) => page),
+                (key, value) => (key === "snapshotAt" ? undefined : value),
+              ),
+            )
+            .digest("hex"),
         latencyMs: summarize(cohort.map((sample) => sample.latencyMs)),
         firstResultFromStartMs: Math.min(...cohort.map((sample) => sample.finishedMs)),
         samples: cohort,
@@ -629,7 +683,7 @@ if (isMainThread) {
     const selection = selections[0];
     const expectedSelection = JSON.stringify(selection);
     const equalSelection = selections.every((item) => JSON.stringify(item) === expectedSelection);
-    if (!equalSelection || !selection) {
+    if (!selection || (firstChat && !equalSelection)) {
       throw new Error("Cold burst returned inconsistent session selections");
     }
     const chat = firstChat ? await measureFirstChat(selection.keys, processStarted) : undefined;
@@ -641,6 +695,10 @@ if (isMainThread) {
       const deadline = performance.now() + 30_000;
       for (;;) {
         const { work } = await capture(0);
+        if (work.pending === null && results[0]?.work.pending === null) {
+          settlement = { work, fromStartMs: null };
+          break;
+        }
         if (work.pending === false && work.dirty === 0) {
           settlement = { work, fromStartMs: performance.now() - processStarted };
           break;
@@ -653,7 +711,8 @@ if (isMainThread) {
     }
     const report = {
       settlement,
-      mode: firstChat ? "first-chat" : "cold-burst",
+      mode: firstChat ? "first-chat" : archiveTitleBurst ? "archive-title-burst" : "cold-burst",
+      request,
       chat,
       revision: values.revision,
       entry: path.resolve(values.entry),
@@ -672,6 +731,9 @@ if (isMainThread) {
       results,
     };
     writeFileSync(path.join(output, "result.json"), JSON.stringify(report, null, 2));
+    if (!equalSelection) {
+      throw new Error(`Cold/warm session selections differ: ${output}`);
+    }
     console.log(
       JSON.stringify({
         output,

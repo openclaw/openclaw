@@ -40,11 +40,11 @@ import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createMediaQuerySource } from "../../lib/reactive/platform.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import "../../styles/chat/composer.css";
 import "../../styles/chat/composer-surface.css";
 import "../../styles/new-session.css";
 import "../../styles/new-session-attachment-panel.css";
-import { projectOwner } from "../../lib/reactive/projection.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { defineSolidBridge } from "../../lib/solid-bridge.ts";
 import { focusChatComposerFromKeydown } from "../chat/chat-pane-shared.ts";
@@ -56,6 +56,7 @@ import { resolveAssistantDisplayAvatar } from "../chat/components/chat-welcome.t
 import { DirectDictationView } from "../chat/components/direct-dictation-view.tsx";
 import { CatalogBar } from "./catalog-target-view.tsx";
 import * as catalog from "./catalog-target.ts";
+import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { NewSessionComposerTextareaContext } from "./composer-textarea-context.ts";
 import { NewSessionComposer } from "./composer.tsx";
 import { ConnectMachineDialog } from "./connect-machine-dialog-view.tsx";
@@ -158,6 +159,11 @@ function DraftBlock(props: {
 }) {
   const submission = () => props.page().submission;
   const place = () => props.page().place;
+  const worktreeNameInPicker = () =>
+    !submission().submitting &&
+    !submission().pendingPlacement.sessionKey &&
+    place().checkoutVisible &&
+    place().browser.popoverOpen("checkout");
   let root: HTMLDivElement | undefined;
   let agent: HTMLSpanElement | undefined;
   let notice: HTMLDivElement | undefined;
@@ -206,8 +212,9 @@ function DraftBlock(props: {
   const dictationStatus = (
     <ComposerDictationStatus readDictation={() => props.page().dictation.dictation} />
   );
-  const voiceControl = (
+  const voiceControl: NonNullable<NewSessionComposerOptions["voiceControl"]> = (voice) => (
     <DirectDictationView
+      recordingControls={voice.recordingControls}
       control={props.page().dictation}
       ownerKey={props.page().routeOwnerKey()}
       inputDeviceId={props.page().context?.theme.settings.realtimeTalkInputDeviceId}
@@ -255,7 +262,11 @@ function DraftBlock(props: {
         }
         placeSelect={null}
       />
-      <Show when={place().worktree && !isWorktreeNameValid(place().worktreeName)}>
+      <Show
+        when={
+          place().worktree && !worktreeNameInPicker() && !isWorktreeNameValid(place().worktreeName)
+        }
+      >
         <DraftError message={t("newSession.worktreeNameInvalid")} />
       </Show>
       <Show when={catalog.isTarget(props.page().data) && submission().capabilities.toolOverrides}>
@@ -299,6 +310,8 @@ function DraftBlock(props: {
         }
         surroundings={surroundings}
         options={Object.assign(props.options(), {
+          hideStartTooltip:
+            worktreeNameInPicker() && submission().submitBlock()?.gate === "worktree-name",
           permissionControl,
           dictationStatus,
           voiceControl,

@@ -13,6 +13,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -66,6 +67,7 @@ import {
 } from "./lib/full-release-dispatch-request.mts";
 import { manifestContextFromEnvironment } from "./lib/full-release-manifest.mjs";
 import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
+import { resolveNpmJsonString } from "./lib/npm-json-output.mts";
 import { execPlainGh, plainGhAuthenticatedEnv } from "./lib/plain-gh.mjs";
 import {
   validateCandidateChangelog,
@@ -912,7 +914,12 @@ function validatePublishCandidateChangelog(
       const latest: unknown = JSON.parse(
         run("npm", ["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"]),
       );
-      const parsed = typeof latest === "string" ? parseReleaseVersion(latest) : null;
+      const latestVersion = resolveNpmJsonString(latest);
+      requireDispatch(
+        latestVersion,
+        "npm latest must return a version string or a single-element string array",
+      );
+      const parsed = parseReleaseVersion(latestVersion);
       requireDispatch(
         parsed && classifyReleaseTrain(parsed) === "stable",
         "npm latest is not a regular stable release",
@@ -944,17 +951,18 @@ function validatePublishCandidateChangelog(
   console.log(`Release notes and contribution record pass the ${releaseTag} candidate gates`);
 }
 
-function targetVersionForTarget(targetSha: string): string {
-  let version: unknown;
+function targetManifest(targetSha: string) {
+  let manifest: { version?: unknown; scripts?: Record<string, unknown> };
   try {
-    version = JSON.parse(run("git", ["show", `${targetSha}:package.json`])).version;
+    manifest = JSON.parse(run("git", ["show", `${targetSha}:package.json`]));
   } catch {
     throw new Error(`Could not read package.json from target SHA ${targetSha}`);
   }
+  const { version, scripts } = manifest;
   if (typeof version !== "string" || !/^[0-9]{4}\.[0-9]+\.[0-9]+(?:-.+)?$/u.test(version)) {
     throw new Error(`Target SHA ${targetSha} has an invalid package version`);
   }
-  return version;
+  return { version, hasMockCheck: Boolean(scripts?.["check:test-mock-exports"]) };
 }
 
 export function releaseProfileForVersion(version: string): "beta" | "stable" {
@@ -2431,6 +2439,25 @@ function previewEvidenceReuse({
   }
 }
 
+// Retained artifact discovery parses the frozen workflow in a detached checkout without dependencies.
+function prepareReleaseVerifierYaml(worktree: string) {
+  const manifest = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8")) as {
+    dependencies?: Record<string, string>;
+  };
+  const pinned = manifest.dependencies?.yaml;
+  if (!pinned) {
+    return;
+  }
+  const yamlManifest = fileURLToPath(import.meta.resolve("yaml/package.json"));
+  const { version } = JSON.parse(readFileSync(yamlManifest, "utf8")) as { version: string };
+  if (pinned !== version) {
+    throw new Error(`Release verifier requires yaml ${pinned}, but the controller has ${version}.`);
+  }
+  const modules = join(worktree, "node_modules");
+  mkdirSync(modules);
+  symlinkSync(dirname(yamlManifest), join(modules, "yaml"), "junction");
+}
+
 function verifyReleaseEvidence(
   parentRunId: string,
   workflowSha: string,
@@ -2442,6 +2469,7 @@ function verifyReleaseEvidence(
     run("git", ["worktree", "add", "--detach", verifierWorktree, workflowSha], {
       stdio: ["ignore", "ignore", "inherit"],
     });
+    prepareReleaseVerifierYaml(verifierWorktree);
     const verifier = releaseEvidenceVerifierPath(verifierWorktree);
     const evidence: unknown = JSON.parse(
       run(process.execPath, [
@@ -2581,7 +2609,7 @@ async function main() {
   );
   const targetSha = resolveTargetSha(args.sha, args.targetRef);
   preflightTargetShaFetch(targetSha);
-  const targetVersion = targetVersionForTarget(targetSha);
+  const { version: targetVersion, hasMockCheck } = targetManifest(targetSha);
   const targetProfile = releaseProfileForVersion(targetVersion);
   const publicationIntent = normalizePublicationIntent(
     args.inputs.validation_purpose,
@@ -2635,7 +2663,7 @@ async function main() {
       console.warn(
         `Skipping local mock-export preflight for ${targetSha} (--skip-local-mock-preflight)`,
       );
-    } else {
+    } else if (hasMockCheck) {
       const { checkFrozenMockExports } = await import("./check-test-mock-exports.mts");
       requireDispatch(
         checkFrozenMockExports(process.cwd(), targetSha) === 0,

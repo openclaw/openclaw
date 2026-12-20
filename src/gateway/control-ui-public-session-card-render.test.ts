@@ -87,7 +87,7 @@ describe("public session preview card", () => {
       quote: unspaced ? `${"W".repeat(2_000)}QUOTE_END` : CARD.quote,
     });
     const titles = [...document.querySelectorAll('text[font-size="56"]')];
-    const quotes = [...document.querySelectorAll('text[font-family="Instrument Serif"]')];
+    const quotes = [...document.querySelectorAll('text[font-size="33"]')];
     if (unspaced) {
       for (const lines of [titles, quotes]) {
         expect(lines).toHaveLength(3);
@@ -99,6 +99,59 @@ describe("public session preview card", () => {
     const gap = Number(quotes[0]?.getAttribute("y")) - Number(titles.at(-1)?.getAttribute("y"));
     expect(gap).toBeGreaterThan(50);
     expect(gap).toBeLessThan(80);
+  });
+
+  it("shows a text-only header on the dark default and custom backgrounds", () => {
+    for (const agentName of ["Scout", undefined]) {
+      for (const publicCard of [undefined, { backgroundColor: "#a3201c" }]) {
+        const { document } = render({ ...CARD, agentName, publicCard, status: undefined });
+        expect(Boolean(document.querySelector("radialGradient"))).toBe(!publicCard);
+        expect(document.querySelector("text")?.textContent).toBe(
+          agentName ?? "OpenClaw · Public session",
+        );
+        expect(document.querySelector("image, svg svg, g > circle")).toBeNull();
+      }
+    }
+  });
+
+  it("styles the existing public facts without mixing PR state into the session status", () => {
+    const card = {
+      ...CARD,
+      agentName: "Scout & Co",
+      repoSlug: "example-org/" + "long-repository-".repeat(8),
+      publicCard: { backgroundColor: "#fafafa" },
+      status: "Failed" as const,
+      worktree: { branch: "feature", files: 0, prState: "Merged" as const },
+    };
+    const { text, document } = render(card);
+    for (const value of [
+      "Scout & Co",
+      CARD.title,
+      CARD.quote,
+      "18 messages · example-org/",
+      CARD.host,
+      "Failed",
+    ]) {
+      expect(text).toContain(value);
+    }
+    expect(text).not.toContain("Merged");
+    expect(document.querySelector("text")?.getAttribute("fill")).toBe("#000000");
+    const worktree = { ...card.worktree, files: 3 };
+    expect(render({ ...card, worktree }).svg).toBe(
+      render({ ...card, worktree, publicCard: undefined }).svg,
+    );
+  });
+
+  it("keeps a full-width headline if supplied artwork cannot be decoded", async () => {
+    const worker = createPublicSessionCardRenderer();
+    onTestFinished(() => worker.dispose());
+    const publicCard = { backgroundColor: "#153255" };
+    const normal = await worker.render({ ...CARD, publicCard });
+    const artwork =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8";
+    expect(
+      (await worker.render({ ...CARD, publicCard: { ...publicCard, artwork } })).equals(normal),
+    ).toBe(true);
   });
 
   it("renders bundled fonts into a 1200 by 630 PNG through the worker", async () => {

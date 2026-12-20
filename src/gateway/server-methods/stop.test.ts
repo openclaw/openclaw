@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createGatewayHostLifecycle } from "../../cli/gateway-cli/host-lifecycle.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -109,18 +109,16 @@ it.each([
 });
 
 it("rejects an aborted request during stop preparation", async () => {
-  const reached = createDeferred();
-  const released = createDeferred();
+  const gate = createEnteredGate();
   readActiveGatewayLockIdentity.mockImplementationOnce(async () => {
-    reached.resolve();
-    await released.promise;
+    await gate.hold();
     return activeLock;
   });
   const abort = new AbortController();
   const { request, respond } = dispatchStop({ signal: abort.signal });
-  await reached.promise;
+  await gate.entered;
   abort.abort(new Error("stop request cancelled"));
-  released.resolve();
+  gate.release();
   await request;
   expect(prepareHostedGatewayStop).not.toHaveBeenCalled();
   expect(acceptStop).not.toHaveBeenCalled();

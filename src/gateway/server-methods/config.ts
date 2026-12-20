@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
@@ -22,6 +23,7 @@ import { isBuiltInModelProviderOverlayId } from "../../config/model-provider-ove
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import { redactConfigObject, restoreRedactedValues } from "../../config/redact-snapshot.js";
+import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayRuntimeConfigSchema,
@@ -37,6 +39,7 @@ import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
 } from "../../secrets/runtime-degraded-state.js";
+import { hasSameCredentialInputs } from "../../secrets/runtime-source-contract.js";
 import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
@@ -426,6 +429,27 @@ async function commitGatewayConfigWriteOrRespond(
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
     return null;
   }
+  for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
+    if (isDeepStrictEqual(settings, params.snapshot.config.gateway?.nodes?.ssh?.[name])) {
+      continue;
+    }
+    const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
+    const checked = await runSshMachineCommand({
+      machine: { name, settings },
+      argv: ["/bin/sh", "-c", ":"],
+      timeoutMs: 10_000,
+    }).catch(() => undefined);
+    if (!checked?.success) {
+      respondError(
+        params.respond,
+        ErrorCodes.INVALID_REQUEST,
+        checked?.hostKeyFailed
+          ? "SSH host key verification failed. Check the saved host key before retrying."
+          : "Couldn’t connect over SSH. Check the address, username, and SSH access.",
+      );
+      return null;
+    }
+  }
   const gateway = params.context.configRevisionProjector;
   const recoveryAtStart = configWriteRecovery.get(gateway);
   try {
@@ -468,7 +492,9 @@ async function commitGatewayConfigWriteOrRespond(
       undefined,
       errorShape(
         ErrorCodes.INVALID_REQUEST,
-        error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+        redactToolDetail(
+          error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+        ),
       ),
     );
     return null;
@@ -706,6 +732,9 @@ export const configHandlers: GatewayRequestHandlers = {
     }
     const writeConfig = validatedSubmission.validationCandidate;
     const validatedConfig = validatedSubmission.config;
+    if (hasSameCredentialInputs(sourceConfig, writeConfig)) {
+      copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
+    }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
       config: validatedConfig,
       respond,

@@ -265,7 +265,6 @@ describe("killProcessTree", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(killSpy).toHaveBeenCalledWith(-3333, "SIGTERM");
     expect(killSpy).not.toHaveBeenCalledWith(-3333, "SIGKILL");
-    expect(killSpy).not.toHaveBeenCalledWith(3333, "SIGKILL");
     expect(killSpy.mock.calls.every((call: unknown[]) => call[0] === -3333)).toBe(true);
   });
 

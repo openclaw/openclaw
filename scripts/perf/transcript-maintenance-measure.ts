@@ -18,8 +18,10 @@ const { values } = parseArgs({
   options: {
     workload: { type: "string", default: "version" },
     variant: { type: "string", default: "candidate" },
-    events: { type: "string", default: "14170" },
-    "event-bytes": { type: "string", default: "1050" },
+    events: { type: "string" },
+    history: { type: "string" },
+    payload: { type: "string" },
+    "event-bytes": { type: "string" },
     "background-mib": { type: "string", default: "0" },
     "profile-dir": { type: "string" },
     "fixture-root": { type: "string" },
@@ -41,12 +43,32 @@ if (values.workload === "code-mode-store") {
   const { measureCodeModeMaintenance } = await import("./transcript-maintenance-measure.worker.ts");
   assert(values.variant === "baseline" || values.variant === "candidate");
   assert(["all", "cold-replay", "unchanged", "append"].includes(values.phase));
+  const history = values.history ?? "all-matching";
+  assert(
+    history === "all-matching" || history === "mixed" || history === "mixed-pairs",
+    "Invalid --history",
+  );
+  const payload = values.payload ?? "random";
+  assert(payload === "random" || payload === "compressed", "Invalid --payload");
+  const events = integer(
+    values.events ?? (history === "all-matching" ? "14170" : "5041"),
+    "events",
+  );
+  assert(
+    history === "all-matching" || events === 5041,
+    "Mixed history requires 5,040 events plus a header",
+  );
   await measureCodeModeMaintenance({
     variant: values.variant,
+    history,
+    payload,
     iterations,
     sessions,
-    events: integer(values.events, "events"),
-    eventBytes: integer(values["event-bytes"], "event-bytes"),
+    events,
+    eventBytes: integer(
+      values["event-bytes"] ?? (payload === "compressed" ? "4096" : "1050"),
+      "event-bytes",
+    ),
     backgroundMiB: parseStrictIntegerOption({
       raw: values["background-mib"],
       label: "background-mib",
@@ -60,6 +82,8 @@ if (values.workload === "code-mode-store") {
     phase: values.phase,
   });
 } else {
+  assert(values.history === undefined, "--history requires --workload code-mode-store");
+  assert(values.payload === undefined, "--payload requires --workload code-mode-store");
   const ownerUrl = new URL(
     "../../src/config/sessions/session-transcript-maintenance-read.ts",
     import.meta.url,

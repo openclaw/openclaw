@@ -169,7 +169,7 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
     .split("\n")
     .map((line) => stripTitleLeadIn(line))
     .filter(({ text }) => text && !text.startsWith("```"));
-  const candidates = lines.filter(({ text }) => !text.endsWith(":"));
+  const candidates = lines.filter(({ text }) => !/[:：]$/u.test(text));
   const [first] = candidates;
   const chosen = (
     candidates.find(({ introduced }) => introduced) ??
@@ -179,7 +179,7 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
     first ??
     lines[0]
   )?.text;
-  if (!chosen || chosen.endsWith(":")) {
+  if (!chosen || /[:：]$/u.test(chosen)) {
     return null;
   }
   const title = truncateUtf16Safe(chosen, DASHBOARD_SESSION_TITLE_MAX_CHARS);
@@ -276,6 +276,7 @@ async function generateDashboardSessionTitle(params: {
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
+  streamParamsMode?: "preferred";
   utilityOnly?: boolean;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -327,6 +328,7 @@ async function generateDashboardSessionTitle(params: {
         ...(utilityModelRef ? { utilityModelRef } : {}),
         regularModelRef,
         ...(preferredProfile ? { preferredProfile } : {}),
+        streamParamsMode: params.streamParamsMode,
         normalizeLabel: normalizeDashboardSessionTitle,
         maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
         abortSignal: params.abortSignal,
@@ -375,7 +377,12 @@ export async function prepareDashboardSessionTitle(params: {
         }),
       );
     return sourceText
-      ? await generateDashboardSessionTitle({ ...params, sourceText, utilityOnly: true })
+      ? await generateDashboardSessionTitle({
+          ...params,
+          sourceText,
+          utilityOnly: true,
+          streamParamsMode: "preferred",
+        })
       : null;
   } catch {
     params.assertCurrent?.();
@@ -557,6 +564,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         agentId: params.agentId,
         entry: params.entry ?? entry,
         sourceText,
+        streamParamsMode:
+          autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,
         ...(abortSignal ? { abortSignal } : {}),
         ...(params.retryAfter ? { retryAfter: params.retryAfter } : {}),

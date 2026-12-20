@@ -79,7 +79,6 @@ vi.mock("../agents/auth-profiles/external-cli-sync.js", () => ({
   syncExternalCliCredentials: () => false,
 }));
 
-let clearConfigCache: typeof import("../config/config.js").clearConfigCache;
 let clearRuntimeConfigSnapshot: typeof import("../config/config.js").clearRuntimeConfigSnapshot;
 const suiteRootTracker = createSuiteTempRootTracker({ prefix: "openclaw-provider-auth-suite-" });
 
@@ -99,7 +98,7 @@ describe("resolveProviderAuths key normalization", () => {
 
   beforeAll(async () => {
     await suiteRootTracker.setup();
-    ({ clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/config.js"));
+    ({ clearRuntimeConfigSnapshot } = await import("../config/config.js"));
   });
 
   afterAll(async () => {
@@ -117,12 +116,10 @@ describe("resolveProviderAuths key normalization", () => {
         return token ? { token } : null;
       });
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   afterEach(() => {
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     vi.restoreAllMocks();
   });
 

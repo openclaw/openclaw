@@ -90,6 +90,34 @@ function gatewayPolicyDenial(reason: string): ToolAuthorizationError {
   return markToolExecutionRefused(new ToolAuthorizationError(reason), { kind: "blocked", reason });
 }
 
+function assertGatewayPolicyAction(
+  name: string,
+  actions: readonly string[] | undefined,
+  action: string | undefined,
+): void {
+  if (!action || !actions?.includes(action)) {
+    throw gatewayPolicyDenial(
+      `Gateway tool policy denies ${name} action "${action ?? "<missing>"}".`,
+    );
+  }
+}
+
+export function assertGatewayToolActionAllowed(
+  toolName: string,
+  action: string,
+  config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
+): void {
+  const policy = config?.tools?.gatewayPolicy;
+  if (!policy) {
+    return;
+  }
+  const name = normalizeToolPolicyName(toolName);
+  if (!toolAllowed(policy, name)) {
+    throw gatewayPolicyDenial(`Gateway tool policy denies tool "${name}".`);
+  }
+  assertGatewayPolicyAction(name, policyActions(policy, name), action.trim());
+}
+
 export function createGatewayToolPolicyAssertion(
   tool: GatewayToolPolicyTarget,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
@@ -117,11 +145,7 @@ export function createGatewayToolPolicyAssertion(
     }
     const action =
       isRecord(args) && typeof args.action === "string" ? args.action.trim() : undefined;
-    if (!action || !actions?.includes(action)) {
-      throw gatewayPolicyDenial(
-        `Gateway tool policy denies ${name} action "${action ?? "<missing>"}".`,
-      );
-    }
+    assertGatewayPolicyAction(name, actions, action);
   };
 }
 

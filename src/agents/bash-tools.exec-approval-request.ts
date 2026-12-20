@@ -2,6 +2,7 @@ import {
   asDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
@@ -14,7 +15,9 @@ import type {
   SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
+import { normalizeToolApprovalNote } from "../shared/tool-approval-reviews.js";
 import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decision.js";
+import type { ExecHostCommandParams } from "./bash-tools.exec-types.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -37,6 +40,7 @@ type RequestExecApprovalDecisionParams = {
   host: "gateway" | "node";
   security: ExecSecurity;
   ask: ExecAsk;
+  acceptsNote?: boolean;
   warningText?: string;
   commandSpans?: ExecApprovalCommandSpan[];
   unavailableDecisions?: readonly ExecApprovalUnavailableDecision[];
@@ -63,14 +67,17 @@ type ExecApprovalRequestToolParams = RequestExecApprovalDecisionParams & {
 
 type ParsedDecision = { present: boolean; value: string | null };
 
-function parseDecision(value: unknown): ParsedDecision {
-  if (!value || typeof value !== "object") {
+function parseDecision(
+  value: unknown,
+  approvalDetails?: ExecHostCommandParams["approvalDetails"],
+): ParsedDecision {
+  if (!isRecord(value) || !Object.hasOwn(value, "decision")) {
     return { present: false, value: null };
   }
-  if (!Object.hasOwn(value, "decision")) {
-    return { present: false, value: null };
+  const { decision, note } = value;
+  if (approvalDetails && note) {
+    approvalDetails.approvalNote = normalizeToolApprovalNote({ decision, text: note });
   }
-  const decision = (value as { decision?: unknown }).decision;
   return { present: true, value: typeof decision === "string" ? decision : null };
 }
 
@@ -92,6 +99,7 @@ export function isExecApprovalRunAbortedError(error: unknown): boolean {
 async function registerExecApprovalRequest(
   params: ExecApprovalRequestToolParams,
   transport?: ExecApprovalTransport,
+  approvalDetails?: ExecHostCommandParams["approvalDetails"],
 ): Promise<ExecApprovalRegistration> {
   if (transport) {
     const registration = await transport.request(params);
@@ -105,17 +113,22 @@ async function registerExecApprovalRequest(
     { expectFinal: false },
   );
   markToolDecisionRecorded();
-  const decision = parseDecision(registrationResult);
+  const decision = parseDecision(registrationResult, approvalDetails);
   const id = parseString(registrationResult?.id) ?? params.id;
   const expiresAtMs =
     asDateTimestampMs(registrationResult?.expiresAtMs) ?? resolveDefaultExecApprovalExpiresAtMs();
   if (decision.present) {
     return { id, expiresAtMs, finalDecision: decision.value };
   }
-  return { id, expiresAtMs };
+  const hasAlternateDeliveryRoute =
+    registrationResult?.status === "accepted" &&
+    (registrationResult.deliveryRoute === "approval-client" ||
+      registrationResult.deliveryRoute === "forwarder");
+  return { id, expiresAtMs, ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}) };
 }
 
 export async function resolveRegisteredExecApprovalDecision(params: {
+  approvalDetails?: ExecHostCommandParams["approvalDetails"];
   approvalTransport?: ExecApprovalTransport;
   approvalId: string;
   expiresAtMs?: number;
@@ -147,7 +160,7 @@ export async function resolveRegisteredExecApprovalDecision(params: {
     ) {
       throw new ExecApprovalRunAbortedError();
     }
-    return parseDecision(decisionResult).value;
+    return parseDecision(decisionResult, params.approvalDetails).value;
   } catch (err) {
     if (isApprovalNotFoundError(err)) {
       return null;
@@ -162,6 +175,7 @@ type HostExecApprovalParams = Omit<
   RequestExecApprovalDecisionParams,
   "id" | "cwd" | "deliverToApprovalClientsOnly"
 > & {
+  approvalDetails?: ExecHostCommandParams["approvalDetails"];
   approvalTransport?: ExecApprovalTransport;
   approvalId: string;
   workdir: string | undefined;
@@ -230,6 +244,7 @@ async function buildHostApprovalDecisionParams(
     host: params.host,
     security: params.security,
     ask: params.ask,
+    ...(params.approvalDetails ? { acceptsNote: true } : {}),
     warningText: params.warningText,
     commandSpans,
     ...(params.unavailableDecisions?.length
@@ -262,6 +277,7 @@ export async function registerExecApprovalRequestForHostOrThrow(
     return await registerExecApprovalRequest(
       await buildHostApprovalDecisionParams(params),
       params.approvalTransport,
+      params.approvalDetails,
     );
   } catch (err) {
     throw new Error(`Exec approval registration failed: ${String(err)}`, { cause: err });

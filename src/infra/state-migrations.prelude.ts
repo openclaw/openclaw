@@ -29,7 +29,7 @@ export function buildUnresolvedBlockedPreludeSteps(
   invocationPurpose: LegacyStateMigrationInvocationPurpose,
 ): LegacyStateMigrationStep[] {
   const ids = [
-    ...(mode === "doctor"
+    ...(mode === "doctor" && invocationPurpose === "doctor"
       ? [
           "session-entry-state-preparation",
           "media-persistence",
@@ -38,6 +38,9 @@ export function buildUnresolvedBlockedPreludeSteps(
         ]
       : []),
     ...(invocationPurpose === "doctor" ? ["transcript-directives"] : []),
+    ...(mode === "doctor" && invocationPurpose === "doctor"
+      ? ["worker-placement-execution-mode"]
+      : []),
     ...(mode === "doctor"
       ? ["profile-workspace", "plugin-migration-preparation", "orphan-session-keys"]
       : []),
@@ -190,7 +193,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   agentDatabaseTargets: readonly { agentId: string; path: string }[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   integrityCheck?: "quick" | "full";
-  reuseCleanCloseIntegrity?: boolean;
   inspectedSessionEntryPaths?: readonly string[];
   orphanSessionStores?: ReturnType<typeof inspectOrphanSessionStoreEndpoints>;
   pluginSessionStoreAgentIds: readonly string[];
@@ -259,7 +261,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
     params.inspectedSessionEntryPaths?.filter((pathname) => !versionMigrationPaths.has(pathname)),
   );
   const steps: LegacyStateMigrationStep[] = [];
-  if (params.mode === "doctor") {
+  if (params.mode === "doctor" && params.invocationPurpose === "doctor") {
     steps.push(
       sharedStep(
         "session-entry-state-preparation",
@@ -295,7 +297,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
       sharedStep("media-persistence", agentPersistence, agentPersistence, () =>
         migrateLegacyMediaPersistence({
           ...agentMigrationOptions,
-          reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
           isSessionEntryStatePrepared: (target) =>
             inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
           prepareSessionEntryState: async (target) => {
@@ -388,6 +389,15 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   }
   if (params.mode !== "doctor") {
     return steps;
+  }
+  if (params.invocationPurpose === "doctor") {
+    steps.push(
+      sharedStep("worker-placement-execution-mode", [stateDatabase], [stateDatabase], async () => {
+        const { migrateWorkerPlacementExecutionMode } =
+          await import("../commands/doctor-worker-placement-execution-mode.js");
+        return await migrateWorkerPlacementExecutionMode(stateEnv, { config: params.config });
+      }),
+    );
   }
   const profileParams = { config: params.config, env: params.env, homedir: params.homedir };
   const profileWorkspace = (

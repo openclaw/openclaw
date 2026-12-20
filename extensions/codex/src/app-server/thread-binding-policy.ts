@@ -1,3 +1,7 @@
+import {
+  createExactToolMatcher,
+  type ToolGrantOptions,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
@@ -128,10 +132,14 @@ export function isTransientWebSearchRestriction(
   if (params.persistentWebSearchAllowed !== undefined) {
     return params.persistentWebSearchAllowed;
   }
-  if (params.params.toolsAllow === undefined) {
+  const { exactToolGrant, toolsAllow: names }: ToolGrantOptions = params.params;
+  if (exactToolGrant) {
+    return !createExactToolMatcher(exactToolGrant)("web_search");
+  }
+  if (names === undefined) {
     return false;
   }
-  return !params.params.toolsAllow.some((name) => {
+  return !names.some((name) => {
     const normalized = normalizeCodexDynamicToolName(name);
     return normalized === "*" || normalized === "web_search";
   });

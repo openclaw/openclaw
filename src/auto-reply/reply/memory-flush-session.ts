@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
@@ -74,11 +73,10 @@ export async function prepareMemoryFlushSession(params: {
   > & { sessionFile: string };
 }
 
-export async function ensureMemoryFlushTargetFile(params: {
+export function assertMemoryFlushTargetPath(params: {
   workspaceDir: string;
   relativePath: string;
-  assertCurrent: () => void;
-}): Promise<void> {
+}): void {
   const workspaceDir = normalizeOptionalString(params.workspaceDir);
   const relativePath = normalizeOptionalString(params.relativePath);
   if (!workspaceDir || !relativePath || path.isAbsolute(relativePath)) {
@@ -93,14 +91,5 @@ export async function ensureMemoryFlushTargetFile(params: {
     path.isAbsolute(targetRelativePath)
   ) {
     throw new Error("Memory flush target path must stay inside the workspace");
-  }
-  params.assertCurrent();
-  await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
-  params.assertCurrent();
-  const handle = await fs.promises.open(targetPath, "a");
-  try {
-    params.assertCurrent();
-  } finally {
-    await handle.close();
   }
 }

@@ -205,7 +205,8 @@ function mapImapAuthStrength(
   }
   const trusted = headers.find(
     (header) =>
-      header.dmarc === "pass" && account.senderAuth.trustedAuthservIds.includes(header.authservId),
+      header.dmarc === "pass" &&
+      account.senderAuth.trustedAuthservIds.includes(header.authservId.toLowerCase()),
   );
   if (trusted && account.senderAuth.acceptTrustedAuthservId) {
     return { strength: "asserted", reason: "trusted-authserv-dmarc-pass", transient: false };

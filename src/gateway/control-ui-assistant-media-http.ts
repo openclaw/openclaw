@@ -33,6 +33,12 @@ import {
   verifyAssistantMediaTicket,
 } from "./assistant-media-policy.js";
 import {
+  deviceFolderAbsolutePath,
+  deviceFolderHomeReference,
+  deviceFolderRelativePath,
+  respondDeviceFolderAssistantMedia,
+} from "./control-ui-assistant-media-device-folder.js";
+import {
   normalizeAssistantMediaSource,
   openAssistantMedia,
   respondAssistantMediaReadFailure,
@@ -61,6 +67,7 @@ import {
 } from "./ingress-attribution.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import { projectPendingInputMessage } from "./server-methods/chat-pending-inputs.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import { readSessionMessageByIdAsync } from "./session-transcript-readers.js";
 
 type MediaPolicy = NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>;
@@ -123,7 +130,10 @@ function messageMediaSources(message: unknown): string[] {
 }
 
 function mediaIdentity(source: string, policy: MediaPolicy) {
-  const normalized = normalizeAssistantMediaSource(source);
+  const normalized =
+    policy.deviceFolder && source.trim().startsWith("~")
+      ? source.trim()
+      : normalizeAssistantMediaSource(source);
   if (!normalized) {
     return undefined;
   }
@@ -132,6 +142,12 @@ function mediaIdentity(source: string, policy: MediaPolicy) {
     return `media://inbound/${encodeURIComponent(inbound.id)}`;
   }
   const resolved = resolveAssistantMediaSource(normalized, policy);
+  if (resolved && policy.deviceFolder) {
+    return (
+      deviceFolderAbsolutePath(resolved, policy.deviceFolder) ??
+      deviceFolderHomeReference(resolved, policy.deviceFolder)
+    );
+  }
   return resolved && path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
 }
 
@@ -230,6 +246,12 @@ export async function handleControlUiAssistantMediaRequest(
     basePath?: string;
     config?: OpenClawConfig;
     agentId?: string;
+    getGatewayRequestContext?: () =>
+      | Pick<
+          GatewayRequestContext,
+          "workerSessionPlacementService" | "workerEnvironmentService" | "nodeRegistry"
+        >
+      | undefined;
   },
 ): Promise<boolean> {
   const urlRaw = req.url;
@@ -247,7 +269,9 @@ export async function handleControlUiAssistantMediaRequest(
     return false;
   }
   applyControlUiSecurityHeaders(res, getRemoteControlUiIngressContext(req));
-  let source = normalizeAssistantMediaSource(url.searchParams.get("source") ?? "");
+  const requestedSource = (url.searchParams.get("source") ?? "").trim();
+  const homeRelative = requestedSource.startsWith("~");
+  let source = homeRelative ? requestedSource : normalizeAssistantMediaSource(requestedSource);
   if (!source) {
     respondControlUiNotFound(res);
     return true;
@@ -325,7 +349,10 @@ export async function handleControlUiAssistantMediaRequest(
     return true;
   }
   using mediaPolicy = { ...policy, [Symbol.dispose]: () => policy.release() };
-  const resolvedSource = resolveAssistantMediaSource(source, policy);
+  if (homeRelative && !policy.deviceFolder) {
+    source = normalizeAssistantMediaSource(source);
+  }
+  const resolvedSource = source ? resolveAssistantMediaSource(source, policy) : null;
   if (!resolvedSource) {
     respondControlUiNotFound(res);
     return true;
@@ -372,6 +399,23 @@ export async function handleControlUiAssistantMediaRequest(
       assertCurrentPolicy();
       publish();
     });
+  if (policy.deviceFolder && deviceFolderRelativePath(source, policy.deviceFolder)) {
+    await respondDeviceFolderAssistantMedia({
+      req,
+      res,
+      source,
+      policy,
+      folder: policy.deviceFolder,
+      agentId,
+      context: opts?.getGatewayRequestContext?.(),
+      isMetaRequest,
+      signal: requestAbort.signal,
+      assertCurrent: assertCurrentPolicy,
+      publishResponse,
+      sendJson: (status, body) => sendControlUiJson(res, status, body),
+    });
+    return true;
+  }
   if (isMetaRequest) {
     const { assertSourceCurrent, ...availability } = await resolveAssistantMediaAvailability(
       source,

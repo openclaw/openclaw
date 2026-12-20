@@ -376,13 +376,19 @@ export function toCodexDynamicToolProgressResponse(
     protocolResponse.success && !response.asyncStarted
       ? readAutomationToolCreation(toolName, transcriptDetails)
       : undefined;
-  if (response.asyncStarted !== true && !mcpAppPreview && !automationCreation) {
+  const note = transcriptDetails?.approvalNote;
+  const approvalNote =
+    isJsonObject(note) && typeof note.text === "string" && typeof note.decision === "string"
+      ? { decision: note.decision, text: note.text }
+      : undefined;
+  if (response.asyncStarted !== true && !mcpAppPreview && !automationCreation && !approvalNote) {
     return protocolResponse;
   }
   return {
     ...protocolResponse,
     details: {
       ...(mcpAppPreview ? { mcpAppPreview } : {}),
+      ...(approvalNote ? { approvalNote } : {}),
       ...(response.asyncStarted ? { async: true, status: "started" } : {}),
       ...(automationCreation ? { automationCreation } : {}),
     },

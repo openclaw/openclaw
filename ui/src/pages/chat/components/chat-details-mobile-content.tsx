@@ -133,7 +133,7 @@ export type ChatDetailsMobilePage =
       content: Omit<GitHubPublicationMobileProps, "presented" | "branch">;
     };
 
-export type ChatDetailsMobileContentProps = ChatDetailsMobileRegionProps & {
+type ChatDetailsMobileContentProps = ChatDetailsMobileRegionProps & {
   page: ChatDetailsMobilePage;
 };
 

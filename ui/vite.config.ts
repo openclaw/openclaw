@@ -6,7 +6,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
-import { gzip } from "libdeflate";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import {
   runnerImport,
@@ -31,6 +30,7 @@ import {
   controlUiIsolatedDesktopRuntimePlugin,
 } from "./config/control-ui-chunking.ts";
 import { createControlUiDevGateway } from "./config/control-ui-dev-gateway.ts";
+import { gzipControlUiAsset } from "./config/control-ui-gzip.ts";
 import { controlUiHoverGuardPlugin } from "./config/control-ui-hover-guard.ts";
 import { controlUiLocaleModulesPlugin } from "./config/control-ui-locales.ts";
 import { controlUiNavigationPreloadsPlugin } from "./config/control-ui-navigation-preloads.ts";
@@ -108,7 +108,7 @@ export async function createControlUiPrecompressedAssetVariants(
         fileName === "sw.js" || bootAssets.has(fileName) ? 11 : 10,
     },
   });
-  const gzipped = Buffer.from(gzip(body, 12));
+  const gzipped = Buffer.from(gzipControlUiAsset(body));
   const variants = [
     { fileName: `${fileName}.br`, source: await brotli },
     { fileName: `${fileName}.gz`, source: gzipped },
@@ -583,6 +583,7 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
       const logger = this.environment.logger;
       let completed = 0;
       let sidecars = 0;
+      const gzipAssets: string[] = [];
       let lastProgressAt = performance.now();
       logger.info("Control UI precompression: starting");
       const compressAsset = async (output: (typeof bundle)[string]) => {
@@ -597,6 +598,9 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         }
         for (const variant of variants) {
           fs.writeFileSync(path.join(buildOutDir, variant.fileName), variant.source);
+          if (variant.fileName.endsWith(".gz")) {
+            gzipAssets.push(output.fileName);
+          }
         }
         completed++;
         sidecars += variants.length;
@@ -625,6 +629,10 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
           throw result.reason;
         }
       }
+      fs.writeFileSync(
+        path.join(buildOutDir, "assets/gzip.list"),
+        gzipAssets.toSorted().join("\n"),
+      );
       logger.info(`Control UI precompression complete: ${completed} assets (${sidecars} sidecars)`);
     },
   };
