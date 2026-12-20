@@ -178,7 +178,9 @@ export async function finishGatewayStartup(params: {
       admitsNodeSetupCompletion: workerEnvironmentService?.admitsNodeSetupCompletion,
       gatewayMethods: runtimeState.gatewayMethods,
       events: GATEWAY_EVENTS.filter(
-        (event) => gatewaySubsystems.portals || !event.startsWith("portal."),
+        (event) =>
+          (gatewaySubsystems.nodes || !event.startsWith("node.")) &&
+          (gatewaySubsystems.portals || !event.startsWith("portal.")),
       ),
       logGateway: log,
       logHealth,
@@ -634,7 +636,7 @@ export async function finishGatewayStartup(params: {
         runtime.hostDesktopService.reconcileRuntimePolicy(),
         runtime.gatewayComputerService.reconcileRuntimePolicy(),
         workerEnvironmentService?.reconcileDesktopPolicy(),
-        runtime.nodeDesktopService.reconcileRuntimePolicy(),
+        runtime.nodeDesktopService?.reconcileRuntimePolicy(),
         runtimeState.discovery?.update({ mdnsMode: nextConfig.discovery?.mdns?.mode }),
         (async () => {
           const customPluginUiEnabled = isCustomPluginUiEnabled(nextConfig);
@@ -660,7 +662,7 @@ export async function finishGatewayStartup(params: {
       const rateLimit = nextConfig.gateway?.auth?.rateLimit;
       authRateLimiter.updateConfig(rateLimit);
       browserAuthRateLimiter.updateConfig({ ...rateLimit, exemptLoopback: false });
-      nodeReapprovalCoordinator.updateConfig(rateLimit);
+      nodeReapprovalCoordinator?.updateConfig(rateLimit);
       terminalLaunchPolicy.commitConfig();
       workerEnvironmentService?.schedulePreparedRefill();
     },
