@@ -10,7 +10,7 @@ type MarkdownCodeRegion = {
 
 export function findMarkdownCodeRegions(
   text: string,
-  options?: { includeFenceBounds?: boolean; ignoreInlineCodeOpenersOnLines?: ReadonlySet<number> },
+  options?: { includeFenceBounds?: boolean; literalBacktickOffsets?: ReadonlySet<number> },
 ): MarkdownCodeRegion[] {
   if (!/[`~\t]| {4}/u.test(text)) {
     return [];
@@ -18,8 +18,8 @@ export function findMarkdownCodeRegions(
   const parser = parse({
     extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()],
   });
-  const ignoredLines = options?.ignoreInlineCodeOpenersOnLines;
-  if (ignoredLines?.size) {
+  const literalBackticks = options?.literalBacktickOffsets;
+  if (literalBackticks?.size) {
     const backtick = "`".charCodeAt(0);
     const constructs = parser.constructs.text[backtick];
     if (Array.isArray(constructs)) {
@@ -29,7 +29,8 @@ export function findMarkdownCodeRegions(
             ...construct,
             previous(code) {
               return (
-                !ignoredLines.has(this.now().line) && (construct.previous?.call(this, code) ?? true)
+                !literalBackticks.has(this.now().offset) &&
+                (construct.previous?.call(this, code) ?? true)
               );
             },
           };

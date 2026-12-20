@@ -10,6 +10,7 @@ import {
   createStreamingDirectiveAccumulator,
   createStreamingDirectiveSnapshotAccumulator,
   splitTrailingDirective,
+  streamingMediaPrefix,
 } from "../auto-reply/reply/streaming-directives.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
@@ -625,12 +626,7 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       params.next.endsWith(params.appendDelta) &&
       !params.appendDelta.includes("[[") &&
       !params.appendDelta.endsWith("[") &&
-      !/(?:^|[\r\n])[^\S\r\n]*(?:[*_]{1,2}|`+[ \t]*)?MEDIA:/iu.test(
-        settledDirectiveSource.slice(-1) + params.appendDelta,
-      ) &&
-      !/(?:^|[\r\n])[\t ]*(?:[*_]{1,2}|`+[ \t]*)?(?:M|ME|MED|MEDI|MEDIA)$/iu.test(
-        settledDirectiveSource.slice(-1) + params.appendDelta,
-      )
+      !streamingMediaPrefix.test(settledDirectiveSource.slice(-1) + params.appendDelta)
     ) {
       text = settledDirectiveText + params.appendDelta;
       delta = params.appendDelta;

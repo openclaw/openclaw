@@ -17,11 +17,22 @@ import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
 const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
 
+type MediaDirectiveMode = boolean | "redact-plain" | "redact-all";
+
 function mediaDirectiveLine(
   line: string,
   offset: number,
   region: ReturnType<typeof findCodeRegions>[number] | undefined,
+  mode: MediaDirectiveMode,
 ): string | undefined {
+  if (mode === "redact-plain" || mode === "redact-all") {
+    if (/^\s*MEDIA:/i.test(line)) {
+      return line;
+    }
+    if (mode === "redact-plain") {
+      return undefined;
+    }
+  }
   const trimmed = line.trim();
   const start = offset + line.length - line.trimStart().length;
   if (region && region.start <= start && start < region.end) {
@@ -57,10 +68,9 @@ function unwrapMediaDirective(line: string): string | undefined {
   return closesEarly ? undefined : inner;
 }
 
-function mediaFilenameLines(lines: readonly string[]): Set<number> {
-  const filenames = new Set<number>();
-  for (let i = 0; i < lines.length; i += 2) {
-    const line = expectDefined(lines[i], "media output line");
+function mediaFilenameBackticks(text: string): Set<number> {
+  const offsets = new Set<number>();
+  for (const { 0: line, index } of text.matchAll(/[^\r\n]+/g)) {
     if (!line.includes("`")) {
       continue;
     }
@@ -68,16 +78,29 @@ function mediaFilenameLines(lines: readonly string[]): Set<number> {
     if (!payload) {
       continue;
     }
-    const candidate = cleanCandidate(payload);
-    if (
-      beginsIndependentMediaSource(candidate) ||
-      looksLikeLocalFilePath(candidate) ||
-      HAS_FILE_EXT.test(candidate)
-    ) {
-      filenames.add(i / 2 + 1);
+    const parts =
+      readQuotedMediaReferenceList(payload) ??
+      (unwrapQuoted(payload) !== undefined ? [payload] : payload.split(/\s+/));
+    let cursor = line.indexOf(payload);
+    for (const part of parts) {
+      const start = line.indexOf(part, cursor);
+      cursor = start + part.length;
+      const filename = unwrapQuoted(part) ?? cleanCandidate(part);
+      if (
+        !filename.includes("`") ||
+        (!beginsIndependentMediaSource(filename) &&
+          !looksLikeLocalFilePath(filename) &&
+          !HAS_FILE_EXT.test(filename))
+      ) {
+        continue;
+      }
+      const base = index + start + part.indexOf(filename);
+      for (const tick of filename.matchAll(/`+/g)) {
+        offsets.add(base + tick.index);
+      }
     }
   }
-  return filenames;
+  return offsets;
 }
 
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
@@ -407,7 +430,7 @@ export function splitMediaOutput(
   raw: string,
   options: {
     extractAudioDirectives?: boolean;
-    extractMediaDirectives?: boolean;
+    extractMediaDirectives?: MediaDirectiveMode;
     preserveTrailingWhitespace?: boolean;
     onAudioDirective?: () => void;
   } = {},
@@ -433,7 +456,7 @@ export function splitMediaOutput(
           inlineExtraction.allowlist.map((source) => [normalizeMediaSource(source.trim()), source]),
         );
   const extractInlineMedia = inlineExtraction !== undefined;
-  const extractMediaDirectives = options.extractMediaDirectives !== false;
+  const extractMediaDirectives = options.extractMediaDirectives ?? true;
   const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
   const mayContainInlineMedia =
     extractInlineMedia && (trimmedRaw.includes("![") || /file:|sandbox:\//i.test(trimmedRaw));
@@ -468,8 +491,10 @@ export function splitMediaOutput(
 
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
   const codeRegions = findCodeRegions(trimmedRaw, {
-    ignoreInlineCodeOpenersOnLines:
-      mayContainMediaToken && trimmedRaw.includes("`") ? mediaFilenameLines(lines) : undefined,
+    literalBacktickOffsets:
+      extractMediaDirectives !== "redact-plain" && mayContainMediaToken && trimmedRaw.includes("`")
+        ? mediaFilenameBackticks(trimmedRaw)
+        : undefined,
   });
   const keptLines: string[] = [];
   let keptSeparator = "";
@@ -499,7 +524,7 @@ export function splitMediaOutput(
       region = codeRegions[++regionIndex];
     }
     const directive = extractMediaDirectives
-      ? mediaDirectiveLine(line, lineOffset, region)
+      ? mediaDirectiveLine(line, lineOffset, region, extractMediaDirectives)
       : undefined;
     const lineMedia: InlineMediaMatch[] = [];
     for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {

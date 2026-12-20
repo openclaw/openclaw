@@ -17,9 +17,9 @@ describe("range-only Markdown ownership", () => {
     ).toEqual(["`shown`", "`linked`"]);
   });
 
-  it("can prevent inline code from opening on a line without preventing a close", () => {
+  it("can prevent a backtick from opening inline code without preventing a close", () => {
     const text = "a`b\r\nUse `example\r\nc`d";
-    const options = { ignoreInlineCodeOpenersOnLines: new Set([1, 3]) };
+    const options = { literalBacktickOffsets: new Set([text.indexOf("`"), text.lastIndexOf("`")]) };
     const spans = findMarkdownCodeRegions(text, options);
     expect(spans.map(({ start, end }) => text.slice(start, end))).toEqual(["`example\r\nc`"]);
     expect(findMarkdownCodeRegions(text).map(({ start, end }) => text.slice(start, end))).toEqual([

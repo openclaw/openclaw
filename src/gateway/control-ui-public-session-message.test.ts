@@ -35,3 +35,15 @@ it.each([
 ])("public share text: $name", ({ row, expected }) => {
   expect(publicSessionMessageText({ role: "assistant", ...row })).toBe(expected);
 });
+
+it.each(["**", "_", "`"])("keeps %s MEDIA examples only in user text", (marker) => {
+  const example = `${marker}MEDIA:https://example.com/chart.png${marker}`;
+  const content = `${example}\nMEDIA:./private/hidden.pdf`;
+  expect(publicSessionMessageText({ role: "user", content })).toBe(example);
+  expect(publicSessionMessageText({ role: "assistant", content })).toBe("");
+});
+
+it.each(["user", "assistant"])("still hides plain media paths within multiline %s text", (role) => {
+  const content = "Use `example\nMEDIA:./private/hidden.pdf\nend`";
+  expect(publicSessionMessageText({ role, content })).toBe("Use `example\nend`");
+});

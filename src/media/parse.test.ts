@@ -123,6 +123,31 @@ describe("splitMediaFromOutput", () => {
     },
   );
 
+  it.each(["MEDIA: `/workspace/example.png", "MEDIA: /tmp/file.png `example"])(
+    "preserves a multiline code opener after a MEDIA prefix: %s",
+    (line) => {
+      const example = "**MEDIA:deliveries/clip.mp4**\n`";
+      const result = splitMediaFromOutput(`${line}\n${example}`);
+      expect(result.mediaUrls).not.toContain("deliveries/clip.mp4");
+      expect(result.text).toContain(example);
+    },
+  );
+
+  it("leaves a parenthesized code example after a media path literal", () => {
+    const example = "**MEDIA:deliveries/example.mp4**\n`)";
+    const result = splitMediaFromOutput(`MEDIA:/tmp/preview.png (\`example\n${example}`);
+    expect(result.mediaUrls).not.toContain("deliveries/example.mp4");
+    expect(result.text).toContain(example);
+  });
+
+  it("retains literal backticks in separate file references on the same line", () => {
+    expectOrderedMediaOutputCase('MEDIA:/tmp/a.png /tmp/b`c.png\nMEDIA:"/tmp/d`e.png"', [
+      "/tmp/a.png",
+      "/tmp/b`c.png",
+      "/tmp/d`e.png",
+    ]);
+  });
+
   it("keeps filename backticks out of the next Markdown code span", () => {
     const first = 'MEDIA:"/tmp/a`b.png"';
     const example = "`example\n**MEDIA:deliveries/clip.mp4**\n`";

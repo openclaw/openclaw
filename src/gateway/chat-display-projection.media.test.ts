@@ -28,6 +28,7 @@ import {
 import { projectChatDisplayMessages as project } from "./chat-display-projection.js";
 import { CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES } from "./chat-history-budget.js";
 import { publicSessionMessageText } from "./control-ui-public-session-message.js";
+import { normalizeLiveAssistantBufferedText } from "./live-chat-projector.js";
 import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
 import { SessionHistorySseState } from "./session-history-state.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
@@ -303,6 +304,13 @@ it("preserves error-turn media after a later reply", () => {
 
 const managedUrl = "./attachment-catalog-tiny/demo.jpg";
 const delivery = { mediaUrls: [managedUrl] };
+it.each(["\u00a0**MEDIA:deliveries/clip.mp4", "`\u00a0MEDIA:deliveries/clip.mp4"])(
+  "holds an unfinished wrapped MEDIA path with Unicode whitespace: %s",
+  (line) => {
+    expect(normalizeLiveAssistantBufferedText(`Video\n${line}`).trimEnd()).toBe("Video");
+  },
+);
+
 it("hides a managed relative MEDIA line with emphasis before the attachment arrives", () => {
   const source = assistant({
     openclawDelivery: delivery,
