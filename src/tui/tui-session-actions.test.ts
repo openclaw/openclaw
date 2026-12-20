@@ -1561,7 +1561,7 @@ describe("tui session actions", () => {
         }),
       );
 
-      await expect(staleHistory).resolves.toEqual({ loaded: false });
+      await expect(staleHistory).resolves.toEqual({ loaded: false, superseded: true });
       await staleSessionInfo;
 
       expect(state).toMatchObject({
