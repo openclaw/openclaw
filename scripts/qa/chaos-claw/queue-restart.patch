@@ -1,499 +1,3 @@
-diff --git a/scripts/qa/chaos-claw/healthy-views.test-support.ts b/scripts/qa/chaos-claw/healthy-views.test-support.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..d9cc8334aee2a81566643dfd1149473f6aeb0031
---- /dev/null
-+++ b/scripts/qa/chaos-claw/healthy-views.test-support.ts
-@@ -0,0 +1,187 @@
-+import assert from "node:assert/strict";
-+import { randomUUID } from "node:crypto";
-+import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
-+import { makeSettledChild } from "../../../src/agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
-+import {
-+  buildRequesterSettleWakeIdentity,
-+  isRequesterSettleWakeForRun,
-+} from "../../../src/agents/subagents/registry/subagent-requester-settle-identity.js";
-+import { createSessionActorMemoryPending } from "../../../src/config/sessions/session-actor-memory-pending.js";
-+import { createMemoryTestState } from "../../../src/config/sessions/session-actor-memory-publication.test-support.js";
-+import type { Space } from "./healthy-views.js";
-+import type { ProofTrace } from "./observed-lineage.js";
-+
-+export const spaces = {
-+  reply: { name: "reply", axes: ["receipt", "point", "blocks"],
-+    legal: (bits: number) => !(bits & 4) || !!(bits & 2) },
-+  queue: { name: "queue", axes: ["transcript"], legal: () => true },
-+  child: { name: "child", axes: ["retained"], legal: () => true },
-+} as const satisfies Record<string, Space>;
-+
-+type Lane = keyof typeof spaces;
-+const value = "same healthy answer";
-+type Seen = (axis: string, variant: boolean) => void;
-+
-+// Keep the keyed proposition constant within an epoch. Each call constructs a
-+// separate projection. The binding root is never a replaceable parameter.
-+export function adapter(lane: Lane) {
-+  const epoch = randomUUID();
-+  const sessionId = randomUUID();
-+  const scope = { sessionId, sessionKey: "agent:main:fixture-" + sessionId };
-+  const runId = randomUUID();
-+  const eventId = randomUUID();
-+  const sibling = randomUUID();
-+  const key = runId + ":user";
-+  const sourceId = randomUUID();
-+  const aggregate = randomUUID() + ":collected";
-+  const answerKey = runId + ":answer";
-+
-+  async function reply(bits: number, seen: Seen) {
-+    const receipt = Boolean(bits & 1);
-+    const point = Boolean(bits & 2);
-+    const blocks = Boolean(bits & 4);
-+    const expected = {
-+      id: eventId, ...(receipt ? { idempotencyKey: answerKey } : { runId }),
-+    };
-+    const assistant = {
-+      role: "assistant",
-+      __openclaw: expected,
-+      content: blocks ? [{ type: "text", text: value }] : value,
-+    };
-+    const inline = point
-+      ? { role: "assistant", content: "…", __openclaw: { ...expected, truncated: true, reason: "oversized" } }
-+      : assistant;
-+    const page = [
-+      { role: "user", content: "question", __openclaw: { idempotencyKey: key } },
-+      inline,
-+      { role: "user", content: "question", __openclaw: { idempotencyKey: sibling + ":user" } },
-+      { role: "assistant", content: value, __openclaw: { id: sibling, runId: sibling } },
-+    ];
-+    const callbacks: unknown[] = [];
-+    const methods: string[] = [];
-+    let expansion: typeof assistant | undefined;
-+    const output = await recoverTerminalReply({
-+      scope, runId, signal: new AbortController().signal,
-+      result: {terminalReceipt: {runId, sessionId,
-+        ...(receipt ? {assistantTranscriptIdempotencyKey: answerKey} : {})}},
-+      request: async (method, params) => {
-+        assert.equal(params.sessionKey, scope.sessionKey);
-+        methods.push(method);
-+        if (method === "chat.history") {
-+          assert.equal(params.limit, 200);
-+          assert.equal(params.offset, undefined);
-+          return { sessionId, messages: page, hasMore: false };
-+        }
-+        assert.equal(method, "chat.message.get");
-+        assert.equal(params.messageId, eventId);
-+        assert.notEqual(inline, assistant);
-+        expansion = assistant;
-+        return {ok: true, message: expansion};
-+      },
-+      onMessage: (row) => callbacks.push(row),
-+    });
-+    assert.deepEqual(methods, point ? ["chat.history", "chat.message.get"] : ["chat.history"]);
-+    assert.deepEqual(output, {outputText: value});
-+    assert.equal(callbacks.length, 1);
-+    assert.equal(callbacks[0], assistant);
-+    assert.equal(assistant.__openclaw.id, eventId);
-+    const fromPoint = expansion !== undefined && expansion === callbacks[0];
-+    assert.notEqual(inline === callbacks[0], fromPoint);
-+    if ("runId" in assistant.__openclaw) {
-+      assert.equal(assistant.__openclaw.runId, runId);
-+      seen("receipt", false);
-+    } else {
-+      assert.equal(assistant.__openclaw.idempotencyKey, answerKey);
-+      seen("receipt", true);
-+    }
-+    seen("point", fromPoint);
-+    if (fromPoint) {
-+      seen("blocks", Array.isArray(assistant.content));
-+    }
-+  }
-+
-+  function queue(bits: number, seen: Seen) {
-+    // Two constructed receipt-reader inputs only: collected source retained, or direct event
-+    // represented by its transcript index. No live store or promotion is touched.
-+    const state = createMemoryTestState(scope.sessionKey, { sessionId, updatedAt: 1, incognito: true });
-+    const owner = createSessionActorMemoryPending(state, { agentId: "main", path: ":memory:views", admit() {} });
-+    const message = {role: "user", timestamp: 1, content: value, idempotencyKey: key};
-+    const collected = !(bits & 1);
-+    const event = {type: "message", id: eventId,
-+      message: collected ? {...message, idempotencyKey: aggregate} : message};
-+    let fromPending = false;
-+    let fromTranscript = false;
-+    state.events.push({rawSeq: 1, event, eventJson: JSON.stringify(event)});
-+    state.hot.transcript.idempotency.push({
-+      key: event.message.idempotencyKey, rawSeq: 1, get eventId() { fromTranscript = true; return event.id; },
-+    });
-+    if (collected) {
-+      assert.notEqual(aggregate, key);
-+      assert.notEqual(sourceId, event.id);
-+      state.pendingInputs.set(key, {
-+        seq: 1, input_id: sourceId, session_key: scope.sessionKey, session_id: sessionId,
-+        idempotency_key: key, run_id: runId, request_hash: "fixture", message_json: JSON.stringify(message),
-+        lifecycle_generation: epoch, state: "queued", accepted_at: 1, end_cause: null, origin_source_json: null,
-+        get consumed_event_id() { fromPending = true; return event.id; },
-+      });
-+    }
-+    const rows = owner.receipts({...scope, runIds: [sibling, runId, runId]});
-+    assert.deepEqual(rows, [{runId, state: "consumed", consumedByEventId: event.id}]);
-+    assert.notEqual(fromPending, fromTranscript);
-+    seen("transcript", fromTranscript);
-+  }
-+
-+  function child(bits: number, seen: Seen) {
-+    // No scheduling or delivery. With a next attempt retained, the earlier
-+    // identity must still be recognized by the stock ownership predicate.
-+    const owner = {requesterAgentId: "main", requesterSessionKey: scope.sessionKey};
-+    const generation = 1;
-+    const batchRunIds = [runId, sibling];
-+    const retained = Boolean(bits & 1);
-+    const current = "announce:requester-settle:main:" + scope.sessionKey + ":" +
-+      batchRunIds.toSorted().join(",") + ":yield-" + generation;
-+    assert(current.length + ":retry-1".length < 256);
-+    const params = {
-+      status: "pending" as const, attemptCount: retained ? 1 : 0,
-+      nextAttemptAt: retained ? 30_000 : undefined,
-+      rearmGeneration: generation, batchRunIds,
-+    };
-+    const identity = buildRequesterSettleWakeIdentity({...owner, batchRunIds,
-+      rearmGeneration: generation, retainedWake: params});
-+    assert.equal(identity.retainedRunId ?? identity.runId, current);
-+    assert.equal(identity.runId, retained ? current + ":retry-1" : current);
-+    let inspected = false;
-+    const members = batchRunIds.map((id) =>
-+      makeSettledChild({...owner, runId: id, requesterSettleWake: {
-+        ...params, get nextAttemptAt() { inspected = true; return params.nextAttemptAt; },
-+      }}));
-+    const runsById = new Map(members.map((entry) => [entry.runId, entry] as const));
-+    const entry = runsById.get(runId);
-+    assert(entry);
-+    inspected = false;
-+    assert(isRequesterSettleWakeForRun({...owner, entry, runsById, runId: current}));
-+    assert(inspected);
-+    const nextAttempt = current + ":retry-1";
-+    assert(!isRequesterSettleWakeForRun({...owner, entry, runsById,
-+      runId: retained ? identity.runId : nextAttempt}));
-+    assert(!isRequesterSettleWakeForRun({...owner, entry, runsById, runId: current + "-other"}));
-+    seen("retained", identity.retainedRunId === current);
-+  }
-+
-+  async function evaluate(bits: number, index: number): Promise<ProofTrace> {
-+    const inputs = new Map<string, boolean>();
-+    const see: Seen = (axis, variant) => {
-+      assert(!inputs.has(axis));
-+      inputs.set(axis, variant);
-+    };
-+    await ({reply, queue, child})[lane](bits, see);
-+    const id = (slug: string) => epoch + ":" + slug;
-+    const roots = [id("binding"), ...[...inputs].map(([axis, set]) => id(axis + "-" + Number(set)))];
-+    const goal = id(lane + "-exact");
-+    const source = id("q" + index + "-consumer");
-+    // Conditional observation at the API seam. Do not claim the internal
-+    // predicate fired just because an input was offered.
-+    return { epoch, goal, roots, firings: [{rule: lane + "-view", inputs: [...roots], output: goal, source}] };
-+  }
-+  return {epoch, evaluate, identities: [sessionId, epoch, runId, eventId, sibling, sourceId, aggregate]};
-+}
-diff --git a/scripts/qa/chaos-claw/healthy-views.test.ts b/scripts/qa/chaos-claw/healthy-views.test.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..6533cc2e06232a8b0ffb7daad91050334fced33a
---- /dev/null
-+++ b/scripts/qa/chaos-claw/healthy-views.test.ts
-@@ -0,0 +1,147 @@
-+import assert from "node:assert/strict";
-+import { it } from "vitest";
-+import { checkViewRun, planViews, runViews, type Reading } from "./healthy-views.js";
-+import { adapter, spaces } from "./healthy-views.test-support.js";
-+import { createHash } from "node:crypto";
-+import { extractObserved, verifyFreshTrace } from "./observed-lineage.js";
-+
-+const seed = "healthy-views-v1";
-+const budget = 8;
-+const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
-+const cases = [
-+  ["reply", [0, 1, 2, 3, 6, 7]],
-+  ["queue", [0, 1]],
-+  ["child", [0, 1]],
-+] as const;
-+
-+// Independently enumerate the exact observed fields of each representation.
-+// Proof roots must come from the observed API edge, never the decoy, callback or success.
-+function checkRead(lane: keyof typeof spaces, epoch: string, r: Reading, index: number) {
-+  const {bits} = r;
-+  const key = (name: string) => epoch + ":" + name;
-+  const roots = [key("binding")];
-+  if (lane === "reply") {
-+    roots.push(key("receipt-" + (bits % 2)), key("point-" + (bits & 2 ? 1 : 0)));
-+    if (bits & 2) {
-+      roots.push(key("blocks-" + (bits >= 4 ? 1 : 0)));
-+    }
-+  } else {
-+    roots.push(key((lane === "child" ? "retained-" : "transcript-") + bits));
-+  }
-+  const goal = key(lane + "-exact");
-+  assert.deepEqual(r.trace, {epoch, goal, roots,
-+    firings: [{rule: lane + "-view", inputs: roots, output: goal, source: key("q" + index + "-consumer")}]});
-+}
-+
-+for (const [lane, expected] of cases) {
-+  it("generates and replays healthy views for " + lane, async ({ task }) => {
-+    const space = spaces[lane];
-+    async function trial() {
-+      const {epoch, identities, evaluate} = adapter(lane);
-+      const report = await runViews(space, epoch, seed, budget, evaluate);
-+      checkViewRun(space, epoch, seed, budget, report);
-+      const {reads, reason} = report;
-+      assert.equal(reason, "views-exhausted");
-+      assert.deepEqual(reads.map((r) => r.bits).toSorted((a, b) => a - b), expected);
-+      assert.equal(new Set(identities).size, identities.length);
-+      const rows = Array.from({length: reads.length + 1}, (_, i) => {
-+        const prefix = reads.slice(0, i);
-+        const view = planViews(space, epoch, seed, prefix);
-+        const {open, menu, withheld, frozen, attempts, terms} = view;
-+        assert.deepEqual(open, expected.filter((value) => !prefix.some((r) => r.bits === value)));
-+        assert.equal(terms.length, i);
-+        const row = reads[i];
-+        if (row) {
-+          checkRead(lane, epoch, row, i);
-+          assert.equal(row.bits, i === 0 ? 0 : menu[0]?.bits);
-+          for (const t of terms) {
-+            assert.notEqual(row.bits & t.mask, t.values);
-+          }
-+        }
-+        if (i === 0) {
-+          assert.deepEqual(menu, []);
-+        } else if (i === 1) {
-+          assert.deepEqual(menu.map((m) => m.bits).toSorted((a,b) => a-b), lane === "reply" ? [1,2] : [1]);
-+          assert.deepEqual(withheld, []);
-+        }
-+        // The exact same prefix must be a legitimate budget stop under its own cap.
-+        if (open.length) {
-+          checkViewRun(space, epoch, seed, i, {reads: prefix, plan: view, reason: "budget"});
-+          assert.throws(() => checkViewRun(space, epoch, seed, i,
-+            {reads: prefix, plan: view, reason: "views-exhausted"}), /false stop/);
-+        }
-+        return {open, menu, withheld, frozen, attempts, terms, selected: row?.bits ?? null};
-+      });
-+      if (lane === "reply") {
-+        const firstPoint = reads.findIndex((r) => r.bits === 2);
-+        const after = rows[firstPoint + 1];
-+        assert(firstPoint > 0 && after);
-+        // Changing the full payload shape becomes actionable only after a
-+        // point response is consumed. Freeze the already spent view choices.
-+        assert.deepEqual(rows[1]?.menu.map((m) => m.bits), [2,1]);
-+        assert.equal(firstPoint, 1);
-+        assert.deepEqual(after.menu.map((m) => m.bits), [6,1]);
-+        assert.deepEqual(after.frozen.map((m) => m.bits), [1,6]);
-+        assert.deepEqual(after.attempts.map((m) => m.bits), [1,6]);
-+        assert.deepEqual(after.withheld.map((m) => m.bits), [1]);
-+        assert.equal(after.selected, 6);
-+        assert.equal(reads[firstPoint + 1]?.bits, after.selected);
-+        // Every scoring input except newly observed reachability stays fixed.
-+        assert.deepEqual(after.frozen.map(({bits,cost,tie}) => [bits,cost,tie]),
-+          after.menu.toReversed().map(({bits,cost,tie}) => [bits,cost,tie]));
-+        assert(after.withheld.every((m) => (m.bits & 4) === 0));
-+        assert(reads.some((r) => r.bits === 6));
-+        const alternative = rows[1]?.menu[1]?.bits;
-+        rejectNonWinner(alternative, reads, epoch);
-+      }
-+      const binding = digest([lane, ...identities]);
-+      const evidence = reads.map(({bits, trace}, index) => {
-+        const event = trace.firings[0];
-+        assert(event);
-+        const proof = extractObserved(trace).receipt;
-+        return {index, bits, roots: trace.roots, event, proof,
-+          seal: digest([lane, epoch, binding, index, bits, proof])};
-+      });
-+      return {identities, epoch, reads, rows,
-+        certificate: {epoch, binding, evidence, rows, reason, open: report.plan.open}};
-+    }
-+    function rejectNonWinner(bits: number | undefined, reads: Reading[], epoch: string) {
-+      const [control, next] = reads;
-+      assert(control && next && bits !== undefined);
-+      const other = reads.find((r) => r.bits === bits);
-+      assert(other && bits !== next.bits);
-+      const swapped = {...other, trace: {...other.trace, firings: other.trace.firings.map((f) => ({
-+        ...f, source: epoch + ":q1-consumer",
-+      }))}};
-+      assert.throws(() => planViews(space, epoch, seed, [control, swapped]), /unexpected view/);
-+    }
-+    const a = await trial();
-+    const b = await trial();
-+    assert(a.identities.every((id) => !b.identities.includes(id)));
-+    assert.deepEqual(a.rows, b.rows);
-+    for (const [i, r] of b.reads.entries()) {
-+      const earlier = a.reads[i];
-+      assert(earlier && verifyFreshTrace(earlier.trace, r.trace));
-+    }
-+    const [before] = a.reads;
-+    assert(before);
-+    assert.throws(() => planViews(space, b.epoch, seed, [before]), /goal\/epoch/);
-+    // Retain synthetic epochs and sealed query evidence only. No message or actual run IDs.
-+    Object.assign(task.meta, { healthyViewsV2: {lane, seed, budget, first:a.certificate, replay:b.certificate} });
-+  });
-+}
-+
-+it("keeps untouched healthy settings open when no observed view can challenge them", async () => {
-+  const space = {name:"queue", axes:["transcript","unseen"], legal: () => true};
-+  const {epoch, evaluate} = adapter("queue");
-+  const full = await runViews(space, epoch, seed, budget, evaluate);
-+  checkViewRun(space, epoch, seed, budget, full);
-+  assert.deepEqual(full.reads.map((r) => r.bits), [0,1]);
-+  assert.deepEqual(full.plan.open, [2,3]);
-+  assert.equal(full.reason, "no-known-challenge");
-+  assert.throws(() => checkViewRun(space, epoch, seed, budget, {...full, reason:"views-exhausted"}));
-+  const empty = await runViews(space, epoch, seed, 0, async () => { throw new Error("no budget"); });
-+  assert.equal(empty.reason, "budget");
-+  assert.equal(empty.plan.controlRequired, true);
-+  assert.deepEqual(empty.plan.menu, []);
-+});
-diff --git a/scripts/qa/chaos-claw/healthy-views.ts b/scripts/qa/chaos-claw/healthy-views.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..44996c3e15d05922e82e3a378ba19eb41976a951
---- /dev/null
-+++ b/scripts/qa/chaos-claw/healthy-views.ts
-@@ -0,0 +1,144 @@
-+import { createHash } from "node:crypto";
-+import { isDeepStrictEqual } from "node:util";
-+import { extractObserved, type ProofTrace } from "./observed-lineage.js";
-+
-+// The adapter owns legal *representations*, not an ordered experiment menu.
-+// A bit is a healthy input format, never an instruction to an external system.
-+export type Space = Readonly<{
-+  name: string;
-+  axes: readonly string[];
-+  legal: (bits: number) => boolean;
-+}>;
-+export type Reading = Readonly<{
-+  bits: number;
-+  trace: ProofTrace;
-+}>;
-+type Term = {mask: number; values: number};
-+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-+const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-+const pop = (n: number) => n.toString(2).replaceAll("0", "").length;
-+function need(value: unknown, message: string): asserts value {
-+  if (!value) {
-+    throw new Error(message);
-+  }
-+}
-+
-+function domain(space: Space) {
-+  const { axes, name } = space;
-+  need(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length &&
-+    [name, ...axes].every((s) => /^[a-z][a-z0-9-]{0,31}$/.test(s)), "axis declaration");
-+  const rows = Array.from({length: 2 ** axes.length}, (_, i) => i).filter((i) => space.legal(i));
-+  need(rows[0] === 0, "control inadmissible");
-+  return rows;
-+}
-+
-+// Read the actual proof, not every supplied root. The identity of the queried
-+// occurrence stays fixed; callbacks, returned values and call counts are not axes.
-+function observe(space: Space, read: Reading, epoch: string, index: number) {
-+  const {trace, bits} = read;
-+  const prefix = epoch + ":";
-+  need(trace.epoch === epoch && trace.goal === prefix + space.name + "-exact", "goal/epoch");
-+  need(trace.firings.every((f) => f.source.startsWith(prefix + "q" + index + "-")), "foreign locator");
-+  const proof = extractObserved(trace);
-+  const terms: Term[] = [];
-+  for (const route of proof.supports) {
-+    need(route.members.includes(prefix + "binding"), "missing shared binding");
-+    let mask = 0;
-+    for (const member of route.members) {
-+      if (member === prefix + "binding") {
-+        continue;
-+      }
-+      const n = space.axes.findIndex((axis, i) => member === prefix + axis + "-" + ((bits >> i) & 1));
-+      need(n >= 0, "unobserved or inconsistent view");
-+      mask |= 1 << n;
-+    }
-+    need(mask !== 0, "unobservable view");
-+    terms.push({ mask, values: bits & mask });
-+  }
-+  return {terms, receipt: proof.receipt};
-+}
-+
-+// A learned term stands for one conditional read, not for every program
-+// execution containing these settings. An unseen compatible view stays open.
-+function menuFor(rows: number[], seen: Set<number>, terms: Term[] | null) {
-+  if (terms && !terms.length) {
-+    return [];
-+  }
-+  const unlocked = terms?.reduce((acc, t) => acc | t.mask, 0) ?? 15;
-+  const eligible = rows.filter((bits) => !seen.has(bits) && (bits & ~unlocked) === 0 &&
-+    (!terms || terms.every((t) => ((bits ^ t.values) & t.mask) !== 0)));
-+  return eligible.filter((x) => !eligible.some((y) => x !== y && (x & y) === y));
-+}
-+
-+function rank(menu: number[], tried: Set<number>, seed: string, gained: number) {
-+  const last = [...tried].at(-1) ?? 0;
-+  return menu.map((bits) => {
-+    const delta = last ^ bits;
-+    const fresh = pop(delta) === 1 && (delta & gained) !== 0;
-+    return {bits, fresh, cost: pop(bits), tie: hash([seed, tried.size, bits])};
-+  }).toSorted((a,b) => Number(b.fresh) - Number(a.fresh) || a.cost - b.cost ||
-+    cmp(a.tie,b.tie) || a.bits - b.bits);
-+}
-+
-+export function planViews(space: Space, epoch: string, seed: string, prefix: readonly Reading[]) {
-+  const rows = domain(space);
-+  const seen = new Set<number>();
-+  const terms: Term[] = [];
-+  const receipts = new Set<string>();
-+  let gained = 0;
-+  let observed = 0;
-+  const live = () => rank(menuFor(rows, seen, terms), seen, seed, gained);
-+  let prior: ReturnType<typeof rank> = [];
-+  for (const [index, read] of prefix.entries()) {
-+    const wanted = index === 0 ? 0 : live()[0]?.bits;
-+    need(read.bits === wanted && rows.includes(read.bits) && !seen.has(read.bits), "unexpected view");
-+    const fresh = observe(space, read, epoch, index);
-+    need(!receipts.has(fresh.receipt), "reused proof");
-+    seen.add(read.bits);
-+    receipts.add(fresh.receipt);
-+    // Drop only the newest proof. Never undo the cost of its already executed query.
-+    prior = rank(menuFor(rows, seen, terms), seen, seed, 0);
-+    const previous = observed;
-+    observed = fresh.terms.reduce((all, t) => all | t.mask, previous);
-+    gained = index === 0 ? 0 : observed & ~previous;
-+    terms.push(...fresh.terms);
-+  }
-+  const menu = live();
-+  const open = rows.filter((i) => !seen.has(i));
-+  const frozen = rank(menu.map((m) => m.bits), seen, seed, 0);
-+  const attempts = seen.size ? rank(menuFor(rows, seen, null), seen, seed, 0) : [];
-+  return { menu, withheld: prior, frozen, attempts, open, terms, controlRequired: !seen.size };
-+}
-+
-+export async function runViews(
-+  space: Space, epoch: string, seed: string, budget: number,
-+  evaluate: (bits: number, index: number) => Promise<ProofTrace>,
-+) {
-+  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16, "budget");
-+  const reads: Reading[] = [];
-+  let plan = planViews(space, epoch, seed, reads);
-+  while (reads.length < budget) {
-+    const bits = plan.controlRequired ? 0 : plan.menu[0]?.bits;
-+    if (bits === undefined) {
-+      break;
-+    }
-+    const trace = await evaluate(bits, reads.length);
-+    reads.push({bits, trace: structuredClone(trace)});
-+    plan = planViews(space, epoch, seed, reads);
-+  }
-+  const reason = !plan.open.length ? "views-exhausted" :
-+    reads.length === budget ? "budget" : "no-known-challenge";
-+  return { reads, plan, reason };
-+}
-+
-+export function checkViewRun(
-+  space: Space, epoch: string, seed: string, budget: number, report: Awaited<ReturnType<typeof runViews>>,
-+) {
-+  const plan = planViews(space, epoch, seed, report.reads);
-+  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16 && report.reads.length <= budget,
-+    "budget");
-+  const reason = !plan.open.length ? "views-exhausted" :
-+    report.reads.length === budget ? "budget" : "no-known-challenge";
-+  need(isDeepStrictEqual(report.plan, plan) && report.reason === reason &&
-+    (reason !== "no-known-challenge" || (!plan.controlRequired && !plan.menu.length)), "false stop");
-+}
 diff --git a/scripts/qa/chaos-claw/lineage-planner.ts b/scripts/qa/chaos-claw/lineage-planner.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a47967358c
@@ -756,4 +260,294 @@ index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351
 +    }
 +    throw error;
 +  }
++}
+diff --git a/src/gateway/server-methods/chat-message-get-handler.test.ts b/src/gateway/server-methods/chat-message-get-handler.test.ts
+index 482305a57ddf3ddb11ef66048715611f14bc34b7..fab71e944bacb7b6495e945833f1d735e2ea41aa 100644
+--- a/src/gateway/server-methods/chat-message-get-handler.test.ts
++++ b/src/gateway/server-methods/chat-message-get-handler.test.ts
+@@ -429,0 +430,14 @@ it.each([
++
++it("searches observed text block boundaries for loss of exact terminal recovery", {timeout: 180_000, retry: 0}, async ({task,signal}) => {
++  const { searchBlocks } = await import("./chat-message-get.block-search.test-support.js");
++  const diagnostic: Record<string, unknown> = {};
++  try {
++    const observation = await searchBlocks(signal, diagnostic);
++    expect(observation.history).toHaveLength(4);
++    expect(observation.decisions.at(-1)?.open).toEqual([]);
++    Object.assign(task.meta, {blockSearch01: observation});
++  } catch {
++    Object.assign(task.meta, {blockDiagnostic: diagnostic});
++    throw new Error("unqualified block observation");
++  }
++});
+diff --git a/src/gateway/server-methods/chat-message-get.block-search.test-support.ts b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..73a524d3191feb71f55486c23997e9137ec6150d
+--- /dev/null
++++ b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
+@@ -0,0 +1,265 @@
++import assert from "node:assert/strict";
++import { createHash, randomUUID } from "node:crypto";
++import { asRecord } from "@openclaw/normalization-core/record-coerce";
++import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
++import { structuralCuts } from "../../../scripts/qa/chaos-claw/lineage-planner.js";
++import { extractObserved } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
++import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
++import { appendTranscriptMessage, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
++import { resolveSqliteTranscriptReadScope, toDatabaseOptions } from "../../config/sessions/session-accessor.sqlite-scope.js";
++import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
++import { closeOpenClawAgentDatabaseByPathAsync, resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
++import { serializeGatewayFrame } from "../serialized-json.js";
++import { historyRpc, seedHistorySession, withHistoryState } from "./chat-history-fixture.test-support.js";
++import { createHistoryReadContext } from "./chat-history.test-helpers.js";
++
++const digest = (s: string) => createHash("sha256").update(s).digest("hex");
++const stamp = (s: string) => ({bytes: Buffer.byteLength(s), digest: digest(s)});
++function texts(message: unknown): string[] {
++  const { content } = asRecord(message);
++  assert(Array.isArray(content) && content.length && !Object.hasOwn(asRecord(message), "text"));
++  return content.map((item: unknown) => {
++    const b = asRecord(item);
++    assert(b.type === "text" && typeof b.text === "string" && b.text.length > 0);
++    return b.text;
++  });
++}
++
++function edges(blocks: readonly string[]) {
++  let pos = 0;
++  return blocks.slice(0, -1).map((value) => {
++    pos += value.length + 1;
++    return pos - 1;
++  });
++}
++
++function project(text: string, keep: readonly number[]) {
++  let i = 0;
++  const blocks = [];
++  for (const at of keep) {
++    assert(at > i && text[at] === "\n");
++    blocks.push(text.slice(i, at));
++    i = at + 1;
++  }
++  blocks.push(text.slice(i));
++  return blocks;
++}
++
++type Snapshot = Record<string, unknown>;
++async function trial(blocks: string[], signal: AbortSignal, audit: Snapshot) {
++  const wanted = blocks.join("\n");
++  const execute = async (root: string) => {
++    signal.throwIfAborted();
++    await captureRuntimeConfigAsyncReader()();
++    const scope = await seedHistorySession(randomUUID());
++    const runId = randomUUID();
++    const userKey = runId + ":user";
++    const prompt = await appendTranscriptMessage(scope, {
++      message: { role: "user", idempotencyKey: userKey, content: "Describe the scene." },
++    });
++    const answer = await appendTranscriptMessage(scope, {
++      message: { role: "assistant", stopReason: "stop", __openclaw: {runId},
++        content: blocks.map((text) => ({type: "text", text})) },
++    });
++    assert(prompt.appended && answer.appended);
++    await closeOpenClawAgentDatabaseByPathAsync(resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))));
++    clearSessionStoreCacheForTest();
++    const events = (await loadTranscriptEvents(scope)).map((e) => asRecord(e));
++    const headers = events.filter((e) => e.type === "session");
++    const messages = events.filter((e) => e.type === "message");
++    const [u, a] = messages;
++    assert(headers.length === 1 && headers[0]?.id === scope.sessionId && messages.length === 2 && u && a);
++    const id = a.id;
++    const promptId = u.id;
++    assert(typeof id === "string" && id === answer.messageId && a.parentId === u.id &&
++      typeof u.id === "string" && u.id === prompt.messageId && asRecord(u.message).role === "user" &&
++      asRecord(u.message).idempotencyKey === userKey && asRecord(a.message).role === "assistant" &&
++      asRecord(a.message).stopReason === "stop" && asRecord(asRecord(a.message).__openclaw).runId === runId);
++    const stored = texts(a.message);
++    assert(stored.length === blocks.length && stored.every((s,i) => s === blocks[i]), "stored-shape");
++    assert(stored.join("\n") === wanted, "stored-bytes");
++    const ids = [root, scope.sessionId, runId, u.id, id].map(digest);
++    assert.equal(new Set(ids).size, ids.length);
++    Object.assign(audit, {ids, stored:stored.map(stamp)});
++    const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
++    const wire = async (method: "chat.history" | "chat.message.get", params: Record<string, unknown>) => {
++      signal.throwIfAborted();
++      const response = await rpc(method, params, {acceptsSerializedJson: true});
++      const one = response.mock.calls[0];
++      assert(one && response.mock.calls.length === 1);
++      const [ok, payload, error] = one;
++      const frame = asRecord(JSON.parse(serializeGatewayFrame({type:"res", id:"history-test", ok, payload, error}).toString()));
++      assert(frame.ok === true && frame.error === undefined);
++      return asRecord(frame.payload);
++    };
++    const bind = (message: Record<string,unknown>) => {
++      const m = asRecord(message.__openclaw);
++      assert(message.role === "assistant" && m.id === id && m.runId === runId);
++      return m;
++    };
++    const point = (payload: Record<string,unknown>, label: "point" | "wide") => {
++      const message = asRecord(payload.message);
++      const meta = bind(message);
++      assert(payload.ok === true && (meta.truncated === undefined || typeof meta.truncated === "boolean"));
++      const fields = texts(message);
++      const clipped = meta.truncated === true;
++      audit[label] = {row:digest(id), clipped, fields:fields.map(stamp),
++        reason:meta.reason === "display-cap" ? "display-cap" : meta.reason === undefined ? "absent" : "other"};
++      return {message, data: {row: digest(id), clipped, fields: fields.map(stamp)}};
++    };
++    const pages: string[] = [];
++    const observed: ReturnType<typeof point>[] = [];
++    const callbacks: Record<string,unknown>[] = [];
++    const methods: string[] = [];
++    const output = await recoverTerminalReply({
++      scope: {sessionId: scope.sessionId, sessionKey: scope.sessionKey}, runId, signal, result:{},
++      request: async (method, params, active) => {
++        active.throwIfAborted();
++        methods.push(method);
++        assert(params.sessionKey === scope.sessionKey && !Object.hasOwn(params, "maxChars") && !Object.hasOwn(params, "sessionId"));
++        if (method === "chat.history") {
++          const page = await wire(method, params);
++          const rows = page.messages;
++          assert(page.sessionId === scope.sessionId && Array.isArray(rows) && rows.length === 2);
++          const user = asRecord(rows[0]);
++          assert(user.role === "user" && asRecord(user.__openclaw).id === promptId &&
++            asRecord(user.__openclaw).idempotencyKey === userKey);
++          const meta = bind(asRecord(rows[1]));
++          assert(meta.truncated === true && typeof meta.id === "string");
++          audit.history = digest(meta.id);
++          pages.push(meta.id);
++          return page;
++        }
++        assert(method === "chat.message.get" && params.messageId === pages[0] && pages[0] === id);
++        const payload = await wire(method, params);
++        observed.push(point(payload,"point"));
++        return payload;
++      },
++      onMessage: (row) => callbacks.push(row),
++    });
++    const callback = callbacks[0];
++    Object.assign(audit, {count:callbacks.length, match:!!callback && callback === observed[0]?.message,
++      output:typeof output.outputText === "string" ? stamp(output.outputText) : null,
++      present:Object.hasOwn(output,"outputText"),
++      unavailable:output.unavailable === undefined ? "absent" :
++        output.unavailable === "full-message-unavailable" ? output.unavailable : "other"});
++    assert.deepEqual(methods, ["chat.history","chat.message.get"]);
++    const view = observed[0];
++    assert(view && observed.length === 1 && pages.length === 1 && pages[0] === id);
++    const lookup = {sessionKey: scope.sessionKey, sessionId: scope.sessionId, messageId: id};
++    const wide = point(await wire("chat.message.get", {...lookup, maxChars: 8_000_000}), "wide");
++    const same = (row: Record<string,unknown>) => {
++      const content = texts(row);
++      return content.length === stored.length && stored.every((v,i) => content[i] === v);
++    };
++    assert(!wide.data.clipped && same(wide.message), "wide-prerequisite");
++    audit.status = "prediction-mismatch";
++    assert(view.data.clipped ?
++      asRecord(view.message.__openclaw).reason === "display-cap" && texts(view.message).join("\n") !== wanted :
++      same(view.message), "point-projection");
++    let consumed: number[] | null = null;
++    if (output.outputText === wanted) {
++      assert.deepEqual(Object.keys(output), ["outputText"]);
++      assert(output.unavailable === undefined && !view.data.clipped && callbacks.length === 1 &&
++        callback && callback === view.message);
++      const actual = texts(callback);
++      assert(same(callback), "callback-shape");
++      consumed = edges(actual);
++    } else {
++      assert.deepEqual(Object.keys(output), ["unavailable"]);
++      assert(view.data.clipped && output.outputText === undefined && callbacks.length === 0 &&
++        output.unavailable === "full-message-unavailable");
++    }
++    signal.throwIfAborted();
++    audit.status = "inconclusive";
++    return {ids, stored: stored.map(stamp), history: digest(id), point: view.data, wide: wide.data,
++      consumed, callback: callback ? digest(String(bind(callback).id)) : null,
++      output: output.outputText === undefined ? null : stamp(output.outputText),
++      unavailable: output.unavailable ?? null};
++  };
++  let observation: Awaited<ReturnType<typeof execute>> | undefined;
++  await withHistoryState(async (state) => { observation = await execute(state.root); });
++  assert(observation);
++  return observation;
++}
++
++type Result = Awaited<ReturnType<typeof trial>>;
++const subset = (a: number[], b: number[]) => a.every((k) => b.includes(k));
++function decide(axes: number[], history: { removed: number[]; result: Result }[]) {
++  assert(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length);
++  const domain = Array.from({length: 2 ** axes.length}, (_, mask) => axes.filter((_, i) => mask & (1 << i)));
++  const open = domain.filter((v) => !history.some((h) => h.removed.length === v.length && subset(h.removed,v)));
++  const terms = history.flatMap(({result}) => {
++    if (result.consumed === null) return [];
++    const epoch = digest(result.ids.join(""));
++    const binding = epoch + ":binding";
++    const roots = [binding, ...result.consumed.map((at) => epoch + ":edge-" + at)];
++    const goal = epoch + ":exact";
++    const proof = extractObserved({epoch, goal, roots, firings:[
++      {rule:"callback", output:epoch+":selected", inputs:roots, source:epoch+":point"},
++      {rule:"exact", output:goal, inputs:[epoch+":selected"], source:epoch+":output"},
++    ]});
++    const [term] = proof.supports;
++    assert(term && proof.supports.length === 1 && term.members.includes(binding));
++    return [term.members.filter((m) => m !== binding).map((m) => m.slice(epoch.length + 6))];
++  });
++  const cuts = structuralCuts(terms,false).cuts.map((row) => row.map(Number).toSorted((a,b) => a-b));
++  const challenges = open.filter((v) => cuts.some((c) => c.length === v.length && subset(c,v)));
++  const next = (challenges.length ? challenges : open).toSorted((a,b) => a.length-b.length)[0] ?? null;
++  const failures = history.filter((h) => h.result.consumed === null).map((h) => h.removed);
++  const minimal = open.length ? null : failures.filter((v) => !failures.some((w) => w.length < v.length && subset(w,v)));
++  const origin = next && history.find((h) => h.result.consumed !== null &&
++    h.removed.length + 1 === next.length && subset(h.removed, next));
++  const operation = next && origin ? {
++    from: origin.result.callback, remove: next.filter((at) => origin.result.consumed?.includes(at)),
++  } : null;
++  return {open, cuts, next, operation, prediction: !next ? "complete" : challenges.length ? "challenge" : "audit",
++    expectedExact: !next || !challenges.length ? null : false, minimal};
++}
++
++export async function searchBlocks(signal: AbortSignal, diagnostic: Snapshot) {
++  const seed = ["A","B","C"].map((suffix) => "A short sentence. ".repeat(22_000).slice(0,393_215) + suffix);
++  const logical = seed.join("\n");
++  const prefix: Snapshot[] = [];
++  Object.assign(diagnostic, {status:"inconclusive", prefix, open:null});
++  const measure = async (blocks: string[], removed: number[]) => {
++    const audit: Snapshot = {status:"inconclusive",removed};
++    prefix.push(audit);
++    try {
++      const result = await trial(blocks,signal,audit);
++      audit.status = "measured";
++      return result;
++    } catch {
++      diagnostic.status = audit.status;
++      throw new Error("unqualified observation");
++    }
++  };
++  const control = await measure(seed, []);
++  const axes = control.consumed;
++  assert(axes && axes.length === seed.length - 1);
++  const history: { removed: number[]; result: Result }[] = [{removed:[], result:control}];
++  const decisions = [decide(axes, history)];
++  const identities = new Set(control.ids);
++  while (history.length <= 2 ** axes.length) {
++    const before = decisions.at(-1);
++    assert(before);
++    diagnostic.open = before.open;
++    const removed = before.next;
++    if (!removed) break;
++    const op = before.operation;
++    const origin = op && history.find((v) => v.result.callback === op.from);
++    assert(op && origin?.result.consumed && op.remove.length === 1);
++    const remaining = origin.result.consumed.filter((at) => !op.remove.includes(at));
++    assert.deepEqual(remaining, axes.filter((at) => !removed.includes(at)));
++    const result = await measure(project(logical, remaining),removed);
++    assert(result.ids.every((v) => !identities.has(v)));
++    for (const v of result.ids) identities.add(v);
++    if (result.consumed !== null) assert.deepEqual(result.consumed,remaining);
++    history.push({removed, result});
++    decisions.push(decide(axes,history));
++  }
++  const end = decisions.at(-1);
++  assert(end && !end.next && !end.open.length && history.length === 2 ** axes.length);
++  signal.throwIfAborted();
++  return {version:1, logical:stamp(logical), axes, history, decisions};
 +}
