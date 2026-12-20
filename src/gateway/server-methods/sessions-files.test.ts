@@ -1110,11 +1110,7 @@ describe("sessions.files preview formats", () => {
 });
 
 describe("sessions.files touched-file folds", () => {
-  function page(
-    cursor: string,
-    events: ReturnType<typeof visibleMessageEvent>[] = [],
-    hasMore = false,
-  ) {
+  function page(cursor: string, events: ReturnType<typeof visibleMessageEvent>[], hasMore = false) {
     return { kind: "page", cursor, events, hasMore, serializedBytes: 100 };
   }
   const listTouched = () => files.ok("list");
