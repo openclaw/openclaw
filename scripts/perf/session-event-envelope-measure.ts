@@ -30,6 +30,7 @@ import type { CompressionPeerReport } from "./ws-compression-peers.js";
 const { values } = parseArgs({
   options: {
     compression: { type: "boolean", default: false },
+    "skip-viewers": { type: "boolean", default: false },
     "fragmented-histories": { type: "boolean", default: false },
     "mixed-events": { type: "boolean", default: false },
     port: { type: "string", default: "41872" },
@@ -43,6 +44,7 @@ const { values } = parseArgs({
     events: { type: "string", default: "3000" },
     clients: { type: "string", default: "65" },
     audiences: { type: "string", default: "2" },
+    "distinct-profiles": { type: "boolean", default: false },
     "distinct-viewers": { type: "boolean", default: false },
     sessions: { type: "string", default: "1" },
     allocations: { type: "boolean", default: false },
@@ -296,6 +298,7 @@ let measuredBroadcastMs: number[] = [];
 const peers = Array.from({ length: clients }, (_, index) => ({
   client: {
     connId: `synthetic-${index}`,
+    preparedRecipientProfileId: values["distinct-profiles"] ? `profile-${index}` : undefined,
     usesSharedGatewayAuth: false,
     socket: Object.assign(new EventEmitter(), {
       readyState: 1,
@@ -317,6 +320,10 @@ const peers = Array.from({ length: clients }, (_, index) => ({
           if (typeof frame === "string" || Buffer.isBuffer(frame)) {
             activeWireDigest.update(frame);
           } else {
+            if (!frames.has(frame)) {
+              frames.add(frame);
+              distinctFrames++;
+            }
             for (const segment of frame.segments) {
               activeWireDigest.update(segment);
             }
@@ -375,6 +382,8 @@ const prepare = prepareSessionEventProjection(
     : undefined,
 );
 
+const frames = new WeakSet<SerializedGatewayFrame>();
+let distinctFrames = 0;
 let envelopeEncodings = 0;
 let deliveries = 0;
 let activeWireDigest: ReturnType<typeof createHash> | undefined;
@@ -406,6 +415,10 @@ const broadcaster = createGatewayBroadcaster({
     );
   },
 });
+function skipsViewer(index: number, position: number) {
+  return index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2);
+}
+const skipViewers = !values.compression || values["skip-viewers"];
 async function publish(
   index: number,
   digest?: ReturnType<typeof createHash>,
@@ -488,9 +501,7 @@ async function publish(
       payload,
       new Set(
         peers.flatMap((peer, position) =>
-          !values.compression && index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)
-            ? []
-            : [peer.client.connId],
+          skipViewers && skipsViewer(index, position) ? [] : [peer.client.connId],
         ),
       ),
     );
@@ -519,7 +530,7 @@ async function publish(
     const project = prepare(event, payload, { sessionKeys: [key], agentId: "main" }, context);
     assert(project);
     for (const [position, peer] of peers.entries()) {
-      if (index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)) {
+      if (skipsViewer(index, position)) {
         continue;
       }
       const result = project(peer.client);
@@ -540,9 +551,16 @@ try {
       perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE,
     });
     await once(server, "listening");
+    const batchSizes = skipViewers
+      ? Array.from(
+          { length: 17 },
+          (_, index) => peers.filter((_peer, position) => !skipsViewer(index, position)).length,
+        )
+      : undefined;
+    assert(!batchSizes?.includes(0), "Skipping viewers needs at least five clients");
     receiver = fork(
       fileURLToPath(new URL("./ws-compression-peers.ts", import.meta.url)),
-      [JSON.stringify({ port, clients, windows: [15] })],
+      [JSON.stringify({ port, clients, windows: [15], batchSizes, events })],
       {
         execArgv: ["--import", fileURLToPath(new URL("../tsx.mjs", import.meta.url))],
         stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -624,6 +642,7 @@ try {
   const elapsedMs = performance.now() - start;
   const cpu = process.threadCpuUsage(cpuStart);
   const memoryAfter = process.memoryUsage();
+  const sortedEndToEndMs = publicationMs.toSorted((a, b) => a - b);
   const sortedPublicationMs = (values.compression ? measuredBroadcastMs : publicationMs).toSorted(
     (a, b) => a - b,
   );
@@ -734,7 +753,16 @@ try {
     const report = once(receiver, "message", { signal: AbortSignal.timeout(30_000) });
     receiver.send("finish");
     [received] = (await report) as [CompressionPeerReport];
-    assert(received.received.every((count) => count === 200 + events * 2));
+    const expected = peers.map((_, position) => {
+      let count = 0;
+      for (let index = 0; index < Math.max(200, events); index++) {
+        if (!skipViewers || !skipsViewer(index, position)) {
+          count += Number(index < 200) + 2 * Number(index < events);
+        }
+      }
+      return count;
+    });
+    assert.deepEqual(received.received, expected);
   }
   console.log(
     JSON.stringify({
@@ -747,6 +775,7 @@ try {
       sessionKiB,
       compression: values.compression,
       fragmentedHistories: values["fragmented-histories"],
+      skipViewers,
       received,
       broadcastCpuMs,
       utf8,
@@ -756,6 +785,8 @@ try {
       clients,
       audiences,
       distinctViewers: values["distinct-viewers"],
+      distinctProfiles: values["distinct-profiles"],
+      distinctFrames,
       sessions,
       freshFields: values["fresh-fields"],
       sourceRevisions: values["source-revisions"],
@@ -767,6 +798,8 @@ try {
       elapsedMs,
       threadCpuMs: (cpu.user + cpu.system) / 1000,
       publicationSamples: publicationMs.length,
+      endToEndP95Ms: sortedEndToEndMs[Math.floor(events * 0.95)],
+      endToEndP99Ms: sortedEndToEndMs[Math.floor(events * 0.99)],
       publicationP99Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.99)],
       publicationP50Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.5)],
       publicationP95Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.95)],

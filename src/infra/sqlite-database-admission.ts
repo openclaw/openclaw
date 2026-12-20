@@ -119,6 +119,9 @@ const scopedWrites = createSqliteDatabaseWriteReceipts({
   suspended: (database) => state.suspended.has(database),
   hasPendingSchemaMutation: (database) =>
     database.isTransaction && sqliteSchemaOwners.get(database)?.transactionalSchema === true,
+  noteWriteScopeAdvance(record, previousRevision) {
+    state.registry.noteLocalWriteScopeAdvance(record, previousRevision);
+  },
   publish(record, keys) {
     state.registry.publish(record, keys);
     exchange(record);
@@ -281,13 +284,27 @@ function publishFact<T>(
     throw new Error("SQLite host-owned admission facts require the host publisher");
   }
   if (
-    !publishSqliteDatabaseFact(record, key, value, revision, `${threadId}:${++state.publication}`)
+    !publishSqliteDatabaseFact(
+      record,
+      key,
+      value,
+      revision,
+      threadId + ":" + ++state.publication,
+      threadId === 0 || key.writer === "connection" || state.exchange.getStore() === undefined,
+    )
   ) {
     return;
   }
-  state.registry.publish(record);
-  if (key.writer !== "connection") {
-    exchange(record);
+  try {
+    state.registry.publish(record);
+    if (key.writer !== "connection") {
+      exchange(record);
+    }
+  } catch (error) {
+    if (value.mapUpdate && !value.mapUpdate.preserveExisting) {
+      revokeSqliteDatabaseAdmissionFacts(record);
+    }
+    throw error;
   }
 }
 
@@ -353,7 +370,7 @@ export function publishSqliteDatabaseAdmission<T>(
   database: DatabaseSync | PostgresSqlConnection,
   key: SqliteDatabaseFactKey<T>,
   value: T,
-  options: { schemaRevision?: number } = {},
+  options: { schemaRevision?: number; preserveExisting?: boolean; writeRevision?: number } = {},
 ): void {
   const anchor = sqlPublicationAnchor(database);
   const record = admission(anchor, !database.isTransaction);
@@ -370,6 +387,13 @@ export function publishSqliteDatabaseAdmission<T>(
     ? undefined
     : getSqliteNativeAdmissionFacts(database);
   const admitted = admitSqliteDatabaseFactValue(key, value);
+  if (key.mapCapacity !== undefined) {
+    admitted.mapUpdate = {
+      capacity: key.mapCapacity,
+      preserveExisting: options.preserveExisting === true,
+      writeRevision: options.writeRevision,
+    };
+  }
   if (!native && !database.isTransaction && !hasSqlitePostCommitScope(database)) {
     publishFact(record, key, admitted, revision);
     return;

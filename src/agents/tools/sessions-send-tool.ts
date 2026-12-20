@@ -11,6 +11,7 @@ import {
 } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
+import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import {
   PlacedSessionsSendSchema,
   PLACED_SESSIONS_SEND_DESCRIPTION,
@@ -24,7 +25,11 @@ import {
   readSessionsSendTimeout,
   readSessionsSendTarget,
 } from "./sessions-send-tool.input.js";
-import { SessionsSendToolSchema, SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
+import {
+  SessionsSendToolSchema,
+  SessionsSendOutputSchema,
+  WorkerReviewSendSchema,
+} from "./sessions-send-tool.schema.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
@@ -43,7 +48,11 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
           allowThreadTargets:
             (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
         }),
-    parameters: opts?.workerPlacement ? PlacedSessionsSendSchema : SessionsSendToolSchema,
+    parameters: opts?.workerPlacement
+      ? PlacedSessionsSendSchema
+      : opts?.agentId && getInProcessGatewayToolContext()?.isSessionOrchestrator?.(opts.agentId)
+        ? WorkerReviewSendSchema
+        : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
       executeSessionsSendWithDeadline(opts, toolCallId, args, retain),

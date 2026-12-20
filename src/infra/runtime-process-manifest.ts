@@ -101,6 +101,9 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     nodeBootstrapArtifact: runtimeProcessEntrypoint(
       "gateway/worker-environments/node-bootstrap-artifact.worker",
     ),
+    workspaceFileHash: runtimeProcessEntrypoint(
+      "gateway/worker-environments/workspace-file-hash.worker",
+    ),
     nativeHookRelayClient: runtimeProcessEntrypoint(
       "agents/harness/native-hook-relay-client.worker",
     ),

@@ -86,13 +86,17 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
-  const runLane = turn.followupRun.run.scheduledAutomation
+  const queuedRun = turn.followupRun.run;
+  const eventExecution = queuedRun.internalEventExecution;
+  const runLane = queuedRun.scheduledAutomation
     ? CommandLane.CronNested
-    : turn.followupRun.run.internalEventExecution
-      ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
-        ? CommandLane.RestartRecovery
-        : CommandLane.CronNested
-      : CommandLane.Main;
+    : eventExecution && queuedRun.inputProvenance?.sourceTool === "restart"
+      ? CommandLane.RestartRecovery
+      : (eventExecution?.handoffLane ?? CommandLane.Main);
+  const runContext = getAgentRunContext(params.runId);
+  if (runContext) {
+    runContext.replyLane = runLane;
+  }
   let queuedUserMessagePersistedAcrossFallback = false;
   const messageToolDeliveryState: MessageToolDeliveryState = {
     toolCallIds: new Set(),
@@ -125,8 +129,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const queuedRun = turn.followupRun.run;
-  const eventExecution = queuedRun.internalEventExecution;
   const beforePrompt =
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);

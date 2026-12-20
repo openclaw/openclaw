@@ -408,6 +408,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
                 source: source.value!,
                 idempotencyKey: params.idempotencyKey,
                 pullRequestUrl: params.pullRequestUrl,
+                expectedPublisher:
+                  params.selection?.source === "shared" ? params.selection.expected : undefined,
                 policy: caller.workspacePublicationPolicy,
                 assertCurrent: () => {
                   selectedSession.readCurrent();
@@ -457,6 +459,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         respond(true, result);
         return;
       }
+      selectedSession.readCurrent();
+      selectedSession.release();
       const result = await coordinator.requestForSessionV2({
         ...params,
         ...session,
@@ -466,7 +470,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
           : {}),
       });
       admitted.requester.assertCurrent();
-      selectedSession.readCurrent();
       respond(true, result);
     },
   ),

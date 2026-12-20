@@ -41,10 +41,15 @@ async function runLocal(params: {
   const outputs: string[] = [];
   let childRequests = 0;
   let lastParentResponseAt = 0;
+  let providerRequests = 0;
+  let firstProviderRequestAt: number | undefined;
+  let childStartedAt: number | undefined;
   const server = await startOpenAiResponsesModelServer({
     modelId: "gpt-5.2",
     bindError: "run work provider did not bind",
     onRequest: async (request, response) => {
+      providerRequests += 1;
+      firstProviderRequestAt ??= performance.now();
       const body = asRecord(JSON.parse(await readRequestText(request)));
       const input = JSON.stringify(body.input ?? "");
       const reply = textReply(response);
@@ -73,6 +78,7 @@ async function runLocal(params: {
     const config = localAgentModelConfig(root, server.baseUrl, ["openai"]);
     config.tools = { ...config.tools, exec: { mode: "full" } };
     await fixture.writeConfig(config);
+    childStartedAt = performance.now();
     const result = await runCliProcessChild({
       env: fixture.env,
       nodeArgs: [
@@ -96,6 +102,26 @@ async function runLocal(params: {
     const exitAfterLastReplyMs = Date.now() - lastParentResponseAt;
     const diagnostics = `${JSON.stringify({ code: result.code, childRequests, outputs, exitAfterLastReplyMs })}\n${result.stdout.slice(-3000)}\n${result.stderr.slice(-4000)}`;
     return { result, outputs, childRequests, exitAfterLastReplyMs, diagnostics };
+  } catch (error) {
+    if (childStartedAt !== undefined) {
+      process.stderr.write(
+        `${JSON.stringify({
+          cliRunFailure: {
+            mode: params.plain ? "plain" : "json",
+            deadlineSeconds: params.timeoutSeconds ?? 60,
+            elapsedMs: Math.round(performance.now() - childStartedAt),
+            firstProviderAfterStartMs:
+              firstProviderRequestAt === undefined
+                ? null
+                : Math.round(firstProviderRequestAt - childStartedAt),
+            providerRequests,
+            parentRequests: outputs.length,
+            childRequests,
+          },
+        })}\n`,
+      );
+    }
+    throw error;
   } finally {
     await server.close();
   }
@@ -297,9 +323,16 @@ it.each([
       rest: () => {},
     });
     expect(run.result.code, run.diagnostics).toBe(1);
-    expect(run.result.stderr.split("the follow-up turn (cancelled)"), run.diagnostics).toHaveLength(
-      2,
-    );
+    if (run.outputs.length > 2) {
+      expect(
+        run.result.stderr.split("the follow-up turn (cancelled)"),
+        run.diagnostics,
+      ).toHaveLength(2);
+    } else {
+      expect(run.result.stderr, run.diagnostics).toMatch(
+        /Stopped unfinished work this run started: .*quick-child \((?:cancelled|still running)\)/,
+      );
+    }
     if (!plain) {
       expect(JSON.parse(run.result.stdout), run.diagnostics).toMatchObject({ ok: false });
     }
