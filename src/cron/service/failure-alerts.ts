@@ -117,7 +117,6 @@ function matchFailureAlertTarget(
   }
   try {
     if (
-      (threadId !== undefined || primary.threadId !== undefined) &&
       deliveryRoutesShareConversation({
         channel,
         left: { to: primary.to, threadId: primary.threadId, transport: true },

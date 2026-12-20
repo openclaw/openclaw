@@ -351,7 +351,8 @@ export function deliveryRoutesShareConversation(params: {
   right: DeliveryRoute;
 }): boolean | undefined {
   const channel = resolveChannelId(params.channel);
-  const resolve = channel ? getChannelPlugin(channel)?.messaging?.resolveInboundConversation : null;
+  const messaging = channel ? getChannelPlugin(channel)?.messaging : undefined;
+  const resolve = messaging?.resolveInboundConversation;
   if (!channel || !resolve) {
     return undefined;
   }
@@ -373,8 +374,30 @@ export function deliveryRoutesShareConversation(params: {
   const [left, right] = [params.left, params.right].map(resolveRoute);
   const same = (a?: string, b?: string) =>
     normalizeOptionalString(a) === normalizeOptionalString(b);
-  return left?.conversationId && right?.conversationId
-    ? same(left.conversationId, right.conversationId) &&
-        same(left.parentConversationId, right.parentConversationId)
-    : undefined;
+  if (!left?.conversationId || !right?.conversationId) {
+    return undefined;
+  }
+  if (
+    same(left.conversationId, right.conversationId) &&
+    same(left.parentConversationId, right.parentConversationId)
+  ) {
+    return true;
+  }
+  const leftTarget = messaging?.resolveDeliveryTarget?.({
+    conversationId: left.conversationId,
+    parentConversationId: left.parentConversationId,
+  });
+  const rightTarget = messaging?.resolveDeliveryTarget?.({
+    conversationId: right.conversationId,
+    parentConversationId: right.parentConversationId,
+  });
+  return Boolean(
+    leftTarget?.to?.trim() &&
+    rightTarget?.to?.trim() &&
+    same(
+      normalizeTargetForProvider(channel, leftTarget.to),
+      normalizeTargetForProvider(channel, rightTarget.to),
+    ) &&
+    same(leftTarget.threadId, rightTarget.threadId),
+  );
 }

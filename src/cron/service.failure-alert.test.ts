@@ -868,17 +868,36 @@ describe("CronService failure alerts", () => {
       ),
   );
 
-  it("does not retry a failed Telegram topic or start cooldown for its other spelling", () =>
-    withAlerts(async ({ cron, addJob, runJob }) => {
-      const job = await addJob("Topic report", {
-        delivery: { ...createTelegramDelivery(), to: "-100123:topic:42", accountId: "bot" },
-        failureAlert: { channel: "telegram", to: "-100123", threadId: 42 },
-      });
-      await runJob(job, 0, { status: "ok", delivered: false, deliveryError: "topic closed" });
-      const state = cron.getJob(job.id)?.state;
-      expect(state?.lastDeliveryStatus).toBe("not-delivered");
-      expect(state?.lastFailureAlertAtMs).toBeUndefined();
-    }));
+  it.each([
+    {
+      name: "encoded topic",
+      delivery: { to: "-100123:topic:42" },
+      failureAlert: { to: "-100123", threadId: 42 },
+    },
+    {
+      name: "General topic with an inline address",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123:topic:1" },
+    },
+    {
+      name: "General topic with a separate thread",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123", threadId: 1 },
+    },
+  ])(
+    "does not retry a failed $name or start cooldown for its other spelling",
+    ({ delivery, failureAlert }) =>
+      withAlerts(async ({ cron, addJob, runJob }) => {
+        const job = await addJob("Topic report", {
+          delivery: { ...createTelegramDelivery(), ...delivery, accountId: "bot" },
+          failureAlert: { channel: "telegram", ...failureAlert },
+        });
+        await runJob(job, 0, { status: "ok", delivered: false, deliveryError: "topic closed" });
+        const state = cron.getJob(job.id)?.state;
+        expect(state?.lastDeliveryStatus).toBe("not-delivered");
+        expect(state?.lastFailureAlertAtMs).toBeUndefined();
+      }),
+  );
 
   it("groups delivery failures with the job cooldown without an after gate", () =>
     withAlerts(
