@@ -19,13 +19,18 @@ import {
   dispatchChannelMessageAction,
   isFencedProviderReadAction,
 } from "../../channels/plugins/message-action-dispatch.js";
-import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
+import {
+  isBoundThreadControl,
+  isChannelMessageActionName,
+} from "../../channels/plugins/message-action-names.js";
+import { assertDeliveryThreadId } from "../../channels/plugins/thread-actions.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createOutboundSendDeps } from "../../cli/deps.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
 import {
+  normalizeDirectActionThread,
   normalizeMessageActionInput,
   resolveImplicitMessageActionTarget,
 } from "../../infra/outbound/message-action-normalization.js";
@@ -84,6 +89,7 @@ import { withMessageOperationRoute } from "./message-operation-route.js";
 import { respondError } from "./response.js";
 import {
   resolveGatewayOutboundTarget,
+  resolveGatewayThreadId,
   resolveRequestedChannel,
 } from "./send-channel-resolution.js";
 import { pollHandler } from "./send-poll.js";
@@ -237,7 +243,10 @@ export const sendHandlers: GatewayRequestHandlers = {
           cfg,
           channel,
           plugin,
-          canonicalAction,
+          useMessageRunner:
+            request.action === "send" ||
+            canonicalAction ||
+            Boolean(scopedRead || messageAuthority.assertScheduledWriteCurrent),
           sessionKey,
           agentId,
           sendAgentId,
@@ -246,7 +255,7 @@ export const sendHandlers: GatewayRequestHandlers = {
       },
       routeAccountIds: async (
         binding,
-        { cfg, channel, plugin, sendAgentId, needsDefaultTarget },
+        { cfg, channel, plugin, sendAgentId, needsDefaultTarget, useMessageRunner },
       ) => {
         const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
         const reserved = binding?.reservedRoute?.accountId;
@@ -258,6 +267,9 @@ export const sendHandlers: GatewayRequestHandlers = {
           (action !== "send" &&
             (conversationReadOrigin !== "direct-operator" || !isBoundThreadControl(action)))
         ) {
+          if (!useMessageRunner && isChannelMessageActionName(action)) {
+            actionParams = normalizeDirectActionThread(action, request.params, plugin);
+          }
           return accountIds;
         }
         const normalized = normalizeMessageActionInput({
@@ -265,7 +277,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           args: { ...request.params, channel },
           directAdapter: true,
           toolContext: downstreamToolContext,
-          threading: plugin.threading,
+          plugin,
           targetAliasSpec: plugin.actions?.messageActionTargetAliases?.[action] ?? null,
         });
         if (action !== "send") {
@@ -299,7 +311,7 @@ export const sendHandlers: GatewayRequestHandlers = {
         cfg,
         channel,
         plugin,
-        canonicalAction,
+        useMessageRunner,
         sessionKey,
         agentId,
         needsDefaultTarget,
@@ -345,19 +357,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ? { blockedHostnames: resolvedMediaAccess.blockedHostnames }
                   : {}),
               };
-              if (request.action === "send") {
-                await hydrateAttachmentParamsForAction({
-                  cfg,
-                  channel,
-                  accountId,
-                  args: actionParams,
-                  action: "send",
-                  assertClientUploadAllowed,
-                  mediaPolicy: resolveAttachmentMediaPolicy({
-                    mediaAccess: resolvedMediaAccess,
-                  }),
-                });
-              }
               const sourceReplyMirror = {
                 action: request.action,
                 channel,
@@ -414,8 +413,7 @@ export const sendHandlers: GatewayRequestHandlers = {
               };
               let payload: unknown;
               let deliveredPayloads: readonly ReplyPayload[] | undefined;
-              const useMessageRunner = request.action === "send" || canonicalAction;
-              if (useMessageRunner || scopedRead || messageAuthority.assertScheduledWriteCurrent) {
+              if (useMessageRunner) {
                 const { runMessageAction } =
                   await import("../../infra/outbound/message-action-runner.js");
                 const result = await runMessageAction({
@@ -492,7 +490,14 @@ export const sendHandlers: GatewayRequestHandlers = {
       },
     });
   },
-  send: async ({ params: request, respond, context, client, sessionMutationCommitGuard }) => {
+  send: async ({
+    params: request,
+    respond,
+    context,
+    client,
+    sessionMutationCommitGuard,
+    signal,
+  }) => {
     if (!assertValidParams(request, validateSendParams, "send", respond)) {
       return;
     }
@@ -517,8 +522,8 @@ export const sendHandlers: GatewayRequestHandlers = {
       return;
     }
     const requestedAccountId = normalizeOptionalString(request.accountId);
+    const requestedThreadId = normalizeOptionalString(request.threadId);
     const replyToId = normalizeOptionalString(request.replyToId);
-    const threadId = normalizeOptionalString(request.threadId);
     const messageActionAuthorization = resolveAgentRuntimeMessageActionAuthorization(client);
     const messageActionConfig = resolveAgentRuntimeMessageActionConfig(client);
     const messageAuthority = createMessageActionRuntimeAuthority({
@@ -538,7 +543,10 @@ export const sendHandlers: GatewayRequestHandlers = {
       respond,
       requestChannel: request.channel,
       bindingAccountIds: [request.accountId],
-      routeAccountIds: (binding) => [requestedAccountId, binding?.reservedRoute?.accountId],
+      routeAccountIds: (binding, { plugin }) => {
+        assertDeliveryThreadId(plugin, requestedThreadId);
+        return [requestedAccountId, binding?.reservedRoute?.accountId];
+      },
       conflictMessage: "send account selections do not match",
       authority: messageAuthority,
       assertNewInputAllowed: assertClientUploadAllowed,
@@ -562,7 +570,7 @@ export const sendHandlers: GatewayRequestHandlers = {
         }
         return { cfg, channel, plugin };
       },
-      work: async ({ cfg, channel, accountId, idem, dedupeKey, authorize }) => {
+      work: async ({ cfg, channel, plugin, accountId, idem, dedupeKey, authorize }) => {
         try {
           const resolvedTarget = await resolveGatewayOutboundTarget({
             channel,
@@ -589,6 +597,11 @@ export const sendHandlers: GatewayRequestHandlers = {
               }),
           );
           const deliveryTarget = idLikeTarget?.to ?? resolvedTarget.to;
+          const thread = resolveGatewayThreadId(plugin, "send", deliveryTarget, requestedThreadId);
+          if (!thread.ok) {
+            return { ...thread, meta: { channel } };
+          }
+          const threadId = thread.value;
           const providedSessionKey =
             normalizeSessionKeyPreservingOpaquePeerIds(request.sessionKey) || undefined;
           const explicitAgentId = normalizeOptionalString(request.agentId);
@@ -606,35 +619,7 @@ export const sendHandlers: GatewayRequestHandlers = {
             }
             effectiveAgentId = implicitAgent.agentId;
           }
-          const sendArgs: Record<string, unknown> = {
-            mediaUrl,
-            mediaUrls,
-            buffer,
-            filename: normalizeOptionalString(request.filename),
-            contentType: normalizeOptionalString(request.contentType),
-          };
-          await hydrateAttachmentParamsForAction({
-            cfg,
-            channel,
-            accountId,
-            args: sendArgs,
-            action: "send",
-            assertClientUploadAllowed,
-            mediaPolicy: resolveAttachmentMediaPolicy({
-              mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, effectiveAgentId),
-            }),
-          });
-          const hydratedMediaUrl = normalizeOptionalString(sendArgs.mediaUrl);
-          const hydratedMediaUrls = normalizeArrayBackedTrimmedStringList(sendArgs.mediaUrls);
-          const outboundDeps = context.deps ? createOutboundSendDeps(context.deps) : undefined;
-          const outboundPayloads = [
-            {
-              text: message,
-              mediaUrl: hydratedMediaUrl,
-              mediaUrls: hydratedMediaUrls,
-              ...(request.asVoice === true ? { audioAsVoice: true } : {}),
-            },
-          ];
+
           const derivedRoute = await resolveOutboundSessionRoute({
             cfg,
             channel,
@@ -714,41 +699,81 @@ export const sendHandlers: GatewayRequestHandlers = {
           if (!authorize()) {
             return createGatewayInflightAuthorityFailure({ context, dedupeKey, channel });
           }
+          const sendArgs: Record<string, unknown> = {
+            mediaUrl,
+            mediaUrls,
+            buffer,
+            filename: normalizeOptionalString(request.filename),
+            contentType: normalizeOptionalString(request.contentType),
+          };
+          const runInThread = await hydrateAttachmentParamsForAction({
+            cfg,
+            channel,
+            accountId,
+            args: sendArgs,
+            action: "send",
+            assertClientUploadAllowed: assertDirectAdapterHandoff,
+            threadUpload:
+              threadId == null
+                ? undefined
+                : {
+                    prepare: plugin.threading?.prepareThreadUpload,
+                    to: deliveryTarget,
+                    threadId,
+                    signal,
+                  },
+            mediaPolicy: resolveAttachmentMediaPolicy({
+              mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, effectiveAgentId),
+            }),
+          });
+          const hydratedMediaUrl = normalizeOptionalString(sendArgs.mediaUrl);
+          const hydratedMediaUrls = normalizeArrayBackedTrimmedStringList(sendArgs.mediaUrls);
+          const outboundDeps = context.deps ? createOutboundSendDeps(context.deps) : undefined;
+          const outboundPayloads = [
+            {
+              text: message,
+              mediaUrl: hydratedMediaUrl,
+              mediaUrls: hydratedMediaUrls,
+              ...(request.asVoice === true ? { audioAsVoice: true } : {}),
+            },
+          ];
           await messageAuthority.beforeDeliveryAttempt();
           assertDirectAdapterHandoff?.();
-          const send = await sendDurableMessageBatchCore(
-            {
-              cfg,
-              channel,
-              to: deliveryTarget,
-              accountId,
-              payloads: outboundPayloads,
-              replyToId: replyToId ?? null,
-              session: outboundSession,
-              gifPlayback: request.gifPlayback,
-              forceDocument: request.forceDocument,
-              threadId: derivedRoute?.threadId ?? threadId ?? null,
-              deps: outboundDeps,
-              gatewayClientScopes: client?.connect?.scopes ?? [],
-              silent: request.silent,
-              formatting: request.parseMode ? { parseMode: request.parseMode } : undefined,
-              ...(sessionGeneration
-                ? {
-                    deliveryIntentId: idem,
-                    reusePendingDeliveryIntent: true,
-                    durability: "required" as const,
-                  }
-                : {}),
-              onDeliveryResult: commitOutboundSessionRoute,
-              onPlatformSendDispatch,
-              assertDirectAdapterHandoff,
-              skipQueue: hasAgentRuntimeAuthority,
-              transcriptRoute: derivedRoute ?? undefined,
-            },
-            undefined,
-            undefined,
-            sessionGeneration,
-          );
+          const deliver = () =>
+            sendDurableMessageBatchCore(
+              {
+                cfg,
+                channel,
+                to: deliveryTarget,
+                accountId,
+                payloads: outboundPayloads,
+                replyToId: replyToId ?? null,
+                session: outboundSession,
+                gifPlayback: request.gifPlayback,
+                forceDocument: request.forceDocument,
+                threadId: derivedRoute?.threadId ?? threadId ?? null,
+                deps: outboundDeps,
+                gatewayClientScopes: client?.connect?.scopes ?? [],
+                silent: request.silent,
+                formatting: request.parseMode ? { parseMode: request.parseMode } : undefined,
+                ...(sessionGeneration
+                  ? {
+                      deliveryIntentId: idem,
+                      reusePendingDeliveryIntent: true,
+                      durability: "required" as const,
+                    }
+                  : {}),
+                onDeliveryResult: commitOutboundSessionRoute,
+                onPlatformSendDispatch,
+                assertDirectAdapterHandoff,
+                skipQueue: hasAgentRuntimeAuthority,
+                transcriptRoute: derivedRoute ?? undefined,
+              },
+              undefined,
+              undefined,
+              sessionGeneration,
+            );
+          const send = await (runInThread ? runInThread(deliver) : deliver());
           if (send.status === "sent" || send.status === "partial_failed") {
             await commitOutboundSessionRoute();
           }

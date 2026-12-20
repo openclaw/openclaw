@@ -13,7 +13,11 @@ import { readStringArrayParam, readToolStringParam } from "../../agents/tools/co
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { extractExecDirective } from "../../auto-reply/reply/exec/directive.js";
 import { resolveChannelMessageToolMediaSourceParamKeysAsync } from "../../channels/plugins/message-action-discovery.js";
-import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelId,
+  ChannelMessageActionName,
+  ChannelThreadingAdapter,
+} from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import { root } from "../../infra/fs-safe.js";
@@ -401,6 +405,10 @@ export async function normalizeSandboxMediaSource(params: {
     : raw;
 }
 
+type ThreadUploadScope = Awaited<
+  ReturnType<NonNullable<ChannelThreadingAdapter["prepareThreadUpload"]>>
+>;
+
 export async function hydrateAttachmentParamsForAction(params: {
   cfg: OpenClawConfig;
   channel: ChannelId;
@@ -410,9 +418,15 @@ export async function hydrateAttachmentParamsForAction(params: {
   dryRun?: boolean;
   sendBufferHandoff?: "check-account" | "defer-account";
   assertClientUploadAllowed?: () => void;
+  threadUpload?: {
+    prepare?: ChannelThreadingAdapter["prepareThreadUpload"];
+    to: string;
+    threadId: string | number;
+    signal?: AbortSignal;
+  };
   mediaPolicy: AttachmentMediaPolicy;
   extraParamKeys?: readonly string[];
-}): Promise<void> {
+}): Promise<ThreadUploadScope> {
   const shouldHydrateUploadFile = params.action === "upload-file";
   if (params.action === "send" && params.sendBufferHandoff && !params.dryRun) {
     const mediaAccess =
@@ -442,14 +456,14 @@ export async function hydrateAttachmentParamsForAction(params: {
     applySendMediaPrecedence(args, params.extraParamKeys);
     const rawBuffer = readToolStringParam(args, "buffer", { trim: false });
     if (!rawBuffer) {
-      return;
+      return undefined;
     }
     const normalized = normalizeBase64Payload({
       base64: rawBuffer,
       contentType: readAttachmentContentType(args),
     });
     if (!normalized.base64) {
-      return;
+      return undefined;
     }
     const filename =
       readToolStringParam(args, "filename") ??
@@ -472,18 +486,34 @@ export async function hydrateAttachmentParamsForAction(params: {
     if (!canonicalBase64) {
       throw new Error("message.send buffer has invalid base64 data");
     }
-    const staged =
-      params.dryRun || sendBufferHandoff
-        ? { path: SEND_BUFFER_DRY_RUN_MEDIA_URL, contentType: normalized.contentType }
-        : await resolveOutboundAttachmentFromBuffer(
-            Buffer.from(canonicalBase64, "base64"),
-            maxBytes,
-            {
-              contentType: normalized.contentType,
-              filename,
-              assertCommitAllowed: params.assertClientUploadAllowed,
-            },
-          );
+    const { threadUpload } = params;
+    const stageBuffer = !params.dryRun && !sendBufferHandoff;
+    let runInThread: ThreadUploadScope;
+    if (stageBuffer && threadUpload?.prepare) {
+      threadUpload.signal?.throwIfAborted();
+      params.assertClientUploadAllowed?.();
+      runInThread = await threadUpload.prepare({
+        cfg: params.cfg,
+        accountId: params.accountId ?? undefined,
+        to: threadUpload.to,
+        threadId: threadUpload.threadId,
+        signal: threadUpload.signal,
+        assertCurrent: params.assertClientUploadAllowed,
+      });
+      threadUpload.signal?.throwIfAborted();
+      params.assertClientUploadAllowed?.();
+    }
+    const staged = !stageBuffer
+      ? { path: SEND_BUFFER_DRY_RUN_MEDIA_URL, contentType: normalized.contentType }
+      : await resolveOutboundAttachmentFromBuffer(
+          Buffer.from(canonicalBase64, "base64"),
+          maxBytes,
+          {
+            contentType: normalized.contentType,
+            filename,
+            assertCommitAllowed: params.assertClientUploadAllowed,
+          },
+        );
     args.media = staged.path;
     args.mediaUrl = staged.path;
     args.mediaUrls = [staged.path];
@@ -496,7 +526,7 @@ export async function hydrateAttachmentParamsForAction(params: {
     if (!readToolStringParam(args, "filename")) {
       args.filename = filename;
     }
-    return;
+    return runInThread;
   }
   if (
     params.action !== "sendAttachment" &&
@@ -504,7 +534,7 @@ export async function hydrateAttachmentParamsForAction(params: {
     params.action !== "reply" &&
     !shouldHydrateUploadFile
   ) {
-    return;
+    return undefined;
   }
   const forceDocument =
     readBooleanParam(params.args, "forceDocument") ??
@@ -601,6 +631,7 @@ export async function hydrateAttachmentParamsForAction(params: {
       contentType: normalized.contentType,
     });
   }
+  return undefined;
 }
 
 export function parseJsonMessageParam(params: Record<string, unknown>, key: string): void {

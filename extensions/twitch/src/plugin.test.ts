@@ -35,6 +35,11 @@ beforeEach(() => {
   monitorTwitchProvider.mockResolvedValue({ stop });
 });
 
+it("exposes the same flat chat capabilities at setup and runtime", () => {
+  expect(twitchPlugin.capabilities).toEqual(twitchSetupPlugin.capabilities);
+  expect(twitchPlugin.capabilities.threads).toBe(false);
+});
+
 it("publishes starting, stays pending until abort, then stops the monitor", async () => {
   const lifecycle = trackLifecycle();
   await expectStopPendingUntilAbort({

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
@@ -579,6 +580,155 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     );
   });
 
+  it("pins a scoped upload lookup only inside its matching delivery", async () => {
+    const prepare = telegramPlugin.threading!.prepareThreadUpload!;
+    const to = "@builds_forum";
+    const threadId = "-100123:topic:77";
+    const { signal } = new AbortController();
+    const target = { cfg, to, threadId, signal };
+    const deliver = () => sendPayload({ text: "Ready" }, { to, threadId });
+    expect(await prepare({ ...target, to: "-100123" })).toBeUndefined();
+    expect(await prepare({ ...target, threadId: "77" })).toBeUndefined();
+    expectMethods();
+    let chatId = -100456;
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+    await expect(prepare(target)).rejects.toThrow(/belongs to another chat/);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    expectMethods("getChat");
+    chatId = -100123;
+    const run = await prepare(target);
+    assert(run);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    chatId = -100456;
+    await run(deliver);
+    expectMethods("getChat", "getChat", "sendMessage");
+    expectFields({ chat_id: "-100123", message_thread_id: 77 }, 2);
+    await expect(deliver()).rejects.toThrow(/belongs to another chat/);
+    expectMethods("getChat", "getChat", "sendMessage", "getChat");
+  });
+
+  it("does not transfer an upload lookup to a different account or username", async () => {
+    const to = "@builds_forum";
+    const threadId = "-100123:topic:77";
+    let chatId = -100123;
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+    const run = await telegramPlugin.threading!.prepareThreadUpload!({ cfg, to, threadId });
+    assert(run);
+    chatId = -100456;
+    const other = accountConfig("other", cfg.channels.telegram);
+    await run(async () => {
+      await expect(
+        sendPayload({ text: "Wrong account" }, { cfg: other, accountId: "other", to, threadId }),
+      ).rejects.toThrow(/belongs to another chat/);
+      await expect(
+        sendPayload({ text: "Wrong name" }, { to: "@archive_forum", threadId }),
+      ).rejects.toThrow(/belongs to another chat/);
+    });
+    expectMethods("getChat", "getChat", "getChat");
+    expectFields({ chat_id: to }, 1);
+    expectFields({ chat_id: "@archive_forum" }, 2);
+  });
+
+  it.each(["send", "poll"] as const)(
+    "preserves a qualified chat through registered %s lookup",
+    async (kind) => {
+      const to = "@builds_forum";
+      const parse = telegramPlugin.threading!.deliveryThreadIds![kind]!;
+      const scoped = parse({ threadId: "-100123:topic:77" });
+      assert(typeof scoped === "function");
+      expect(scoped.scopedThreadId).toBe("-100123:topic:77");
+      expect(() => scoped("-100456")).toThrow(/scoped to the selected chat/);
+      const threadId = scoped(to);
+      assert(typeof threadId === "string");
+      expect(threadId).toBe("-100123:topic:77");
+      expectMethods();
+      let chatId = -100456;
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+      const deliver = () =>
+        kind === "send"
+          ? sendPayload({ text: "Build complete" }, { to, threadId })
+          : telegramOutbound.sendPoll!({
+              cfg,
+              to,
+              threadId,
+              poll: { question: "Ship?", options: ["Yes", "No"] },
+            });
+      await expect(deliver()).rejects.toThrow(/belongs to another chat/);
+      expectMethods("getChat");
+      expectFields({ chat_id: to });
+      chatId = -100123;
+      await deliver();
+      expectMethods("getChat", "getChat", kind === "send" ? "sendMessage" : "sendPoll");
+      expectFields({ chat_id: to }, 1);
+      expectFields({ chat_id: "-100123", message_thread_id: 77 }, 2);
+    },
+  );
+
+  it.each(["reaction", "reaction with text", "heartbeat", "approval"] as const)(
+    "checks the resolved forum before a %s prelude",
+    async (kind) => {
+      const to = "@builds_forum";
+      const threadId = "-100123:topic:77";
+      let chatId = -100456;
+      const onPlatformSendDispatch = vi.fn(async () => {});
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+      const invoke = async () => {
+        if (kind === "heartbeat") {
+          return telegramPlugin.heartbeat!.sendTyping!({ cfg, to, threadId });
+        }
+        if (kind === "approval") {
+          return telegramPlugin.outbound!.beforeDeliverPayload!({
+            cfg,
+            target: { channel: "telegram", to, threadId },
+            payload: { text: "Ready?" },
+            hint: { kind: "approval-pending", approvalKind: "exec" },
+          });
+        }
+        return sendPayload(
+          {
+            text: kind === "reaction" ? "" : "Ready",
+            channelData: { telegram: { reaction: { emoji: "👍", replyToId: "777" } } },
+          },
+          { to, threadId, onPlatformSendDispatch },
+        );
+      };
+      if (kind === "approval") {
+        await invoke();
+      } else {
+        await expect(invoke()).rejects.toThrow(/belongs to another chat/);
+      }
+      expectMethods("getChat");
+      expectFields({ chat_id: to });
+      expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+      chatId = -100123;
+      await invoke();
+      const typing = kind === "heartbeat" || kind === "approval";
+      const text = kind === "reaction with text";
+      expectMethods(
+        "getChat",
+        "getChat",
+        typing ? "sendChatAction" : "setMessageReaction",
+        ...(text ? ["sendMessage"] : []),
+      );
+      expectFields({ chat_id: to }, 1);
+      expectFields(
+        {
+          chat_id: "-100123",
+          ...(typing ? { action: "typing", message_thread_id: 77 } : { message_id: 777 }),
+        },
+        2,
+      );
+      expect(onPlatformSendDispatch).toHaveBeenCalledTimes(typing ? 0 : text ? 2 : 1);
+      if (text) {
+        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 3);
+      }
+    },
+  );
+
   it("routes a registered poll through a legacy topic destination", async () => {
     const result = await telegramOutbound.sendPoll!({
       cfg,
@@ -611,6 +761,70 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       resetTelegramTopicNameCacheForTest();
       clearTelegramRuntimeForTest();
       await state.cleanup();
+    });
+
+    it.each(["send", "poll"] as const)(
+      "verifies a scoped username through the native %s action",
+      async (kind) => {
+        fixture.responseFor = (method) =>
+          method === "getChat" ? { id: -100123, type: "supergroup", title: "Builds" } : undefined;
+        await action(
+          kind,
+          {
+            to: "@builds_forum",
+            threadId: "-100123:topic:77",
+            ...(kind === "send"
+              ? { message: "Build complete" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+          { skipQueue: true },
+        );
+        expectMethods("getChat", kind === "send" ? "sendMessage" : "sendPoll");
+        expectFields({ chat_id: "@builds_forum" });
+        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 1);
+      },
+    );
+
+    it.each(["-100123:topic:77", "77"])(
+      "pins the first Telegram message in the chat that accepted topic %s",
+      async (threadId) => {
+        const botToken = "654321:topic-owner";
+        actionCfg.channels!.telegram!.accounts = { work: { botToken } };
+        let lookups = 0;
+        fixture.responseFor = (method) =>
+          method === "getChat"
+            ? { id: ++lookups === 1 ? -100123 : -100456, type: "supergroup", title: "Builds" }
+            : undefined;
+        const result = await send(
+          {
+            to: "@builds_forum",
+            message: "Build complete",
+            threadId,
+            delivery: { pin: { enabled: true, required: true, notify: true } },
+          },
+          { accountId: "work" },
+        );
+        expect(result).toMatchObject({ details: { ok: true, chatId: "-100123", messageId: "2" } });
+        const methods = ["getChat", "sendMessage", "pinChatMessage"];
+        expectMethods(...methods);
+        expect(endpoints).toEqual(methods.map((method) => "/bot" + botToken + "/" + method));
+        expectFields({ chat_id: "@builds_forum" });
+        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 1);
+        expectFields({ chat_id: "-100123", message_id: 2, disable_notification: false }, 2);
+      },
+    );
+
+    it("refuses a pin outside the selected Telegram topic chat", async () => {
+      await expect(
+        telegramOutbound.pinDeliveredMessage!({
+          cfg: actionCfg,
+          target: { channel: "telegram", to: "@builds_forum", threadId: "-100123:topic:77" },
+          deliveredTarget: { kind: "chat", id: "-100456" },
+          messageId: "2",
+          pin: { enabled: true, required: true },
+        }),
+      ).rejects.toThrow(/belongs to another chat/);
+      expectMethods();
     });
 
     it.each([
@@ -701,6 +915,259 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       });
       return warn;
     }
+
+    const inboxTarget = "@builds_forum:direct-topic:42";
+    const scopedForum = "-100123:topic:77";
+    const scopedInbox = "-100123:42";
+    function selectInbox(chatId = -100123) {
+      const chat = { id: chatId, type: "supergroup", is_direct_messages: true };
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? chat
+          : method === "sendMessage" || method === "sendLocation"
+            ? {
+                message_id: method === "sendMessage" ? 102 : 103,
+                date: 1_700_000_000,
+                chat,
+                direct_messages_topic: { topic_id: 42 },
+              }
+            : undefined;
+    }
+    function expectInboxSend(index: number) {
+      expectFields({ chat_id: "-100123", direct_messages_topic_id: 42 }, index);
+      expect(requestFields(index)).not.toHaveProperty("message_thread_id");
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+    }
+
+    it.each([
+      ["qualified", { threadId: scopedForum }, scopedInbox],
+      ["scalar", { threadId: 77 }, 42],
+      ["native", { messageThreadId: 77, threadId: scopedForum }, 42],
+    ] as const)("queues the winning inbox topic before a %s send", async (_, args, threadId) => {
+      selectInbox();
+      let queued: unknown;
+      const result = await action(
+        "send",
+        { to: inboxTarget, message: "Build complete", ...args },
+        {
+          onPlatformSendDispatch: async () => {
+            queued = readQueuedDeliveryEntriesForTest(state.stateDir);
+          },
+        },
+      );
+      expect(queued).toMatchObject([{ channel: "telegram", to: inboxTarget, threadId }]);
+      expectMethods("getChat", "sendMessage");
+      expectFields({ chat_id: "@builds_forum" });
+      expectInboxSend(1);
+      expect(result.details).toMatchObject({ ok: true, receipt: { threadId: "42" } });
+    });
+
+    it.each(["send", "poll", "sticker", "topic-edit", "thread-close"] as const)(
+      "rejects non-integer Telegram topic spellings before %s dispatch",
+      (method) => {
+        const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
+        for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
+          for (const id of [
+            "77.000000000000001",
+            "77000000000000001e-15",
+            "77e-99999",
+            Number.MAX_SAFE_INTEGER + 1,
+            "9007199254740992",
+            0,
+            "0",
+            77.5,
+            {},
+            false,
+          ]) {
+            expect(() => parse({ to: "-100123", [key]: id })).toThrow(/positive integer/);
+          }
+          for (const id of ["0077", "+77", 77]) {
+            const selected = parse({ to: "-100123", [key]: id });
+            expect(typeof selected === "function" ? selected("-100123") : selected).toBe(77);
+          }
+        }
+        expectMethods();
+      },
+    );
+
+    it.each(["send", "poll", "sticker", "topic-edit"] as const)(
+      "keeps exact integer spellings for native Telegram %s actions",
+      (method) => {
+        const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
+        for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
+          for (const id of ["77.0", "  +0077.000 ", "77.", "7.7e1", ".77E+2", "770e-1"]) {
+            const selected = parse({ to: "-100123", [key]: id });
+            expect(typeof selected === "function" ? selected("-100123") : selected).toBe(77);
+            if (method === "send" || method === "poll") {
+              expect(() => parse({ to: "-100123", [key]: id }, "transport")).toThrow(
+                /positive integer/,
+              );
+            }
+          }
+        }
+        expectMethods();
+      },
+    );
+    it.each([
+      "thread-close",
+      "thread-reopen",
+      "thread-hide",
+      "thread-unhide",
+      "thread-delete",
+    ] as const)("selects an exact numeric root for native Telegram %s", (method) => {
+      const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
+      const general = method === "thread-hide" || method === "thread-unhide";
+      const topic = general ? 1 : 77;
+      const target = { to: "-100123:topic:" + topic };
+      for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
+        for (const id of general ? ["1.0", "10e-1"] : ["77.0", "7.7e1"]) {
+          expect(parse({ ...target, [key]: id })).toBe(topic);
+        }
+        expect(() => parse({ ...target, [key]: "88.0" })).toThrow(
+          "Select one Telegram forum topic",
+        );
+        expect(() => parse({ ...target, [key]: topic + ".00000000000000001" })).toThrow(
+          /positive integer/,
+        );
+      }
+      expectMethods();
+    });
+
+    it("keeps the canonical deletion confirmation for an exact numeric root", async () => {
+      const account = actionCfg.channels!.telegram!;
+      account.actions = { deleteForumTopic: true };
+      const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
+      const endpoint = createHash("sha256").update(prefix).digest("hex").slice(0, 32);
+      await expect(
+        action(
+          "thread-delete",
+          {
+            to: "-100123",
+            threadId: "7.7e1",
+            confirmDelete: `default:-100123:topic:7.7e1:api:${endpoint}`,
+          },
+          { accountId: "default", gatewayClientScopes: ["operator.admin"] },
+        ),
+      ).rejects.toThrow(`--confirm-delete default:-100123:topic:77:api:${endpoint}`);
+      expectMethods();
+    });
+
+    it.each(["send", "poll"] as const)(
+      "resolves scalar and native %s hints against the recipient",
+      (method) => {
+        const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
+        expect(() => parse({ threadId: "-100123:topic:+77" })).toThrow(
+          /scoped to the selected chat/,
+        );
+        expect(() => parse({ threadId: "-100123:topic:77.0" })).toThrow(
+          /scoped to the selected chat/,
+        );
+        for (const args of [
+          { threadId: 77 },
+          { threadId: "77" },
+          { messageThreadId: 77, threadId: scopedForum },
+        ]) {
+          const select = parse(args);
+          assert(typeof select === "function");
+          expect(select.scopedThreadId).toBeUndefined();
+          expect(select(inboxTarget)).toBe(42);
+          expect(select("@builds_forum:topic:42")).toBe(77);
+        }
+        expect(parse({})).toBeUndefined();
+        expect(parse({ threadId: null })).toBeUndefined();
+      },
+    );
+
+    function selectInboxAddress() {
+      const select = telegramPlugin.threading!.deliveryThreadIds!.send!({ threadId: scopedForum });
+      assert(typeof select === "function");
+      const threadId = select(inboxTarget);
+      expect(threadId).toBe(scopedInbox);
+      return threadId;
+    }
+
+    it("checks the expected chat for the selected inbox topic", async () => {
+      const threadId = selectInboxAddress();
+      selectInbox(-100456);
+      await expect(
+        sendPayload({ text: "Build complete" }, { to: inboxTarget, threadId }),
+      ).rejects.toThrow(/belongs to another chat/);
+      expectMethods("getChat");
+      expectFields({ chat_id: "@builds_forum" });
+    });
+
+    it.each(["text", "reaction"] as const)(
+      "retires a confirmed Telegram alias mismatch before a %s dispatch",
+      async (kind) => {
+        selectInbox(-100456);
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          to: "@builds_forum",
+          threadId: scopedForum,
+          retryAmbiguousFinalText: true,
+          payloads: [
+            kind === "text"
+              ? { text: "Build complete" }
+              : {
+                  text: "Ready",
+                  channelData: { telegram: { reaction: { emoji: "👍", replyToId: "777" } } },
+                },
+          ],
+        });
+        expect(result).toMatchObject({
+          status: "failed",
+          error: {
+            message: expect.stringContaining("belongs to another chat"),
+            sentBeforeError: false,
+          },
+        });
+        expectMethods("getChat");
+        expectFields({ chat_id: "@builds_forum" });
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+        selectInbox();
+        await drainRecap();
+        await drainRecap();
+        expectMethods("getChat");
+      },
+    );
+
+    it("retires a queued inbox delivery if the alias moves before recovery", async () => {
+      const route = { to: inboxTarget, threadId: selectInboxAddress() };
+      expect(await queueForRecovery({ text: "Build complete" }, route)).toMatchObject([route]);
+      selectInbox(-100456);
+      const warn = await drainRecap();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("belongs to another chat"));
+      expectMethods("getChat");
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      selectInbox();
+      await drainRecap();
+      expectMethods("getChat");
+    });
+
+    it("reuses the verified chat for the location following its text", async () => {
+      selectInbox();
+      await sendPayload(
+        { text: "Here", location },
+        { to: inboxTarget, threadId: selectInboxAddress() },
+      );
+      expectMethods("getChat", "sendMessage", "sendLocation");
+      expectInboxSend(1);
+      expectInboxSend(2);
+    });
+
+    it("replays the selected inbox topic only once", async () => {
+      const threadId = selectInboxAddress();
+      const route = { to: inboxTarget, threadId };
+      expect(await queueForRecovery({ text: "Build complete" }, route)).toMatchObject([route]);
+      selectInbox();
+      await drainRecap();
+      await drainRecap();
+      expectMethods("getChat", "sendMessage");
+      expectFields({ chat_id: "@builds_forum" });
+      expectInboxSend(1);
+    });
 
     async function preparePrivateRecap() {
       using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({

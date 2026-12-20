@@ -174,6 +174,8 @@ export type ChannelOutboundAdapter = {
     cfg: OpenClawConfig;
     target: ChannelOutboundTargetRef;
     messageId: string;
+    /** Provider destination reported by the same delivery as messageId. */
+    deliveredTarget?: OutboundDeliveryResult["target"];
     pin: ReplyPayloadDeliveryPin;
     gatewayClientScopes?: readonly string[];
     /** @internal Revalidate the delivery owner after preparation and before each provider request. */

@@ -19,7 +19,7 @@ import {
   resolveTelegramInteractiveTextFallback,
   resolveTelegramPresentationCapabilities,
 } from "./interactive-fallback.js";
-import { parseTelegramReplyToMessageId, parseTelegramThreadId } from "./outbound-params.js";
+import { parseTelegramReplyToMessageId, parseTelegramOutboundThread } from "./outbound-params.js";
 import {
   createTelegramPromptContextProjectionCursor,
   resolveTelegramPromptContextSource,
@@ -28,7 +28,12 @@ import { registerTelegramQuestionDelivery } from "./question-finalization.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import type { TelegramSendOpts } from "./send-message-types.js";
 import { loadTelegramSendModule, type TelegramSendModule } from "./send-runtime.js";
-import { normalizeTelegramOutboundTarget, parseTelegramTarget } from "./targets.js";
+import {
+  normalizeTelegramChatId,
+  normalizeTelegramOutboundTarget,
+  parseTelegramTarget,
+  replaceTelegramTargetChatId,
+} from "./targets.js";
 import { resolveTelegramTextChunkLimit, TELEGRAM_TEXT_CHUNK_LIMIT } from "./text-chunk-limit.js";
 
 export { TELEGRAM_TEXT_CHUNK_LIMIT } from "./text-chunk-limit.js";
@@ -244,6 +249,10 @@ export async function sendTelegramPayloadMessages(params: {
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
     ...(payload.videoAsNote === true ? { asVideoNote: true } : {}),
   };
+  const verifiedTarget = () =>
+    params.baseOpts.expectedThreadChatId
+      ? replaceTelegramTargetChatId(params.to, params.baseOpts.expectedThreadChatId)
+      : params.to;
   if (payload.location) {
     if (
       mediaUrls.length > 0 ||
@@ -261,7 +270,7 @@ export async function sendTelegramPayloadMessages(params: {
         replyToMode: undefined,
       });
     }
-    return await params.sendLocation(params.to, payload.location, {
+    return await params.sendLocation(text.trim() ? verifiedTarget() : params.to, payload.location, {
       ...params.baseOpts,
       ...projectionOptions,
       buttons,
@@ -276,15 +285,16 @@ export async function sendTelegramPayloadMessages(params: {
     if (typeof replyToMessageId !== "number") {
       throw new Error("Telegram reaction requires a reply target");
     }
-    await params.baseOpts.onPlatformSendDispatch?.();
     params.baseOpts.signal?.throwIfAborted();
     params.baseOpts.assertPlatformSendAuthorized?.();
     const reactionResult = await params.react(params.to, replyToMessageId, reactionEmoji, {
       cfg: params.baseOpts.cfg,
       accountId: params.baseOpts.accountId,
       gatewayClientScopes: params.baseOpts.gatewayClientScopes,
+      expectedThreadChatId: params.baseOpts.expectedThreadChatId,
       signal: params.baseOpts.signal,
       assertPlatformSendAuthorized: params.baseOpts.assertPlatformSendAuthorized,
+      onPlatformSendDispatch: params.baseOpts.onPlatformSendDispatch,
       verbose: false,
     });
     if (!reactionResult.ok) {
@@ -295,7 +305,7 @@ export async function sendTelegramPayloadMessages(params: {
     return { messageId: String(replyToMessageId), chatId: params.to };
   }
 
-  return await params.send(params.to, text, {
+  return await params.send(reactionEmoji ? verifiedTarget() : params.to, text, {
     ...payloadOpts,
     ...projectionOptions,
     ...(mediaUrls.length === 1
@@ -324,7 +334,7 @@ export function createTelegramOutboundAdapter(
       baseOpts: {
         verbose: false,
         cfg: params.cfg,
-        messageThreadId: parseTelegramThreadId(params.threadId),
+        ...parseTelegramOutboundThread(params.threadId),
         replyToMessageId: parseTelegramReplyToMessageId(params.replyToId),
         ...(params.replyToIdSource !== undefined
           ? { replyToIdSource: params.replyToIdSource }
@@ -463,16 +473,20 @@ export function createTelegramOutboundAdapter(
     pinDeliveredMessage: async ({
       cfg,
       target,
+      deliveredTarget,
       messageId,
       pin,
       gatewayClientScopes,
       assertDirectAdapterHandoff,
     }) => {
       const { pinMessageTelegram } = await loadSendModule();
-      const outboundTo = normalizeTelegramOutboundTarget(target.to);
-      const pinTarget = parseTelegramTarget(outboundTo);
-      await pinMessageTelegram(pinTarget.chatId, messageId, {
+      const deliveredChat =
+        deliveredTarget?.kind === "chat" ? normalizeTelegramChatId(deliveredTarget.id) : undefined;
+      const chatId =
+        deliveredChat ?? parseTelegramTarget(normalizeTelegramOutboundTarget(target.to)).chatId;
+      await pinMessageTelegram(chatId, messageId, {
         cfg,
+        expectedThreadChatId: parseTelegramOutboundThread(target.threadId).expectedThreadChatId,
         accountId: target.accountId ?? undefined,
         notify: pin.notify,
         verbose: false,
@@ -540,7 +554,7 @@ export function createTelegramOutboundAdapter(
       return await sendPollTelegram(outboundTo, poll, {
         cfg,
         accountId: accountId ?? undefined,
-        messageThreadId: parseTelegramThreadId(threadId),
+        ...parseTelegramOutboundThread(threadId),
         silent: silent ?? undefined,
         isAnonymous: isAnonymous ?? undefined,
         gatewayClientScopes,

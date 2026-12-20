@@ -48,6 +48,7 @@ export type TelegramSendOpts = {
   quoteEntities?: unknown[];
   messageEffectId?: string;
   messageThreadId?: number;
+  expectedThreadChatId?: string;
   directMessagesTopicId?: number;
   buttons?: TelegramInlineButtons;
   forceDocument?: boolean;
@@ -66,10 +67,15 @@ export type TelegramApiCallOpts = Pick<
 >;
 
 export type TelegramThreadedSendOpts = TelegramApiCallOpts &
-  Pick<TelegramSendOpts, "replyToMessageId" | "messageThreadId" | "assertPlatformSendAuthorized">;
+  Pick<
+    TelegramSendOpts,
+    "replyToMessageId" | "messageThreadId" | "expectedThreadChatId" | "assertPlatformSendAuthorized"
+  >;
 
 export type TelegramMessageActionOpts = TelegramApiCallOpts &
-  Pick<TelegramSendOpts, "signal" | "assertPlatformSendAuthorized"> & { notify?: boolean };
+  Pick<TelegramSendOpts, "signal" | "expectedThreadChatId" | "assertPlatformSendAuthorized"> & {
+    notify?: boolean;
+  };
 
 export type TelegramSendResult = {
   messageId: string;

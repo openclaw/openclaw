@@ -12,7 +12,10 @@ import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
 } from "../../channels/plugins/conversation-read-origin.js";
-import type { CliThreadAction } from "../../channels/plugins/thread-actions.js";
+import type {
+  CliThreadAction,
+  PreparedDeliveryThread,
+} from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -292,6 +295,7 @@ export type ResolvedActionContext = {
   input: MessageActionInput;
   agentId?: string;
   resolvedTarget?: ResolvedMessagingTarget;
+  preparedThread?: PreparedDeliveryThread;
   abortSignal?: AbortSignal;
 };
 

@@ -16,7 +16,7 @@ type ChannelMessageActionFacts = {
   readonly sendsContent?: true;
   readonly scheduledWrite?: "operator" | "provider";
   readonly crossContext?: "marker" | "guard";
-  readonly threadTarget?: "explicit" | "no-inherit" | "delivery" | "parent";
+  readonly threadTarget?: "explicit" | "contextual" | "no-inherit" | "delivery" | "parent";
   readonly bindThreadAccount?: true;
   readonly preferChannelId?: true;
   readonly operatorOnly?: true;
@@ -38,6 +38,7 @@ const CONTENT_SEND = {
   ...NO_CONVERSATION_READ,
   targetMode: "to",
   sendsContent: true,
+  threadTarget: "delivery",
   crossContext: "marker",
 } as const;
 const MARKED_CONTENT = {
@@ -66,7 +67,7 @@ const PROVIDER_WRITE = {
 } as const;
 
 const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
-  { name: "send", ...CONTENT_SEND, threadTarget: "delivery" },
+  { name: "send", ...CONTENT_SEND },
   { name: "broadcast", ...NO_CONVERSATION_READ },
   { name: "poll", ...MARKED_CONTENT, threadTarget: "delivery" },
   { name: "poll-vote", ...CONVERSATION_READ, crossContext: "guard" },
@@ -90,7 +91,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "permissions", ...TARGETED_RETRIEVAL },
   { name: "thread-create", ...THREAD_CREATE },
   { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit", optionalTarget: true },
-  { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
+  { name: "thread-reply", ...CONTENT_SEND, preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
   { name: "thread-reopen", ...THREAD_CONTROL },
   { name: "thread-hide", ...THREAD_CONTROL },
@@ -121,7 +122,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "category-edit", ...NO_CONVERSATION_READ },
   { name: "category-delete", ...NO_CONVERSATION_READ },
   { name: "topic-create", ...THREAD_CREATE },
-  { name: "topic-edit", ...BOUND_THREAD_ACTION, preferChannelId: true },
+  { name: "topic-edit", ...BOUND_THREAD_ACTION, threadTarget: "contextual", preferChannelId: true },
   { name: "voice-status", ...RETRIEVAL },
   { name: "event-list", ...RETRIEVAL },
   { name: "event-create", ...NO_CONVERSATION_READ },
@@ -131,7 +132,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "set-profile", ...NO_CONVERSATION_READ },
   { name: "set-presence", ...NO_CONVERSATION_READ },
   { name: "download-file", ...RETRIEVAL, threadTarget: "no-inherit" },
-  { name: "upload-file", ...CONTENT_SEND, threadTarget: "delivery" },
+  { name: "upload-file", ...CONTENT_SEND },
 ] as const satisfies readonly ({ readonly name: string } & ChannelMessageActionFacts)[];
 
 type ActionNames<Definitions extends readonly { readonly name: string }[]> = {
@@ -174,6 +175,10 @@ export function resolveChannelMessageActionFacts(
   action: unknown,
 ): ChannelMessageActionFacts | undefined {
   return typeof action === "string" ? CHANNEL_MESSAGE_ACTION_FACTS.get(action) : undefined;
+}
+
+export function isChannelMessageActionName(action: string): action is ChannelMessageActionName {
+  return CHANNEL_MESSAGE_ACTION_FACTS.has(action);
 }
 
 export function isBoundThreadControl(action: string): action is ChannelMessageActionName {

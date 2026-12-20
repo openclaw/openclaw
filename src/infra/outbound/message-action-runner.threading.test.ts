@@ -19,9 +19,34 @@ const slackContext = {
 it("skips auto-threading for an explicit null threadId", () => {
   const resolveAutoThreadId = vi.fn(() => "42");
   const toolContext = { currentChannelId: "forum:123", currentThreadTs: "42" };
-  const context = { cfg: {}, to: "forum:123", toolContext, resolveAutoThreadId };
+  const context = {
+    cfg: {},
+    to: "forum:123",
+    toolContext,
+    autoThreadPlugin: {
+      id: "forum",
+      capabilities: { chatTypes: ["group"] },
+      threading: { resolveAutoThreadId },
+    },
+  } satisfies Parameters<typeof applyThread>[1];
   expect(applyThread({ threadId: null }, context)).toBeUndefined();
   expect(resolveAutoThreadId).not.toHaveBeenCalled();
+});
+
+it("rejects a whitespace-only automatic delivery ID before selecting the parent", () => {
+  const params = { to: "room" };
+  expect(() =>
+    applyThread(params, {
+      cfg: {},
+      to: params.to,
+      autoThreadPlugin: {
+        id: "forum",
+        capabilities: { chatTypes: ["group"] },
+        threading: { resolveAutoThreadId: () => "   " },
+      },
+    }),
+  ).toThrow(/nonempty string/);
+  expect(params).not.toHaveProperty("threadId");
 });
 
 it("inherits replies for routable target aliases", () => {

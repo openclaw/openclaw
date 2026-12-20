@@ -19,13 +19,16 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
+import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { drainPendingDeliveriesCore } from "./delivery-queue-recovery.js";
+import { readQueuedEntries } from "./delivery-queue.test-helpers.js";
 import type { OutboundMessageGatewayOptionsInput } from "./message-gateway-options.js";
 
 function registerPlugin(
@@ -263,7 +266,7 @@ it("threads resolved cfg through alias + target normalization in outbound dispat
 });
 
 describe("sendMessage replyToId threading", () => {
-  const setupThreadChatCapture = () => {
+  const setupThreadChatCapture = (threads?: boolean) => {
     const capturedCtx: Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0][] = [];
     registerPlugin(
       "threadchat",
@@ -275,10 +278,533 @@ describe("sendMessage replyToId threading", () => {
         },
       },
       [],
-      { label: "ThreadChat", capabilities: { chatTypes: ["direct", "channel"] } },
+      { label: "ThreadChat", capabilities: { chatTypes: ["direct", "channel"], threads } },
     );
     return capturedCtx;
   };
+
+  it("keeps ordinary quoted replies usable when thread delivery is unsupported", async () => {
+    const sends = setupThreadChatCapture(false);
+    await expect(sendThreadMessage({ threadId: "child" })).rejects.toThrow(
+      /does not support thread delivery/,
+    );
+    await expect(
+      sendDemoPoll({ channel: "threadchat", threadId: "child", dryRun: true }),
+    ).rejects.toThrow(/does not support thread delivery/);
+    await sendThreadMessage({ replyToId: "message" });
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.replyToId).toBe("message");
+  });
+
+  it.each(["send", "poll"] as const)(
+    "previews an opaque %s destination without a parser",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const warn = vi.fn(() => "Check the topic");
+      const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
+      const deliverPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "threadchat",
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: {
+          normalizeTarget: (raw) => raw,
+          targetResolver: { looksLikeId: (raw) => raw === "room" },
+        },
+        threading: { getThreadPreviewWarning: warn },
+        outbound: {
+          deliveryMode: "direct",
+          resolveTarget: () => ({ ok: true, to: "room" }),
+          sendText,
+          sendPoll: deliverPoll,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const preview = (threadId: string) => {
+        const params = { channel: plugin.id, to: "alias", threadId, dryRun: true };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(preview("  ")).resolves.not.toHaveProperty("warning");
+      expect(warn).not.toHaveBeenCalled();
+      const pending = { dryRun: true, warning: "Check the topic" };
+      await expect(preview("topic-77")).resolves.toMatchObject(pending);
+      const expected = { to: "room", threadId: "topic-77" };
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expected);
+      const result = await runMessageAction({
+        cfg: {},
+        action,
+        params: {
+          channel: plugin.id,
+          target: "room",
+          threadId: "topic-77",
+          dryRun: true,
+          ...(action === "send"
+            ? { message: "hi" }
+            : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+        },
+      });
+      expect(result).toMatchObject({ kind: action, handledBy: "core", payload: pending });
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenLastCalledWith(expected);
+      expect(sendText).not.toHaveBeenCalled();
+      expect(deliverPoll).not.toHaveBeenCalled();
+      expect(callGatewayMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "marks the unresolved Telegram username on a scoped %s preview",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const channel = "telegram";
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: channel, source: "test", origin: "bundled", plugin: telegramPlugin },
+        ]),
+      );
+      const cfg = {
+        channels: { telegram: { botToken: "123456:fixture", apiRoot: "http://127.0.0.1:1" } },
+      };
+      const scoped = "-100123:topic:77";
+      const alias = "@builds_forum";
+      const preview = (to: string, threadId = scoped) => {
+        const params = { cfg, channel, to, threadId, dryRun: true };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      const pending = { dryRun: true, warning: expect.stringContaining("numeric chat ID") };
+      await expect(preview(alias)).resolves.toMatchObject(pending);
+      await expect(preview("-100123")).resolves.not.toHaveProperty("warning");
+      await expect(preview(alias, "77")).resolves.not.toHaveProperty("warning");
+      await expect(preview("-100456")).rejects.toThrow(/scoped to the selected chat/);
+      const result = await runMessageAction({
+        cfg,
+        action,
+        params: {
+          channel,
+          target: alias,
+          threadId: scoped,
+          dryRun: true,
+          ...(action === "send"
+            ? { message: "hello" }
+            : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+        },
+      });
+      expect(result).toMatchObject({ kind: action, handledBy: "core", payload: pending });
+      expect(callGatewayMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "checks the resolved recipient on a standalone direct %s",
+    async (action) => {
+      const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
+      const deliverPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "threadchat",
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: {
+            [action]:
+              ({ threadId }: Readonly<Record<string, unknown>>) =>
+              (to: string) => {
+                if (threadId !== to + ":77") {
+                  throw new Error("Wrong thread recipient");
+                }
+                return 77;
+              },
+          },
+        },
+        outbound: {
+          deliveryMode: "direct",
+          resolveTarget: () => ({ ok: true, to: "room" }),
+          sendText,
+          sendPoll: deliverPoll,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const call = (threadId: string, dryRun = false) => {
+        const params = { channel: plugin.id, to: "alias", threadId, dryRun };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(call("other:77")).rejects.toThrow("Wrong thread recipient");
+      await expect(call("other:77", true)).rejects.toThrow("Wrong thread recipient");
+      await expect(call("room:77", true)).resolves.toMatchObject({ dryRun: true });
+      expect(sendText).not.toHaveBeenCalled();
+      expect(deliverPoll).not.toHaveBeenCalled();
+      await call("room:77");
+      expect(action === "send" ? sendText : deliverPoll).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+    },
+  );
+
+  it.each([
+    { route: "standalone", to: "@builds_forum:direct-topic:42", expected: "42" },
+    { route: "inbox", to: "-100123:direct-topic:42", expected: undefined },
+    { route: "bare", to: "-100123", expected: "77" },
+  ])(
+    "keeps the Telegram $route destination through queue recovery",
+    async ({ route, to, expected }) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: "telegram", source: "test", origin: "bundled", plugin: telegramPlugin },
+        ]),
+      );
+      const stateDir = tempDirs.make("openclaw-inbox-topic-");
+      const cfg = {
+        channels: { telegram: { botToken: "123456:fixture", apiRoot: "http://127.0.0.1:1" } },
+      };
+      const telegram = vi.fn(async () => {
+        throw new PlatformMessageNotDispatchedError("transport busy", {
+          cause: new Error("not sent"),
+          retryable: true,
+        });
+      });
+      try {
+        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+          pinRuntimePaths();
+          const channel = "telegram";
+          const deps = { telegram };
+          const attempt =
+            route === "standalone"
+              ? sendThreadMessage({ cfg, to, channel, threadId: 77, deps })
+              : runMessageAction({
+                  cfg,
+                  action: "send",
+                  forceCoreDelivery: true,
+                  deps,
+                  params: { channel, target: to, message: "hi" },
+                  toolContext: {
+                    currentChannelProvider: channel,
+                    currentChannelId: "-100123",
+                    currentThreadTs: "77",
+                  },
+                });
+          await expect(attempt).rejects.toThrow("transport busy");
+          const address = { channel, to: route === "standalone" ? to : `telegram:${to}` };
+          const queued = readQueuedEntries(stateDir);
+          expect(queued).toMatchObject([address]);
+          expect(queued.map((entry) => entry.threadId)).toEqual([expected]);
+          expect(telegram).toHaveBeenCalledExactlyOnceWith(
+            address.to,
+            route === "inbox" ? "[from -100123] hi" : "hi",
+            expect.objectContaining({
+              messageThreadId: expected === undefined ? undefined : Number(expected),
+            }),
+          );
+          const deliver = vi.fn<Parameters<typeof drainPendingDeliveriesCore>[0]["deliver"]>(
+            async () => [{ channel: "telegram", messageId: "inbox" }],
+          );
+          const drain = () =>
+            drainPendingDeliveriesCore({
+              drainKey: "inbox-" + stateDir,
+              logLabel: "Telegram inbox recovery",
+              cfg,
+              stateDir,
+              deliver,
+              log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+              selectEntry: () => ({ match: true, bypassBackoff: true }),
+            });
+          await drain();
+          await drain();
+          expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(address));
+          expect(deliver.mock.calls.map(([entry]) => entry.threadId)).toEqual([expected]);
+          expect(readQueuedEntries(stateDir)).toEqual([]);
+        });
+      } finally {
+        pinRuntimePaths();
+      }
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "normalizes the inherited ID before preparing a direct %s",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const channel = "threadchat";
+      const sendText = vi.fn(async () => ({ channel, messageId: "m1" }));
+      const poll = vi.fn(async () => ({ messageId: "p1" }));
+      const inherit = vi.fn(() => " 77 ");
+      const select = vi.fn(() => undefined);
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: channel,
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: { normalizeTarget: (raw) => raw, targetResolver: { looksLikeId: () => true } },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          resolveAutoThreadId: inherit,
+          deliveryThreadIds: { [action]: select },
+        },
+        outbound: { deliveryMode: "direct", sendText, sendPoll: poll },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      await expect(
+        runMessageAction({
+          cfg: {},
+          action,
+          params: {
+            channel,
+            target: "room",
+            ...(action === "send"
+              ? { message: "hello" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+        }),
+      ).resolves.toMatchObject({ kind: action, handledBy: "core" });
+      expect(select).toHaveBeenCalledOnce();
+      expect(inherit).toHaveBeenCalledOnce();
+      expect(action === "send" ? sendText : poll).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+    },
+  );
+
+  it.each([
+    ["send", "room"],
+    ["poll", "room"],
+    ["send", "channel:room"],
+    ["poll", "channel:room"],
+  ] as const)(
+    "keeps a scoped selection through the %s fallback for %s",
+    async (action, recipient) => {
+      const fromDirectory = recipient === "channel:room";
+      const scoped = recipient + ":77";
+      const listGroups = vi.fn(async () => [
+        { id: "room", name: "Builds", kind: "group" as const },
+      ]);
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const channel = "threadchat";
+      const sendText = vi.fn(async () => ({ channel, messageId: "m1" }));
+      const poll = vi.fn(async () => ({ messageId: "p1" }));
+      const observed: unknown[] = [];
+      const parse = ({ threadId }: Readonly<Record<string, unknown>>) => {
+        observed.push(threadId);
+        if (typeof threadId !== "string") {
+          throw new Error("Missing scoped thread");
+        }
+        const resolve = (to: string) => {
+          if (threadId !== to + ":77") {
+            throw new Error("Wrong thread recipient");
+          }
+          return 77;
+        };
+        resolve.scopedThreadId = threadId;
+        return resolve;
+      };
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: channel,
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: {
+          normalizeTarget: (raw) => (raw === "room" ? recipient : raw),
+          targetResolver: { looksLikeId: (raw) => raw === recipient },
+        },
+        directory: { listGroups },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { [action]: parse },
+        },
+        outbound: {
+          deliveryMode: "direct",
+          sendText,
+          sendPoll: poll,
+          resolveTarget: ({ to }) => {
+            expect(to).toBe(recipient);
+            return { ok: true, to: "room" };
+          },
+        },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      const run = () =>
+        runMessageAction({
+          cfg: {},
+          action,
+          params: {
+            channel,
+            target: fromDirectory ? "channel:Builds" : recipient,
+            thread_id: scoped,
+            ...(action === "send"
+              ? { message: "hello" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+        });
+      const preview = (threadId: string) => {
+        const params = {
+          channel,
+          to: recipient,
+          threadId,
+          dryRun: true,
+          preparedPlugin: plugin,
+          preparedThread: { to: recipient, threadId: "77", scopedThreadId: scoped },
+        };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(preview("77")).resolves.toMatchObject({ dryRun: true });
+      await expect(preview("78")).rejects.toThrow(/thread changed after thread selection/);
+      expect(observed).toEqual([]);
+      await expect(run()).resolves.toMatchObject({ kind: action, handledBy: "core" });
+      expect(observed).toEqual([scoped]);
+      if (fromDirectory) {
+        expect(listGroups).toHaveBeenCalledWith(expect.objectContaining({ query: "Builds" }));
+      }
+      const delivered = action === "send" ? sendText : poll;
+      expect(delivered).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+      for (const to of ["other", "user:room"]) {
+        plugin.outbound!.resolveTarget = () => ({ ok: true, to });
+        await expect(run()).rejects.toThrow(
+          "The recipient or thread changed after thread selection. Confirm the intended recipient and select a thread in that conversation before trying again.",
+        );
+        expect(delivered).toHaveBeenCalledOnce();
+      }
+      plugin.outbound!.deliveryMode = "gateway";
+      callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
+      await run();
+      expect(callGatewayMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: action,
+          params: expect.objectContaining({ to: recipient, threadId: scoped }),
+        }),
+      );
+      expect(observed).toEqual([scoped, scoped, scoped, scoped]);
+    },
+  );
+
+  it.each([
+    ["send", "scalar"],
+    ["send", "callback"],
+    ["poll", "scalar"],
+    ["poll", "callback"],
+  ] as const)(
+    "relays the selected thread after discarding a blank or superseded %s hint (%s)",
+    async (action, selection) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const channel = "threadchat";
+      const inherit = vi.fn(() => "77");
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: channel,
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: { normalizeTarget: (raw) => raw, targetResolver: { looksLikeId: () => true } },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          resolveAutoThreadId: inherit,
+          deliveryThreadIds: {
+            [action]: ({ nativeId }: Readonly<Record<string, unknown>>) => {
+              if (typeof nativeId !== "number") {
+                return undefined;
+              }
+              if (selection === "scalar") {
+                return nativeId;
+              }
+              return (to: string) => {
+                expect(to).toBe("room");
+                return nativeId;
+              };
+            },
+          },
+        },
+        outbound: {
+          deliveryMode: "gateway",
+          sendText: async () => ({ channel, messageId: "local" }),
+          sendPoll: async () => ({ messageId: "local" }),
+        },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      const hints = [
+        { thread_id: "  " },
+        { thread_id: "  ", nativeId: 88 },
+        { thread_id: "77", nativeId: 88 },
+        { thread_id: "other:77", nativeId: 88 },
+      ];
+      for (const hint of hints) {
+        callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
+        await runMessageAction({
+          cfg: {},
+          action,
+          params: {
+            channel,
+            target: "room",
+            ...hint,
+            ...(action === "send"
+              ? { message: "hello" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+        });
+        expect(callGatewayMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            method: action,
+            params: expect.objectContaining({ to: "room", threadId: String(hint.nativeId ?? 77) }),
+          }),
+        );
+        expect(inherit).toHaveBeenCalledOnce();
+      }
+      expect(callGatewayMock).toHaveBeenCalledTimes(hints.length);
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "omits a blank standalone %s hint before preview, selection and dispatch",
+    async (action) => {
+      const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
+      const sendPollMock = vi.fn(async () => ({ messageId: "p1" }));
+      const select = vi.fn(() => " ");
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "threadchat",
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { [action]: select },
+        },
+        outbound: { deliveryMode: "direct", sendText, sendPoll: sendPollMock },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const call = (hint: { threadId?: string }, dryRun = false) => {
+        const params = { channel: plugin.id, to: "room", ...hint, dryRun };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      const delivered = action === "send" ? sendText : sendPollMock;
+      for (const hint of [{}, { threadId: undefined }, { threadId: "" }, { threadId: "  " }]) {
+        await expect(call(hint, true)).resolves.toMatchObject({ dryRun: true });
+        expect(delivered).not.toHaveBeenCalled();
+        await call(hint);
+        expect(delivered).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ to: "room", threadId: undefined }),
+        );
+        expect(select).not.toHaveBeenCalled();
+        delivered.mockClear();
+      }
+      await expect(call({ threadId: "7" })).rejects.toThrow(/nonempty string/);
+      expect(select).toHaveBeenCalledOnce();
+      expect(delivered).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["replyToId", "post123", "thread reply"],

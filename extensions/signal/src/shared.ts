@@ -115,6 +115,7 @@ export function createSignalPluginBase(params: {
     ...base,
     capabilities: {
       chatTypes: ["direct", "group"],
+      threads: false,
       media: true,
       reactions: true,
     },

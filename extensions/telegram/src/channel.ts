@@ -98,7 +98,7 @@ import {
 import * as monitorModule from "./monitor.js";
 import { looksLikeTelegramTargetId, normalizeTelegramMessagingTarget } from "./normalize.js";
 import { createTelegramOutboundAdapter, resolveTelegramSend } from "./outbound-adapter.js";
-import { parseTelegramThreadId } from "./outbound-params.js";
+import { parseTelegramOutboundThread, parseTelegramThreadId } from "./outbound-params.js";
 import type { TelegramProbe } from "./probe.js";
 import * as probeModule from "./probe.js";
 import { telegramDurableFinalPolicy } from "./prompt-context-projection.js";
@@ -133,7 +133,7 @@ import {
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
-  resolveTelegramDeliveryThread,
+  resolveTelegramDeliveryRoute,
   telegramBindingPeer,
 } from "./topic-conversation.js";
 
@@ -158,6 +158,14 @@ function formatTelegramUnauthorizedTokenError(
   return `Telegram bot token unauthorized for account "${account.accountId}" (getMe returned ${status} from Telegram; source: ${source}). Update ${credentialPath} with the current BotFather token.`;
 }
 
+function pendingTelegramThreadTarget(to: string, threadId: string | number) {
+  const { expectedThreadChatId } = parseTelegramOutboundThread(threadId);
+  const target = parseTelegramTarget(to);
+  return expectedThreadChatId && target.chatType === "unknown"
+    ? { lookupTarget: target.chatId, expectedThreadChatId }
+    : undefined;
+}
+
 type TelegramHeartbeat = NonNullable<ChannelPlugin["heartbeat"]>;
 
 async function sendTelegramHeartbeatTyping(
@@ -171,7 +179,7 @@ async function sendTelegramHeartbeatTyping(
   await sendTypingTelegram(to, {
     cfg,
     ...(accountId ? { accountId } : {}),
-    messageThreadId: parseTelegramThreadId(threadId),
+    ...parseTelegramOutboundThread(threadId),
     ...guard,
   });
 }
@@ -182,17 +190,11 @@ const telegramChannelOutbound = createTelegramOutboundAdapter({
     if (hint?.kind !== "approval-pending" || hint.approvalKind !== "exec") {
       return;
     }
-    const threadId =
-      typeof target.threadId === "number"
-        ? target.threadId
-        : typeof target.threadId === "string"
-          ? parseTelegramThreadId(target.threadId)
-          : undefined;
     const { sendTypingTelegram } = await loadTelegramSendModule();
     await sendTypingTelegram(target.to, {
       cfg,
       accountId: target.accountId ?? undefined,
-      ...(threadId !== undefined ? { messageThreadId: threadId } : {}),
+      ...parseTelegramOutboundThread(target.threadId),
     }).catch(() => {});
   },
   shouldTreatDeliveredTextAsVisible: ({ kind }) => kind !== "final",
@@ -434,9 +436,9 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramDeliveryThread(
+        const { thread, threadId: deliveryThreadId } = resolveTelegramDeliveryRoute(
           parsed,
-          parseTelegramThreadId(params.threadId),
+          params.threadId,
         );
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
@@ -475,7 +477,7 @@ export const telegramPlugin = createChatChannelPlugin({
             parsed.chatType === "group"
               ? buildTelegramRoutingTarget(chatId, thread)
               : `telegram:${conversationId}`,
-          ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
+          ...(isGroup && resolvedThreadId !== undefined ? { threadId: deliveryThreadId } : {}),
         });
         if (isGroup) {
           if (thread.scope !== "forum" || resolvedThreadId === undefined) {
@@ -524,7 +526,7 @@ export const telegramPlugin = createChatChannelPlugin({
         return {
           ...route,
           ...(botUserId ? { threadOwnerId: topicOwner(botUserId) } : {}),
-          ...(routeThreadId !== undefined ? { threadId: routeThreadId } : {}),
+          ...(routeThreadId !== undefined ? { threadId: deliveryThreadId ?? routeThreadId } : {}),
           from:
             routeThreadId !== undefined
               ? buildTelegramRoutingTarget(chatId, {
@@ -894,6 +896,18 @@ export const telegramPlugin = createChatChannelPlugin({
     operations: telegramThreadOperations,
     discovery: { source: "known", scope: "parent" },
     threadAddressing: "address",
+    getThreadPreviewWarning: ({ to, threadId }) =>
+      pendingTelegramThreadTarget(to, threadId)
+        ? "Telegram has not verified that the username matches the topic's chat. Use the numeric chat ID to check it before sending."
+        : undefined,
+    prepareThreadUpload: async ({ to, threadId, ...params }) => {
+      const pending = pendingTelegramThreadTarget(to, threadId);
+      if (!pending) {
+        return undefined;
+      }
+      const { prepareTelegramThreadUpload } = await loadTelegramSendModule();
+      return prepareTelegramThreadUpload({ ...params, ...pending });
+    },
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",

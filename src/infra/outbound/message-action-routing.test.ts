@@ -511,6 +511,13 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
       expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
       expect(await select("thread-close", "-1001", 88)).toBe("releases");
+      expect(await select("thread-close", "-1001", { threadId: "7.7e1" })).toBe("builds");
+      expect(await select("thread-reopen", "-1001:topic:88", { message_thread_id: "88.0" })).toBe(
+        "releases",
+      );
+      await expect(select("thread-close", "-1001:topic:88", { threadId: "7.7e1" })).rejects.toThrow(
+        "Select one Telegram forum topic",
+      );
       // An absent canonical target lets the native field supply the destination.
       // A second, explicitly blank target is an inconsistent control request.
       await expect(select("thread-close", "", { to: -1001, threadId: 88 })).rejects.toThrow(
@@ -1139,51 +1146,107 @@ describe("runMessageAction plugin dispatch", () => {
       });
     });
 
-    it("resolves a direct directory recipient before selecting a local thread account", async () => {
-      const listGroups = vi.fn(async () => [
-        { id: "parent", name: "Work", kind: "group" as const },
-      ]);
-      setTestPlugin(
-        {
-          ...accountPlugin,
-          directory: { listGroups },
-          messaging: {
-            targetResolver: { looksLikeId: (raw) => raw === "parent" },
-            inferTargetChatType: () => "group",
-          },
-          threading: { resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}` },
-        } satisfies ChannelPlugin,
-        "accountchat",
-      );
-      await sendAccountAction(
-        { target: "channel:Work", threadId: "77" },
-        {
-          agentId: "agent-b",
-          conversationReadOrigin: "direct-operator",
-          cfg: {
-            bindings: [
-              { agentId: "agent-b", match: { channel: "accountchat", accountId: "default" } },
-              {
-                agentId: "agent-b",
-                match: {
-                  channel: "accountchat",
-                  accountId: "ops",
-                  peer: { kind: "group", id: "parent:topic:77" },
+    it.each([
+      { threads: false, id: "77", issue: "does not support thread delivery" },
+      { threads: true, id: "  ", issue: "nonempty string" },
+    ])(
+      "rejects an invalid scoped thread before binding (threads=$threads)",
+      async ({ threads, id, issue }) => {
+        const select = vi.fn((_to: string) => id);
+        const inherit = vi.fn(() => "88");
+        const project = vi.fn(() => "parent:topic:77");
+        setTestPlugin(
+          {
+            ...accountPlugin,
+            capabilities: { chatTypes: ["group"], threads },
+            directory: { listGroups: async () => [{ id: "parent", name: "Work", kind: "group" }] },
+            messaging: {
+              targetResolver: { looksLikeId: (raw) => raw === "parent" },
+              inferTargetChatType: () => "group",
+            },
+            threading: {
+              deliveryThreadIds: { send: () => select },
+              resolveCurrentChannelId: project,
+              resolveAutoThreadId: inherit,
+            },
+          } satisfies ChannelPlugin,
+          "accountchat",
+        );
+        for (const dryRun of [true, false]) {
+          await expect(
+            sendAccountAction(
+              { target: "channel:Work" },
+              { agentId: "agent-b", conversationReadOrigin: "direct-operator", dryRun },
+            ),
+          ).rejects.toThrow(issue);
+        }
+        expect(select.mock.calls).toEqual([["parent"], ["parent"]]);
+        for (const effect of [
+          project,
+          inherit,
+          handleAction,
+          mocks.executeSendAction,
+          mocks.callGatewayLeastPrivilege,
+        ]) {
+          expect(effect).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it.each(["input", "callback"] as const)(
+      "resolves a direct directory recipient before selecting a local thread account (%s)",
+      async (source) => {
+        const listGroups = vi.fn(async () => [
+          { id: "parent", name: "Work", kind: "group" as const },
+        ]);
+        setTestPlugin(
+          {
+            ...accountPlugin,
+            directory: { listGroups },
+            messaging: {
+              targetResolver: { looksLikeId: (raw) => raw === "parent" },
+              inferTargetChatType: () => "group",
+            },
+            threading: {
+              deliveryThreadIds:
+                source === "callback"
+                  ? { send: () => (to) => (to === "parent" ? 77 : 88) }
+                  : undefined,
+              resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}`,
+            },
+          } satisfies ChannelPlugin,
+          "accountchat",
+        );
+        await sendAccountAction(
+          { target: "channel:Work", ...(source === "input" ? { threadId: "77" } : {}) },
+          {
+            agentId: "agent-b",
+            conversationReadOrigin: "direct-operator",
+            cfg: {
+              bindings: [
+                { agentId: "agent-b", match: { channel: "accountchat", accountId: "default" } },
+                {
+                  agentId: "agent-b",
+                  match: {
+                    channel: "accountchat",
+                    accountId: "ops",
+                    peer: { kind: "group", id: "parent:topic:77" },
+                  },
                 },
-              },
-            ],
+              ],
+            },
           },
-        },
-      );
-      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ accountId: "default", query: "Work" }),
-      );
-      expect(handleAction).toHaveBeenCalledOnce();
-      expect(readFirstPluginCall(handleAction)).toMatchObject({
-        accountId: "ops",
-        params: { accountId: "ops", target: "parent", to: "parent", threadId: "77" },
-      });
-    });
+        );
+        expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ accountId: "default", query: "Work" }),
+        );
+        expect(handleAction).toHaveBeenCalledOnce();
+        expect(readFirstPluginCall(handleAction)).toMatchObject({
+          accountId: "ops",
+          params: { accountId: "ops", target: "parent", to: "parent", threadId: "77" },
+        });
+      },
+    );
 
     it("prefers the account bound to the target peer", async () => {
       const binding = (accountId: string, peerId?: string) => ({
