@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { InteractionWebSocketConnection, ServerEvent } from "@google/genai";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
@@ -39,7 +40,6 @@ function safeDuplexError(cause: unknown): Error {
   if (cause instanceof DuplexError) {
     return cause;
   }
-  // The SDK's transport errors can contain request metadata. Expose only a numeric status.
   const status = cause && typeof cause === "object" && "status" in cause ? cause.status : undefined;
   return new Error(
     "Gemini Live Duplex connection failed" +
@@ -56,7 +56,10 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   private readonly input: GoogleLiveInputAudio;
   private readonly output: GoogleLiveOutputAudio;
   private readonly queued = createRealtimeVoiceAudioQueue("reject-newest");
-  private readonly calls = new Map<string, string>();
+  private readonly calls = new Map<string, { name: string; sending: boolean }>();
+  private reattaching?: ReturnType<
+    typeof createDeferred<InteractionWebSocketConnection | undefined>
+  >;
   private readonly transcripts = new Map<
     string,
     { role: RealtimeVoiceRole; committed: string; bytes: number }
@@ -140,6 +143,8 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
               if (!this.closing && !this.connected) {
                 clearTimeout(this.deadline);
                 this.connected = true;
+                this.reattaching?.resolve(socket);
+                this.reattaching = undefined;
                 this.clock = setInterval(() => this.sendFrame(socket), FRAME_MS);
                 this.clock.unref();
                 if (!this.wasReady) {
@@ -158,6 +163,8 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
               return;
             case "interaction.requires_reconnection":
               reconnect = true;
+              this.stopClock();
+              this.reattaching ??= createDeferred<InteractionWebSocketConnection | undefined>();
               break;
             case "interaction.cancelled":
             case "error":
@@ -186,8 +193,6 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       this.stopClock();
       if (id && !this.completed) {
         try {
-          // The socket may already be detached after a failed/expired acknowledgement.
-          // Cancel by interaction ID so cleanup also covers a failed upgrade.
           await this.interactions.cancel(
             id,
             { api_version: API_VERSION },
@@ -203,6 +208,8 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       this.chunk = undefined;
       this.transcripts.clear();
       this.calls.clear();
+      this.reattaching?.resolve(undefined);
+      this.reattaching = undefined;
       this.input.reset();
       this.output.reset();
       if (!this.wasReady) {
@@ -317,7 +324,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
           throw new DuplexError("Gemini Live Duplex returned an invalid tool call");
         }
         if (!this.calls.has(event.call_id)) {
-          this.calls.set(event.call_id, event.name);
+          this.calls.set(event.call_id, { name: event.name, sending: false });
           this.req.onToolCall?.({
             callId: event.call_id,
             itemId: event.call_id,
@@ -336,12 +343,28 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     if (options?.willContinue || options?.suppressResponse) {
       throw new Error("Gemini Live Duplex requires one final result per tool call.");
     }
-    const name = this.calls.get(callId);
-    if (!this.session || !this.connected || !name) {
-      throw new Error("Gemini Live Duplex has no connected pending tool call with this ID");
+    const call = this.calls.get(callId);
+    if (!call || call.sending || this.closing) {
+      throw new Error("Gemini Live Duplex has no pending tool call with this ID");
     }
-    this.calls.delete(callId);
-    await this.session.send({ event_type: "function_result", call_id: callId, name, result });
+    call.sending = true;
+    try {
+      const socket = this.connected ? this.session : await this.reattaching?.promise;
+      if (!socket || this.closing) {
+        throw new DuplexError("Gemini Live Duplex closed before submitting the tool result");
+      }
+      await socket.send({
+        event_type: "function_result",
+        call_id: callId,
+        name: call.name,
+        result,
+      });
+      this.calls.delete(callId);
+    } catch (cause) {
+      const error = safeDuplexError(cause);
+      this.fail(error);
+      throw error;
+    }
   }
 
   async close(): Promise<void> {
@@ -354,9 +377,27 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       if (this.connected && this.session) {
         this.stopClock();
         this.output.reset();
-        this.setDeadline(COMPLETE_MS, "Gemini Live Duplex did not acknowledge completion");
+        const socket = this.session;
         try {
-          await this.session.complete();
+          const tail = this.input.finish();
+          // Complete follows every accepted microphone sample, including the resampler's right edge.
+          const remaining = Buffer.concat([
+            ...(this.chunk ? [this.chunk] : []),
+            ...this.queued.drain(),
+            ...(tail?.length ? [tail] : []),
+          ]);
+          this.chunk = undefined;
+          for (let offset = 0; offset < remaining.length; offset += FRAME_BYTES) {
+            if (offset > 0) {
+              await delay(FRAME_MS);
+            }
+            await socket.send({
+              event_type: "input.audio.append",
+              data: remaining.subarray(offset, offset + FRAME_BYTES).toString("base64"),
+            });
+          }
+          this.setDeadline(COMPLETE_MS, "Gemini Live Duplex did not acknowledge completion");
+          await socket.complete();
         } catch (cause) {
           this.fail(safeDuplexError(cause));
         }

@@ -141,12 +141,29 @@ describe("Google Live Duplex relay", () => {
       result: { ok: true },
     });
     const closed = bridge.close();
-    expect(socket.complete).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(socket.complete).toHaveBeenCalledOnce());
     expect(onClose).not.toHaveBeenCalled();
     socket.events.end({ event_type: "interaction.completed", status: { code: 0 } });
     await closed;
     expect(onClose).toHaveBeenCalledExactlyOnceWith("completed");
     expect(socket.cancel).not.toHaveBeenCalled();
+  });
+
+  it("sends the microphone tail before completing between two input ticks", async () => {
+    const { bridge, socket } = setup();
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    bridge.sendAudio(Buffer.alloc(960, 1));
+    const closed = bridge.close();
+    await vi.waitFor(() => expect(socket.complete).toHaveBeenCalledOnce());
+    const audio = Buffer.from(socket.send.mock.calls[0]?.[0].data ?? "", "base64");
+    expect(audio).toHaveLength(640);
+    expect(audio.some(Boolean)).toBe(true);
+    expect(socket.send.mock.invocationCallOrder[0]).toBeLessThan(
+      socket.complete.mock.invocationCallOrder[0]!,
+    );
+    socket.events.end({ event_type: "interaction.completed" });
+    await closed;
   });
 
   it("reattaches the drained transport to the same interaction without a second greeting", async () => {
@@ -155,6 +172,7 @@ describe("Google Live Duplex relay", () => {
     interactions.connect.mockResolvedValueOnce(socket).mockResolvedValueOnce(next);
     socket.events.write({ event_type: "interaction.connected" });
     await bridge.connect();
+    socket.events.write({ event_type: "function_call", call_id: "lookup", name: "consult" });
     socket.events.end({ event_type: "interaction.requires_reconnection" });
     await vi.waitFor(() => expect(interactions.connect).toHaveBeenCalledTimes(2));
     expect(interactions.create).toHaveBeenCalledOnce();
@@ -162,7 +180,16 @@ describe("Google Live Duplex relay", () => {
       "test-interaction",
       "test-interaction",
     ]);
+    const delivered = bridge.submitToolResult("lookup", { status: "ok" });
+    expect(next.send).not.toHaveBeenCalled();
     next.events.write({ event_type: "interaction.connected" });
+    await delivered;
+    expect(next.send).toHaveBeenCalledWith({
+      event_type: "function_result",
+      call_id: "lookup",
+      name: "consult",
+      result: { status: "ok" },
+    });
     await vi.waitFor(() => expect(bridge.isConnected()).toBe(true));
     expect(onReady).toHaveBeenCalledOnce();
     const closed = bridge.close();

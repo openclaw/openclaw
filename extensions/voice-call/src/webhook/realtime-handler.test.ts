@@ -422,33 +422,40 @@ describe("RealtimeCallHandler path routing", () => {
     expect(triggerGreeting).not.toHaveBeenCalled();
   });
 
-  it("preserves an AMD-gated greeting before rejecting a provider with only create-time speech", async () => {
-    const call = makeCallRecord("CA-screened", {
-      direction: "outbound",
-      metadata: { initialMessage: "Private opening.", voicemailManagedByHost: true },
-    });
-    const { handler, createBridge } = makeCallHarness(
-      {},
-      {
-        call,
-        deps: {
-          capabilities: {
-            ...PROVIDER_BARGE_IN_CAPABILITIES,
-            supportsPromptedSpeech: false,
-            initialGreetingMode: "session-instructions",
+  it.each(["unresolved AMD", "forced consult"] as const)(
+    "rejects %s before consuming a create-time greeting",
+    async (mode) => {
+      const call = makeCallRecord("CA-screened", {
+        direction: "outbound",
+        metadata: {
+          initialMessage: "Private opening.",
+          voicemailManagedByHost: mode === "unresolved AMD",
+        },
+      });
+      const { handler, createBridge } = makeCallHarness(
+        {},
+        {
+          call,
+          config: { consultPolicy: mode === "forced consult" ? "always" : "auto" },
+          deps: {
+            capabilities: {
+              ...PROVIDER_BARGE_IN_CAPABILITIES,
+              supportsPromptedSpeech: false,
+              initialGreetingMode: "session-instructions",
+            },
           },
         },
-      },
-    );
-    const ws = await connectWs((await startRealtimeServer(handler, call.providerCallId)).url);
-    const closed = once(ws, "close");
-    sendCarrierStart(ws, "MZ-screened", "CA-screened");
-    const [code, reason] = await closed;
-    expect(code).toBe(1008);
-    expect(String(reason)).toMatch(/prompted speech/);
-    expect(createBridge).not.toHaveBeenCalled();
-    expect(call.metadata?.initialMessage).toBe("Private opening.");
-  });
+      );
+      const ws = await connectWs((await startRealtimeServer(handler, call.providerCallId)).url);
+      const closed = once(ws, "close");
+      sendCarrierStart(ws, "MZ-screened", "CA-screened");
+      const [code, reason] = await closed;
+      expect(code).toBe(1008);
+      expect(String(reason)).toMatch(/prompted speech/);
+      expect(createBridge).not.toHaveBeenCalled();
+      expect(call.metadata?.initialMessage).toBe("Private opening.");
+    },
+  );
 
   it("normalizes Twilio outbound realtime directions", async () => {
     const triggerGreeting = vi.fn();

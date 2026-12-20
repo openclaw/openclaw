@@ -685,16 +685,19 @@ export class RealtimeCallHandler {
 
     const createTimeGreeting =
       registration.capabilities?.initialGreetingMode === "session-instructions";
-    if (
-      createTimeGreeting &&
+    const needsDeferredGreeting =
       callRecord.direction === "outbound" &&
       (callRecord.metadata?.voicemailManagedByHost || callRecord.metadata?.pendingNotifyAmd) &&
       callRecord.metadata?.answeredBy !== "human" &&
-      normalizeOptionalString(callRecord.metadata?.initialMessage)
-    ) {
-      // The recipient is still unknown. Putting the greeting into session instructions
-      // here would speak before AMD, and the model cannot accept it after admission.
-      const message = "Select a realtime model with prompted speech for an AMD-gated opening.";
+      Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage));
+    const message =
+      registration.capabilities?.supportsPromptedSpeech === false &&
+      sessionPolicy.consultPolicy === "always"
+        ? "Select a model with prompted speech for consultPolicy always, or choose auto."
+        : createTimeGreeting && needsDeferredGreeting
+          ? "Select a realtime model with prompted speech for an AMD-gated opening."
+          : undefined;
+    if (message) {
       console.warn(`[voice-call] ${message}`);
       if (!this.activeBridgesByCallId.has(callId)) {
         await emitCallEnd("error");

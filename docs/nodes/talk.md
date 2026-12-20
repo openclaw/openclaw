@@ -221,6 +221,17 @@ The `speech.ready` flag reflects only the selected speech provider. Android's
 native Talk route uses device speech recognition and does not require a
 realtime provider.
 
+### Gemini Live Duplex 1
+
+Select Google in Settings → Talk, set
+`talk.realtime.model` to `gemini-live-duplex-1`, and select `gateway-relay`.
+For Voice Call, set `plugins.entries.voice-call.config.realtime.providers.google.model` to the same model. Speak into the microphone. Request a greeting in the session instructions.
+Duplex supports continuous audio and function calls. Typed turns and camera
+frames are unavailable. Voice Call can greet at connection time. Use another
+Live model for an outbound greeting held for answering-machine detection. End
+the call to stop streaming.
+[Google's Duplex guide](https://aistudio.google.com/docs/live-api/duplex).
+
 ## Notes
 
 - ElevenLabs `talk.speak` uses the resolved Talk format unless the request specifies one. Browser and Android Talk play raw PCM, 8 kHz μ-law, and 8 kHz A-law without changing the bytes returned to RPC clients. Read Aloud and native Chat Listen use `tts.speak` and keep the standard ElevenLabs MP3 format.

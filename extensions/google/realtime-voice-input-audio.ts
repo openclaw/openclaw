@@ -37,9 +37,14 @@ export class GoogleLiveInputAudio {
     }
   }
 
-  flush(session: Session): void {
+  finish(): Buffer | undefined {
     const tail = this.resampler?.flush();
     this.reset();
+    return tail;
+  }
+
+  flush(session: Session): void {
+    const tail = this.finish();
     if (tail?.length) {
       sendGoogleInputPcm(session, tail);
     }
