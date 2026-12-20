@@ -22,9 +22,8 @@ import { resolveOpenClawAgentSqlitePath } from "openclaw/plugin-sdk/sqlite-runti
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { assert, describe, expect, it, vi } from "vitest";
-import { recordMemoryEntryOrigins } from "../memory-entry-origins.js";
 import { forgetMemoryEntries } from "../memory-forget.js";
-import { seedMemoryForgetTombstones } from "../test-helpers.js";
+import { seedMemoryEntryOriginsForTest, seedMemoryForgetTombstones } from "../test-helpers.js";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
@@ -74,7 +73,7 @@ describe("memory session update sync", () => {
     timestamp = 1,
   ) => seedSessionTranscript({ sessionId, sessionKey, messages: [{ role, timestamp, content }] });
   const recordOrigins = (sessionId: string, entryKeys: string[], agentId = "main") =>
-    recordMemoryEntryOrigins({
+    seedMemoryEntryOriginsForTest({
       agentId,
       origins: entryKeys.map((entryKey) => ({
         agentId,

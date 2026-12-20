@@ -408,14 +408,7 @@ so filename characters such as `#` and `?` remain part of the object name.
 
 ## Troubleshooting
 
-```bash
-openclaw status
-openclaw gateway status
-openclaw logs --follow
-openclaw doctor
-```
-
-Common failures:
+Start with the [command ladder](/channels/troubleshooting#command-ladder). Common failures:
 
 - **DMs ignored**: sender not in `dmAllowlist` and no `ownerShip` configured for the approval flow.
 - **Group DMs ignored**: approve the club enablement request or configure `clubRules`; check for
@@ -459,6 +452,9 @@ Full configuration: [Configuration](/gateway/configuration)
 - Group replies need an @ mention (e.g. `~your-bot-ship`) unless thread participation or a bot-owned thread policy allows them.
 - Thread replies land in-thread; the bot also gets the last 10 messages of thread context prepended
   for the agent.
+- Replies the agent sends with the message tool as top-level group posts or club messages are kept
+  in the session history. A reply posted into a different thread is not. Message-tool replies in
+  direct messages and inside group threads are not yet recorded in the session history.
 - Rich text (bold, italic, code, headers, lists) converts to Tlon's native format.
 - Sending an inbound message that asks for a channel summary (for example "summarize this
   channel") triggers a built-in history summarization instead of the normal reply flow.

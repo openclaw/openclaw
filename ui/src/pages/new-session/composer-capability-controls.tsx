@@ -65,6 +65,7 @@ export function StartControl(props: {
     onBackgroundSubmit?: () => void;
     canSubmit: boolean;
     submitDisabledReason?: string;
+    hideStartTooltip?: boolean;
     onBlockedSubmit?: () => void;
     attachmentDraft: NewSessionComposerOptions["attachmentDraft"];
   };
@@ -85,7 +86,12 @@ export function StartControl(props: {
     props.options.submitDisabledReason == null;
   return (
     <openclaw-tooltip
-      prop:content={showShortcuts() ? "" : (props.options.submitDisabledReason ?? label())}
+      prop:content={
+        props.options.hideStartTooltip || showShortcuts()
+          ? ""
+          : (props.options.submitDisabledReason ?? label())
+      }
+      prop:describe={!props.options.hideStartTooltip}
       onPointerDown={(event) => {
         if (event.button === 0 && !props.options.canSubmit) {
           props.options.onBlockedSubmit?.();

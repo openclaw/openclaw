@@ -20,6 +20,8 @@ import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
 import {
   drainSystemEvents,
@@ -48,6 +50,11 @@ import {
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import {
+  createDurableSessionsSendTestRun,
+  setSessionsSendTestActiveRun,
+} from "../openclaw-tools.sessions-steering.test-support.js";
+import { captureRequesterOrigin } from "../requester-origin.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
 import {
   readFollowupRequest,
@@ -239,6 +246,77 @@ describe("sessions_send dispatch admission", () => {
     await state.cleanup();
   });
 
+  it.each(["active", "notify"] as const)(
+    "uses the caller's bound Gateway for %s peer delivery outside a request",
+    async (mode) => {
+      const { context, owner, source } = operatorFixture("bound-send");
+      const projection = await createSessionRowProjection({
+        cfg: config,
+        context,
+        modelCatalog: [],
+      });
+      bindSessionRowProjection(context, () => projection);
+      const grant = await operatorCapture.prepareGatewayOperatorRunAuthority({
+        client: owner,
+        context,
+        hasCurrentClientAuthority: source.isCurrent,
+      });
+      const requesterOrigin = captureRequesterOrigin({
+        sessionKey: requesterSessionKey,
+        operatorProfileId: owner.authenticatedUserProfile?.profileId,
+      });
+      if (!grant || !requesterOrigin) {
+        throw new Error("Missing test caller");
+      }
+      const { handle, queueMessage } = createDurableSessionsSendTestRun("active-peer");
+      const close =
+        mode === "active"
+          ? await setSessionsSendTestActiveRun(
+              "target-session",
+              handle,
+              targetSessionKey,
+              requesterSessionKey,
+              config,
+            )
+          : undefined;
+      try {
+        const result = await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: requesterSessionKey,
+            operatorAuthority: grant.authority,
+            requesterOrigin,
+            gatewayContextResolver: () => context,
+          },
+          () =>
+            createTool({ callGateway: mockGateway() }).execute("peer-delivery", {
+              sessionKey: targetSessionKey,
+              message: "Review the updated report",
+              timeoutSeconds: 0,
+              ...(mode === "notify" ? { mode } : {}),
+            }),
+        );
+        if (mode === "notify") {
+          expect(result.details).toMatchObject({ status: "queued", runStarted: false });
+          expect(drainSystemEvents(targetSessionKey)).toEqual([
+            expect.stringContaining("Review the updated report"),
+          ]);
+        } else {
+          expect(result.details).toMatchObject({
+            status: "accepted",
+            targetDisposition: "steered",
+          });
+          expect(queueMessage).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await close?.();
+        grant.release();
+        source.release();
+        projection.dispose();
+      }
+    },
+  );
+
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);
     const message = "  Full original receipt.\n\n" + "🦞".repeat(280) + "  ";
@@ -271,16 +349,76 @@ describe("sessions_send dispatch admission", () => {
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
   });
 
-  it("requires a description only past 280 message characters, before dispatch", async () => {
+  it("allows the global session to notify itself and send without waiting", async () => {
+    const cfg: OpenClawConfig = {
+      ...config,
+      session: { scope: "global" },
+      tools: { sessions: { visibility: "self" } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    await putSession("global", { sessionId: "global-session", updatedAt: Date.now() });
     const callGateway = mockAgentGateway(async () => ({ runId }));
-    const tool = createTool({ callGateway });
-    const message = "🦞".repeat(280);
-    await expect(execute(tool, "missing-preview", { message: message + "!" })).rejects.toThrow(
-      /description.*required.*280/,
-    );
-    expect(callGateway).not.toHaveBeenCalled();
-    const result = await execute(tool, "short-enough", { message });
+    const tool = createTool({
+      config: cfg,
+      agentId: "main",
+      agentSessionKey: "global",
+      callGateway,
+    });
+    const notice = await execute(tool, "self-notice", { sessionKey: "global", mode: "notify" });
+    expect(notice.details).toMatchObject({ status: "queued", runStarted: false });
+    expect(drainSystemEvents("agent:main:global")).toHaveLength(1);
+    const sent = await execute(tool, "self-send", { sessionKey: "main" });
+    expect(sent.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({ sessionKey: "global" }),
+    ]);
+  });
+
+  it("delivers the started turn's answer to a supplied conversation", async () => {
+    const callGateway = mockAgentGateway(async (request) => {
+      expect(
+        validateAgentParams(request.params),
+        formatValidationErrors(validateAgentParams.errors),
+      ).toBe(true);
+      return { runId };
+    });
+    const replyDestination = { channel: "telegram", to: "group:42", accountId: "ops" };
+    const result = await execute(createTool({ callGateway, replyDestination }), "destination");
     expect(result.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({
+        ...replyDestination,
+        sessionKey: targetSessionKey,
+        deliver: true,
+        sourceReplyDeliveryMode: "automatic",
+        inputProvenance: expect.objectContaining({
+          kind: "inter_session",
+          sourceSessionKey: requesterSessionKey,
+        }),
+      }),
+    ]);
+  });
+
+  it("delivers a long message without a description in full", async () => {
+    const message = "🦞".repeat(300) + "\nend of brief";
+    const callGateway = mockAgentGateway(async (request) => {
+      if (!isRecord(request.params)) {
+        throw new Error("Expected Gateway agent parameters");
+      }
+      expect(request.params.inputProvenance).toMatchObject({ kind: "inter_session" });
+      expect(request.params.inputProvenance).not.toHaveProperty("sourceSummary");
+      const dispatched = request.params.message;
+      expect(typeof dispatched).toBe("string");
+      if (typeof dispatched === "string") {
+        expect(stripInterSessionPromptPrefixForDisplay(dispatched)).toBe(message);
+      }
+      return { runId };
+    });
+    const result = await execute(createTool({ callGateway }), "long-without-preview", {
+      message,
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+    expect(callGateway).toHaveBeenCalled();
   });
 
   it.each(["x".repeat(281), "x".repeat(279) + "\r\n", " \r\n\u2028", 42])(
@@ -371,6 +509,47 @@ describe("sessions_send dispatch admission", () => {
     expect(consumed).toHaveLength(1);
     expect(consumed[0]).toContain("accepted notice");
     expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
+  });
+
+  it("delivers a read-only session's notice passively with its origin note", async () => {
+    const callGateway = vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" });
+    const tool = createTool({
+      callGateway,
+      sessionPermissionPolicy: { root: "/workspace", mode: "read-only" },
+    });
+    const { details } = await tool.execute("notify-narrow", {
+      sessionKey: targetSessionKey,
+      message: "build finished",
+      mode: "notify",
+    });
+    expect(details).toMatchObject({ status: "queued", runStarted: false });
+    expect(callGateway.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
+    const [event] = drainSystemEvents(targetSessionKey);
+    expect(event).toContain(
+      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
+    );
+    expect(event).not.toContain("tools are limited");
+    expect(event).toContain("build finished");
+  });
+
+  it("labels a placed-worker sender by its stored mode when no policy is prepared", async () => {
+    await putSession(requesterSessionKey, {
+      sessionId: "requester-session",
+      updatedAt: Date.now(),
+      permissionMode: "read-only",
+    });
+    const tool = createTool({
+      callGateway: vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" }),
+    });
+    await tool.execute("notify-worker", {
+      sessionKey: targetSessionKey,
+      message: "worker update",
+      mode: "notify",
+    });
+    const [event] = drainSystemEvents(targetSessionKey);
+    expect(event).toContain(
+      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
+    );
   });
 
   it("tells the notifying caller when the passive queue is full", async () => {

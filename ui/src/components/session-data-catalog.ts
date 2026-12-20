@@ -16,6 +16,7 @@ import {
   buildCatalogSessionKey,
   type CatalogSessionContinuedDetail,
 } from "../lib/sessions/catalog-key.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   refreshSessionCatalogsLive,
@@ -35,6 +36,7 @@ import type {
   SidebarCatalogSessionMutationScope,
   SidebarSessionOwnerFilter,
   SidebarSessionStatusFilter,
+  SidebarSavedPinTime,
 } from "./app-sidebar-session-types.ts";
 import {
   completePanelRefresh,
@@ -52,12 +54,16 @@ export interface SessionDataInputs {
   readonly navigationView: SidebarNavigationView;
   readonly contextualSidebar?: ContextualSidebar;
   readonly sidebarAgentsMode: "chip" | "roster";
+  readonly sessionsShowCron: boolean;
+  readonly sessionsShowSystem: boolean;
+  readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
+  effectiveSessionsGrouping(): SidebarSessionsGrouping;
   shouldPublishSessionData(): boolean;
   readonly activeRouteId?: string;
   readonly sessionCatalogRowsVisible: boolean;
   samePresence(previous: PresencePayload | undefined, next: PresencePayload | undefined): boolean;
   getRouteSessionKey(): string;
-  childSessionParents(): Set<string>;
+  childSessionParents(moved?: Set<string>): Set<string>;
   readonly sessionDataContext: ApplicationContext;
   dismissTransientMenus(): boolean;
   expandedAgentId(): string;
@@ -440,9 +446,10 @@ export async function loadMoreSessionCatalog(
     return;
   }
   const catalog = owner.sessionCatalogs.find((candidate) => candidate.id === catalogId);
+  const selectedHostIds = hostIds ? new Set(hostIds) : undefined;
   const cursors = Object.fromEntries(
     (catalog?.hosts ?? []).flatMap((host) =>
-      host.nextCursor && (!hostIds || hostIds.includes(host.hostId))
+      host.nextCursor && (!selectedHostIds || selectedHostIds.has(host.hostId))
         ? [[host.hostId, host.nextCursor] as const]
         : [],
     ),

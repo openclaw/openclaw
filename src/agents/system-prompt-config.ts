@@ -7,9 +7,10 @@ import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
-import { buildAgentSystemPrompt } from "./system-prompt.js";
+import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
 
 type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPrompt>[0] & {
@@ -30,7 +31,13 @@ function buildModelAliasLines(owner: ConfiguredAgentSystemPromptParams["prepared
     .map(({ alias, provider, model }) => `- ${alias}: ${provider}/${model}`);
 }
 
-export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSystemPromptParams) {
+export function callableAgentToolNames(tools: readonly { name: string }[]): string[] {
+  return tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
+}
+
+async function resolveConfiguredRenderParams(
+  params: ConfiguredAgentSystemPromptParams,
+): Promise<Parameters<typeof buildAgentSystemPrompt>[0]> {
   const {
     config,
     tools,
@@ -42,10 +49,13 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   } = params;
   const agentId = explicitAgentId ?? (tools ? params.runtimeInfo?.agentId : undefined);
   if (tools) {
-    renderParams.toolNames = tools.map((tool) => tool.name);
-    renderParams.messageTool = tools.find((tool) => tool.name.trim().toLowerCase() === "message");
+    const callableTools = tools.filter(isAgentToolExecutionAvailable);
+    renderParams.toolNames = callableTools.map((tool) => tool.name);
+    renderParams.messageTool = callableTools.find(
+      (tool) => tool.name.trim().toLowerCase() === "message",
+    );
     const byServer = new Map<string, string>();
-    for (const tool of tools) {
+    for (const tool of callableTools) {
       const mcp = classifyAgentToolSource(tool).mcp;
       const server = mcp?.serverName?.trim();
       const instructions = mcp?.instructions?.trim();
@@ -60,7 +70,7 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
     }));
   }
   if (!config) {
-    return buildAgentSystemPrompt(renderParams);
+    return renderParams;
   }
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =
@@ -71,7 +81,7 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   ) {
     renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.();
   }
-  return buildAgentSystemPrompt({
+  return {
     ...renderParams,
     openClawSetupIssue: describeSystemAgentConfigConflict(config),
     restartCommandsEnabled: isRestartEnabled(config),
@@ -99,5 +109,15 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
     modelAliasLines: includeFullSections ? buildModelAliasLines(preparedModelRuntime) : [],
     memoryCitationsMode: config.memory?.citations,
     fsWorkspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId }),
-  });
+  };
+}
+
+export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSystemPromptParams) {
+  return buildAgentSystemPrompt(await resolveConfiguredRenderParams(params));
+}
+
+export async function buildConfiguredAgentSystemPromptParts(
+  params: ConfiguredAgentSystemPromptParams,
+) {
+  return buildAgentSystemPromptParts(await resolveConfiguredRenderParams(params));
 }

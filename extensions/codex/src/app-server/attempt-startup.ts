@@ -16,7 +16,11 @@ import {
 } from "./attempt-client-cleanup.js";
 import type { CodexRunAttemptParams as EmbeddedRunAttemptParams } from "./attempt-params.js";
 import { verifyStartupArtifact } from "./attempt-runtime-artifact.js";
-import { CodexAppServerStartupError, withCodexStartupTimeout } from "./attempt-timeouts.js";
+import {
+  CodexAppServerStartupError,
+  CodexPrewriteHandoffTimeoutError,
+  withCodexStartupTimeout,
+} from "./attempt-timeouts.js";
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { startCodexComputerUseHealthMonitor } from "./computer-use-health.js";
@@ -45,6 +49,7 @@ import {
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import type { CodexDynamicToolSpec } from "./protocol.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
+import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
@@ -115,6 +120,7 @@ export async function startCodexAttemptThread(params: {
   configuredMcpDynamicSurface?: boolean;
   configuredMcpOwnershipVersion?: 1;
   nativeToolSurfaceEnabled: boolean;
+  hostedWebSearchSurfaceEnabled?: boolean;
   directToolEndpoint?: boolean;
   nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
   sandboxExecServerEnabled: boolean;
@@ -176,10 +182,6 @@ export async function startCodexAttemptThread(params: {
         startupAbandonController.abort();
         await params.onStartupTimeout();
         await releaseStartupResourcesOnTimeout?.();
-        releaseSharedClientLease?.();
-        releaseSharedClientLease = undefined;
-        await closeCodexStartupClientBestEffort(startupClientForAbandonedRequestCleanup);
-        startupClientForAbandonedRequestCleanup = undefined;
       },
       operation: async () => {
         const threadConfig = params.directToolEndpoint
@@ -471,6 +473,7 @@ export async function startCodexAttemptThread(params: {
                 nativeHookRelayRequired: params.nativeHookRelayRequired,
                 nativeModelAdmission: params.nativeModelAdmission,
                 nativeCodeModeEnabled: params.nativeToolSurfaceEnabled,
+                hostedWebSearchSurfaceEnabled: params.hostedWebSearchSurfaceEnabled,
                 nativeExecutionPolicy: params.nativeExecutionPolicy,
                 nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
                 nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
@@ -512,6 +515,12 @@ export async function startCodexAttemptThread(params: {
                   startupAbandonController.signal,
                   reserveStartupThread,
                 ),
+                onPrewriteHandoffWait: (waiting) => {
+                  void emitCodexAppServerEvent(attemptParams, {
+                    stream: "run_status",
+                    data: { phase: waiting ? "waiting_for_state" : "preparing_context" },
+                  });
+                },
                 onPrewriteHandoffCancelled: () => {
                   startupAbandonedBeforeThreadWrite = true;
                 },
@@ -601,9 +610,12 @@ export async function startCodexAttemptThread(params: {
             enterStartupStage("client-retirement");
             const closed = await startupClient.closeAndWait();
             if (!closed.exited) {
-              throw new AgentHarnessPreflightError(
-                "The previous conversation process did not confirm shutdown; the conversation was preserved.",
-              );
+              const message =
+                "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
+              throw new AgentHarnessPreflightError(message, {
+                userMessage: message,
+                summaryAsTitle: true,
+              });
             }
           }
           throw startupAttemptError;
@@ -639,6 +651,13 @@ export async function startCodexAttemptThread(params: {
         await closeCodexStartupClientBestEffort(startupClientForAbandonedRequestCleanup);
       }
       startupClientForAbandonedRequestCleanup = undefined;
+    }
+    if (
+      startupAbandonedBeforeThreadWrite &&
+      error instanceof CodexAppServerStartupError &&
+      error.reason === "timed_out"
+    ) {
+      throw new CodexPrewriteHandoffTimeoutError(error);
     }
     throw error;
   } finally {

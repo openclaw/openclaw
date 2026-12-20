@@ -21,6 +21,7 @@ export type ConfigWriteResult = {
 export type ConfigWriteInputBasis = { kind: ConfigMutationBase; config: unknown };
 
 export const configWritePostCommitRollback = Symbol("configWritePostCommitRollback");
+export const configWriteSecretMigration = Symbol("configWriteSecretMigration");
 
 export type InternalConfigWriteResult = ConfigWriteResult & {
   [configWritePostCommitRollback]?: {

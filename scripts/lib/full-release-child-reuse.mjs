@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   evidenceReadRetryDelay,
+  releaseEvidenceRead,
   isReleaseGhServerError,
   normalizeReleaseAttemptJob,
   readReleaseJobListing,
@@ -123,26 +124,28 @@ function dependencies(repository, deps) {
   const github = async (endpoint, { smallerPageFallback = false, replay = true } = {}) => {
     const args = ["api", "repos/" + repository + "/" + endpoint];
     const stage = `API GET ${args[1]}`;
+    const read = releaseEvidenceRead(args, deadlineMs);
     remaining(stage);
     const load = async () => {
       for (let attempt = 0; ; attempt += 1) {
         const timeout = Math.min(60_000, remaining(stage));
         try {
-          return deps.github
+          const output = deps.github
             ? JSON.stringify(await deps.github(endpoint))
-            : await execGhReadAsync(args, {
+            : await execGhReadAsync(read.args, {
                 timeout,
                 maxBuffer: 4 * 1024 * 1024,
                 env: { ...process.env, OCTOPOOL_FRESH: "1" },
               });
+          return read.body(output);
         } catch (error) {
           const serverError = isReleaseGhServerError(error);
           if (smallerPageFallback && serverError) {
             throw error;
           }
-          let delay;
+          let delay = read.quotaDelay(error, attempt);
           try {
-            delay = evidenceReadRetryDelay(args, error, attempt);
+            delay ??= evidenceReadRetryDelay(args, error, attempt);
           } catch {
             const status =
               /HTTP [1-5][0-9]{2}\b/u.exec(

@@ -36,6 +36,13 @@ type SessionColdOversized = {
   lowerBoundBytes: number;
 };
 export type SessionColdCleanupCursor = { sessionId: string; afterSeq?: number };
+export type SessionColdCleanupMarkVerdict = {
+  sessionId: string;
+  archiveSha256: string;
+  archivedAt: number;
+  maxSeq: number;
+  observedEpoch: number | null;
+};
 export type SessionColdBatchInput = {
   detachBeforeMs?: number;
   detachCursor?: import("./session-cold-storage-selection.js").SessionDetachmentCursor;
@@ -56,6 +63,8 @@ export type SessionColdBatchPrepared = {
   cleanupSkipped?: boolean;
   freePages: number;
   cleanupSessionIds: string[];
+  cleanupMarkVerdicts: SessionColdCleanupMarkVerdict[];
+  installCleanupMarks: boolean;
   needsReconcile: boolean;
   protectionKeys: string[];
   prepared: SessionColdPrepared[];

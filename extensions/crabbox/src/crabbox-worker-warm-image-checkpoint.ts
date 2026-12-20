@@ -160,7 +160,10 @@ export type CheckpointContext = {
 };
 export type MaintenanceContext = Omit<CheckpointContext, "binary"> & {
   binaries: readonly string[];
+  periodic?: true;
 };
+
+export class CrabboxCheckpointDeleteTimeoutError extends Error {}
 
 function assertCurrent(context: CheckpointContext | MaintenanceContext) {
   context.assertCurrent?.();
@@ -186,6 +189,11 @@ export async function checkpointCommand(
   });
   if (action === "create" && (result.termination !== "exit" || result.code !== 0)) {
     throw new CrabboxCheckpointCreateError(result);
+  }
+  if (action === "delete" && result.termination === "timeout") {
+    throw new CrabboxCheckpointDeleteTimeoutError(
+      crabboxCommandError(commandAction, result).message,
+    );
   }
   return crabboxCommandOutput(commandAction, result);
 }

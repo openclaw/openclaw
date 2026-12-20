@@ -134,7 +134,11 @@ function leftovers(pgid: number, startedAt: number, endedAt: number) {
       return false;
     }
     const identity = isSupported() ? readProcessIdentity(row.pid) : null;
-    return !identity || identity.startTimeMicros / 1000 <= endedAt;
+    return (
+      !identity ||
+      Math.floor((identity.startTimeMicros - 2 * identity.startTimeResolutionMicros) / 1000) <=
+        endedAt
+    );
   });
 }
 

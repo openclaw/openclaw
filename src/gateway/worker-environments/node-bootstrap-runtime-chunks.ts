@@ -76,22 +76,20 @@ export async function resolveNodeBootstrapRuntimeChunks(
       continue;
     }
     const source = (await read(file)).toString("utf8");
-    const literalCalls = new Set<string>();
-    const staticImports: string[] = [];
+    let dependencyHints: ReadonlySet<string> = new Set();
     const fileImports = collectPackageDistImports({
       files: [file],
       includeTypeScript,
       readText: () => source,
-      onLiteralCall: (specifier) => literalCalls.add(specifier),
-      onStaticImport: (specifier) => {
-        staticImports.push(specifier);
+      onDependencyHints: (hints) => {
+        dependencyHints = hints;
       },
     });
     sourceFacts.set(file, { imports: fileImports });
     const dependencies = new Set(fileImports.map(({ importedPath }) => importedPath));
     const rootImports = /(?:^|\/)node_modules\//u.test(file)
       ? collectPackageRootImports(preparePackageDistJavaScript(file, source))
-      : new Set([...staticImports, ...literalCalls]);
+      : dependencyHints;
     for (const specifier of rootImports) {
       if (!specifier.startsWith(".")) {
         continue;

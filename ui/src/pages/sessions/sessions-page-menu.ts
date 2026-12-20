@@ -2,9 +2,10 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
+import { moveSessionFromMenu } from "../../components/session-menu-move.ts";
 import { fetchSessionMenuWork } from "../../components/session-menu-work.ts";
-import { moveSessionFromMenu } from "../../components/session-placement-action.ts";
 import { t } from "../../i18n/index.ts";
+import { expectedSessionPlacement } from "../../lib/sessions/placement-guards.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../../lib/sessions/session-involvement-write.runtime.ts";
 import { sessionAgentId, sessionPathAgentId } from "./agent-scope.ts";
 import type { createSessionsArchive } from "./archive-actions.ts";
@@ -206,7 +207,7 @@ export function createSessionsPageMenu(host: {
           case "move-to-top-level":
             return mutations.patchSession(
               row.key,
-              { sidebarRoot: true },
+              { ...expectedSessionPlacement(row), sidebarRoot: true },
               undefined,
               row.sessionId,
               {

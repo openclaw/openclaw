@@ -49,6 +49,7 @@ export function createPromptBuildToolPolicy<
     Parameters<typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>>[0],
     "baseline" | "toolsAllow"
   > & {
+    onToolsAllow?: (toolsAllow: string[] | undefined) => void;
     onApplied?: (
       surface: ReturnType<
         typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>
@@ -87,6 +88,7 @@ export function createPromptBuildToolPolicy<
     const modelFacingToolsBefore = current.effectiveTools.length;
     toolsAllow = nextToolsAllow;
     decisionPruned = pruneForDecision;
+    params.onToolsAllow?.(nextToolsAllow);
     const applied = applyCurrent();
     if (decisionPruned) {
       logDecisionToolPrefilter({
@@ -206,6 +208,7 @@ type AttemptPromptObservabilityParams = Pick<
   | "channelContext"
   | "chatId"
   | "currentChannelId"
+  | "media"
   | "messageChannel"
   | "messageProvider"
   | "messageTo"
@@ -287,13 +290,14 @@ export function observeEmbeddedAttemptPrompt(input: {
     }
   }
 
-  const promptSkipReason = skipPromptSubmission
-    ? null
-    : resolvePromptSubmissionSkipReason({
-        prompt: input.promptForModel,
-        messages: input.sessionMessages,
-        imageCount: input.imageCount,
-      });
+  const promptSkipReason =
+    skipPromptSubmission || attempt.media?.some((fact) => fact.nativeAudio)
+      ? null
+      : resolvePromptSubmissionSkipReason({
+          prompt: input.promptForModel,
+          messages: input.sessionMessages,
+          imageCount: input.imageCount,
+        });
   if (promptSkipReason) {
     skipPromptSubmission = true;
     const skipContext =

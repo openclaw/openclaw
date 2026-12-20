@@ -8,7 +8,10 @@ import type { AgentToolResult } from "../../agents/runtime/index.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { OutboundHandoffRejectedError } from "../../infra/outbound/deliver-handoff.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
-import { mirrorDeliveredSourceReplyToTranscript } from "../../infra/outbound/source-reply-mirror.js";
+import {
+  mirrorDeliveredSourceReplyToTranscript,
+  shouldMirrorDeliveredSourceReplyToTranscript,
+} from "../../infra/outbound/source-reply-mirror.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
@@ -162,7 +165,11 @@ export function scheduleDeliveredSourceReplyTranscriptMirror(params: {
   return sourceReplyTranscriptMirrorQueue.enqueue(queueKey, async () => {
     try {
       const mirrored = await mirrorDeliveredSourceReplyToTranscript(params.mirror);
-      if (!mirrored && params.mirror.sourceReplyFinal === true) {
+      if (
+        !mirrored &&
+        params.mirror.sourceReplyFinal === true &&
+        shouldMirrorDeliveredSourceReplyToTranscript(params.mirror)
+      ) {
         params.context.logGateway?.warn?.(
           "Final source reply was delivered but could not be mirrored to the chat history.",
           {

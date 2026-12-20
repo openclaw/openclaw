@@ -4,9 +4,11 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
+import {
+  readCronOperatorSnapshot,
+  resolveCronCreatorSandbox,
+} from "../../cron/operator-source-snapshot.js";
 import { createCronExecutionId } from "../../cron/run-id.js";
-import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import { cronRunAcceptance } from "../../infra/agent-run-registry.automation.js";
 import {
   execRequestAbortSignal,
@@ -26,6 +28,7 @@ import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -229,10 +232,14 @@ export function buildSessionEventContext(params: {
     SessionEventOptions,
     | "source"
     | "sourceTurnId"
+    | "internalPluginId"
     | "sourceRunId"
     | "completedToolCall"
     | "scheduledAutomation"
     | "memoryImport"
+    | "groupSpace"
+    | "groupParentId"
+    | "groupChannel"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -266,6 +273,9 @@ export function buildSessionEventContext(params: {
     InputProvenance: {
       kind: "internal_system",
       sourceTool: automation ? CRON_EXECUTION_SOURCE_TOOL : options.source,
+      ...(options.source === "plugin" && options.internalPluginId
+        ? { internalPluginId: options.internalPluginId }
+        : {}),
       ...(!automation && options.source === "tool_handoff" && options.completedToolCall
         ? { completedToolCall: options.completedToolCall }
         : {}),
@@ -280,6 +290,9 @@ export function buildSessionEventContext(params: {
           : {}),
     },
     ChatType: sessionRoute ? target.chatType : undefined,
+    GroupSpace: options.groupSpace,
+    ThreadParentId: options.groupParentId,
+    GroupChannel: options.groupChannel,
     Surface: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     Provider: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     OriginatingChannel: deliveryContext?.channel,
@@ -292,9 +305,10 @@ export function buildSessionEventContext(params: {
   };
   const creatorSandbox =
     automation &&
-    resolveCreatorSandbox(params.cfg, {
+    resolveCronCreatorSandbox(params.cfg, {
       actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
-      openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
+      snapshot: readCronOperatorSnapshot(automation.job),
+      operatorAuthority: automation.operatorAuthority,
     });
   if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
@@ -385,6 +399,19 @@ export function buildSessionEventContext(params: {
         ctx.SenderE164 = requester.senderE164;
       }
     }
+  }
+  // A resumed turn keeps its requester's sender so sender-keyed tool policy still applies.
+  // Only on that sender's channel account, where the raw id names the same person.
+  const restartSender =
+    options.source === "restart" && !isSubagentSessionKey(sessionKey)
+      ? (operatorAuthority?.channelOwner ?? operatorAuthority?.channelRecoverySource?.sender)
+      : undefined;
+  if (
+    restartSender &&
+    deliveryContext?.channel === restartSender.channelId &&
+    normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(restartSender.accountId)
+  ) {
+    ctx.SenderId = restartSender.senderId;
   }
   setChannelSourceTurnId(ctx, options.sourceTurnId);
   return ctx;

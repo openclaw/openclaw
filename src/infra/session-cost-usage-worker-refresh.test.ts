@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { SQLInputValue } from "node:sqlite";
 import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -14,6 +15,9 @@ import {
   planSessionMessageCut,
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { requireNodeSqlite } from "./node-sqlite.js";
+import { liveForkHeadersQuery } from "./session-cost-usage-fork-recount.worker.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
 import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
@@ -329,6 +333,25 @@ it("ignores unknown usage across incremental refreshes", async () => {
   expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
 });
 
+it("seeks the sequence-zero header during both full and resumed fork recounts", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    const headers = liveForkHeadersQuery(db);
+    for (const query of [headers, headers.where("window.session_id", "in", ["a", "b"])]) {
+      const { sql, parameters } = query.compile();
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(parameters as readonly SQLInputValue[]));
+      expect(plan.map((row) => row.detail)).toContainEqual(
+        expect.stringMatching(/SEARCH header .*\(session_id=\? AND seq=\?\)/),
+      );
+    }
+  } finally {
+    db.close();
+  }
+});
+
 it("selects a branch after reading all short pages and preserves sparse sequence numbers", async () => {
   const result = await scan([
     makeRow(1, "root", null, 1),
@@ -626,6 +649,24 @@ it.each([
       { type: "reset", id: "reset", parentId: null },
       { type: "leaf", id: "rewind", parentId: "reset", targetId: "old", ...cut },
       a("new", "reset", 4),
+    ],
+  ],
+  [
+    "rewrite copies of inherited history stay inherited, copies of copies included",
+    [
+      { type: "session", inheritedThrough: ["a1"] },
+      u("u1", null, 0),
+      a("a1", "u1", 1),
+      u("child", "a1", 2),
+      a("own", "child", 3),
+      ...["", "-c1"].flatMap((from, round) => {
+        const to = `-c${round + 1}`;
+        return [
+          { ...a(`a1${to}`, "u1", 4), supersedesEntryId: `a1${from}` },
+          { ...u(`child${to}`, `a1${to}`, 4), supersedesEntryId: `child${from}` },
+          { ...a(`own${to}`, `child${to}`, 4), supersedesEntryId: `own${from}` },
+        ];
+      }),
     ],
   ],
 ] satisfies Array<[string, Record<string, unknown>[]]>)(

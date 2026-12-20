@@ -23,7 +23,6 @@ import {
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles/store-runtime.js";
 import { readGitHubPublicationConfiguration } from "./github-tool-identity-config.js";
-import { KNOWLEDGE_CONVERSATION_SCRIBE } from "./knowledge-scribe-scope.js";
 import {
   resolveOpenClawPluginToolsForOptions,
   resolveOpenClawPluginToolsForOptionsAsync,
@@ -49,9 +48,13 @@ import {
   shouldIncludePrimarySessionToolForOpenClawTools,
   shouldIncludeProgressCardToolForOpenClawTools,
 } from "./openclaw-tools.registration.js";
-import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
+import {
+  createRequesterAcknowledgmentGate,
+  createRequesterYieldCallback,
+} from "./openclaw-tools.requester-yield.js";
 import { createOpenClawSwarmToolGroups } from "./openclaw-tools.swarm.js";
 import { resolveTranscriptsTool } from "./openclaw-tools.transcripts.js";
+import { resolveSessionReadInvocationPolicy } from "./session-read-invocation-policy.js";
 import { withLegacySessionCapabilityRead } from "./subagents/spawn/subagent-session-store-legacy.js";
 import {
   withPreparedToolConstruction,
@@ -64,7 +67,10 @@ import { createAskUserTool } from "./tools/ask-user-tool.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createComputerTool } from "./tools/computer-tool.js";
-import { createHostedConversationTools } from "./tools/conversation-tools.js";
+import {
+  createHostedConversationTools,
+  resolveHostedSessionsSendOptions,
+} from "./tools/conversation-tools.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createDashboardTool } from "./tools/dashboard-tool.js";
 import { createDecisionTool } from "./tools/decision-tool.js";
@@ -87,6 +93,7 @@ import { createNodesTool } from "./tools/nodes-tool.js";
 import { createPdfTool } from "./tools/pdf-tool.js";
 import { createAvailablePortalTools } from "./tools/portal-tool.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
+import { resolveProgressCardVisibleInChat } from "./tools/progress-card-visibility.js";
 import { createScreenTool } from "./tools/screen-tool.js";
 import { createSecretsTool } from "./tools/secrets-tool.js";
 import { createSessionProjectTool } from "./tools/session-project-tool.js";
@@ -407,6 +414,9 @@ function* createOpenClawToolsSteps(
           requireExplicitTarget: options?.requireExplicitMessageTarget,
           requesterSenderId: options?.requesterSenderId ?? undefined,
           workspaceDir,
+          sessionsSend: isEmbeddedMode()
+            ? undefined
+            : resolveHostedSessionsSendOptions(options, sessionAgentId, sessionConfig),
         },
       })[0] ?? null);
   options?.recordToolPrepStage?.("openclaw-tools:message-tool");
@@ -436,14 +446,9 @@ function* createOpenClawToolsSteps(
     pinnedWidgetAuthoringAdmitted &&
     inlineWidgetClientAvailable &&
     options?.clientCaps?.includes("inline-widgets") !== true;
-  const sessionReadAgentOnly =
-    scheduledTargets?.sessionReadAgentOnly === true ||
-    options?.toolBindings?.knowledge_scribe === "conversations" ||
-    Boolean(
-      requesterSessionKey &&
-      options?.runId?.startsWith(KNOWLEDGE_CONVERSATION_SCRIBE + ":" + requesterSessionKey + ":"),
-    );
+  const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     sandboxed: options?.sandboxed,
@@ -457,15 +462,22 @@ function* createOpenClawToolsSteps(
       ...options,
       agentId: sessionAgentId,
     });
+  const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
+    config: resolvedConfig,
+    channel: options?.agentChannel ?? options?.gatewayCallerChannel,
+    accountId: options?.agentAccountId ?? options?.gatewayCallerAccountId,
+    explicitVisibleInChat: options?.progressCardVisibleInChat,
+    inputProvenance: options?.inputProvenance,
+  });
   const progressCardTool = progressCardAvailable
     ? createProgressCardTool({
         agentSessionKey: sessionKey,
         agentId: sessionAgentId,
+        visibleInChat: progressCardVisibleInChat,
         onPlanSaved: options?.onProgressCardPlanSaved,
       })
     : null;
   const transcriptsTool = resolveTranscriptsTool(resolvedConfig, sessionAgentId, options);
-  const githubSettingsOffered = options?.listingClientCaps?.includes("ui-agent-github-settings");
   const sessionsSpawnToolOptions = {
     ...options,
     assertActive: options?.assertInvocationCurrent,
@@ -532,7 +544,8 @@ function* createOpenClawToolsSteps(
           createScreenTool({
             agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
             agentId: sessionAgentId,
-            githubIdentitySettingsAvailable: githubSettingsOffered,
+            githubIdentitySettingsAvailable:
+              options?.clientCaps?.includes("ui-agent-github-settings") === true,
           }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed
@@ -669,6 +682,8 @@ function* createOpenClawToolsSteps(
       ...sessionLookupToolOptions,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            recoverBoundary: (key: string, offset: number) =>
+              typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
             historyAfter: (key: string) => {
               const stamp: unknown = historyAfter(key);
               return typeof stamp === "number" ? stamp : undefined;
@@ -696,6 +711,11 @@ function* createOpenClawToolsSteps(
         ...options,
         requesterSessionKey,
         requesterAgentId: sessionAgentId,
+        requesterTurnRunId: options?.runId,
+      }),
+      claimAcknowledgmentGate: createRequesterAcknowledgmentGate({
+        ...options,
+        requesterSessionKey,
         requesterTurnRunId: options?.runId,
       }),
     }),

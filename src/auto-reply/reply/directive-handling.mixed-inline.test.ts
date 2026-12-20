@@ -188,7 +188,7 @@ describe("mixed inline directives", () => {
       }
       expect(sessionEntry.thinkingLevel).toBe(prior);
       expectQueuedUpdate({
-        key: "agent:main:dm:1",
+        target: expect.objectContaining({ sessionKey: "agent:main:dm:1", agentId: "main" }),
         nextProvider: selected.provider,
         nextModel: selected.id,
         nextThinking: expect.objectContaining({

@@ -295,6 +295,7 @@ export const preservedModuleBuildAssets = [
   "scripts/plugin-release-branch-admission.py",
   "scripts/lib/vitest-worker-bootstrap.mts",
   "scripts/lib/vitest-worker-descriptor.mts",
+  "scripts/lib/vitest-outcome.mts",
 ];
 
 export const vitestWorkerBuildEntries = {
@@ -304,6 +305,7 @@ export const vitestWorkerBuildEntries = {
     "src/plugins/test-helpers/installed-plugin-index.ts",
   "legacy-config-binding-repair.runtime":
     "src/commands/doctor/shared/legacy-config-binding-repair.runtime.ts",
+  "subagent-registry.runtime": "src/agents/subagents/registry/subagent-registry.runtime.ts",
   ...createRuntimeProcessBuildEntries([
     ...runtimeProcessBuildEntrypoints,
     benchSessionHistoryEntrypoint,

@@ -230,7 +230,7 @@ describe("renderMemoryImport", () => {
     },
     {
       surface: "progress",
-      expectedSummary: "Added to short-term memory: 1",
+      expectedSummary: "Imported to workspace files: 1",
       props: {
         backfillProgress: {
           days: 1,
@@ -260,7 +260,7 @@ describe("renderMemoryImport", () => {
     const onBackfillRollbackConfirm = vi.fn();
     const container = renderView({ backfillRollbackPending: true, onBackfillRollbackConfirm });
     expect(container.textContent).toContain(
-      "session or REM backfill added to DREAMS.md in this workspace",
+      "Remove only unchanged excerpts imported for this agent",
     );
     expect(container.textContent).toContain("Session backfill cursors are rewound");
     expect(findButton(container, "memory-backfill-rollback-confirm").disabled).toBe(false);

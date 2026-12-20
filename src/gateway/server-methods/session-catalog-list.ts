@@ -36,7 +36,11 @@ import {
   listSessionCatalogProvider,
   resolveProviderCreateTarget,
 } from "./session-catalog-provider-access.js";
-import { catalogError, catalogResult } from "./session-catalog-result.js";
+import {
+  catalogError,
+  catalogResult,
+  respondMissingSessionCatalog,
+} from "./session-catalog-result.js";
 import {
   filterSessionCatalogHost,
   resolveSessionCatalogVisibility,
@@ -65,11 +69,12 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       ? catalogRegistrations.providers.find((candidate) => candidate.id === request.catalogId)
       : undefined;
     if (request.catalogId && !requestedProvider) {
-      respondError(
+      respondMissingSessionCatalog({
+        method: "sessions.catalog.list",
+        catalogId: request.catalogId,
         respond,
-        ErrorCodes.INVALID_REQUEST,
-        `unknown session catalog: ${request.catalogId}`,
-      );
+        context,
+      });
       return;
     }
     const selected = requestedProvider ? [requestedProvider] : catalogRegistrations.providers;

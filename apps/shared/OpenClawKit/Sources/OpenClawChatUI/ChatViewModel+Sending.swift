@@ -163,6 +163,10 @@ extension OpenClawChatViewModel {
         Task { await self.loadSlashCommands(force: true) }
     }
 
+    func retrySlashCommands() async {
+        await self.loadSlashCommands(force: true)
+    }
+
     public func slashCommandMatches(
         query: String,
         filter: OpenClawChatCommandFilter) -> [OpenClawChatCommandChoice]
@@ -598,6 +602,16 @@ extension OpenClawChatViewModel {
 
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
         let command = draft.trimmed.lowercased()
+        if command == "/new", let openNewChat {
+            if input == draft.input { input = "" }
+            self.flushComposerDraftText()
+            self.recordSuccessfulInput(
+                draft.trimmed,
+                submittedRevision: draft.composerRevision,
+                sessionKey: draft.composerSessionKey)
+            openNewChat()
+            return false
+        }
         if localSessionCommands.contains(command) {
             // Preserved presentations can retain healthy state after a silent disconnect.
             await pollHealthIfNeeded(force: true, sessionSnapshot: draft.session)

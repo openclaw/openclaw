@@ -50,6 +50,7 @@ export type ChatAttachment = {
   previewUrl?: string;
   mimeType: string;
   origin?: "paste" | "file";
+  recordedAudio?: true;
   fileName?: string;
   sizeBytes?: number;
   browserAnnotation?: BrowserAnnotationAttachment;
@@ -189,9 +190,13 @@ export type ChatQueueItem = {
   localCommandName?: string;
   widgetPrompt?: true;
   pendingRunId?: string;
+  offlineTarget?: "captured" | "guarded";
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
+  retryAbortedAttempt?: string;
+  retryLifecycleRevision?: string | null;
+  supersededFailureRunId?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;
@@ -208,6 +213,8 @@ export type ChatQueueItem = {
   sendSubmittedAtMs?: number;
   sendRequestStartedAtMs?: number;
   sessionKey?: string;
+  // The wire destination is distinct from the shipped durable bucket address.
+  routingSessionKey?: string;
   agentId?: string;
   sender?: SenderIdentity;
 };
@@ -241,6 +248,12 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
+      /** The turn after the change got a bounded history; what it was sent. */
+      handoffDetail?: string;
+      /** Inline prompt sizes before the change and on its first reply ("182.4k → 24.1k tokens"). */
+      handoffMetric?: string;
+      /** Visible detail under the line, such as a fallback's reason. */
+      description?: string;
       sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;
@@ -258,6 +271,8 @@ export type ChatItem =
         messageId: string;
         data: Record<string, unknown>;
       };
+      failure?: true;
+      files?: string;
       runError?: RunFailureNotice;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
@@ -266,6 +281,7 @@ export type ChatItem =
   | {
       kind: "divider";
       key: string;
+      fallback?: { phase: "active" | "restored"; source: unknown };
       systemEvent?: "info";
       label: string;
       icon?: IconName;
@@ -427,6 +443,7 @@ export type MessageContentItem =
     }
   | {
       type: "attachment";
+      nativeAudio?: boolean;
       attachment: {
         url: string;
         kind: Exclude<MediaKind, "sticker" | "unknown">;

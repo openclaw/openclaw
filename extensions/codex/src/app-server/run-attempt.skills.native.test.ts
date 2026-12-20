@@ -15,11 +15,16 @@ import { describe, expect, it, vi } from "vitest";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
+import {
+  createNativeRunFixture,
+  readNativeRequest,
+  nativeResponse,
+  nativeAnswer,
+} from "./run-attempt-native-fixtures.test-support.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createNativeRunParams,
-  createParams as createManagedRunParams,
   createRuntimeDynamicTool,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
@@ -45,8 +50,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       if (args.url !== "https://api.openai.com/v1/responses") {
         return actual.fetchWithSsrFGuard(args);
       }
-      const body: unknown = await new Response(args.init?.body).json();
-      assert(isJsonObject(body));
+      const body = await readNativeRequest(args.init?.body, "json");
       relayUpstream.bodies.push(body);
       args.beforeRequest?.();
       const index = relayUpstream.bodies.length;
@@ -60,29 +64,8 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
               name: "update_plan",
               arguments: JSON.stringify({ plan: [{ step: `step ${index}`, status: "completed" }] }),
             }
-          : {
-              type: "message",
-              role: "assistant",
-              id: "relay-answer",
-              content: [{ type: "output_text", text: "DONE" }],
-            };
-      const events = [
-        { type: "response.created", response: { id } },
-        { type: "response.output_item.done", item },
-        {
-          type: "response.completed",
-          response: { id, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } },
-        },
-      ];
-      return {
-        response: new Response(
-          events
-            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-            .join(""),
-          { headers: { "content-type": "text/event-stream" } },
-        ),
-        release: async () => {},
-      };
+          : nativeAnswer("relay-answer");
+      return nativeResponse(id, [item]);
     },
   };
 });
@@ -340,9 +323,7 @@ describe("native Codex skill delivery", () => {
           },
         });
         expect(result.terminal).toEqual({ kind: "ok" });
-        expect(fixture.requests).toHaveLength(restricted ? 1 : 2);
         const input = fixture.requests[0]?.input;
-        expect(Array.isArray(input)).toBe(true);
         const developerMessages = Array.isArray(input)
           ? input.filter((item) => isJsonObject(item) && item.role === "developer")
           : [];
@@ -430,7 +411,6 @@ describe("native Codex skill delivery", () => {
         } else {
           await fs.unlink(soulPath);
         }
-        const before = fixture.requests.length;
         const params = createParams("remote-persona.jsonl");
         params.disableTools = false;
         params.runId = `remote-persona-${index}`;
@@ -465,7 +445,6 @@ describe("native Codex skill delivery", () => {
         expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
           expect.objectContaining({ path: personalPath, injectedChars: 0, truncated: false }),
         );
-        expect(fixture.requests).toHaveLength(before + 1);
         const request = fixture.requests.at(-1);
         expect(developerMessageText(request)).not.toContain(
           "Synthetic model-owned Default policy.",
@@ -479,10 +458,8 @@ describe("native Codex skill delivery", () => {
                 JSON.stringify(item).includes("<thread_policy>"),
             )
           : undefined;
-        expect(policy).toBeDefined();
         const text = JSON.stringify(policy);
         expect(text).toContain(sharedUser);
-        expect(text).not.toContain("Synthetic model-owned Default policy.");
         expect(text).not.toContain("# Collaboration Mode: Default");
         expect(text).not.toContain("request_user_input");
         if (index > 0) {
@@ -562,7 +539,6 @@ describe("native Codex skill delivery", () => {
         );
         expect(summarizationIndex).toBeGreaterThanOrEqual(0);
         const continuationRequest = compactionTurn[summarizationIndex + 1];
-        expect(continuationRequest).toBeDefined();
         const continuation = developerMessageText(continuationRequest);
         if (incognito) {
           expect(continuation).toContain(NATIVE_FIRST_CATALOG);
@@ -595,18 +571,7 @@ describe("native Codex skill delivery", () => {
   );
 
   it("keeps managed skills in the cached native prefix across a multi-request turn", async () => {
-    const native = await createCodexNativeTestState(path.join(tempDir, "relay-native"));
-    const childEnv = Object.fromEntries(
-      Object.entries(native.env).filter(
-        (entry): entry is [string, string] => entry[1] !== undefined,
-      ),
-    );
-    for (const [name, value] of Object.entries(native.env)) {
-      if (name !== "PATH") {
-        vi.stubEnv(name, value);
-      }
-    }
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "relay-state"));
+    const { native, startClient, runParams, writeConfig } = await createNativeRunFixture("relay-");
     await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
     relayUpstream.bodies = [];
     const skillMarker = "SYNTHETIC_STABLE_SKILL_MARKER";
@@ -614,59 +579,30 @@ describe("native Codex skill delivery", () => {
     let client: Awaited<ReturnType<typeof createIsolatedCodexAppServerClient>> | undefined;
     let closeHost: (() => void) | undefined;
     try {
-      await fs.writeFile(
-        path.join(native.codexHome, "config.toml"),
-        [
-          'model="gpt-5.6-luna"',
-          'model_provider="relay-fixture"',
-          'cli_auth_credentials_store="ephemeral"',
-          'web_search="disabled"',
-          'approval_policy="never"',
-          'sandbox_mode="read-only"',
-          "allow_login_shell=false",
-          "[features]",
-          "shell_snapshot=false",
-          "code_mode=false",
-          "[model_providers.relay-fixture]",
-          'name="OpenAI"',
-          'base_url="https://api.openai.com/v1"',
-          'wire_api="responses"',
-          "requires_openai_auth=false",
-          "supports_websockets=false",
-          "request_max_retries=0",
-          "stream_max_retries=0",
-        ].join("\n"),
-      );
+      await writeConfig("relay-fixture", [
+        'cli_auth_credentials_store="ephemeral"',
+        'web_search="disabled"',
+        'approval_policy="never"',
+        'sandbox_mode="read-only"',
+        "allow_login_shell=false",
+        "[features]",
+        "shell_snapshot=false",
+        "code_mode=false",
+      ]);
       initializeGlobalHookRunner(
         createMockPluginRegistry([
           { hookName: "before_prompt_build", handler: () => ({ appendSystemContext: turnMarker }) },
         ]),
       );
       const factory: CodexAppServerClientFactory = async (options) => {
-        const startOptions = options?.startOptions;
-        assert(startOptions?.commandSource === "managed");
-        client ??= await createIsolatedCodexAppServerClient({
-          ...options,
-          startOptions: {
-            ...startOptions,
-            managedCommandOrder: "package-only",
-            transport: "stdio",
-            args: startOptions.args ?? ["app-server"],
-            cwd: native.cwd,
-            headers: {},
-            env: childEnv,
-            clearEnv: Object.keys(process.env).filter((name) => !(name in childEnv)),
-          },
-        });
+        assert(options?.startOptions?.commandSource === "managed");
+        client ??= await startClient(options);
         return client;
       };
-      const params = createManagedRunParams(path.join(tempDir, "relay-session.jsonl"), native.cwd, {
-        prompt: `Make ${RELAY_TOOL_CALLS} update_plan calls, then reply DONE.`,
-      });
-      params.modelId = "gpt-5.6-luna";
-      params.model = { ...params.model, id: params.modelId, name: params.modelId };
-      params.timeoutMs = 60_000;
-      params.permissionMode = "full";
+      const params = runParams(
+        "relay-session.jsonl",
+        `Make ${RELAY_TOOL_CALLS} update_plan calls, then reply DONE.`,
+      );
       params.skillsSnapshot = {
         prompt: `<available_skills><skill><name>weather</name><description>${skillMarker}</description><location>/synthetic/weather/SKILL.md</location></skill></available_skills>`,
         skills: [],

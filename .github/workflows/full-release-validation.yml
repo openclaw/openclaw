@@ -173,7 +173,7 @@ env:
   GH_REPO: ${{ github.repository }}
   # Read retries and one-shot dispatch recovery share this classifier; dispatch POSTs never retry.
   GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN: "HTTP 5[0-9][0-9]|Server Error|invalid character .* looking for beginning of value|error connecting to|context deadline exceeded|connection reset by peer|connection refused|TLS handshake timeout|i/o timeout|network is unreachable|(^|[^A-Za-z0-9_])EOF([^A-Za-z0-9_]|$)|ETIMEDOUT|ECONNRESET|EAI_AGAIN"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   RELEASE_ISOLATION_TOOLING_CONTRACT: "2"
   FULL_RELEASE_DISPATCH_WITNESS_CONTRACT: "1"
   FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT: "1"
@@ -327,7 +327,7 @@ jobs:
 
       - name: Setup admission Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source workflow/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -418,6 +418,8 @@ jobs:
           UPGRADE_SURVIVOR_SCENARIOS: ${{ (inputs.run_release_soak || inputs.release_profile == 'stable' || inputs.release_profile == 'full') && 'reported-issues' || '' }}
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog || (inputs.target_context_ref == '' && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')) }}
+          # A separately pinned admission verifier must understand the narrower seal.
+          PACKAGE_ONLY: ${{ inputs.rerun_group == 'build-only' && (steps.publication_dispatch.outputs.qualification_admission_json == '' || steps.tooling_identity.outputs.package_only_supported == 'true') }}
           PACKAGE_PUBLISHED: ${{ inputs.release_package_spec != '' }}
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
@@ -455,6 +457,7 @@ jobs:
             --argjson allowUnreleasedChangelog "$ALLOW_UNRELEASED_CHANGELOG" \
             --argjson packagePublished "$PACKAGE_PUBLISHED" \
             --arg sharedImagePolicy "no-push-artifact" \
+            --argjson packageOnly "${PACKAGE_ONLY:-false}" \
             '$ARGS.named' > "$input"
           result="$(
             node workflow/scripts/full-release-candidate-contract.mjs request \
@@ -1032,7 +1035,10 @@ jobs:
           set -euo pipefail
           # Keep trusted setup files outside the target's untracked-source scan.
           mv .release-harness "$RUNNER_TEMP/source-preflight-harness"
-          pnpm check:test-mock-exports --base "$TARGET_SHA"
+          has_mock_check="$(node -p 'Boolean(require("./package.json").scripts?.["check:test-mock-exports"])')"
+          if [[ "$has_mock_check" == "true" ]]; then
+            pnpm check:test-mock-exports --base "$TARGET_SHA"
+          fi
 
       - name: Enforce target compatibility readiness
         if: needs.resolve_target.outputs.plugin_compatibility_required == 'true'
@@ -1080,7 +1086,7 @@ jobs:
         name: Checkout admitted qualification verifier
         if: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &qualification_evidence_verifier_inputs
           ref: ${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}
           path: qualification-verifier
           fetch-depth: 1
@@ -1102,7 +1108,7 @@ jobs:
 
       - name: Setup Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source workflow/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -1322,7 +1328,7 @@ jobs:
         name: Setup child waiver and reuse runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Dispatch CI
@@ -1467,6 +1473,12 @@ jobs:
               gh_with_retry api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}" --jq .id
             )"
 
+            # Retain the exact request before the POST, without exposing input payloads.
+            local request_sha observation
+            request_sha="$(printf '%s\0' "$GITHUB_REPOSITORY" "$workflow" "$CHILD_WORKFLOW_REF" "$PARENT_WORKFLOW_SHA" "$@" | sha256sum | cut -d ' ' -f1)"
+            printf -- '- Dispatch `%s` (`%s`, workflow %s) at `%s` for `%s`; request SHA256: `%s`\n' \
+              "$dispatch_id" "$workflow" "$expected_workflow_id" "$PARENT_WORKFLOW_SHA" "$TARGET_SHA" "$request_sha" >> "$GITHUB_STEP_SUMMARY"
+
             # The dispatch POST is one-shot: adopt its returned identity when available.
             # If absent or ambiguous, exact-name recovery avoids a duplicate child.
             set +e
@@ -1491,15 +1503,18 @@ jobs:
               run_id="$dispatch_run_ids"
             else
               for _ in $(seq 1 60); do
+                observation="listing unavailable"
                 if matches_json="$(
                   DISPATCH_RUN_NAME="$dispatch_run_name" CHILD_WORKFLOW_REF="$CHILD_WORKFLOW_REF" \
                     gh_with_retry api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
-                    -F event=workflow_dispatch \
+                    -F event=workflow_dispatch -f branch="$CHILD_WORKFLOW_REF" -f head_sha="$PARENT_WORKFLOW_SHA" \
                     -F per_page=100 \
                     --jq '[.workflow_runs[] | select(.display_title == env.DISPATCH_RUN_NAME and .head_branch == env.CHILD_WORKFLOW_REF) | .id]'
                 )"; then
+                  observation="no exact match observed"
                   match_count="$(jq 'length' <<< "$matches_json")"
                   if (( match_count > 1 )); then
+                    echo "- Unresolved: multiple matches: ${matches_json}; do not repost." >> "$GITHUB_STEP_SUMMARY"
                     echo "::error::Multiple runs matched ${dispatch_run_name}; refusing to guess." >&2
                     exit 1
                   fi
@@ -1512,6 +1527,7 @@ jobs:
               done
             fi
             if [[ -z "$run_id" ]]; then
+              echo "- Unresolved: ${observation}; acceptance unknown, do not repost." >> "$GITHUB_STEP_SUMMARY"
               echo "::error::Could not find exact dispatched run ${dispatch_run_name}; dispatch status ${dispatch_status}. The dispatch was not retried to avoid creating a duplicate child." >&2
               exit 1
             fi
@@ -1740,6 +1756,7 @@ jobs:
               dispatch_run_name="OpenClaw Performance ${dispatch_id}"
               args=(
                 -f target_ref="$TARGET_SHA"
+                -f mode=qa-lab
                 -f profile=release
                 -f repeat=3
                 -f deep_profile=false
@@ -2497,8 +2514,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - &qualification_verifier_dependencies
-        name: Setup qualification verifier dependencies
+      - name: Setup qualification verifier dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
@@ -2506,8 +2522,7 @@ jobs:
           lockfile-path: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && 'qualification-verifier' || '.' }}/pnpm-lock.yaml
           node-version: ${{ env.NODE_VERSION }}
 
-      - &qualification_verifier_dependencies_install
-        name: Install qualification verifier dependencies
+      - name: Install qualification verifier dependencies
         working-directory: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && 'qualification-verifier' || '.' }}
         env:
           CI: "true"
@@ -2809,10 +2824,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58
+    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
     with:
       mode: decision
-      runner_label: blacksmith-2vcpu-ubuntu-2404
+      source_admitted: ${{ needs.resolve_target.result == 'success' }}
+      runner_label: boat
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2822,6 +2838,9 @@ jobs:
       npm_qualification_result: ${{ needs.qualify_npm_package.result }}
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
+    secrets:
+      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
 
   diagnostic_drain:
     name: Diagnostic Drain
@@ -2836,10 +2855,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58
+    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
     with:
       mode: drain
-      runner_label: blacksmith-2vcpu-ubuntu-2404
+      source_admitted: ${{ needs.resolve_target.result == 'success' }}
+      runner_label: boat
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2849,6 +2869,9 @@ jobs:
       npm_qualification_result: ${{ needs.qualify_npm_package.result }}
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
+    secrets:
+      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
 
   summary:
     name: Verify full validation
@@ -2878,7 +2901,7 @@ jobs:
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 10
     env:
-      RELEASE_STATE_SCRIPT: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && format('{0}/qualification-verifier/scripts/full-release-validation-state.mjs', github.workspace) || format('{0}/scripts/full-release-validation-state.mjs', github.workspace) }}
+      QUALIFICATION_VERIFIER_SUBDIR: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha != github.sha && 'qualification-verifier' || '.' }}
       OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
       NPM_PREPARATION_RESULT: *npm_preparation_result
       NPM_QUALIFICATION_RESULT: ${{ needs.qualify_npm_package.result }}
@@ -2932,7 +2955,10 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - *qualification_evidence_verifier_checkout
+      - name: Checkout admitted qualification verifier
+        if: env.QUALIFICATION_VERIFIER_SUBDIR == 'qualification-verifier'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *qualification_evidence_verifier_inputs
 
       - name: Download immutable release execution plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -2958,8 +2984,19 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - *qualification_verifier_dependencies
-      - *qualification_verifier_dependencies_install
+      - name: Setup qualification verifier dependencies
+        uses: ./.github/actions/setup-pnpm-store-cache
+        with:
+          cache-mode: off
+          package-manager-file: ${{ env.QUALIFICATION_VERIFIER_SUBDIR }}/package.json
+          lockfile-path: ${{ env.QUALIFICATION_VERIFIER_SUBDIR }}/pnpm-lock.yaml
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install qualification verifier dependencies
+        working-directory: ${{ env.QUALIFICATION_VERIFIER_SUBDIR }}
+        env:
+          CI: "true"
+        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
 
       - name: Select newest compatible release state artifacts
         id: selected_state
@@ -2972,7 +3009,7 @@ jobs:
           DIAGNOSTIC_DRAIN_ATTEMPTS_PATH: ${{ runner.temp }}/full-release-diagnostic-attempts
           RELEASE_DECISION_PATH: ${{ runner.temp }}/full-release-decision/full-release-decision.json
           DIAGNOSTIC_DRAIN_PATH: ${{ runner.temp }}/full-release-diagnostics/full-release-diagnostic-manifest.json
-        run: node "$RELEASE_STATE_SCRIPT" select
+        run: node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" select
 
       # Exact IDs from the sealed plan prevent verification from drifting to a newer upload.
       # Parent-owned candidate plans are rejected before same-parent continuation.
@@ -2990,7 +3027,7 @@ jobs:
         if: ${{ success() }}
         env:
           GH_TOKEN: ${{ github.token }}
-          OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && format('{0}/qualification-verifier/scripts/release-ci-summary.mjs', github.workspace) || format('{0}/scripts/release-ci-summary.mjs', github.workspace) }}
+          OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR: ${{ format('{0}/{1}/scripts/release-ci-summary.mjs', github.workspace, env.QUALIFICATION_VERIFIER_SUBDIR) }}
           OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
           TARGET_REF: ${{ startsWith(github.ref, 'refs/heads/release-ci/') && needs.resolve_target.outputs.sha || inputs.ref }}
           TARGET_SHA: ${{ needs.resolve_target.outputs.sha }}
@@ -3022,12 +3059,12 @@ jobs:
           PREPARED_DOCKER_RUN_ATTEMPT: ${{ needs.prepare_docker_release.outputs.prepared_run_attempt }}
           PREPARED_DOCKER_ARTIFACT_NAME: ${{ needs.prepare_docker_release.outputs.prepared_artifact_name }}
           PREPARED_DOCKER_MANIFEST_SHA256: ${{ needs.prepare_docker_release.outputs.prepared_manifest_sha256 }}
-        run: node "$RELEASE_STATE_SCRIPT" write-manifest
+        run: node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" write-manifest
 
       - name: Validate release validation manifest
         env:
           GH_TOKEN: ${{ github.token }}
-          OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && format('{0}/qualification-verifier/scripts/release-ci-summary.mjs', github.workspace) || format('{0}/scripts/release-ci-summary.mjs', github.workspace) }}
+          OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR: ${{ format('{0}/{1}/scripts/release-ci-summary.mjs', github.workspace, env.QUALIFICATION_VERIFIER_SUBDIR) }}
           OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
           RELEASE_PROFILE: ${{ inputs.release_profile }}
           RERUN_GROUP: ${{ inputs.rerun_group }}
@@ -3065,7 +3102,7 @@ jobs:
           RELEASE_EXECUTION_PLAN_PATH: ${{ runner.temp }}/full-release-execution-plan/full-release-execution-plan.json
           RELEASE_DECISION_PATH: ${{ runner.temp }}/full-release-decision/full-release-decision.json
           DIAGNOSTIC_DRAIN_PATH: ${{ runner.temp }}/full-release-diagnostics/full-release-diagnostic-manifest.json
-        run: node "$RELEASE_STATE_SCRIPT" verify
+        run: node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" verify
 
       - name: Request release evidence update
         if: ${{ inputs.dispatch_release_evidence }}

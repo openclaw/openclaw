@@ -41,6 +41,7 @@ export type ThinkingCatalogEntry = {
   baseUrl?: string;
   contextWindow?: number;
   contextTokens?: number;
+  parameterCount?: number;
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextWindowSource?: "synthetic";
@@ -48,11 +49,6 @@ export type ThinkingCatalogEntry = {
   configuredReasoning?: boolean;
   thinkingPolicyProvider?: string;
   thinkingLevelMap?: ThinkingLevelMap;
-  /**
-   * Effort metadata came from the provider's live model catalog, not operator
-   * config; internal provenance, never projected to clients. Providers owning a
-   * runtime capability cache may replace these fields with loaded capabilities.
-   */
   catalogReasoningEfforts?: boolean;
   input?: readonly ("text" | "image" | "audio" | "video" | "document")[];
   params?: Record<string, unknown>;
@@ -107,7 +103,7 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["adaptive", "auto"],
       ["max", "maximum"],
       ["ultra"],
-      ["persistent"],
+      ["persistent", "persist"],
       ["xhigh", "extrahigh"],
     ]) ??
     normalizeAliasedLevel<ThinkLevel>(key, [

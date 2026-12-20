@@ -7,7 +7,6 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const SCRIPT_PATH = "scripts/install.ps1";
 const source = readFileSync(SCRIPT_PATH, "utf8");
 const body = (name: string) => extractFunctionBody(source, name);
-// Runtime, cwd and archive identity are exercised by install-ps1.release.test.ts.
 it("pipes the SQLite probe through stdin instead of Windows command-line quoting", () => {
   expect(body("Check-Node")).toMatch(
     /Get-Command node -CommandType Application[^]*\$sqliteProbe \| & \$nodePath -/,
@@ -84,7 +83,7 @@ runWithPowerShell(
     const result = runPowerShell(["-File", SCRIPT_PATH, "-Help"]);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("Support: https://community.openclaw.ai/");
-    expect(result.stdout).toContain("FAQ: https://docs.openclaw.ai/start/faq");
+    expect(result.stdout).toContain("FAQ: https://docs.openclaw.ai/help/faq");
   },
 );
 runWithPowerShell.each(["valid", "missing-head", "broken-gitfile", "subdirectory"])(

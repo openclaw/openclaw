@@ -14,13 +14,6 @@ extension OpenClawChatViewModel {
     /// The presenter must prove the same Gateway/account before calling. The old transport must
     /// already be detached. Only display rows cross the handoff; fresh history owns all live state.
     public func inheritTranscriptPresentation(from previous: OpenClawChatViewModel) {
-        if previous.isTransportDetached, !self.isTransportDetached,
-           let draft = previous.newChatDraft, draft.key == self.sessionKey
-        {
-            // The presenter has already verified the same account and Gateway.
-            // Replacing its agent transport must not turn an unsent draft into a chat.
-            self.newChatDraft = draft
-        }
         guard previous.isTransportDetached, !self.isTransportDetached,
               self.messages.isEmpty, !self.hasAppliedLiveHistory,
               previous.canRetainTranscriptPresentation(
@@ -97,6 +90,9 @@ extension OpenClawChatViewModel {
         self.retireStreamingSource(for: reconciled.messages)
         self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.messages = reconciled.messages
+        #if os(iOS)
+        self.retireRecordedStoppedTools()
+        #endif
         self.flushPendingStreamingAssistantDisplay()
         self.markTimelineChanged()
     }
@@ -159,7 +155,14 @@ extension OpenClawChatViewModel {
             guard self.streamingPriorMessageIDs.isEmpty || boundary != nil else { return text }
             let start = boundary.map { self.messages.index(after: $0) } ?? self.messages.startIndex
             let recorded = self.messages[start...].contains { message in
-                message.isCompletedReply && message.rawText.hasPrefix(live) &&
+                #if os(iOS)
+                // An interrupted row ends its run, whatever part of the live words it shows.
+                let settled = message
+                    .isInterruptedReply || (message.isCompletedReply && message.rawText.hasPrefix(live))
+                #else
+                let settled = message.isCompletedReply && message.rawText.hasPrefix(live)
+                #endif
+                return settled &&
                     (message.workRunID == runID || self.provisionalFinalMessagesByID[message.id]?.runId == runID)
             }
             return recorded ? nil : text
@@ -203,17 +206,30 @@ extension OpenClawChatViewModel {
         }
         // Chain writes so an older snapshot can never land after a newer one;
         // detached tasks alone give no ordering guarantee across awaits.
+        let confirmedOlderIDs = self.olderHistoryMessageIDs.subtracting(self.provisionalOlderHistoryIDs)
         let previous = pendingCacheWriteTask
         pendingCacheWriteTask = Task.detached {
             await previous?.value
             if let transcriptCache {
                 let redacted = messages.contains { $0.privateCommandRedactedContent != nil }
                     ? messages.map(\.retiringPrivateCommandDisplay) : messages
-                await transcriptCache.storeCanonicalTranscript(
+                let agentID = await Self.transcriptCacheAgentID(
                     sessionKey: session.key,
-                    agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: redacted,
-                    canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
+                    agentID: session.deliveryAgentID)
+                if let store = transcriptCache as? OpenClawChatSQLiteTranscriptCache {
+                    await store.storeCanonicalTranscript(
+                        sessionKey: session.key,
+                        agentID: agentID,
+                        messages: redacted,
+                        canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys,
+                        confirmedOlderIDs: confirmedOlderIDs)
+                } else {
+                    await transcriptCache.storeCanonicalTranscript(
+                        sessionKey: session.key,
+                        agentID: agentID,
+                        messages: redacted,
+                        canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
+                }
             }
             if let outbox,
                let scope,

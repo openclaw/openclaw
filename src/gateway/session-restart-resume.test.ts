@@ -26,6 +26,7 @@ import {
   readSessionPendingInput,
 } from "../config/sessions/session-pending-input-history.js";
 import * as pendingInputWithdrawal from "../config/sessions/session-pending-input-withdrawal.js";
+import * as storeTargets from "../config/sessions/session-store-target-runtime.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
@@ -114,6 +115,22 @@ it("requests original recorded custody only at the actual marked restart admissi
     }
   }));
 
+it("limits restart discovery to the default store being admitted", ({ signal }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {}, other: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    using inventory = vi.spyOn(storeTargets, "prepareSessionStoreTargetInventoryRead");
+    await prepareAgentRestartRecovery({
+      context: createContext([], () => cfg),
+      signal,
+      log: { warn: vi.fn() },
+      agentId: "main",
+      env: process.env,
+      assertCurrent: () => signal.throwIfAborted(),
+    });
+    expect(inventory.mock.calls.map(([request]) => request.agentIds)).toEqual([["main"]]);
+  }));
+
 it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
   "retains restart work across readable but write-pending preparation (%s)",
   (mode, test) =>
@@ -148,6 +165,10 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
           : {
               resumeAfterRestart: {
                 ...(mode === "prepared" ? { sourceRunId: "retained-run" } : {}),
+                memoryImport:
+                  mode === "managed"
+                    ? { kind: "memory", sources: ["memory-md", "dreams"] }
+                    : undefined,
                 operatorSource: source,
               },
             }),
@@ -278,10 +299,20 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               expect(recovered).toBe(false);
               if (mode === "prepared") {
                 expect(startupFinished).toBe(false);
+              } else {
+                expect(resume.mock.calls[0]?.[1].memoryImport).toEqual({
+                  kind: "memory",
+                  sources: ["memory-md"],
+                });
               }
               accepted.resolve({ ok: true });
             }
             await withinTest(Promise.all([startup, recovering]), test.signal);
+            if (mode === "managed") {
+              await expect
+                .poll(() => loadExactSessionEntry(target)?.entry.resumeAfterRestart)
+                .toBeUndefined();
+            }
             await resumeMarkedSessions(params);
             expect(resume).toHaveBeenCalledTimes(crash ? 0 : 1);
             if (mode === "failed") {

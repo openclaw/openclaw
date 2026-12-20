@@ -4,7 +4,7 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { PendingSteer } from "../chat-pending-inputs.ts";
-import { describePendingSteerWait, isChatSendReconnecting } from "../chat-send-presentation.ts";
+import { isChatSendReconnecting } from "../chat-send-presentation.ts";
 import type { readPendingSendStatus } from "../chat-thread-items.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
@@ -137,32 +137,23 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
 
 export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
   const sendNow = () => Boolean(props.onSend && props.input?.sendNow);
-  const label = () => props.input?.newest && !(props.onSend && props.input.deferToSendNow);
   const queued = () => props.input?.queued && t("chat.queue.states.followup");
   return (
-    <Show when={(sendNow() || label()) && props.input?.steerNow}>
-      {(steerNow) => (
-        <div class="chat-steer-now chat-message-source chat-send-status__part">
-          {sendNow() && queued() ? <span role="status">{queued()}</span> : null}
-          {sendNow() ? (
-            <button
-              class="chat-send-status__action"
-              type="button"
-              onClick={() => props.onSend?.(props.input!.runId!)}
-            >
-              {t("chat.pendingInputs.sendNow")}
-            </button>
-          ) : (
-            <span
-              role="status"
-              title={queued() || describePendingSteerWait(steerNow())}
-              aria-label={queued() || describePendingSteerWait(steerNow())}
-            >
-              {queued() || t("chat.pendingInputs.steering")}
-            </span>
-          )}
-        </div>
-      )}
+    <Show when={props.input?.steerNow}>
+      <div class="chat-steer-now chat-message-source chat-send-status__part">
+        {sendNow() && queued() ? <span role="status">{queued()}</span> : null}
+        {sendNow() ? (
+          <button
+            class="chat-send-status__action"
+            type="button"
+            onClick={() => props.onSend?.(props.input!.runId!)}
+          >
+            {t("chat.pendingInputs.sendNow")}
+          </button>
+        ) : (
+          <span role="status">{queued() || t("chat.pendingInputs.steerBlocked")}</span>
+        )}
+      </div>
     </Show>
   );
 }

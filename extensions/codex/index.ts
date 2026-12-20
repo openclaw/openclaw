@@ -172,7 +172,7 @@ export default definePluginEntry({
       asyncReads: {
         lookup: (key) => openBindingMutationStore().lookup(key),
         lookupMany: (keys) => openBindingMutationStore().lookupMany(keys),
-        entries: () => openBindingMutationStore().entries(),
+        entriesInKeyRange: (range) => openBindingMutationStore().entriesInKeyRange(range),
       },
       withCurrent: (authority) =>
         api.runtime.state.openKeyedStoreV2<StoredCodexAppServerBinding>(

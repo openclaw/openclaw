@@ -590,6 +590,61 @@ describe("prompt hook invocation", () => {
 const promptEvent = (prompt: string) => ({ prompt, messages: [] });
 
 describe("before_prompt_build dispatch", () => {
+  it("leaves history unread when the only authorized hook has no recall budget", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const budget = new ProjectMemoryBudget();
+    await budget.run(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    const error = vi.fn();
+    const debug = vi.fn();
+    const handler = vi.fn();
+    const runner = promptRunner(
+      [{ pluginId: "knowledge", requiresToolAuthority: "after-prefilter", handler }],
+      { logger: { error, warn: vi.fn(), debug } },
+    );
+    const read = vi.fn(() => "history");
+    const message = {
+      get content() {
+        return read();
+      },
+    };
+    const event = { prompt: "test", messages: [message] };
+    await expect(
+      runner.runAuthorizedPromptBuild(event, {}, { ...authority, projectMemoryBudget: budget }),
+    ).resolves.toBeUndefined();
+    expect(handler).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      "[hooks] before_prompt_build handler from knowledge skipped: project memory budget exhausted (1000ms)",
+    );
+    await runner.runAuthorizedPromptBuild(event, {}, authority);
+    expect(read).toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("propagates a failed history read without retrying it for the next handler", async () => {
+    const failure = new Error("history unavailable");
+    const handler = vi.fn();
+    const runner = promptRunner([{ handler }, { handler }]);
+    const read = vi.fn((): unknown[] => {
+      throw failure;
+    });
+    const event = {
+      prompt: "test",
+      get messages() {
+        return read();
+      },
+    };
+    await expect(runner.runBeforePromptBuild(event, {})).rejects.toBe(failure);
+    expect(read).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("shares the remaining project recall budget across both Knowledge prompt phases", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const error = vi.fn();
@@ -650,7 +705,7 @@ describe("before_prompt_build dispatch", () => {
       );
       await vi.advanceTimersByTimeAsync(300);
       await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
-      expect(error).toHaveBeenCalledWith(
+      expect(error).toHaveBeenCalledExactlyOnceWith(
         "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms",
       );
       expect(skipped).not.toHaveBeenCalled();

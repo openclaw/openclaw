@@ -37,10 +37,12 @@ import {
   type GitHubPublicationSessionRequest,
 } from "./github-publication-coordinator-methods.js";
 import {
-  GitHubPublicationBranchChangedError,
+  GitHubPublicationBranchCheckError,
+  GitHubPublicationApiError,
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
   GitHubPublicationSessionChangedError,
+  GitHubPublicationUnconfirmedError,
   GitHubPublicationWorkspaceChangedError,
   rejectGitHubPublicationSelection,
   resolveGitHubPublicationFailure,
@@ -48,12 +50,15 @@ import {
 import { runPublicationCommand } from "./github-publication-git-transport.js";
 import {
   assertParticipantPullRequestReuse,
+  bindNamedGitHubPublication,
   inspectOwnGitHubPullRequest,
 } from "./github-publication-inspect.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import { publishGitHubWorktree } from "./github-publication-publish.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
+  gitHubPublicationUpdateTargetDigest,
   projectGitHubPublicationResult as publicationResult,
 } from "./github-publication-receipt.js";
 import { insertGitHubPublicationRequestAsync } from "./github-publication-request-async.js";
@@ -142,12 +147,6 @@ export function createGitHubPublicationCoordinator(params: {
     ) {
       throw new Error("GitHub publication turn ended. Retry the publication.");
     }
-    using owner = await readGitHubPublicationWorktreeOwner({
-      allowExistingPullRequest: true,
-      sessionId: request.claim.sessionId,
-      sessionKey: request.sessionKey,
-      agentId: request.agentId,
-    });
     const identity = await prepareCurrentGitHubPublicationIdentity(request.agentId);
     const existing = await readGitHubPublicationRequestAsync({
       sessionId: request.claim.sessionId,
@@ -158,6 +157,31 @@ export function createGitHubPublicationCoordinator(params: {
       { source: identity.source, ...identity.account },
       { idempotencyKey: request.idempotencyKey, hasRequest: () => Boolean(existing) },
     );
+    if (!existing && request.pullRequestUrl) {
+      await bindNamedGitHubPublication({
+        pullRequestUrl: request.pullRequestUrl,
+        session: {
+          agentId: request.agentId,
+          sessionKey: request.sessionKey,
+          sessionId: request.claim.sessionId,
+        },
+        requester: request.requester,
+        identity,
+        assertCurrent: () => {
+          assertCurrent();
+          signal.throwIfAborted();
+          if (!params.placements.validateTurnClaim(request.claim)) {
+            throw new Error("GitHub publication turn ended. Retry the publication.");
+          }
+        },
+      });
+    }
+    using owner = await readGitHubPublicationWorktreeOwner({
+      allowExistingPullRequest: true,
+      sessionId: request.claim.sessionId,
+      sessionKey: request.sessionKey,
+      agentId: request.agentId,
+    });
     const lifecycleRevision = owner.loaded.entry?.lifecycleRevision ?? null;
     const source = await request.requester.prepareSource({
       agentId: request.agentId,
@@ -185,6 +209,7 @@ export function createGitHubPublicationCoordinator(params: {
             idempotencyKey: request.idempotencyKey,
             title: request.title,
             body: request.body,
+            pullRequestUrl: request.pullRequestUrl,
             draft:
               existing && existing.draft == null && request.draft === undefined
                 ? undefined
@@ -316,20 +341,25 @@ export function createGitHubPublicationCoordinator(params: {
                 },
                 requester: policy,
                 assertCurrent,
-              }).catch(() => {
+              }).catch((error: unknown) => {
+                if (row.head_commit && error instanceof GitHubPublicationReadUnavailableError) {
+                  throw new GitHubPublicationUnconfirmedError(error.message);
+                }
                 throw new GitHubPublicationRequesterUnavailableError();
               });
               const remoteHead = inspected.result.head?.commit;
-              if (
-                remoteHead &&
-                (
-                  await runPublicationCommand(
-                    ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
-                    { cwd: owner.worktree.path },
-                  )
-                ).code !== 0
-              ) {
-                throw new GitHubPublicationBranchChangedError();
+              if (remoteHead) {
+                const ancestry = await runPublicationCommand(
+                  ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
+                  { cwd: owner.worktree.path },
+                );
+                if (ancestry.code !== 0) {
+                  // Exit 1 does not distinguish a PR ahead of the session from diverged histories.
+                  throw new GitHubPublicationBranchCheckError(
+                    inspected.result.url,
+                    ancestry.code === 1 && !ancestry.error ? "not_included" : "inconclusive",
+                  );
+                }
               }
               if (
                 pullRequest.origin === "session-publication" &&
@@ -353,7 +383,12 @@ export function createGitHubPublicationCoordinator(params: {
               readCurrentEntry: () => owner.loaded.entry,
               identity,
               target: { ...target, ...(continuing ? { pullRequestUrl: continuing.url } : {}) },
+              updateTargetDigest: gitHubPublicationUpdateTargetDigest(row),
               lastPublishedHead: row.head_commit ?? pullRequest?.head.commit,
+              confirmed:
+                row.head_commit && row.source_head_commit && row.workspace_tree
+                  ? { sourceHeadCommit: row.source_head_commit, workspaceTree: row.workspace_tree }
+                  : undefined,
               requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
               participantDisplayName: publicationParticipantDisplayName(policy),
               assertWorkflowChangesAllowed: () =>
@@ -419,6 +454,12 @@ export function createGitHubPublicationCoordinator(params: {
             }
             return publicationResult(completed);
           } catch (error) {
+            if (
+              error instanceof GitHubPublicationUnconfirmedError ||
+              (row.head_commit && error instanceof GitHubPublicationApiError && !error.rejected)
+            ) {
+              return publicationResult(row);
+            }
             if (
               isAbortError(error) ||
               error instanceof GitHubPublicationRecoveryPendingError ||

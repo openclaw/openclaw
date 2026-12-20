@@ -78,7 +78,7 @@ function groupLabel(
   return group.label ?? id;
 }
 
-export type SessionListProjection = {
+type SessionListProjection = {
   groups: SessionListGroup[];
   subagents: ReadonlyMap<string, GatewaySessionRow[]>;
   rootKeys: string[];
@@ -109,7 +109,12 @@ export function projectSessionList(
     if (!root || !rootKeys.has(root)) {
       continue;
     }
-    subagents.set(root, [...(subagents.get(root) ?? []), row]);
+    const children = subagents.get(root);
+    if (children) {
+      children.push(row);
+    } else {
+      subagents.set(root, [row]);
+    }
   }
   const pinned = roots.filter((row) => row.pinned === true);
   const rest = roots.filter((row) => row.pinned !== true);

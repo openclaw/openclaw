@@ -32,6 +32,7 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
   requester: GitHubPublicationRequesterV2;
   source: string;
   idempotencyKey: string;
+  pullRequestUrl?: string;
   policy?: {
     allow: string[];
     deny: string[];
@@ -129,6 +130,11 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
       assertPreparationCurrent();
       assertTask(existing.entry);
     }
+  }
+  if (params.pullRequestUrl !== undefined && !existing?.entry) {
+    throw new Error(
+      "This checkout has no existing publication to update. Continue in the PR’s publishing workspace or use prepare_pr where available. No replacement PR was created.",
+    );
   }
   const gitOptions = { signal: options.signal, beforeRun: assertPreparationCurrent };
   if (parent.entry.projectId) {

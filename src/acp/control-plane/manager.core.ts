@@ -124,6 +124,9 @@ export class AcpSessionManager {
           }
         }
         const cached = this.runtimeHandles.take(target);
+        if (params.skipRuntimeClose) {
+          return;
+        }
         const closeTargets = [
           ...(activeTurn ? [{ runtime: activeTurn.runtime, handle: activeTurn.handle }] : []),
           ...(cached &&

@@ -38,11 +38,11 @@ import {
 } from "./exec.js";
 
 const nodeCommand = (source: string) => [process.execPath, "-e", source];
-const runNode = (source: string, options: CommandOptions = {}) =>
+const runNode = (source: string, options: CommandOptions) =>
   runCommandWithTimeout(nodeCommand(source), { timeoutMs: 3_000, ...options });
-const bufferNode = (source: string, options: Parameters<typeof runCommandBuffered>[1] = {}) =>
+const bufferNode = (source: string, options: Parameters<typeof runCommandBuffered>[1]) =>
   runCommandBuffered(nodeCommand(source), { timeoutMs: 3_000, ...options });
-const execNode = (source: string, options?: RunExecOptions) =>
+const execNode = (source: string, options: RunExecOptions) =>
   runExec(process.execPath, ["-e", source], options);
 async function advanceTime(...steps: (number | "next")[]) {
   for (const step of steps) {
@@ -60,13 +60,23 @@ afterAll(() => receipts.close());
 afterEach(() => vi.unstubAllEnvs());
 
 describe("runCommandWithTimeout", () => {
-  it.skipIf(process.platform === "win32").each(["cooperative", "forced"] as const)(
+  it.skipIf(process.platform === "win32").for(["cooperative", "forced"] as const)(
     "reports invocation cleanup and honors the initial SIGINT signal: %s",
-    async (mode) => {
+    async (mode, { signal }) => {
       const controller = new AbortController();
       const started = createDeferred();
+      const admit = createDeferred();
+      const waitForCommandSpawn = execSpawn.waitForCommandSpawn;
+      const admission =
+        mode === "cooperative"
+          ? vi.spyOn(execSpawn, "waitForCommandSpawn").mockImplementationOnce(async (...args) => {
+              const startTime = await waitForCommandSpawn(...args);
+              await admit.promise;
+              return startTime;
+            })
+          : undefined;
       const program = `const timer=setInterval(()=>{},1000); process.on('SIGINT',()=>{${mode === "cooperative" ? "clearInterval(timer);process.stdout.write('interrupted');process.exitCode=17;" : ""}}); process.stdout.write('ready');`;
-      const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
       try {
         const running = runNode(program, {
           signal: controller.signal,
@@ -76,18 +86,29 @@ describe("runCommandWithTimeout", () => {
           timeoutMs: 5000,
           onOutputChunk: () => started.resolve(undefined),
         });
-        await started.promise;
+        await withinTest(
+          awaitGateBeforeSettlement(started.promise, running, "command exited before readiness"),
+          signal,
+        );
         controller.abort();
+        admit.resolve(undefined);
         if (mode === "forced") {
           now.mockReturnValue(1_100);
         }
-        const result = await running;
-        expect(result).toMatchObject({ cleanup: mode, killIssuedByAbort: true });
+        const result = await withinTest(running, signal);
+        expect(result).toMatchObject({
+          termination: "signal",
+          cleanup: mode,
+          killIssuedByAbort: true,
+        });
         if (mode === "cooperative") {
           expect(result.code).toBe(17);
           expect(result.stdout).toContain("interrupted");
         }
       } finally {
+        controller.abort();
+        admit.resolve(undefined);
+        admission?.mockRestore();
         now.mockRestore();
       }
     },

@@ -167,3 +167,6 @@ export const loadNativeCommandGatewayTestFixture = () =>
 
 export const loadCodexSharedClientShutdownTestFixture = () =>
   import("./src/app-server/shared-client-shutdown.test-support.js");
+
+export const loadCodexResetIsolationTestFixture = () =>
+  import("./native-reset-isolation.test-api.js");

@@ -1,8 +1,8 @@
 import {
   isOpenClawRuntimeContextCustomMessage,
-  isTranscriptOnlyOpenClawAssistantMessage,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { projectTranscriptForModel } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const HISTORY_GUIDANCE =
@@ -12,10 +12,12 @@ const OMISSION =
 type HistoryRecord = { role: string; text: string };
 
 export function buildAgentsApiHistoryContext(
-  messages: readonly AgentMessage[],
+  transcript: readonly AgentMessage[],
   nativeSessionId: string | undefined,
   contextTokens: number,
+  currentTurn?: unknown,
 ): string {
+  const messages = projectTranscriptForModel(transcript, currentTurn);
   const prefix = nativeSessionId && `agentsapi:${nativeSessionId}:`;
   const checkpoint = prefix
     ? messages.findLastIndex((message) => {
@@ -88,9 +90,6 @@ function serializeBoundedRecord(record: HistoryRecord, maxChars: number): string
 }
 
 function projectHistoryMessage(message: AgentMessage): HistoryRecord[] {
-  if (message.role === "assistant" && isTranscriptOnlyOpenClawAssistantMessage(message)) {
-    return [];
-  }
   if (message.role === "custom" && isOpenClawRuntimeContextCustomMessage(message)) {
     return [];
   }

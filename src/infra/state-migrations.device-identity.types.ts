@@ -3,6 +3,7 @@ export type LegacyDeviceIdentitySource = {
   sourcePath: string;
   claimPath: string;
   nativeClaimPath: string;
+  consumed?: boolean;
   hasLegacy: boolean;
   hasInvalidCanonical: boolean;
 };

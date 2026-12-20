@@ -22,6 +22,7 @@ import {
   createGatewayBenchEnv,
   waitForInitialProbe,
 } from "../lib/gateway-bench-runtime.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 import { runManagedCommand, terminateManagedChild } from "../lib/managed-child-process.mts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
@@ -96,10 +97,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 async function freePort() {
   for (let attempt = 0; attempt < 100; attempt++) {
     const server = createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
+    await listenOnLoopback(server);
     const address = server.address();
     assert(address && typeof address !== "string");
     await new Promise<void>((resolve, reject) => {

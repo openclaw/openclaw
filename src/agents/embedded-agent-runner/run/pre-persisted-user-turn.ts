@@ -10,9 +10,12 @@ import type { SessionTranscriptWriteScope } from "../../../config/sessions/sessi
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.types.js";
 import { runWithSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { readSessionTranscriptAnchorsAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
+import { isNextSessionTranscriptWatermark } from "../../../config/sessions/session-transcript-context-version.js";
+import type { SessionTranscriptWatermark } from "../../../config/sessions/session-transcript-context-version.types.js";
 import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { resolveSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../../../config/sessions/session-transcript-read-source.js";
+import { isContextExcludedForeignFailureReceipt } from "../../../config/sessions/session-transcript-report-policy.js";
 import {
   sameTranscriptEntryAnchor,
   type TranscriptEntryAnchor,
@@ -31,6 +34,7 @@ import {
   isSessionWorkStartInvalidatedError,
   SessionReplayAdmissionConflictError,
 } from "../../../config/sessions/work-start-error.js";
+import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-environments/workspace-conflicts.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
@@ -47,6 +51,7 @@ import type { AgentSession } from "../../sessions/index.js";
 import { sessionManagerReloadTranscriptCohort } from "../../sessions/session-manager-core.js";
 import {
   sessionManagerPrepareCurrentTurnReplay,
+  sessionManagerReadTranscriptStart,
   type CurrentTurnReplaySelection,
 } from "../../sessions/session-manager-current-turn.js";
 import { withSessionManagerMemoryActor } from "../../sessions/session-manager-incognito-scope.js";
@@ -64,11 +69,23 @@ export type InitialUserTurnReplayPreparation = (
 ) => Promise<((onAdmitted: () => void) => Promise<void>) | undefined>;
 
 type CurrentTurnReplayWitness = CurrentTurnReplaySelection & { anchor: TranscriptEntryAnchor };
-type InitialPersistedUserTurn = { anchor: TranscriptEntryAnchor | undefined };
+type InitialPersistedUserTurn = {
+  anchor: TranscriptEntryAnchor | undefined;
+  reuse?: SessionManagerTranscriptCohort["reuse"];
+};
 
-function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
+function isInterruptedTurnEntry(
+  entry: SessionEntry,
+  runId: string,
+  allowForeignFailureReceipt = false,
+): boolean {
   if (entry.type === "custom_message") {
-    return entry.customType === "openclaw:turn-aborted";
+    return (
+      entry.customType === "openclaw:turn-aborted" ||
+      (entry.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE &&
+        entry.excludeFromContext === true) ||
+      (allowForeignFailureReceipt && isContextExcludedForeignFailureReceipt(entry, runId))
+    );
   }
   if (entry.type !== "message") {
     return false;
@@ -170,6 +187,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
   message: PersistedUserTurnMessage | undefined;
   recorder: UserTurnTranscriptRecorder | undefined;
   runId: string;
+  includeMessagePresence: boolean;
 }) {
   const { message, recorder } = params;
   const hint = recorder?.getAdmissionReceipt()?.entryId;
@@ -188,7 +206,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
   const selection: SessionManagerTranscriptCohort["selection"] = {
     sessionKey: scope.sessionKey,
     entryIds: [hint],
-    includeMessagePresence: true,
+    includeMessagePresence: params.includeMessagePresence,
     replayValidation: {
       expectedLifecycleRevision: scope.expectedLifecycleRevision,
       expectedWriterRunId: scope.expectedWriterRunId,
@@ -219,7 +237,19 @@ export function prepareInitialPersistedUserTurnCohort(params: {
         if (selected.current) {
           recorder.markRuntimePersisted(message, selected.current.anchor, { appended: false });
         }
-        initial = { anchor: selected.current?.anchor };
+        const target = sessionManager.getSessionTarget();
+        initial = {
+          anchor: selected.current?.anchor,
+          reuse:
+            selected.current && target && prepared.kind === "bounded"
+              ? {
+                  target,
+                  identity: owner.identity,
+                  admission: selection.replayValidation?.admission,
+                  snapshot: prepared.snapshot,
+                }
+              : undefined,
+        };
       }
     },
     readInitial: () => initial,
@@ -334,6 +364,8 @@ export async function preparePersistedCurrentUserTurn(params: {
     signal: AbortSignal | undefined,
     consume: (prepared: CurrentTurnReplayWitness | undefined) => void,
     initial?: TranscriptEntryAnchor,
+    replayStart?: SessionTranscriptWatermark | null,
+    reuse?: InitialPersistedUserTurn["reuse"],
   ) => {
     let selection: { entryId: string; generation: string | null } | undefined = initial;
     let consumed = false;
@@ -343,12 +375,6 @@ export async function preparePersistedCurrentUserTurn(params: {
           entry?.type === "message" &&
           entry.message.role === "user" &&
           isDeepStrictEqual(entry.message, message);
-        const select = () =>
-          sessionManager[sessionManagerPrepareCurrentTurnReplay](
-            (entry) => isInterruptedTurnEntry(entry, runId),
-            matchesUser,
-            signal,
-          );
         let witness: CurrentTurnReplayWitness | undefined;
         const accept = (current: CurrentTurnReplayWitness | undefined) => {
           if (
@@ -394,11 +420,13 @@ export async function preparePersistedCurrentUserTurn(params: {
                 allowInitial,
                 initialWriter,
               });
-              if (selected) {
+              if (selected && (selected.current || !refresh || !replayStart)) {
                 accept(selected.current);
               }
             },
             signal,
+            initial !== undefined && !refresh,
+            refresh ? undefined : reuse,
           );
           if (consumed) {
             return witness;
@@ -407,7 +435,15 @@ export async function preparePersistedCurrentUserTurn(params: {
         await sessionManager.reloadPersistedTranscriptAsync(signal);
         assertSource();
         assertCurrent();
-        const prepared = await select();
+        const reloaded =
+          refresh && replayStart ? sessionManager[sessionManagerReadTranscriptStart]() : undefined;
+        // The checked read may cross one foreign failure receipt, not a new turn or branch change.
+        const allowForeignFailureReceipt = isNextSessionTranscriptWatermark(replayStart, reloaded);
+        const prepared = await sessionManager[sessionManagerPrepareCurrentTurnReplay](
+          (entry) => isInterruptedTurnEntry(entry, runId, allowForeignFailureReceipt),
+          matchesUser,
+          signal,
+        );
         if (prepared) {
           selection ??= { entryId: prepared.entryId, generation: prepared.version.generation };
         }
@@ -486,7 +522,15 @@ export async function preparePersistedCurrentUserTurn(params: {
         : signal;
     replaySignal?.throwIfAborted();
     assertCurrent();
+    const replayStart =
+      !params.fallbackReason && sessionManager.resolveCurrentTurnEntryId() === initial.entryId
+        ? sessionManager[sessionManagerReadTranscriptStart]()
+        : undefined;
     return async (onAdmitted) => {
+      const reuse = params.initial?.reuse;
+      if (params.initial) {
+        params.initial.reuse = undefined;
+      }
       await readCurrentTurn(
         replaySignal,
         () => {
@@ -497,6 +541,8 @@ export async function preparePersistedCurrentUserTurn(params: {
           onAdmitted();
         },
         initial,
+        replayStart,
+        reuse,
       );
     };
   };

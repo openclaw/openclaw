@@ -15,10 +15,7 @@ import {
   sqlPublicationAnchor,
   type EngineConnection,
 } from "../infra/sql-connection.js";
-import {
-  readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanCloseRefusal,
-} from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
 import {
   isTerminalSqliteIntegrityError,
@@ -47,7 +44,11 @@ import {
   registerAgentCreationClaimHandle,
   reserveAgentCreationClaimAdmission,
 } from "./agent-creation-claim.js";
-import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
+import {
+  AgentDatabaseAdmissionError,
+  assertAgentDatabaseAdmitted,
+  classifyAgentDatabaseFailure,
+} from "./agent-database-admission.js";
 import {
   getAgentDeletionDatabaseCleanup,
   registerAgentDeletionDatabaseCleanup,
@@ -387,7 +388,7 @@ function* openOpenClawAgentDatabaseSteps(
           hasRevokedOpenClawAgentDatabaseValidation(pathname, validation)
             ? "revoked"
             : reuseIntegrity
-              ? (readSqliteDatabaseCleanCloseRefusal(db) ?? "no-proof")
+              ? "no-proof"
               : "lease-class";
         let verification: { verifiedAt: number } | undefined;
         if (diagnostics.integrityGateReason === "revoked") {
@@ -401,7 +402,7 @@ function* openOpenClawAgentDatabaseSteps(
           agentId,
           pathname,
           {
-            runtimeAdmission: !preparedLease?.startupIntegrityRequired,
+            runtimeAdmission: true,
             diagnostics,
             verification,
             reuseRuntimeIntegrity:
@@ -472,13 +473,15 @@ function* openOpenClawAgentDatabaseSteps(
       if (!current || current.db === db) {
         invalidateOpenClawAgentDatabaseValidation(pathname, "a failed open");
       }
+      const refused = classifyAgentDatabaseFailure(agentId, pathname, err, databaseOptions);
       if (
+        !(refused instanceof AgentDatabaseAdmissionError) &&
         err instanceof Error &&
         (isSqliteSchemaVersionError(err) || isTerminalSqliteIntegrityError(err))
       ) {
         recordOpenClawAgentDatabaseOpenFailure(pathname, err);
       }
-      throw err;
+      throw refused;
     }
     assertCurrent({ db: selected, path: pathname });
     ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);

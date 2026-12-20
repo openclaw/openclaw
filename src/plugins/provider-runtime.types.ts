@@ -34,6 +34,7 @@ export type ProviderPreferRuntimeResolvedModelContext = {
 
 export type ProviderNormalizeResolvedModelContext = ProviderPreferRuntimeResolvedModelContext & {
   model: ProviderRuntimeModel;
+  phase?: "configured";
 };
 
 export type ProviderNormalizeModelIdContext = Pick<

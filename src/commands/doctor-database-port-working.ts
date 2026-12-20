@@ -58,7 +58,15 @@ async function privateMigrate(
     return;
   }
   if (current.direction.from !== "postgres") {
-    await runDatabasePortTask({ operation: "migrate", sourcePath: localPath, config }, ctx);
+    await runDatabasePortTask(
+      {
+        operation: "migrate",
+        sourcePath: localPath,
+        originalPath: storeAt(ctx, index).input.original.path,
+        config,
+      },
+      ctx,
+    );
   }
   await runDatabasePortTask({ operation: "checkpoint", sourcePath: localPath }, ctx);
   syncDatabasePortPath(localPath);

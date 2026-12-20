@@ -77,7 +77,7 @@ export function jsonValue(
 
 export function jsonOrderedArray(
   db: DatabaseSync | PostgresSqlConnection,
-  value: Expression<string>,
+  value: Expression<unknown>,
   orderBy: readonly Expression<unknown>[],
   nullOrder: "first" | "not-null" = "first",
 ): AliasableExpression<string> {
@@ -93,6 +93,23 @@ export function jsonOrderedArray(
   return postgres
     ? /* kysely-allow-raw: JSON aggregates cross the driver as text, including empty arrays. */ sql<string>`coalesce(${aggregate}::text, '[]')`
     : aggregate;
+}
+
+export function jsonObjectTextLookup(
+  db: DatabaseSync | PostgresSqlConnection,
+  objectJson: string,
+  key: Expression<number>,
+): RawBuilder<string | null> {
+  if (isPostgresSqlConnection(db)) {
+    return /* kysely-allow-raw: Engine-owned JSONB key lookup avoids variable-length CASE statements. */ sql<
+      string | null
+    >`(${objectJson}::jsonb ->> (${key})::text)`;
+  }
+  return jsonPathValue(
+    db,
+    sql.val(objectJson),
+    /* kysely-allow-raw: Quote integer key for SQLite JSON1 path lookup. */ sql<string>`'$."' || ${key} || '"'`,
+  );
 }
 
 export function jsonObjectTextEntries(db: DatabaseSync | PostgresSqlConnection, value: string) {

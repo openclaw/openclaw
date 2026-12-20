@@ -9,13 +9,16 @@ import {
 import * as projects from "../projects/project-registry.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import * as ttsSettings from "../tts/tts-settings.js";
-import { configFor } from "./model-auth.fixtures.test-support.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
+import * as resolution from "./embedded-agent-runner/model.registry-resolution.js";
+import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
 import { sessionProjectGuidanceSource } from "./session-project-guidance.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
@@ -316,6 +319,30 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     },
   );
 
+  it("recommends only the tools this turn can call", async () => {
+    const refuse = (name: string) => {
+      const listed = createStubTool(name);
+      return gateAgentToolExecution(listed, `${name} is refused on this turn.`);
+    };
+    const skillsPrompt =
+      "<available_skills>\n  <skill>\n    <name>demo</name>\n    <location>/skills/demo/SKILL.md</location>\n  </skill>\n</available_skills>";
+    const prompt = await buildPrompt({
+      tools: [
+        createStubTool("read"),
+        refuse("skills_read"),
+        refuse("screen"),
+        createStubTool("portal"),
+      ],
+      capabilityToolNames: ["read", "portal"],
+      skillsPrompt,
+    });
+    expect(prompt).toContain("read exact `<location>` with `read` before acting.");
+    expect(prompt).not.toContain("skills_read");
+    expect(prompt).not.toMatch(/^- screen\b/m);
+    expect(prompt).not.toContain("Use `screen` to drive");
+    expect(prompt).toContain("portal");
+  });
+
   it("routes config through openclaw without restating its exact commands", async () => {
     const toolNames = ["openclaw", "exec"];
     for (const prompt of [
@@ -506,12 +533,34 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     },
   );
 
+  it("prepares each alias with its own literal catalog model", async () => {
+    const ids = ["vision", "fixture/vision"];
+    const config = modelConfig(
+      { "fixture/vision": "Plain", "fixture/fixture/vision": "Literal" },
+      { model: "fixture/vision" },
+      {
+        plugins: { enabled: false },
+        ...configFor("fixture", "https://models.example.test/v1", {
+          api: "openai-responses",
+          models: ids.map((id) => modelDefinition(id)),
+        }),
+      },
+    );
+    const resolve = vi.spyOn(resolution, "resolveExplicitModelWithRegistry");
+    const owner = preparedOwner(config, ids);
+    expect(
+      resolve.mock.calls.map(([params]) => [params.modelId, params.preparedCatalogModel?.id]),
+    ).toEqual(expect.arrayContaining(ids.map((id) => [id, id])));
+    const prompt = await buildPrompt({ config, agentId: "main", preparedModelRuntime: owner });
+    expect(prompt).toContain("- Plain: fixture/vision");
+    expect(prompt).toContain("- Literal: fixture/fixture/vision");
+  });
+
   it("keeps admitted aliases when their borrowed snapshot retires without rediscovery", async () => {
     const config = modelConfig(
       {
         "fixture/current": "Current",
         "fixture/another": "Another",
-        "fixture/unsupported": "Unavailable",
       },
       { model: "fixture/current" },
     );
@@ -527,8 +576,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       const prompt = await buildPrompt({ ...params, preparedModelRuntime: owner });
       expect(prompt).toContain("- Current: fixture/current");
       expect(prompt).toContain("- Another: fixture/another");
-      expect(prompt).not.toContain("Unavailable");
-      expect(prompt).not.toContain("fixture/unsupported");
       admitted = prompt;
     }
     owner.isCurrent.mockReturnValue(false);
@@ -545,6 +592,22 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(owner.createStores).not.toHaveBeenCalled();
     expect(owner.loadFullModelCatalog).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps configured aliases when a later catalog no longer lists the model", async () => {
+    const config = modelConfig(
+      { "fixture/current": "Current", "fixture/discovered": "Discovered" },
+      { model: "fixture/current" },
+    );
+    const params = { config, agentId: "main" };
+    const listed = await buildPrompt({
+      ...params,
+      preparedModelRuntime: preparedOwner(config, ["current", "discovered"]),
+    });
+    expect(listed).toContain("- Discovered: fixture/discovered");
+    expect(
+      await buildPrompt({ ...params, preparedModelRuntime: preparedOwner(config, ["current"]) }),
+    ).toBe(listed);
   });
 
   it.each([

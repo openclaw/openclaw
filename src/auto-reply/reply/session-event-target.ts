@@ -1,3 +1,4 @@
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -7,18 +8,18 @@ import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-regist
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
+  captureRequesterOrigin,
+  hasSameRequesterOrigin,
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
-import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
-import {
-  attachToolAllowlistIntersection,
-  expandToolGroups,
-  normalizeToolPolicyName,
-  readToolAllowlistIntersection,
-} from "../../agents/tool-policy-shared.js";
+import { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 import {
   getGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
+  resolveGatewayToolCallerSteerEligible,
+  resolveGatewayToolCallerSteerNarrowed,
   prepareGatewayToolCallerAssertion,
 } from "../../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -31,8 +32,13 @@ import {
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
 import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
-import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
+import type {
+  QueuedOperatorRecoverySource,
+  RestartRecoveryOperatorSource,
+} from "../../gateway/operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import {
+  restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
 } from "../../gateway/operator-run-recovery.js";
@@ -41,21 +47,24 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
-import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { channelRouteDedupeKey, stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import {
+  normalizeAccountId,
   normalizeAgentId,
   parseAgentSessionKey,
   toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
@@ -73,9 +82,16 @@ const targetScopes = resolveGlobalSingleton(
         env?: NodeJS.ProcessEnv;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
+        queuedRequester?: {
+          source: QueuedOperatorRecoverySource;
+          liveAuthority: AdmittedRunOperatorAuthority;
+        };
+        permissionCeiling?: SessionPermissionMode;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
         producingRunModel?: ModelRef;
+        requesterOrigin?: RequesterOrigin;
+        requesterSteerEligible?: true;
         runtimePolicySessionKey?: string;
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
@@ -126,6 +142,8 @@ export async function captureSessionEventTargetForHost(
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
+    /** Mode of the narrower session whose request this event resumes. */
+    permissionCeiling?: SessionPermissionMode;
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -155,12 +173,10 @@ export async function captureSessionEventTargetForHost(
     (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
       ? false
       : undefined;
-  const scheduledOrigin =
-    options.retainScheduledOrigin &&
-    ((callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
-      lookupCronRunExecSource(callerRunId)?.agentId === agentId)
-      ? true
-      : undefined;
+  const scheduledCaller =
+    (callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
+    Boolean(callerRunId && lookupCronRunExecSource(callerRunId)?.agentId === agentId);
+  const scheduledOrigin = options.retainScheduledOrigin && scheduledCaller ? true : undefined;
   const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
@@ -197,7 +213,7 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
-    let toolsAllow: string[] | undefined;
+    let toolsAllow: ToolGrant | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
       const sessionScopedSurface =
@@ -206,8 +222,8 @@ export async function captureSessionEventTargetForHost(
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
         if (
           !caller.sessionEventToolsAllowHostPrepared &&
-          (caller.sessionEventToolsAllow.length > 512 ||
-            caller.sessionEventToolsAllow.some((name) => name.length > 256))
+          (toolGrantNames(caller.sessionEventToolsAllow).length > 512 ||
+            toolGrantNames(caller.sessionEventToolsAllow).some((name) => name.length > 256))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -248,6 +264,21 @@ export async function captureSessionEventTargetForHost(
         (binding) => binding.status === "active",
       );
     assertCaptureCurrent();
+    const requesterAuthority =
+      !operatorAuthority &&
+      !options.operatorSource &&
+      !options.scheduledRequester &&
+      callerAgentMatches
+        ? resolveGatewayToolOperatorSelection().operatorAuthority
+        : undefined;
+    const queuedRequester = requesterAuthority
+      ? {
+          source: captureQueuedOperatorRecoverySource(requesterAuthority) ?? {
+            kind: "unavailable" as const,
+          },
+          liveAuthority: requesterAuthority,
+        }
+      : undefined;
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
@@ -266,12 +297,52 @@ export async function captureSessionEventTargetForHost(
         ? narrowSessionEventSettings(producerSettings, destinationSettings)
         : structuredClone(destinationSettings),
     };
+    const inheritedOrigin =
+      !caller?.requesterOrigin?.conversationId?.trim() &&
+      callerRun?.agentId === agentId &&
+      callerRun.sessionEventRequesterOrigin &&
+      caller?.requesterOrigin &&
+      hasSameRequesterOrigin(caller.requesterOrigin, callerRun.sessionEventRequesterOrigin)
+        ? callerRun.sessionEventRequesterOrigin
+        : undefined;
+    const origin = caller?.requesterOrigin?.conversationId?.trim()
+      ? caller.requesterOrigin
+      : inheritedOrigin;
+    const originSessionKey = origin?.sessionKey?.trim();
+    const originAgentId = originSessionKey
+      ? parseAgentSessionKey(originSessionKey)?.agentId
+      : undefined;
+    const requesterOrigin =
+      callerAgentMatches &&
+      origin &&
+      originSessionKey &&
+      target.deliver !== false &&
+      !scheduledCaller &&
+      !options.scheduledRequester &&
+      (!originAgentId || originAgentId === agentId) &&
+      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey &&
+      resolveSessionEventKey(agentId, originSessionKey) === sessionKey
+        ? captureRequesterOrigin({ requesterOrigin: origin })
+        : undefined;
+    const requesterSteerEligible =
+      requesterOrigin &&
+      !options.producerPolicy &&
+      (inheritedOrigin
+        ? callerRun?.sessionEventRequesterSteerEligible &&
+          !resolveGatewayToolCallerSteerNarrowed(caller)
+        : resolveGatewayToolCallerSteerEligible(caller))
+        ? (true as const)
+        : undefined;
     targetScopes.set(target, {
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      queuedRequester,
+      permissionCeiling: options.permissionCeiling,
       scheduledOrigin,
       producingRunModel,
+      requesterOrigin,
+      requesterSteerEligible,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
       ...(options.scheduledRequester ||
       options.operatorSource ||
@@ -301,6 +372,9 @@ export async function captureSessionEventTargetForHost(
         : {}),
       deletion,
     });
+    if (queuedRequester) {
+      bindGatewayContextResolver(target, caller?.gatewayContextResolver);
+    }
     return target;
   } finally {
     preparedCaller?.release();
@@ -392,14 +466,21 @@ export async function prepareSessionEventTargetForHost(
       target.sessionId = current.sessionId;
       target.lifecycleRevision = current.lifecycleRevision;
     }
-    if (scope?.operatorSource) {
+    if (scope?.operatorSource || scope?.queuedRequester) {
       const context = getInProcessGatewayRequestContext(getGatewayContextResolver(target));
       if (!context) {
         throw new GatewayOperatorAccessUnavailableError();
       }
-      restored = await restoreScheduledAutomationOperator({
+      const restore = scope.operatorSource
+        ? restoreScheduledAutomationOperator
+        : restoreGatewayQueuedOperatorRecovery;
+      restored = await restore({
         agentId: target.agentId,
-        source: { kind: "gateway", snapshot: scope.operatorSource.snapshot },
+        source: scope.operatorSource
+          ? { kind: "gateway", snapshot: scope.operatorSource.snapshot }
+          : scope.queuedRequester?.source,
+        liveAuthority: scope.queuedRequester?.liveAuthority,
+        requiredQueuedStartScope: target.requiredQueuedStartScope,
         context,
         assertCurrent: assertAcceptance,
       });
@@ -509,6 +590,12 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
+export function readSessionEventTargetPermissionCeiling(
+  target: SessionEventTarget,
+): SessionPermissionMode | undefined {
+  return targetScopes.get(target)?.permissionCeiling;
+}
+
 export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
 ): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
@@ -528,6 +615,18 @@ export function readSessionEventTargetProducingRunModel(
   target: SessionEventTarget,
 ): ModelRef | undefined {
   return targetScopes.get(target)?.producingRunModel;
+}
+
+export function readSessionEventTargetRequesterOrigin(
+  target: SessionEventTarget,
+): RequesterOrigin | undefined {
+  return targetScopes.get(target)?.requesterOrigin;
+}
+
+export function readSessionEventTargetRequesterSteerEligible(
+  target: SessionEventTarget,
+): true | undefined {
+  return targetScopes.get(target)?.requesterSteerEligible;
 }
 
 export function readSessionEventTargetRuntimePolicySessionKey(
@@ -597,6 +696,9 @@ export function combineSessionEventTargetsForHost(
       target.lifecycleRevision !== first.lifecycleRevision ||
       target.chatType !== first.chatType ||
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
+      targetScopes.get(target)?.queuedRequester?.liveAuthority !==
+        targetScopes.get(first)?.queuedRequester?.liveAuthority ||
+      targetScopes.get(target)?.permissionCeiling !== targetScopes.get(first)?.permissionCeiling ||
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
@@ -631,34 +733,39 @@ export function combineSessionEventTargetsForHost(
     toolsAllow: intersectSessionEventToolsAllow(...retained.map((target) => target.toolsAllow)),
     deliver: retained.some((target) => target.deliver === false) ? false : first.deliver,
   };
-  targetScopes.set(combined, targetScopes.get(first) ?? {});
+  const firstOrigin = readSessionEventTargetRequesterOrigin(first);
+  const requesterOrigin =
+    combined.deliver !== false &&
+    firstOrigin &&
+    retained.every((t) => {
+      const next = readSessionEventTargetRequesterOrigin(t);
+      return (
+        next !== undefined &&
+        hasSameRequesterOrigin(firstOrigin, next) &&
+        normalizeMessageChannel(firstOrigin.messageProvider) ===
+          normalizeMessageChannel(next.messageProvider) &&
+        normalizeAccountId(firstOrigin.accountId) === normalizeAccountId(next.accountId) &&
+        firstOrigin.conversationId?.trim() === next.conversationId?.trim() &&
+        stringifyRouteThreadId(firstOrigin.messageThreadId) ===
+          stringifyRouteThreadId(next.messageThreadId)
+      );
+    })
+      ? firstOrigin
+      : undefined;
+  targetScopes.set(combined, {
+    ...targetScopes.get(first),
+    requesterOrigin,
+    requesterSteerEligible:
+      requesterOrigin &&
+      retained.every((target) => targetScopes.get(target)?.requesterSteerEligible === true)
+        ? true
+        : undefined,
+  });
   bindGatewayContextResolver(combined, getGatewayContextResolver(first));
   return combined;
 }
 
-export function intersectSessionEventToolsAllow(
-  ...allowlists: Array<readonly string[] | undefined>
-): string[] | undefined {
-  const restrictions = allowlists.flatMap((allow) =>
-    allow === undefined
-      ? []
-      : (readToolAllowlistIntersection(allow) ?? [allow]).map((restriction) => restriction.slice()),
-  );
-  if (restrictions.length === 0) {
-    return undefined;
-  }
-  const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
-  const candidates = [
-    ...new Set(
-      restrictions
-        .flat()
-        .flatMap((entry) =>
-          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
-        ),
-    ),
-  ].filter((name) => matchers.every((matches) => matches(name)));
-  return attachToolAllowlistIntersection(candidates, restrictions);
-}
+export { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 
 export function assertSessionEventSettingsCurrent(
   admitted: SessionEventTarget["settings"],

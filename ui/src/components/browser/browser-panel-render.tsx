@@ -26,7 +26,7 @@ import { BrowserToolbar } from "./browser-panel-toolbar.tsx";
 import "../../styles/session-panel-rail.css";
 
 registerEnglishCatalog(registerBrowserEnglish);
-export type BrowserPanelDock = "bottom" | "right";
+type BrowserPanelDock = "bottom" | "right";
 type ControllerProps = { controller: BrowserPanel };
 
 function AnnotateBar(props: ControllerProps) {
@@ -431,10 +431,18 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  async function closeTab(id: string) {
+    await props.controller.closeTab(id);
+  }
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
-      browserPanelHostedTabs(sourceTabs(), document).map((tab, index) => ({
+      browserPanelHostedTabs(
+        sourceTabs(),
+        document,
+        (id) => void props.controller.selectTab(id, undefined, { focusBrowserTab: true }),
+        props.controller.muteTab,
+      ).map((tab, index) => ({
         id: tab.id,
         domId: `${panelId}-tab-${tab.id}`,
         label: tab.label,
@@ -445,6 +453,8 @@ export function BrowserPanelChrome(
           tab.icon
         ),
         closeLabel: `${t("browser.closeTab")}: ${tab.label}`,
+        audio: tab.audio,
+        onActivate: tab.onActivate,
       })),
     );
     return (
@@ -454,7 +464,7 @@ export function BrowserPanelChrome(
         activeId={props.controller.activeTargetId}
         ariaControls={panelId}
         onSelect={(id) => void props.controller.selectTab(id)}
-        onClose={(id) => props.controller.closeTab(id)}
+        onClose={closeTab}
         onNew={() => props.controller.beginNewTab()}
         newLabel={t("browser.newTab")}
         newTabAction
@@ -535,6 +545,15 @@ export function BrowserPanelChrome(
         emptyError() ? null : (
           <div class="bp-note bp-note--error" role="alert">
             <div>{props.controller.errorText.split("\n")[0]}</div>
+            {props.controller.tabCheckFailed && (
+              <button
+                class="bp-btn"
+                type="button"
+                onClick={() => void props.controller.refreshAll()}
+              >
+                {t("common.retry")}
+              </button>
+            )}
             <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>
         )
