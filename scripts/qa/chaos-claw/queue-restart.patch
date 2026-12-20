@@ -9,10 +9,10 @@ index 9f140c1e40970032b3e20e0dc8ebd85467ea6b46..e7eb55ebe775291efe53227799c76e8e
 +      observeBeforeClose?.();
 diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4933d3daeb9bbf44f6e1a0bc92e3d1fa2f1a73de
+index 0000000000000000000000000000000000000000..366c7ddc2cf8f4b127c2038368a842f25b324dde
 --- /dev/null
 +++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
-@@ -0,0 +1,784 @@
+@@ -0,0 +1,786 @@
 +import { arch } from "node:os";
 +import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 +import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
@@ -588,7 +588,9 @@ index 0000000000000000000000000000000000000000..4933d3daeb9bbf44f6e1a0bc92e3d1fa
 +          result.rootAckMatched=ack.runId === p.predecessor && ack.status === "started";
 +          need(result.rootAckMatched,"root_ack");
 +          at("provider_witness");
-+          const window = AbortSignal.timeout(12_000);
++          // A started ACK can precede cold context preparation. Bound this one
++          // provider rendezvous separately from the send RPC and FIFO settlement.
++          const window = AbortSignal.timeout(45_000);
 +          try { await withinTest(entered.promise,AbortSignal.any([signal,window])); }
 +          catch (err) {
 +            if (window.aborted && !signal.aborted) { throw new Gate("provider_wait_timeout"); }
