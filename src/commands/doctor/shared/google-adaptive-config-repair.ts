@@ -379,7 +379,7 @@ function pinRemovedGoogleRefsInModelsMap(params: {
   return nextModels;
 }
 
-export function migrateGoogleAdaptiveConfig(params: {
+function migrateGoogleAdaptiveConfig(params: {
   cfg: OpenClawConfig;
   resolveRoute: GoogleAdaptiveRouteResolver;
 }): {
