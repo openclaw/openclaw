@@ -14,7 +14,11 @@ import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import { isDeliverySuspended, isSubagentRetirementSettled } from "./subagent-delivery-state.js";
+import {
+  isDeliverySuspended,
+  isSubagentDeliveryClosed,
+  isSubagentRetirementSettled,
+} from "./subagent-delivery-state.js";
 import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import { getRecordedSubagentChildAuthority, subagentRuns } from "./subagent-registry-memory.js";
@@ -190,7 +194,9 @@ export function createSubagentSweepContext(
         !hasSettledCleanupObligations(entry) ||
         !(entry.collect && entry.collectorCompletion
           ? entry.collectorLaunchCleanupPending || isCollectorArchiveReady(entry, now)
-          : entry.archiveAtMs && entry.archiveAtMs <= now && !isSessionCleanupDeferred(entry))
+          : (hasUnfinishedDeleteCleanup(entry) ||
+              (entry.archiveAtMs && entry.archiveAtMs <= now)) &&
+            !isSessionCleanupDeferred(entry))
       ) {
         continue;
       }
@@ -271,7 +277,7 @@ export function createSubagentSweepContext(
     ) {
       return;
     }
-    if (!entry.archiveAtMs) {
+    if (!entry.archiveAtMs && !hasUnfinishedDeleteCleanup(entry)) {
       const deleted = await mutateCleanup(
         entry,
         (current) =>
@@ -293,7 +299,7 @@ export function createSubagentSweepContext(
       }
       return;
     }
-    if (entry.archiveAtMs > now) {
+    if (!hasUnfinishedDeleteCleanup(entry) && entry.archiveAtMs && entry.archiveAtMs > now) {
       return;
     }
     let sessionOwnershipChanged: boolean;
@@ -314,8 +320,8 @@ export function createSubagentSweepContext(
     const deleted = await mutateCleanup(
       entry,
       (current) =>
-        current.archiveAtMs !== undefined &&
-        current.archiveAtMs <= now &&
+        (hasUnfinishedDeleteCleanup(current) ||
+          (current.archiveAtMs !== undefined && current.archiveAtMs <= now)) &&
         !(current.collect && current.collectorCompletion),
       null,
     );
@@ -545,6 +551,16 @@ const isCollectorArchiveReady = (entry: SubagentRunRecord, now: number): boolean
   entry.collectorLaunchCleanupPending !== true &&
   entry.archiveAtMs !== undefined &&
   entry.archiveAtMs <= now;
+
+function hasUnfinishedDeleteCleanup(entry: SubagentRunRecord): boolean {
+  return (
+    !entry.collect &&
+    entry.execution.status === "terminal" &&
+    entry.cleanup === "delete" &&
+    entry.cleanupCompletedAt === undefined &&
+    isSubagentDeliveryClosed(entry)
+  );
+}
 
 function hasSettledCleanupObligations(entry: SubagentRunRecord): boolean {
   return (

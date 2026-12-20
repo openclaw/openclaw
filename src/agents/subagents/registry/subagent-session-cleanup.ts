@@ -75,14 +75,15 @@ export function captureSubagentChildCleanupSource(
       return { status: "changed" };
     }
     if (
-      captured.source &&
       captured.deleted === true &&
       !currentSession.entry &&
       captured.sessionIdentity.sessionId === entry.childSessionIdentity?.sessionId &&
       captured.sessionIdentity.lifecycleRevision === entry.childSessionIdentity?.lifecycleRevision
     ) {
-      // Absence only settles a retry after this process deleted the same physical child.
-      assertCapturedSessionEntryReadSource(captured.source);
+      // Absence only settles a retry after this process deleted the same child incarnation.
+      if (captured.source) {
+        assertCapturedSessionEntryReadSource(captured.source);
+      }
       return { status: "deleted" };
     }
   }

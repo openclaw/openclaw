@@ -353,68 +353,79 @@ describe("subagent registry persistence", () => {
     expect(readPersistedRun(run.runId)).toBeUndefined();
   });
 
-  it("archives a delivered one-shot run interrupted before cleanup completion on startup", async () => {
-    setRuntimeConfigSnapshot({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
-    });
-    const endedAt = Date.now() - 60_001;
-    const run = makeRun("interrupted-archive", {
-      childSessionKey: "agent:main:subagent:interrupted-archive",
-      childAgentId: "main",
-      childSessionIdentity: {
+  it.each([
+    { deliveryStatus: "delivered" as const, archiveAfterMinutes: 1, archiveDelayMs: -1 },
+    { deliveryStatus: "not_required" as const, archiveAfterMinutes: 0, archiveDelayMs: undefined },
+    { deliveryStatus: "not_required" as const, archiveAfterMinutes: 1, archiveDelayMs: 60_000 },
+  ])(
+    "recovers interrupted $deliveryStatus delete cleanup with archiveAfterMinutes=$archiveAfterMinutes",
+    async ({ deliveryStatus, archiveAfterMinutes, archiveDelayMs }) => {
+      setRuntimeConfigSnapshot({
+        agents: { defaults: { subagents: { archiveAfterMinutes } } },
+      });
+      const endedAt = Date.now() - 60_001;
+      const run = makeRun("interrupted-archive", {
+        childSessionKey: "agent:main:subagent:interrupted-archive",
+        childAgentId: "main",
+        childSessionIdentity: {
+          sessionId: "interrupted-archive-session",
+          lifecycleRevision: "interrupted-archive-revision",
+        },
+        cleanup: "delete",
+        expectsCompletionMessage: true,
+        execution: { status: "terminal", endedAt, outcome: { status: "ok" } },
+        completion: { required: true, resultText: "already delivered", capturedAt: endedAt },
+        delivery:
+          deliveryStatus === "delivered"
+            ? { status: "delivered", deliveredAt: endedAt }
+            : { status: "not_required" },
+        suppressCompletionDelivery: deliveryStatus === "not_required",
+        cleanupHandled: true,
+        archiveAtMs: archiveDelayMs === undefined ? undefined : Date.now() + archiveDelayMs,
+      });
+      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+      await writeSubagentSessionEntry({
+        stateDir: fixture.stateDir,
+        agentId: "main",
+        sessionKey: run.childSessionKey,
         sessionId: "interrupted-archive-session",
         lifecycleRevision: "interrupted-archive-revision",
-      },
-      cleanup: "delete",
-      expectsCompletionMessage: true,
-      execution: { status: "terminal", endedAt, outcome: { status: "ok" } },
-      completion: { required: true, resultText: "already delivered", capturedAt: endedAt },
-      delivery: { status: "delivered", deliveredAt: endedAt },
-      cleanupHandled: true,
-      archiveAtMs: Date.now() - 1,
-    });
-    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-    await writeSubagentSessionEntry({
-      stateDir: fixture.stateDir,
-      agentId: "main",
-      sessionKey: run.childSessionKey,
-      sessionId: "interrupted-archive-session",
-      lifecycleRevision: "interrupted-archive-revision",
-      defaultSessionId: "interrupted-archive-session",
-      updatedAt: endedAt,
-    });
-    await closeOpenClawStateDatabaseAsync();
-    expect(readPersistedRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
-    await resetSubagentRegistryForTests({ persist: false });
-    await initSubagentRegistry();
-    const gateway = createGatewayContext([], getRuntimeConfig);
-    gateway.localEmbedded = true;
-    gateway.lifecycleRuntime = createSubagentPersistenceRuntime(callGateway);
-    gateway.resolveGatewayContext = () => gateway;
-    await activateSubagentRegistry(gateway.resolveGatewayContext);
-    await vi.waitFor(() => expect(readPersistedRun(run.runId)).toBeUndefined(), {
-      timeout: 5_000,
-    });
-    expect(callGateway).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "sessions.delete",
-        params: {
-          key: run.childSessionKey,
-          agentId: "main",
-          deleteTranscript: true,
-          emitLifecycleHooks: false,
-          expectedSessionId: "interrupted-archive-session",
-          expectedLifecycleRevision: "interrupted-archive-revision",
-        },
-        timeoutMs: expect.any(Number),
-        assertDispatchCurrent: expect.any(Function),
-      }),
-    );
-    const budget = vi.mocked(callGateway).mock.calls[0]?.[0].timeoutMs;
-    expect(budget).toBeGreaterThan(0);
-    expect(budget).toBeLessThanOrEqual(10_000);
-    expect(announceSpy).not.toHaveBeenCalled();
-  });
+        defaultSessionId: "interrupted-archive-session",
+        updatedAt: endedAt,
+      });
+      await closeOpenClawStateDatabaseAsync();
+      expect(readPersistedRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
+      await resetSubagentRegistryForTests({ persist: false });
+      await initSubagentRegistry();
+      const gateway = createGatewayContext([], getRuntimeConfig);
+      gateway.localEmbedded = true;
+      gateway.lifecycleRuntime = createSubagentPersistenceRuntime(callGateway);
+      gateway.resolveGatewayContext = () => gateway;
+      await activateSubagentRegistry(gateway.resolveGatewayContext);
+      await vi.waitFor(() => expect(readPersistedRun(run.runId)).toBeUndefined(), {
+        timeout: 5_000,
+      });
+      expect(callGateway).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "sessions.delete",
+          params: {
+            key: run.childSessionKey,
+            agentId: "main",
+            deleteTranscript: true,
+            emitLifecycleHooks: false,
+            expectedSessionId: "interrupted-archive-session",
+            expectedLifecycleRevision: "interrupted-archive-revision",
+          },
+          timeoutMs: expect.any(Number),
+          assertDispatchCurrent: expect.any(Function),
+        }),
+      );
+      const budget = vi.mocked(callGateway).mock.calls[0]?.[0].timeoutMs;
+      expect(budget).toBeGreaterThan(0);
+      expect(budget).toBeLessThanOrEqual(10_000);
+      expect(announceSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("resume preserves steer-restart ownership when the child session is missing", async () => {
     const runId = "run-orphan-resume-guard";

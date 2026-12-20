@@ -890,11 +890,19 @@ it.each(["missing idle", "missing busy", "valid late child"] as const)(
   },
 );
 
-it.each([false, true])(
-  "finishes cleanup after a successful delete and bookkeeping retry (replacement: %s)",
-  async (replacement) => {
+it.each([
+  { replacement: false, incognito: false },
+  { replacement: true, incognito: false },
+  { replacement: false, incognito: true },
+  { replacement: true, incognito: true },
+])(
+  "finishes cleanup after a successful delete and bookkeeping retry (replacement=$replacement, incognito=$incognito)",
+  async ({ replacement, incognito }) => {
     vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
-    const run = await registerCompletion("deleted-before-bookkeeping", { cleanup: "delete" });
+    const run = await registerCompletion(
+      incognito ? "incognito-deleted-before-bookkeeping" : "deleted-before-bookkeeping",
+      { cleanup: "delete" },
+    );
     const ended = vi.fn(async () => {});
     installEndedHook(ended);
     let rejected = false;
@@ -931,11 +939,26 @@ it.each([false, true])(
       await request.prepareDispatchCurrent?.();
       request.assertDispatchCurrent?.();
       deletions += 1;
-      await removeSubagentSessionEntry({
-        stateDir: fixture.stateDir,
-        sessionKey: run.childSessionKey,
-        agentId: "main",
-      });
+      if (incognito) {
+        const result = await sessionAccessor.deleteSessionEntryLifecycle({
+          agentId: "main",
+          storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
+          target: { canonicalKey: run.childSessionKey, storeKeys: [run.childSessionKey] },
+          archiveTranscript: false,
+          expectedSessionId: `${run.runId}-session`,
+          expectedLifecycleRevision: "original-child",
+        });
+        expect(result.deleted).toBe(true);
+      } else {
+        await removeSubagentSessionEntry({
+          stateDir: fixture.stateDir,
+          sessionKey: run.childSessionKey,
+          agentId: "main",
+        });
+      }
+      expect(
+        await announceDelivery.loadSessionEntryByKey(run.childSessionKey, "main"),
+      ).toBeUndefined();
       if (replacement) {
         await writeChildSession(
           fixture.stateDir,
