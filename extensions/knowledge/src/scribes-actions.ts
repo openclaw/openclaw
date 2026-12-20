@@ -233,16 +233,18 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
           intent.id,
         );
       }
+      let unsettled = 0;
       while (true) {
         session = await describe();
         if (!session) {
           throw failure(id, "importIncomplete");
         }
-        if (
-          session.activeRunIds?.length ||
-          !session.status ||
-          ["queued", "running", "interrupted"].includes(session.status)
-        ) {
+        const running =
+          Boolean(session.activeRunIds?.length) ||
+          session.status === "queued" ||
+          session.status === "running";
+        unsettled = running ? 0 : unsettled + 1;
+        if (running || ((!session.status || session.status === "interrupted") && unsettled <= 60)) {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 2000);
           });

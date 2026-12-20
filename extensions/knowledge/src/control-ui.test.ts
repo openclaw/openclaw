@@ -314,6 +314,17 @@ it.each([
   await result;
 });
 
+it("stops waiting for an interrupted import that nothing resumes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { run } = importHost({ main: { accepted: true, status: "interrupted", messages: [] } });
+  const result = expect(run()).rejects.toThrow("couldn’t finish copying memories");
+  await vi.advanceTimersByTimeAsync(130_000);
+  await result;
+});
+
 it("waits through a restart for the resumed import's final report without sending it again", async () => {
   const sessions = {
     main: {
