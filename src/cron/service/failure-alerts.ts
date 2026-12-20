@@ -224,16 +224,17 @@ export function resolveFailureAlert(
   }
   const configuredMode =
     jobConfig?.mode ?? (jobConfig?.channel ? "announce" : undefined) ?? globalConfig?.mode;
+  const webhookTo = normalizeOptionalString(jobConfig?.to ?? globalConfig?.to);
   const route =
     alternateRoute ??
-    (configuredMode === "webhook" && explicitlyConfigured
+    (configuredMode === "webhook" && webhookTo
       ? {
           mode: "webhook",
-          to: normalizeOptionalString(jobConfig?.to ?? globalConfig?.to),
+          to: webhookTo,
           accountId: normalizeOptionalString(jobConfig?.accountId ?? globalConfig?.accountId),
         }
       : primaryAnnounceRoute);
-  const mode = (route?.mode ?? configuredMode) === "webhook" ? "webhook" : "announce";
+  const mode = route?.mode === "webhook" ? "webhook" : "announce";
   const primaryChannel = primaryAnnounceRoute
     ? (resolveFailureAlertChannel(primaryAnnounceRoute.channel, primaryAnnounceRoute.to) ?? "last")
     : undefined;
@@ -282,7 +283,8 @@ export function resolveFailureAlert(
       (match === "recipient" &&
         normalizeOptionalStringifiedId(threadId) ===
           normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId)));
-  const inheritsPrimaryTarget = primaryRouteMatches && !hasAlertRouteSelector;
+  const inheritsPrimaryTarget =
+    primaryRouteMatches && ((configuredMode === "webhook" && !webhookTo) || !hasAlertRouteSelector);
 
   return {
     after: clampPositiveInt(jobConfig?.after ?? globalConfig?.after, DEFAULT_FAILURE_ALERT_AFTER),
@@ -636,6 +638,11 @@ function canRequestOwnerRepair(job: CronJob, alertConfig: ResolvedFailureAlert, 
   const hasJobFailureDestination = [job.failureAlert, job.delivery?.failureDestination].some(
     (route) =>
       route &&
+      !(
+        route.mode === "webhook" &&
+        !normalizeOptionalString(route.to) &&
+        alertConfig.mode === "announce"
+      ) &&
       (route.channel !== undefined ||
         route.to !== undefined ||
         route.threadId !== undefined ||
