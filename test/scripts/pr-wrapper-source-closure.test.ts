@@ -48,8 +48,6 @@ it("includes the source install hooks and protocol generators in frozen PR input
     expect(command).toMatch(/^node \S+$/u);
     return command.slice("node ".length);
   });
-  // Prepare also starts child processes and loads generators on demand. Trace
-  // their static imports separately from the PR wrapper's own runtime graph.
   const sources = collectRuntimeImportClosure(process.cwd(), [
     ...hooks,
     "scripts/generate-kysely-types.mts",
@@ -73,6 +71,8 @@ it("includes the source install hooks and protocol generators in frozen PR input
     ".artifacts",
     `${PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH}/unexpected.txt`,
     ".pr-bin/extra.txt",
+    ".pr-dependency-check",
+    ".pr-dependency-check/extra.txt",
     "node_modules/.pnpm/lock.yaml",
     ...Object.values(nativeProtocolOutputDirectories).map(
       (dir) => `${dir}/.cache/native-protocol.sha256`,
@@ -85,6 +85,7 @@ it("includes the source install hooks and protocol generators in frozen PR input
   const { inputs } = projectDependencyInputs(
     [
       ...rows,
+      "100644 blob fixture\t.pr-dependency-check-sibling",
       "100644 blob fixture\tpackages/gateway-protocol/src/schema.test.ts",
       "100644 blob fixture\tsrc/gateway/methods/native.spec.ts",
     ],

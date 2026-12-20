@@ -71,6 +71,7 @@
     ".artifacts/protocol-validators",
     ".openclaw-lifecycle-pending",
     ".pr-bin",
+    ".pr-dependency-check",
     "apps/android/app/build/generated/openclaw-protocol",
     "apps/shared/OpenClawKit/.build/protocol",
     "node_modules",

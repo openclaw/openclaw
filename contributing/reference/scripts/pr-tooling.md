@@ -155,8 +155,9 @@ workspace and package manager configuration, patches, lifecycle hooks (including
 the native protocol and validator generators, the TypeScript loader, UI metadata,
 formatter settings, and TypeScript configurations. Git-hook setup checks whether
 the hooks directory exists. The export must start without generated outputs,
-stamps, the lifecycle marker, or the temporary Git launcher directory. Tracking
-any of them invalidates the audit.
+stamps, the lifecycle marker, or the temporary Git launcher and dependency
+validation directories (`.pr-bin` and `.pr-dependency-check`). A tracked file or
+link at any of those paths or their parents also invalidates the audit.
 The full export still undergoes the same Git blob, mode, symlink, and inventory
 verification before installation; sharing changes only dependency identity.
 

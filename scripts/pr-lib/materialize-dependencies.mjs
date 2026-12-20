@@ -27,8 +27,6 @@ export function projectDependencyInputs(rows, audit) {
   const validators = (audit.validatorDirectories ?? []).map((path) => `${path}/`);
   const codeInputs = [...audit.files, ...directories, ...validators];
   const generated = (audit.generated ?? []).map((path) => `${path}/`);
-  // A tracked file or link can replace any parent of a generated output.
-  // Index those paths once, outside the full Git tree scan.
   for (const prefix of generated) {
     for (const slash of prefix.matchAll(/\//gu)) {
       files.add(prefix.slice(0, slash.index));
@@ -44,8 +42,6 @@ export function projectDependencyInputs(rows, audit) {
       (name.endsWith("/tsconfig.json") &&
         codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
       generated.some((prefix) => name.startsWith(prefix)) ||
-      // Native codegen reads JSON and test-support files. Only validator roots
-      // also read CommonJS, spec and .test.fixture.ts sources.
       (directories.some((prefix) => name.startsWith(prefix)) &&
         /\.(?:ts|mts|mjs|js|json)$/.test(name) &&
         !/\.(?:test|spec)\./.test(name)) ||
@@ -54,7 +50,6 @@ export function projectDependencyInputs(rows, audit) {
         !/\.test\.[^./]+$/.test(name))
     );
   });
-  // A link at dist can expose a package inventory without any dist/ rows.
   const present = (path) => {
     const prefix = `${path}/`;
     return names.some((name) => name === path || name.startsWith(prefix));
