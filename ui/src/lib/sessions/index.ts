@@ -608,11 +608,6 @@ export function createSessionCapability(
       primarySnapshotApplied,
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
-      waitForSearchQuiet:
-        Boolean(eventInfo?.key) &&
-        payload?.reason !== "sharing" &&
-        payload?.reason !== "profile-identity" &&
-        asOptionalRecord(event.payload)?.catalogChanged !== true,
       readAt:
         session?.unread === false &&
         payload?.reason === "patch" &&

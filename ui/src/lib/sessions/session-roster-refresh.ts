@@ -83,7 +83,7 @@ export function createSessionRosterRefresh(
   const scheduleManagedLists = (
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
-    options: { foreground?: boolean; readAt?: number; waitForSearchQuiet?: boolean } = {},
+    options: { foreground?: boolean; readAt?: number } = {},
   ) => {
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
@@ -107,9 +107,7 @@ export function createSessionRosterRefresh(
         ) {
           void refreshManagedList(entry, { append: false, invalidated: true });
         } else {
-          entry.coordinator.schedule({
-            waitForQuiet: options.waitForSearchQuiet && Boolean(entry.query.search),
-          });
+          entry.coordinator.schedule();
         }
       }
     }
@@ -588,7 +586,6 @@ export function createSessionRosterRefresh(
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
         readAt?: number;
-        waitForSearchQuiet?: boolean;
       } = {},
     ) {
       const matchesAgent = sessionListAgentMatcher(options.agentId);
@@ -606,7 +603,6 @@ export function createSessionRosterRefresh(
       if (affected) {
         scheduleManagedLists((entry) => affected.has(entry), undefined, {
           readAt: options.readAt,
-          waitForSearchQuiet: options.waitForSearchQuiet,
         });
       } else {
         invalidateManagedLists(options.agentId);

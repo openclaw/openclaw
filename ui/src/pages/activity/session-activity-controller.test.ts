@@ -993,6 +993,8 @@ it("paces a live search and ignores events from excluded worker rows", async () 
     });
     await vi.advanceTimersByTimeAsync(1_000);
   }
+  expect(request).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(5_000);
   expect(request).toHaveBeenCalledTimes(4);
   expect(request).toHaveBeenLastCalledWith(
     "sessions.list",

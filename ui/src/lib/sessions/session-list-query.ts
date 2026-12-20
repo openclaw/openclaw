@@ -103,14 +103,6 @@ export function canApplySessionListSnapshot(
         (row.unread && row.archived !== true && row.isDock !== true),
     );
   }
-  if (
-    options.search &&
-    result &&
-    parsed &&
-    searchedSessionListExcludesChange(result, parsed, options)
-  ) {
-    return true;
-  }
   const countsOnly = options.includeOwnerSessionCounts === true;
   if (
     !result ||
@@ -677,43 +669,6 @@ export type ManagedSessionList = ObservedSessionList & {
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
 };
-
-function searchedSessionListExcludesChange(
-  result: SessionsListResult,
-  parsed: ParsedSessionChangedEvent,
-  filters: Pick<
-    SessionListOptions,
-    "excludeSubagents" | "excludeSubagentKeys" | "excludeCron" | "excludeCronKeys"
-  >,
-): boolean {
-  const [change, event, row] = parsed;
-  if (
-    event.catalogChanged === true ||
-    event.phase === "reset" ||
-    change.reason === "sharing" ||
-    change.reason === "profile-identity" ||
-    !Array.isArray(event.ancestorSessions) ||
-    event.ancestorSessions.length > 0 ||
-    (Array.isArray(event.ancestorSessionRefs) && event.ancestorSessionRefs.length > 0)
-  ) {
-    return false;
-  }
-  const excluded =
-    ((filters.excludeSubagents || filters.excludeSubagentKeys) &&
-      isSubagentSessionKey(change.key)) ||
-    ((filters.excludeCron || filters.excludeCronKeys) && isCronSessionDisplayKey(change.key)) ||
-    change.reason === "activity-summary";
-  return (
-    excluded &&
-    !result.sessions.some(createExistingSessionMatcher(change.key, change.agentId)) &&
-    hasSessionChangedAncestorCoverage(result.sessions, change.key, [
-      typeof row.parentSessionKey === "string" ? row.parentSessionKey : undefined,
-      typeof row.controlOwnerSessionKey === "string" ? row.controlOwnerSessionKey : undefined,
-      typeof row.spawnedBy === "string" ? row.spawnedBy : undefined,
-      typeof row.sidebarParentKey === "string" ? row.sidebarParentKey : undefined,
-    ])
-  );
-}
 
 export function sessionListsNeedingEventRefresh(
   lists: Iterable<ManagedSessionList>,

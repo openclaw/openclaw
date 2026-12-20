@@ -9,7 +9,6 @@ import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import type { SessionWindowExpiry } from "./session-requests.ts";
 
 const SESSION_EVENT_REFRESH_DEBOUNCE_MS = 5_000;
-const SESSION_EVENT_REFRESH_MAX_INTERVAL_MS = 15_000;
 
 type SessionEventRefreshCoordinatorOptions = {
   active: boolean;
@@ -26,8 +25,6 @@ export function createSessionEventRefreshCoordinator({
   let pending: object | null = null;
   let revision = 0;
   let queued = false;
-  let quietUntil = 0;
-  let burstDeadline = 0;
   let retryAt: number | null = null;
   let fallback: ReturnType<typeof setTimeout> | undefined;
   let windowExpiry: number | undefined;
@@ -51,12 +48,7 @@ export function createSessionEventRefreshCoordinator({
       start,
       retryAt !== null
         ? Math.max(0, remainingMonotonicMs(retryAt))
-        : Math.max(
-            delay,
-            remainingMonotonicMs(
-              Math.max(nextAllowed, windowWake?.retryAt ?? 0, windowWake?.queued ? 0 : quietUntil),
-            ),
-          ),
+        : Math.max(delay, remainingMonotonicMs(Math.max(nextAllowed, windowWake?.retryAt ?? 0))),
     );
   };
 
@@ -65,17 +57,12 @@ export function createSessionEventRefreshCoordinator({
     if (!active || pending || !needsRefresh()) {
       return;
     }
-    if (retryAt === null && !windowWake?.queued && remainingMonotonicMs(quietUntil) > 0) {
-      arm(false);
-      return;
-    }
     const event = queued;
     const wake = windowWake;
     if (wake) {
       wake.queued = false;
     }
     queued = false;
-    quietUntil = burstDeadline = 0;
     retryAt = null;
     const request = {};
     pending = request;
@@ -91,12 +78,7 @@ export function createSessionEventRefreshCoordinator({
         }
         pending = null;
         const elapsed = monotonicNow() - started;
-        nextAllowed = monotonicDeadlineAfter(
-          Math.min(
-            SESSION_EVENT_REFRESH_MAX_INTERVAL_MS,
-            Math.max(SESSION_EVENT_REFRESH_DEBOUNCE_MS, 3 * elapsed),
-          ),
-        );
+        nextAllowed = monotonicDeadlineAfter(Math.min(15_000, Math.max(5_000, 3 * elapsed)));
         arm();
       });
   };
@@ -107,7 +89,6 @@ export function createSessionEventRefreshCoordinator({
     revision += 1;
     clearTimer();
     queued = false;
-    quietUntil = burstDeadline = 0;
     retryAt = null;
   };
   const acceptWindowExpiry = (receipt: SessionWindowExpiry | null | undefined, append = false) => {
@@ -204,15 +185,7 @@ export function createSessionEventRefreshCoordinator({
       clearTimer();
       arm(false);
     },
-    schedule({ waitForQuiet = false } = {}) {
-      if (waitForQuiet && (!queued || burstDeadline > 0)) {
-        const now = monotonicNow();
-        burstDeadline ||= now + SESSION_EVENT_REFRESH_MAX_INTERVAL_MS;
-        quietUntil = Math.min(burstDeadline, now + SESSION_EVENT_REFRESH_DEBOUNCE_MS);
-      } else if (!waitForQuiet && quietUntil) {
-        quietUntil = burstDeadline = 0;
-        clearTimer();
-      }
+    schedule() {
       queued = true;
       arm();
     },
