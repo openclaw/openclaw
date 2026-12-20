@@ -34,7 +34,7 @@ export function readSessionRowFacts(params: {
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
   entry: SessionEntry;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
-  inheritedModel?: Parameters<typeof sessionModelRevision>[3];
+  dynamicModel?: Parameters<typeof sessionModelRevision>[3];
   physicalPaths?: SessionRuntimeScope["physicalPaths"];
   context?: {
     resolveGatewayContext?: GatewayContextResolver;
@@ -53,7 +53,7 @@ export function readSessionRowFacts(params: {
   const {
     entry,
     preparedRuntimeOwnership,
-    inheritedModel,
+    dynamicModel,
     placementFactsReader,
     physicalPaths,
     activitySummaryEnabled,
@@ -117,7 +117,7 @@ export function readSessionRowFacts(params: {
         entry,
         identity?.inference,
         preparedRuntimeOwnership,
-        inheritedModel,
+        dynamicModel,
       ),
       failedRecoveryAction,
       retryOnSend,
@@ -160,8 +160,9 @@ export function readSessionRowFacts(params: {
     matches(next: Omit<Parameters<typeof readSessionRowFacts>[0], "cfg">) {
       return (
         entry === next.entry &&
-        inheritedModel?.provider === next.inheritedModel?.provider &&
-        inheritedModel?.model === next.inheritedModel?.model &&
+        dynamicModel?.inherited === next.dynamicModel?.inherited &&
+        dynamicModel?.provider === next.dynamicModel?.provider &&
+        dynamicModel?.model === next.dynamicModel?.model &&
         key === next.target.key &&
         agentId === next.target.agentId &&
         storeTarget.storePath === next.target.storeTarget.storePath &&

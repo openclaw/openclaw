@@ -30,6 +30,7 @@ export function sessionModelRevision(
         runtimeOwnership?.modelRef?.model,
         ...(entry?.parentSessionKey ? [entry.parentSessionKey] : []),
         ...(turnModel?.inherited ? [turnModel.provider, turnModel.model] : []),
+        ...(turnModel?.probeFallback ? ["primary-retry", turnModel.provider, turnModel.model] : []),
       ]),
     )
     .digest("base64url");

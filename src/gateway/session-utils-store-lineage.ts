@@ -55,7 +55,7 @@ export async function prepareGatewaySessionEntryReader(params: {
   store: Record<string, SessionEntry>;
   readSource?: SessionEntryReadSource;
 }): Promise<(key: string) => SessionEntry | undefined> {
-  if (params.entry?.modelOverrideSource === "default" || params.entry?.modelSelectionLocked) {
+  if (params.entry?.modelOverrideSource === "default") {
     return (key) => params.store[key];
   }
   const explicitParent = params.entry?.parentSessionKey?.trim();

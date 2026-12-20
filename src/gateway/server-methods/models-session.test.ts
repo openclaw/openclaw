@@ -581,6 +581,74 @@ it.each(["denied", "inherited", "default"] as const)(
   },
 );
 
+it.each(["voice", "plain"])(
+  "keeps a locked child's inherited %s model unless it has its own selection",
+  async (parent, f) => {
+    const primary = parent === "voice" ? "plain" : "voice";
+    const cfg: OpenClawConfig = f.config;
+    cfg.agents = {
+      ...cfg.agents,
+      defaults: { ...cfg.agents?.defaults, model: `fixture/${primary}`, sandbox: { mode: "off" } },
+    };
+    cfg.gateway = { ...cfg.gateway, controlUi: { experimental: { audioRecordings: true } } };
+    await f.state.writeConfig(cfg);
+    const parentSessionKey = "agent:main:locked-parent";
+    await f.saveSession(parentSessionKey, {
+      modelOverride: parent,
+      providerOverride: "fixture",
+      modelOverrideSource: "user",
+    });
+    f.context.readPreparedModelsList = async () => ({
+      models: [
+        { provider: "fixture", id: "plain", name: "Plain", input: ["text"] },
+        { provider: "fixture", id: "voice", name: "Voice", input: ["text", "audio"] },
+      ],
+    });
+    for (const kind of ["inherited", "direct", "default"]) {
+      const sessionKey = `agent:main:locked-child-${kind}`;
+      const target = await f.saveSession(sessionKey, {
+        parentSessionKey,
+        modelSelectionLocked: true,
+        ...(kind === "direct"
+          ? { providerOverride: "fixture", modelOverride: primary, modelOverrideSource: "user" }
+          : kind === "default"
+            ? { modelOverrideSource: "default" }
+            : {}),
+      });
+      const entry = loadSessionEntry(target);
+      const turn = await resolveGatewaySessionTurnModelRef({
+        cfg,
+        sessionKey,
+        entry,
+        agentId: "main",
+      });
+      const expected = kind === "inherited" ? parent : primary;
+      expect.soft(turn?.model).toBe(expected);
+      const params = attachmentParams(
+        `locked-${kind}`,
+        "clip.wav",
+        Buffer.from(
+          "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+          "hex",
+        ),
+        { message: "", sessionKey },
+      );
+      Object.assign(expectDefined(params.attachments[0], "recording attachment"), {
+        type: "native-audio",
+        mimeType: "audio/wav",
+      });
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: turn },
+        context: f.context,
+        abortCleanup: () => {},
+      });
+      expect.soft(result.ok).toBe(expected === "voice");
+      expect(loadSessionEntry(target)).toEqual(entry);
+    }
+  },
+);
+
 it("only exposes the allowed parent after an authoritative child reset", async (f) => {
   const cfg: OpenClawConfig = f.config;
   cfg.agents = {
