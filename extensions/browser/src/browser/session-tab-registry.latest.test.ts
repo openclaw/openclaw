@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { volatileTabsBySession } from "./session-tab-process-state.js";
 import {
   latestSessionBrowserTabTargetId,
   sessionBrowserTabAliases,
