@@ -9,12 +9,10 @@ import {
   resolveAuthProfileOrder,
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
+import { resolveAuthProfileEligibility } from "../agents/auth-profiles/order.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
-import {
-  resolveProviderEntryApiKeyBinding,
-  resolveProviderEntryApiKeyProfileReference,
-} from "../agents/model-auth-provider-config.js";
+import { resolveProviderEntryApiKeyProfileReference } from "../agents/model-auth-provider-config.js";
 import { resolveUsableCustomProviderApiKey } from "../agents/model-auth.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
@@ -71,31 +69,19 @@ async function resolveUsageAuthStore(state: UsageAuthState): Promise<AuthStore> 
   return state.store;
 }
 
-/** Where the first usage candidate came from; only a config value may name a stored profile. */
-type ProviderApiKeyCandidateSource = "envDirect" | "environment" | "config";
-
-type ProviderApiKeyCandidate = {
-  value: string;
-  source: ProviderApiKeyCandidateSource;
-  /** Provider whose config entry supplied a config candidate. */
-  provider?: string;
-};
-
-function resolveProviderApiKeyCandidate(params: {
-  state: UsageAuthState;
-  providerIds: string[];
-  envDirect?: Array<string | undefined>;
-}): ProviderApiKeyCandidate | undefined {
+function resolveProviderApiKeyCandidate(
+  params: ProviderApiKeyCandidatesParams,
+): { value: string; configuredProvider?: string } | undefined {
   params.state.signal?.throwIfAborted();
   const envDirect = params.envDirect?.map(normalizeSecretInput).find(Boolean);
   if (envDirect) {
-    return { value: envDirect, source: "envDirect" };
+    return { value: envDirect };
   }
 
   for (const providerId of params.providerIds) {
     const envKey = resolveEnvApiKey(providerId, params.state.env)?.apiKey;
     if (envKey) {
-      return { value: envKey, source: "environment", provider: providerId };
+      return { value: envKey };
     }
     const key = resolveUsableCustomProviderApiKey({
       cfg: params.state.cfg,
@@ -103,7 +89,7 @@ function resolveProviderApiKeyCandidate(params: {
       env: params.state.env,
     })?.apiKey;
     if (key) {
-      return { value: key, source: "config", provider: providerId };
+      return { value: key, configuredProvider: providerId };
     }
   }
   return undefined;
@@ -118,112 +104,33 @@ type ProviderApiKeyCandidatesParams = {
 function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams) {
   const candidate = resolveProviderApiKeyCandidate(params);
   const candidates = candidate ? [candidate.value] : [];
-  if (!params.state.allowAuthProfileStore) {
-    return { candidates, candidate };
-  }
-  const store = params.state.store;
+  const store = params.state.allowAuthProfileStore ? params.state.store : undefined;
   if (!store) {
-    return { candidates, candidate };
+    return { candidates };
   }
   const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) =>
     resolveAuthProfileOrder({ cfg: params.state.cfg, store, provider }),
   );
-  return { candidates, candidate, store, profileIds };
-}
-
-/**
- * A saved credential writes its profile id into provider config. Only a candidate actually
- * selected from that provider's config is classified, and the secret is released only to the
- * provider that owns it: usage and billing endpoints ignore the configured inference base URL,
- * so two entries sharing a proxy URL does not authorize this transmission. Environment and
- * direct candidates pass through unchanged, and an unusable binding drops only the config value.
- */
-function resolveConfiguredBindingCandidate(params: {
-  candidate: ProviderApiKeyCandidate;
-  state: UsageAuthState;
-  store: AuthProfileStore;
-  profileIds: readonly string[];
-}): string | undefined {
-  if (params.candidate.source !== "config") {
-    return params.candidate.value;
-  }
-  const provider = params.candidate.provider;
-  if (!provider) {
-    return params.candidate.value;
-  }
-  const reference = resolveProviderEntryApiKeyProfileReference({
-    cfg: params.state.cfg,
-    provider,
-    store: params.store,
-    allowSharedBaseUrlCredentials: false,
-  });
-  if (reference.kind === "none" || reference.kind === "marker" || reference.kind === "literal") {
-    return params.candidate.value;
-  }
-  // Incompatible, expired, disabled, or otherwise unusable bindings must never be sent as a
-  // token; failing closed drops the config value and falls back to the remaining candidates.
-  if (reference.kind !== "profile" || !params.profileIds.includes(reference.profileId)) {
-    return undefined;
-  }
-  const value = normalizeSecretInput(
-    reference.credential.type === "api_key"
-      ? reference.credential.key
-      : "token" in reference.credential
-        ? reference.credential.token
-        : undefined,
-  );
-  return value && !isNonSecretApiKeyMarker(value) ? value : undefined;
-}
-
-async function resolveAsyncConfiguredBindingCandidate(params: {
-  candidate: ProviderApiKeyCandidate;
-  state: UsageAuthState;
-  store: AuthProfileStore;
-}): Promise<string | undefined> {
-  if (params.candidate.source !== "config") {
-    return params.candidate.value;
-  }
-  const provider = params.candidate.provider;
-  if (!provider) {
-    return params.candidate.value;
-  }
-  // Classify before resolving: another provider's profile must never be resolved for a fixed
-  // destination, and an unusable binding must not surface its raw profile id as a token.
-  const reference = resolveProviderEntryApiKeyProfileReference({
-    cfg: params.state.cfg,
-    provider,
-    store: params.store,
-    allowSharedBaseUrlCredentials: false,
-  });
-  if (reference.kind === "none" || reference.kind === "marker" || reference.kind === "literal") {
-    return params.candidate.value;
-  }
-  if (reference.kind !== "profile") {
-    return undefined;
-  }
-  let binding: Awaited<ReturnType<typeof resolveProviderEntryApiKeyBinding>>;
-  try {
-    binding = await resolveProviderEntryApiKeyBinding({
-      cfg: params.state.cfg,
-      provider,
-      store: params.store,
-      agentDir: params.state.agentDir,
-      signal: params.state.signal,
-      allowSharedBaseUrlCredentials: false,
-    });
-  } catch (error) {
-    params.state.signal?.throwIfAborted();
-    // Secret-surface failures must surface; other classification failures fail closed.
-    if (error instanceof SecretSurfaceUnavailableError) {
-      throw error;
+  const provider = candidate?.configuredProvider;
+  let boundProfileId: string | undefined;
+  if (provider) {
+    const cfg = params.state.cfg;
+    const reference = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
+    if (reference.kind === "profile" || reference.kind === "profile-incompatible") {
+      // A saved profile ID is never a token. Usage endpoints need provider ownership
+      // even when two inference connections share a base URL.
+      candidates.length = 0;
+      const profileId = reference.profileId;
+      if (
+        reference.kind === "profile" &&
+        resolveAuthProfileEligibility({ cfg, provider, store, profileId }).eligible
+      ) {
+        boundProfileId = profileId;
+        profileIds.unshift(profileId);
+      }
     }
-    return undefined;
   }
-  if (binding.kind !== "profile-resolved") {
-    return undefined;
-  }
-  const value = normalizeSecretInput(binding.auth.apiKey);
-  return value && !isNonSecretApiKeyMarker(value) ? value : undefined;
+  return { candidates, store, profileIds: dedupeProfileIds(profileIds), boundProfileId };
 }
 
 function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
@@ -240,14 +147,10 @@ function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
       allowKeychainPrompt: false,
     });
   }
-  const { candidate, store, profileIds } = prepareProviderApiKeyCandidates(params);
+  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
   if (!store) {
-    return candidate ? [candidate.value] : [];
+    return candidates;
   }
-  const configured = candidate
-    ? resolveConfiguredBindingCandidate({ candidate, state: params.state, store, profileIds })
-    : undefined;
-  const candidates = configured ? [configured] : [];
   const credentials = profileIds
     .map((id) => store.profiles[id])
     .filter((profile) => profile?.type === "api_key" || profile?.type === "token");
@@ -268,19 +171,11 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
   if (params.state.allowAuthProfileStore) {
     await resolveUsageAuthStore(params.state);
   }
-  const { candidate, store, profileIds } = prepareProviderApiKeyCandidates(params);
+  const { candidates, store, profileIds, boundProfileId } = prepareProviderApiKeyCandidates(params);
   if (!store) {
-    return candidate ? [candidate.value] : [];
+    return candidates;
   }
-  const configured = candidate
-    ? await resolveAsyncConfiguredBindingCandidate({
-        candidate,
-        state: params.state,
-        store,
-      })
-    : undefined;
-  const candidates = configured ? [configured] : [];
-  for (const profileId of dedupeProfileIds(profileIds)) {
+  for (const profileId of profileIds) {
     const credential = store.profiles[profileId];
     if (!credential || (credential.type !== "api_key" && credential.type !== "token")) {
       continue;
@@ -294,10 +189,14 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
         store,
         profileId,
         agentDir: params.state.agentDir,
+        ...(params.state.signal ? { signal: params.state.signal } : {}),
       });
       params.state.signal?.throwIfAborted();
-    } catch {
+    } catch (error) {
       params.state.signal?.throwIfAborted();
+      if (profileId === boundProfileId && error instanceof SecretSurfaceUnavailableError) {
+        throw error;
+      }
       // Preserve the remaining credential candidates when one SecretRef fails.
       continue;
     }
