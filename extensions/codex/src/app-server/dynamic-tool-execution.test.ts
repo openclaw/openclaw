@@ -1,3 +1,4 @@
+import { createOpenClawCodingToolsAsync } from "openclaw/plugin-sdk/agent-harness";
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
@@ -103,6 +104,27 @@ function expectFailedCall(
     result: { content: [{ type: "text", text: message }], details: { status, error: message } },
     isError: true,
   });
+}
+
+async function createRealAutomationsTool() {
+  const tools = await createOpenClawCodingToolsAsync({
+    sessionKey: "agent:main:main",
+    config: {
+      tools: { allow: ["automations"] },
+    },
+    toolConstructionPlan: {
+      includeBaseCodingTools: false,
+      includeShellTools: false,
+      includeChannelTools: false,
+      includeOpenClawTools: true,
+      includePluginTools: false,
+    },
+  });
+  const tool = tools.find((entry) => entry.name === "automations");
+  if (!tool) {
+    throw new Error("Expected automations tool");
+  }
+  return tool;
 }
 
 describe("dynamic tool execution helpers", () => {
@@ -553,6 +575,180 @@ describe("dynamic tool execution helpers", () => {
     await vi.advanceTimersByTimeAsync(310_000);
     await expect(response).resolves.toEqual(completed);
     expect(onTimeout).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resolves real assembled automations dynamic tool timeout budgets", async () => {
+    const toolBridge = createBridge([await createRealAutomationsTool()]);
+    const cases: Array<{
+      label: string;
+      args: CodexDynamicToolCallParams["arguments"];
+      expectedTimeoutMs: number;
+    }> = [
+      {
+        label: "explicit 10s wait",
+        args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 10_000 },
+        expectedTimeoutMs: 100_000,
+      },
+      {
+        label: "omitted timeoutMs",
+        args: { action: "run", jobId: "job-1", runMode: "force" },
+        expectedTimeoutMs: 150_000,
+      },
+      {
+        label: "at max wait cap",
+        args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 600_000 },
+        expectedTimeoutMs: 690_000,
+      },
+      {
+        label: "above max wait cap",
+        args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 600_001 },
+        expectedTimeoutMs: 690_000,
+      },
+      {
+        label: "non-run list action",
+        args: { action: "list", timeoutMs: 10_000 },
+        expectedTimeoutMs: 10_000,
+      },
+      {
+        label: "invalid zero timeoutMs",
+        args: { action: "run", jobId: "job-1", timeoutMs: 0 },
+        expectedTimeoutMs: 90_000,
+      },
+    ];
+    for (const { label, args, expectedTimeoutMs } of cases) {
+      expect(
+        resolveDynamicToolCallTimeoutMs({
+          call: toolCall("automations", args),
+          config: undefined,
+          toolBridge,
+        }),
+        label,
+      ).toBe(expectedTimeoutMs);
+    }
+  });
+
+  it.each([
+    {
+      label: "explicit 10s wait ack at 10_120ms",
+      args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 10_000 },
+      ackDelayMs: 10_120,
+      expectedTimeoutMs: 100_000,
+    },
+    {
+      label: "omitted timeoutMs ack at 95_000ms",
+      args: { action: "run", jobId: "job-1", runMode: "force" },
+      ackDelayMs: 95_000,
+      expectedTimeoutMs: 150_000,
+    },
+  ])(
+    "lets assembled automations run wait for delayed Gateway acknowledgement ($label)",
+    async ({ args, ackDelayMs, expectedTimeoutMs }) => {
+      const ack = { ok: true, enqueued: true, runId: "manual:job-1:1" };
+      const automations = await createRealAutomationsTool();
+      vi.useFakeTimers();
+      const toolBridge = createBridge([
+        {
+          ...automations,
+          execute: (_id, _args, signal) =>
+            new Promise((resolve, reject) => {
+              const timer = setTimeout(
+                () => resolve(textToolResult(JSON.stringify(ack), ack)),
+                ackDelayMs,
+              );
+              signal?.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(timer);
+                  reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
+                },
+                { once: true },
+              );
+            }),
+        },
+      ]);
+      const call = toolCall("automations", args);
+      const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+
+      const onTimeout = vi.fn();
+      const onAgentToolResult = vi.fn();
+      const responsePromise = executeTool({
+        call,
+        toolBridge,
+        timeoutMs,
+        onTimeout,
+        onAgentToolResult,
+      });
+
+      await vi.advanceTimersByTimeAsync(ackDelayMs);
+      const response = await responsePromise;
+
+      expect(toCodexDynamicToolProtocolResponse(response)).toEqual(
+        textResponse(JSON.stringify(ack), true),
+      );
+      expect(timeoutMs).toBe(expectedTimeoutMs);
+      expect(response.diagnosticTerminalReason).toBeUndefined();
+      expect(onTimeout).not.toHaveBeenCalled();
+      expect(onAgentToolResult).toHaveBeenCalledOnce();
+      expect(onAgentToolResult).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: "automations", isError: false }),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("aborts a hung automations run cleanly when exceeding the full Gateway budget and grace", async () => {
+    const automations = await createRealAutomationsTool();
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    const toolBridge = createBridge([
+      {
+        ...automations,
+        execute: (_id, _args, signal) => {
+          capturedSignal = signal;
+          return pendingTool();
+        },
+      },
+    ]);
+    const call = toolCall("automations", {
+      action: "run",
+      jobId: "job-1",
+      runMode: "force",
+      timeoutMs: 10_000,
+    });
+    const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+    expect(timeoutMs).toBe(100_000);
+
+    const onTimeout = vi.fn();
+    const onAgentToolResult = vi.fn();
+    const responsePromise = executeTool({
+      call,
+      toolBridge,
+      timeoutMs,
+      onTimeout,
+      onAgentToolResult,
+    });
+
+    await vi.advanceTimersByTimeAsync(99_999);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const response = await responsePromise;
+
+    expectFailedCall(
+      response,
+      onAgentToolResult,
+      "automations",
+      "OpenClaw dynamic tool call timed out after 100000ms while running tool automations.",
+      "timed_out",
+    );
+    expect(response).toMatchObject({
+      diagnosticTerminalReason: "timed_out",
+      executionStarted: true,
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(onTimeout).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 

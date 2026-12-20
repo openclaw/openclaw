@@ -103,8 +103,34 @@ function requireCronJobIdParam(params: Record<string, unknown>): string {
   return id;
 }
 
+const CRON_RUN_DEFAULT_WAIT_MS = 60_000;
 const CRON_RUN_MAX_WAIT_MS = 10 * 60_000;
 const CRON_RUN_ENQUEUE_TIMEOUT_MS = 60_000;
+
+function resolveCronRunTimeouts(requestedTimeoutMs?: number): {
+  waitTimeoutMs: number;
+  gatewayTimeoutMs: number;
+} {
+  const waitTimeoutMs = Math.min(
+    requestedTimeoutMs ?? CRON_RUN_DEFAULT_WAIT_MS,
+    CRON_RUN_MAX_WAIT_MS,
+  );
+  return {
+    waitTimeoutMs,
+    gatewayTimeoutMs: waitTimeoutMs + CRON_RUN_ENQUEUE_TIMEOUT_MS,
+  };
+}
+
+function resolveCronToolExecutionTimeoutMs(args: unknown): number | undefined {
+  try {
+    if (!isRecord(args) || readToolStringParam(args, "action") !== "run") {
+      return undefined;
+    }
+    return resolveCronRunTimeouts(readGatewayCallOptions(args).timeoutMs).gatewayTimeoutMs;
+  } catch {
+    return undefined;
+  }
+}
 
 const CRON_SELF_REMOVE_SCOPE_ERROR = "Automations tool is restricted to the current automation.";
 
@@ -175,6 +201,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       management: !callerScoped,
     }),
     prepareArguments: prepareCronToolArguments,
+    getExecutionTimeoutMs: resolveCronToolExecutionTimeoutMs,
     execute: async (_toolCallId, args, operationSignal) => {
       operationSignal?.throwIfAborted();
       assertCurrentRun?.();
@@ -634,15 +661,14 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             case "run": {
               const id = requireCronJobIdParam(params);
               const runMode = params.runMode === "force" ? "force" : "due";
-              const waitTimeoutMs = Math.min(
-                parsedGatewayOpts.timeoutMs ?? 60_000,
-                CRON_RUN_MAX_WAIT_MS,
+              const { waitTimeoutMs, gatewayTimeoutMs } = resolveCronRunTimeouts(
+                parsedGatewayOpts.timeoutMs,
               );
               let result: Record<string, unknown>;
               try {
                 result = await callGateway(
                   "cron.run",
-                  { ...gatewayOpts, timeoutMs: waitTimeoutMs + CRON_RUN_ENQUEUE_TIMEOUT_MS },
+                  { ...gatewayOpts, timeoutMs: gatewayTimeoutMs },
                   { id, mode: runMode, waitTimeoutMs },
                 );
               } catch (error) {
