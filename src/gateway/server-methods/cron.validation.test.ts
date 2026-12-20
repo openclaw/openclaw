@@ -1658,6 +1658,99 @@ describe("cron method validation", () => {
     },
   );
 
+  it.each(["fresh-owner", "caller-scoped", "revoked-owner"] as const)(
+    "handles a cross-chat model-only update on a %s turn without misleading recreation advice",
+    async (turnKind) => {
+      const owner = {
+        agentId: "ops",
+        sessionKey: "agent:ops:telegram:group:-1001",
+        accountId: "default",
+      };
+      const job = createCronJob({
+        agentId: "ops",
+        owner,
+        payload: { kind: "agentTurn", message: "legacy", model: "openai/gpt-4o" },
+      });
+      delete job.scheduledToolPolicy;
+      const patch = { payload: { kind: "agentTurn", model: "openai/gpt-5" } };
+      const client = callerClient("ops", "default", "agent:ops:telegram:direct:owner-1");
+      const context = createCronContext(job);
+      context.cron.update.mockImplementationOnce(async (id, applied) => {
+        context.committedUpdates.push({ id, patch: applied });
+        return createCronJob({
+          ...job,
+          ...applied,
+          payload:
+            applied.payload && job.payload.kind === "agentTurn"
+              ? { ...job.payload, ...applied.payload }
+              : job.payload,
+          id,
+        });
+      });
+      setRuntimeConfig({ commands: { ownerAllowFrom: ["telegram:owner-1"] } });
+      if (turnKind === "caller-scoped") {
+        const { respond } = await invokeCron(
+          "cron.update",
+          { id: job.id, patch },
+          { client, context },
+        );
+        expect(context.cron.update).not.toHaveBeenCalled();
+        expectResponseError(respond, {
+          code: "INVALID_REQUEST",
+          messageIncludes: "belongs to another conversation or account",
+        });
+        const message = String(respond.mock.calls[0]?.[2]?.message ?? "");
+        expect(message).toContain(
+          "fresh message from an authenticated owner or administrator turn",
+        );
+        expect(message).toContain("Automations page");
+        expect(message).not.toContain("prompt or tools");
+        expect(message).not.toContain("create a new automation");
+        return;
+      }
+      const identity = client.internal!.agentRuntimeIdentity!;
+      const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
+      identity.delegatedAuthority = { kind: "local", ...authority };
+      const scope = createCronCreatorAuthorityRunScope(
+        identity.operationalRunInstance.runId,
+        { kind: "external", channel: "telegram" },
+        { source: "channel-owner" },
+      );
+      try {
+        const { respond } = await runWithCronCreatorAuthorityCapability(scope, () =>
+          withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
+            identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint(
+              "cron.update",
+            );
+            if (turnKind === "revoked-owner") {
+              revokeCronCreatorAuthorityRunScope(scope);
+            }
+            return await invokeCron("cron.update", { id: job.id, patch }, { client, context });
+          }),
+        );
+        if (turnKind === "fresh-owner") {
+          expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
+          expect(context.cron.update).toHaveBeenCalledOnce();
+          expect(context.committedUpdates[0]?.patch.owner).toBeUndefined();
+          expect(context.committedUpdates[0]?.patch.payload).toMatchObject({
+            kind: "agentTurn",
+            model: "openai/gpt-5",
+          });
+          expect(respond.mock.calls[0]?.[1]).toMatchObject({
+            owner,
+            payload: { kind: "agentTurn", message: "legacy", model: "openai/gpt-5" },
+          });
+        } else {
+          expect(context.cron.update).not.toHaveBeenCalled();
+          expectResponseError(respond, { code: "INVALID_REQUEST" });
+        }
+      } finally {
+        revokeCronCreatorAuthorityRunScope(scope);
+        releaseAgentRunDelegatedAuthority(authority);
+      }
+    },
+  );
+
   async function repairLegacyJob(identity: Pick<Partial<CronJob>, "owner" | "sessionKey">) {
     const { storePath } = await makeStorePath();
     const legacy = createCronJob({

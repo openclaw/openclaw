@@ -58,8 +58,9 @@ export function resolveCronScopedToolEditRefusal(params: {
     job.owner?.accountId === callerScope.accountId;
   if (!ownedByCaller && !cronPersonalJobMatches(job, callerScope)) {
     return job.owner?.sessionKey
-      ? "This automation belongs to another conversation or account. Only its owner, a Gateway " +
-          "owner or an operator can change its prompt or tools; you can create a new automation here instead."
+      ? "This automation belongs to another conversation or account, so this turn lacks " +
+          "management rights to change its execution settings. Send a fresh message from an " +
+          "authenticated owner or administrator turn, or edit it on the Automations page."
       : operatorRefusalText("automation-edit-chat-unrecorded", "change this automation");
   }
   return requiresExplicitAgentRuntimeToolsAllow({ job: nextJob, callerScope }) &&
