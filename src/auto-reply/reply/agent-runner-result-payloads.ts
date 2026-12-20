@@ -13,7 +13,6 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
-  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -164,7 +163,7 @@ export async function prepareReplyAgentPayloads(state: {
         runResult.meta.error.message.startsWith(MISSING_REPLY_NOTICE_TEXT)));
   const replyOperationRunState = resolveReplyOperationRunState(opts);
   const {
-    blocked,
+    resolveCompletion,
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -215,22 +214,7 @@ export async function prepareReplyAgentPayloads(state: {
     sourceReplyDeliveryState: runResult.sourceReplyDeliveryState,
   });
   const sourceReplyDelivery = resolveSourceReplyDelivery(runResult, terminalReplyDelivery);
-  let completion = resolveReplyCompletion(
-    resolveClaimedReplyExpectation(terminalReplyExpectation, runResult.meta),
-    blocked
-      ? "blocked"
-      : terminalReplyExpectation === "result-required" && sourceReplyDelivery !== "missing"
-        ? sourceReplyDelivery
-        : authoredSilence
-          ? "silent"
-          : sourceReplyDelivery !== "missing"
-            ? sourceReplyDelivery
-            : automationNoChange
-              ? "silent"
-              : pendingContinuation
-                ? "pending"
-                : "empty",
-  );
+  let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
   const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
@@ -309,7 +293,7 @@ export async function prepareReplyAgentPayloads(state: {
     });
     return recovery.kind === "diagnostic" ? recovery.payload : undefined;
   };
-  if (sourceReplyDelivery === "delivered") {
+  if (sourceReplyDelivery === "delivered" && (successfulTerminal || completedSourceReplyDelivery)) {
     await opts?.onObservedReplyDelivery?.();
   }
   const recorder = followupRun.userTurnTranscriptRecorder;

@@ -423,7 +423,9 @@ export async function handleAgentExecutionError(params: {
     turn.replyOperation?.fail("run_failed", err);
     return finalFailure(buildContextOverflowRecoveryText());
   }
-  const replayPrevented = findCliTimeoutError(err)?.cliTimeout.observedActivity === true;
+  const cliTimeout = findCliTimeoutError(err)?.cliTimeout;
+  const deferPendingExec =
+    !cliTimeout && !isBilling && (failoverReason === "timeout" || failoverReason === "unknown");
   const sharedText = resolveSharedProviderFailureText({
     error: err,
     facts: failoverFacts,
@@ -435,11 +437,7 @@ export async function handleAgentExecutionError(params: {
   });
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure(
-      { text: sharedText },
-      undefined,
-      !isBilling && (failoverReason === "timeout" || failoverReason === "unknown"),
-    );
+    return await settleFailure({ text: sharedText }, undefined, deferPendingExec);
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"
@@ -482,7 +480,7 @@ export async function handleAgentExecutionError(params: {
       : {
           includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
-          replayPrevented,
+          replayPrevented: cliTimeout?.observedActivity === true,
           failoverFacts,
           failureSummary,
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
@@ -512,6 +510,6 @@ export async function handleAgentExecutionError(params: {
   return await settleFailure(
     failure ? { ...reply, failure } : reply,
     terminalMetadata,
-    !isBilling && (failoverReason === "timeout" || failoverReason === "unknown"),
+    deferPendingExec,
   );
 }

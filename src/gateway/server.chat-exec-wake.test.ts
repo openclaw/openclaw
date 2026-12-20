@@ -10,6 +10,7 @@ import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { readProviderRunFailurePresentation } from "../shared/provider-run-failure-presentation.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
@@ -113,6 +114,7 @@ for (const failure of ["connection", "billing", "empty"] as const) {
         if (
           message?.role !== "assistant" ||
           message.display === false ||
+          readModelFallbackNotice(message) ||
           readRunFailureNotice(message) !== undefined ||
           isSilentAssistantTranscriptMessage(message)
         ) {

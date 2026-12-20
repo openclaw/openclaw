@@ -12,7 +12,7 @@ import { handleCopyButton } from "../../../components/copy-button-state.ts";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
-import { resolveFailedInputText } from "../chat-failed-input.ts";
+import { hasLaterAnswer, resolveFailedInputText } from "../chat-failed-input.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
@@ -49,7 +49,21 @@ export function ChatFailedReply(props: ChatNoticeProps) {
 
 function RunFailure(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
-  const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
+  const retirement = createMemo(() => {
+    const notice = failure();
+    const recovery = props.recovery;
+    const retired = recovery?.failureRetirement?.(notice.runId);
+    const reason = notice.cause?.failoverReason;
+    if (
+      retired ||
+      !recovery?.messages ||
+      notice.cause?.code ||
+      (reason && reason !== "timeout" && reason !== "unknown")
+    ) {
+      return retired;
+    }
+    return hasLaterAnswer(recovery.messages, notice.runId) ? "hidden" : undefined;
+  });
   const retired = () => retirement() !== undefined;
   const retiredTitle = createMemo(() =>
     retired()

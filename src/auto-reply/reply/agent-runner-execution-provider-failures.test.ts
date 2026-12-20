@@ -1355,8 +1355,10 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it.each(["assistant_output_started"] as const)(
-    "does not replay a CLI timeout after %s",
+    "keeps CLI timeout guidance without replay after %s with a pending command",
     async (phase) => {
+      const outcome = await import("./agent-runner-execution-outcome.js");
+      using _ = vi.spyOn(outcome, "suppressPendingExecFailureNotice").mockReturnValue(true);
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         params.onExecutionPhase?.({ phase });
         throw createCliTimeoutError(
@@ -1366,7 +1368,7 @@ describe("executeAgentTurn: provider failures", () => {
             timeoutSeconds: 600,
             observedActivity: true,
             activeToolCount: 0,
-            backgroundTaskCount: 0,
+            backgroundTaskCount: 1,
           },
           "cli_overall_timeout",
         );
@@ -1378,6 +1380,7 @@ describe("executeAgentTurn: provider failures", () => {
       const payload = finalPayload(result);
       expect(payload.text).toContain("task took too long");
       expect(payload.text).toContain("Check its results before trying again");
+      expect(payload.text).toContain("task time limit");
     },
   );
 

@@ -5,7 +5,6 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { projectChatFailureRetirements } from "../chat-failure-retirement.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
@@ -568,10 +567,7 @@ it("retires only the answered request and keeps newer actions and inline guidanc
     drawNotice(item, {
       failureActionsRunId: item.runError.runId,
       runFailureModelsAction: item === newer ? () => openModels : undefined,
-      failureRetirement: projectChatFailureRetirements(
-        { sessionKey: "session-a", connected: true, selectedSession: undefined, messages },
-        [],
-      ),
+      messages: [...messages],
     });
 
   messages.push({
@@ -592,6 +588,13 @@ it("retires only the answered request and keeps newer actions and inline guidanc
   draw(first);
   expect(query(".chat-run-failure-row")).not.toBeNull();
 
+  messages[messages.length - 1] = {
+    ...answer("run-a"),
+    openclawDeliveryMirror: { kind: "model-fallback", runId: "run-a" },
+  };
+  draw(first);
+  expect(query(".chat-run-failure-row")).not.toBeNull();
+
   messages[messages.length - 1] = answer("run-a");
   draw(first);
   expect(query(".chat-run-failure-row")).toBeNull();
@@ -603,6 +606,13 @@ it("retires only the answered request and keeps newer actions and inline guidanc
   expect(part("action")?.textContent).toBe("Open Models");
   part("action")?.click();
   expect(openModels).toHaveBeenCalledExactlyOnceWith();
+
+  const billing = failureWith("Insufficient credits.", {
+    cause: { provider: "acme", failoverReason: "billing" },
+  });
+  messages[0] = { role: "custom", openclawRunError: billing.runError };
+  draw(billing);
+  expect(part("title")?.textContent).toBe("Billing problem");
 
   messages[messages.length - 1] = answer("wake", "run-inline");
   draw(inline);
