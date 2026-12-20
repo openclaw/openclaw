@@ -52,7 +52,7 @@ function readSlackActionParent(action: "send" | "upload-file", args: Record<stri
   const threadId = readStringParam(args, "threadId");
   const replyTo = readStringParam(args, "replyTo");
   return action === "send"
-    ? (normalizeSlackThreadTsCandidate(replyTo) ?? threadId)
+    ? (normalizeSlackThreadTsCandidate(replyTo) ?? threadId ?? replyTo)
     : (threadId ?? replyTo);
 }
 

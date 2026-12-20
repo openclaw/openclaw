@@ -12,6 +12,25 @@ const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlug
   artifactBasename: "channel-plugin-api.ts",
 });
 
+it("selects the inline Slack parent from a caption and keeps explicit aliases", () => {
+  const select = (args: Record<string, unknown>) =>
+    normalizeMessageActionInput({
+      action: "send",
+      args: {
+        target: "channel:C123",
+        thread_id: "stale",
+        caption: "[[reply_to:1712345678.000200]] Build passed",
+        ...args,
+      },
+      threading: slackPlugin.threading,
+    });
+  const result = select({});
+  expect(result.args.threadId).toBe("1712345678.000200");
+  expect(result.args.replyTo).toBe("1712345678.000200");
+  expect(select({ reply_to: "1712345678.000300" }).args.threadId).toBe("1712345678.000300");
+  expect(() => select({ message: "Prefer the message" })).toThrow(/timestamp/);
+});
+
 it.each(["send", "upload-file"] as const)(
   "selects the Slack parent before implicit threading for %s",
   (action) => {

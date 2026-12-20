@@ -447,6 +447,23 @@ describe("Slack action adapter", () => {
     },
   );
 
+  it.each(["replyTo", "reply_to"] as const)(
+    "rejects a lone invalid Slack %s for sends and uploads",
+    async (key) => {
+      const params = {
+        to: "channel:C1",
+        [key]: "msg-internal-1",
+        message: "Update",
+        filePath: "report.txt",
+      };
+      await expect(send(params, { cfg: slackConfig() })).rejects.toThrow(/timestamp/);
+      await expect(dispatch(invoke, "upload-file", params, { cfg: slackConfig() })).rejects.toThrow(
+        /timestamp/,
+      );
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["invalid", 123.45, ""])(
     "rejects an explicit invalid thread before sending text or a file (%j)",
     async (threadId) => {
