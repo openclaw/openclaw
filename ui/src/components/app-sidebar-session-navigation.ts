@@ -143,14 +143,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (this.sidebarAgentsMode !== "roster" || !roster) {
       return null;
     }
-    const { result: acceptedResult, cards, involvingMe } = roster;
+    const { result: acceptedResult, agentIds, involvingMe } = roster;
     const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
-    const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
     }
     if (this.navigationVisible && this.navigationView === "sessions" && !this.contextualSidebar) {
-      const visibleIds = (this.sidebarSnapshot?.cards ?? cards).map((card) => card.id);
+      const visibleIds = this.sidebarSnapshot?.cards.map((card) => card.id) ?? agentIds;
       const previous = this.admittedRoster?.collapsedAgentIds;
       if (previous?.size !== visibleIds.length || visibleIds.some((id) => !previous.has(id))) {
         this.admittedRoster = { context, collapsedAgentIds: new Set(visibleIds) };
@@ -161,7 +160,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return null;
     }
     return this.rosterSourceMemo.read(
-      () => [context, result, collapsedAgentIds, ...agentIds],
+      () => [context, result, collapsedAgentIds, agentIds],
       () => ({ result, agentIds, collapsedAgentIds }),
     );
   }
