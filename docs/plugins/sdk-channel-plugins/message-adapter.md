@@ -178,7 +178,8 @@ and a single `to` target.
 
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.
-The account ID can be unset. The inherited thread determines binding,
+The account ID can be unset. Native `reply` and `thread-reply` follow the
+same rule, even without a parser. The inherited thread determines binding,
 policy and delivery, including scheduled posts. The directory lookup uses
 the original account. Posting limits apply to the selected sender and topic.
 Set `topLevel: true` or `threadId: null` to suppress inheritance.
