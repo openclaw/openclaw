@@ -86,9 +86,9 @@ function prepareProviderApiKeyCandidates(
   const { cfg, env, signal, allowAuthProfileStore } = params.state;
   signal?.throwIfAborted();
   const store = allowAuthProfileStore ? params.state.store : undefined;
-  const profiles = new Set<string>();
+  const selected = new Set<string>();
+  const rotation: string[] = [];
   let direct = params.envDirect?.map(normalizeSecretInput).find(Boolean);
-  let directIndex = 0;
   for (const providerId of params.providerIds) {
     direct ??= resolveEnvApiKey(providerId, env)?.apiKey;
     const reference =
@@ -119,24 +119,21 @@ function prepareProviderApiKeyCandidates(
         // Keep cooling accounts in recovery order within their own provider.
         const index = order.findIndex((id) => unavailableUntil(id) >= until);
         order = order.toSpliced(index < 0 ? order.length : index, 0, profileId);
+      } else if (direct) {
+        rotation.push(profileId);
       } else {
-        profiles.add(profileId);
-        // An earlier configured binding outranks a later direct key. If it
-        // cannot resolve, both plugin callbacks continue with that key.
-        if (!direct) {
-          directIndex = profiles.size;
-        }
+        // Only earlier usable bindings precede a direct key. A missing binding
+        // cannot promote an unrelated rotation fallback over that key.
+        selected.add(profileId);
       }
     }
-    for (const id of order) {
-      profiles.add(id);
-    }
+    rotation.push(...order);
   }
   const candidates: UsageKeyCandidate[] = store
-    ? Array.from(profiles, (profileId) => ({ profileId, store }))
+    ? dedupeProfileIds([...selected, ...rotation]).map((profileId) => ({ profileId, store }))
     : [];
   if (direct) {
-    candidates.splice(directIndex, 0, direct);
+    candidates.splice(selected.size, 0, direct);
   }
   return candidates;
 }

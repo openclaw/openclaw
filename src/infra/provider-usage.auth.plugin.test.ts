@@ -362,87 +362,104 @@ describe("provider usage auth boundary", () => {
       );
     },
   );
-  it.each(["cooling", "two bindings", "literal fallback", "selected binding", "env first"])(
-    "keeps saved accounts in separate provider rotations (%s)",
-    async (mode) => {
-      const cooling = mode === "cooling";
-      const literal = mode !== "two bindings" && !cooling;
-      const selected = mode === "selected binding" || mode === "env first";
-      const first = "minimax:api";
-      const bound = "minimax-portal:manual";
-      const active = "minimax-portal:active";
-      const store: AuthProfileStore = seed(
-        {
-          [first]: {
-            type: "api_key",
-            provider: "minimax",
-            ...(!cooling && !selected
-              ? { keyRef: { source: "env", provider: "default", id: "MINIMAX_TEST_KEY" } }
-              : { key: "first-key" }),
-          },
-          [bound]: { type: "api_key", provider: "minimax-portal", key: "bound-key" },
-          [active]: { type: "api_key", provider: "minimax-portal", key: "active-key" },
+  it.each([
+    "cooling",
+    "two bindings",
+    "literal fallback",
+    "selected binding",
+    "env first",
+    "rotation fallback",
+  ])("keeps saved accounts in separate provider rotations (%s)", async (mode) => {
+    const fallback = mode === "rotation fallback";
+    const backup = "billing:default";
+    const cooling = mode === "cooling";
+    const literal = mode !== "two bindings" && !cooling;
+    const selected = mode === "selected binding" || mode === "env first";
+    const first = "minimax:api";
+    const bound = "minimax-portal:manual";
+    const active = "minimax-portal:active";
+    const store: AuthProfileStore = seed(
+      {
+        [backup]: { type: "api_key", provider: "billing", key: "rotation-key" },
+        [first]: {
+          type: "api_key",
+          provider: "minimax",
+          ...(!cooling && !selected
+            ? { keyRef: { source: "env", provider: "default", id: "MINIMAX_TEST_KEY" } }
+            : { key: "first-key" }),
         },
-        { minimax: [first], "minimax-portal": [active] },
-      );
-      if (cooling) {
-        const now = Date.now();
-        store.usageStats = {
-          [first]: { cooldownUntil: now + 60_000 },
-          [bound]: { cooldownUntil: now + 30_000 },
-        };
-      }
-      resolveKey.mockImplementation(async ({ profileId }) => {
-        const credential = store.profiles[profileId];
-        return credential?.type === "api_key" && credential.key
-          ? { apiKey: credential.key, provider: credential.provider }
-          : null;
-      });
-      let candidates: string[] | undefined;
-      let legacy: string | undefined;
-      resolvePlugin.mockImplementationOnce(async ({ context }) => {
-        const options = {
-          providerIds: ["minimax", "minimax-portal"],
-          envDirect: mode === "env first" ? ["explicit-key"] : [],
-        };
-        candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.(options);
-        legacy = context.resolveApiKeyFromConfigAndStore(options);
-        return { handled: true };
-      });
-      await resolveProviderAuths({
-        providers: ["minimax"],
-        env: {},
-        config: {
-          models: {
-            providers: {
-              ...(!cooling
-                ? { minimax: { baseUrl: "https://api.minimaxi.com", apiKey: first, models: [] } }
-                : {}),
-              "minimax-portal": {
-                baseUrl: "https://api.minimaxi.com",
-                apiKey: literal ? "portal-key" : bound,
-                models: [],
-              },
+        [bound]: { type: "api_key", provider: "minimax-portal", key: "bound-key" },
+        [active]: { type: "api_key", provider: "minimax-portal", key: "active-key" },
+      },
+      { billing: [backup], minimax: [first], "minimax-portal": [active] },
+    );
+    if (cooling) {
+      const now = Date.now();
+      store.usageStats = {
+        [first]: { cooldownUntil: now + 60_000 },
+        [bound]: { cooldownUntil: now + 30_000 },
+      };
+    }
+    resolveKey.mockImplementation(async ({ profileId }) => {
+      const credential = store.profiles[profileId];
+      return credential?.type === "api_key" && credential.key
+        ? { apiKey: credential.key, provider: credential.provider }
+        : null;
+    });
+    let candidates: string[] | undefined;
+    let legacy: string | undefined;
+    resolvePlugin.mockImplementationOnce(async ({ context }) => {
+      const options = {
+        providerIds: fallback
+          ? ["billing", "minimax", "minimax-portal"]
+          : ["minimax", "minimax-portal"],
+        envDirect: mode === "env first" ? ["explicit-key"] : [],
+      };
+      candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.(options);
+      legacy = context.resolveApiKeyFromConfigAndStore(options);
+      return { handled: true };
+    });
+    await resolveProviderAuths({
+      providers: ["minimax"],
+      env: {},
+      config: {
+        models: {
+          providers: {
+            ...(!cooling
+              ? { minimax: { baseUrl: "https://api.minimaxi.com", apiKey: first, models: [] } }
+              : {}),
+            "minimax-portal": {
+              baseUrl: "https://api.minimaxi.com",
+              apiKey: literal ? "portal-key" : bound,
+              models: [],
             },
           },
         },
-        store,
-      });
-      expect(candidates).toEqual(
-        mode === "env first"
+      },
+      store,
+    });
+    expect(candidates).toEqual(
+      fallback
+        ? ["portal-key", "rotation-key", "active-key"]
+        : mode === "env first"
           ? ["explicit-key", "first-key", "active-key"]
           : selected
             ? ["first-key", "portal-key", "active-key"]
             : cooling
               ? ["first-key", "active-key", "bound-key"]
               : [literal ? "portal-key" : "bound-key", "active-key"],
-      );
-      expect(legacy).toBe(candidates?.[0]);
-      expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual(
-        literal ? [first, active] : cooling ? [first, active, bound] : [first, bound, active],
-      );
-    },
-  );
+    );
+    expect(legacy).toBe(candidates?.[0]);
+    expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual(
+      fallback
+        ? [first, backup, active]
+        : literal
+          ? [first, active]
+          : cooling
+            ? [first, active, bound]
+            : [first, bound, active],
+    );
+  });
 
   it("keeps a literal config api key as the first usage candidate", async () => {
     seed({}, { deepseek: [] });
