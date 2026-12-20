@@ -420,13 +420,6 @@ export function mintReplyMessageActionTurnCapability(
   });
 }
 
-/**
- * Strict account continuity applies only to a pin the job itself recorded:
- * an explicit `@profile` in its payload model, a user-sourced inference
- * binding, or a transferred owner account. A user pin inherited from the
- * target session is a preference, matching interactive turns, so a cooled
- * profile can fall through the configured auth order.
- */
 function hasExplicitScheduledAuthProfilePin(
   job: NonNullable<FollowupRun["run"]["scheduledAutomation"]>["job"],
   provider: string,
