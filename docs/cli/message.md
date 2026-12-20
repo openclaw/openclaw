@@ -364,6 +364,11 @@ If any target fails, is suppressed, or only partially delivers, the broadcast
 exits nonzero. Text output identifies failed targets; JSON reports `ok: false`
 and retains every target's result, including failures returned by channel plugins.
 
+Targets accepted for recovery appear as pending, not failed or delivered. Do not
+resend to those targets. The command exits successfully when every target was
+sent or accepted for recovery. In JSON, pending targets have `ok: true`,
+`payload.status: "delivery_queued"`, and `payload.delivered: false`.
+
 ## Related
 
 - [CLI reference](/cli)
