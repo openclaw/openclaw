@@ -1,10 +1,8 @@
-import { createSignal } from "solid-js";
 import { render } from "@solidjs/web";
 import type { GatewayBrowserClient } from "../../../../ui/src/api/gateway.ts";
 import type { ApplicationContext } from "../../../../ui/src/app/context.ts";
 import { ApplicationProvider } from "../../../../ui/src/lib/reactive/context.ts";
-import { AutomaticModelSetup } from "../../../../ui/src/pages/model-setup/automatic-setup.ts";
-import { AutomaticSetupCard } from "../../../../ui/src/pages/model-setup/automatic-setup-card.tsx";
+import { AutomaticSetupPrompt } from "../../../../ui/src/pages/model-setup/automatic-setup-card.tsx";
 import "../../../../ui/src/styles/base.css";
 import "../../../../ui/src/styles/components.css";
 import "./onboarding-card.css";
@@ -14,8 +12,6 @@ import "./onboarding-card.css";
 const capabilityAtBoot = document.documentElement.dataset.nativeSetupAtBoot === "true";
 window.dispatchEvent(new Event("openclaw:native-window-chrome-available"));
 const instance = crypto.randomUUID();
-const [revision, setRevision] = createSignal(0);
-const setup = new AutomaticModelSetup(() => { setRevision((value) => value + 1); report(); });
 const client = {
   async request<T>(method: string): Promise<T> {
     if (method !== "openclaw.setup.auto") {
@@ -30,11 +26,12 @@ const client = {
 } as GatewayBrowserClient;
 const context = {
   gateway: {
+    subscribe: () => () => {},
     connection: { gatewayUrl: location.origin + "/fixture/" },
     snapshot: {
       client,
       phase: "connected",
-      hello: { features: { methods: ["openclaw.setup.auto"] } },
+      hello: { auth: { role: "operator", scopes: ["operator.admin"] }, features: { methods: ["openclaw.setup.auto"] } },
     },
   },
   agents: { refreshList: async () => undefined },
@@ -50,7 +47,6 @@ function report() {
       path: location.pathname,
       capabilityAtBoot,
       currentGateway: window["__OPENCLAW_NATIVE_SETUP__"]?.currentGateway,
-      setupStatus: setup.result?.status,
     }),
   });
 }
@@ -85,7 +81,7 @@ render(
         <main>
           <h1>{title()}</h1>
           <p>Production setup card in the native desktop app. Provider results are synthetic.</p>
-          <AutomaticSetupCard owner={setup} revision={revision} />
+          <AutomaticSetupPrompt />
           <p id="action-error" role="alert" />
           <nav aria-label="Proof navigation">
             <a href="/fixture/chat/main">Open chat</a>
@@ -103,5 +99,4 @@ render(
   },
   document.getElementById("app")!,
 );
-setup.start(context);
 report();

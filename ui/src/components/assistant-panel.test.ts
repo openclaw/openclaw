@@ -615,24 +615,30 @@ describe("assistant panel", () => {
     },
   );
 
-  it.each([null, "custodian"] as const)("keeps the old Ask dock closed on upgrade (%s)", async (destination) => {
-    const layoutKey = "openclaw.custodian.panel.v1";
-    const targetKey = "openclaw.assistant.panel.target.v1:ws://gateway.test/control";
-    const layout = JSON.stringify({ open: true, dock: "bottom", width: 520, height: 340 });
-    localStorage.setItem(layoutKey, layout);
-    if (destination) {
-      localStorage.setItem(targetKey, JSON.stringify({ destination, homeWidth: 460, askWidth: 370 }));
-    }
-    const { panel } = await mountPanel();
-    expect(panel.assistantPanelOpen).toBe(false);
-    expect(localStorage.getItem(layoutKey)).toBe(layout);
-    await openHome(panel);
-    expect(panel.assistantPanelOpen).toBe(true);
-    expect(JSON.parse(localStorage.getItem(targetKey)!)).toEqual({
-      destination: "home",
-      homeWidth: destination ? 460 : 400,
-    });
-  });
+  it.each([null, "custodian"] as const)(
+    "keeps the old Ask dock closed on upgrade (%s)",
+    async (destination) => {
+      const layoutKey = "openclaw.custodian.panel.v1";
+      const targetKey = "openclaw.assistant.panel.target.v1:ws://gateway.test/control";
+      const layout = JSON.stringify({ open: true, dock: "bottom", width: 520, height: 340 });
+      localStorage.setItem(layoutKey, layout);
+      if (destination) {
+        localStorage.setItem(
+          targetKey,
+          JSON.stringify({ destination, homeWidth: 460, askWidth: 370 }),
+        );
+      }
+      const { panel } = await mountPanel();
+      expect(panel.assistantPanelOpen).toBe(false);
+      expect(localStorage.getItem(layoutKey)).toBe(layout);
+      await openHome(panel);
+      expect(panel.assistantPanelOpen).toBe(true);
+      expect(JSON.parse(localStorage.getItem(targetKey)!)).toEqual({
+        destination: "home",
+        homeWidth: destination ? 460 : 400,
+      });
+    },
+  );
 
   it("drags only passive header chrome in Home", async () => {
     const { panel, dom } = await mountPanel({});

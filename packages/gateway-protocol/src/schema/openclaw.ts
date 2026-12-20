@@ -52,7 +52,10 @@ export const SystemAgentChatParamsSchema = closedObject({
   reviewPending: Type.Optional(
     Type.Union([
       Type.Literal("inspect"),
-      closedObject({ proposalId: NonEmptyString, decision: stringLiteralUnion(["allow-once", "deny"]) }),
+      closedObject({
+        proposalId: NonEmptyString,
+        decision: stringLiteralUnion(["allow-once", "deny"]),
+      }),
     ]),
   ),
   wizardAnswer: Type.Optional(WizardAnswerSchema),

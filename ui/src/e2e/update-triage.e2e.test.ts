@@ -222,7 +222,6 @@ suite.define(() => {
             .getByRole("button", { name: "View logs", exact: true });
           await diagnose.waitFor();
           expect(await diagnose.isEnabled()).toBe(true);
-          expect(await page.locator(".custodian__alert-card").count()).toBe(0);
           expect(questions()).toHaveLength(0);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           if (artifactDir) {
@@ -244,7 +243,6 @@ suite.define(() => {
             ).not.toContain("ENOSPC");
             expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(questions()).toHaveLength(0);
-            expect(await page.locator(".custodian__alert-card").count()).toBe(0);
           } else {
             await page.waitForURL("**/logs");
             expect(questions()).toHaveLength(0);
@@ -266,7 +264,6 @@ suite.define(() => {
               await status.locator(".updates-event__body").first().textContent(),
             ).not.toContain("ENOSPC");
             expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
-            expect(await page.locator(".custodian__alert-card").count()).toBe(0);
             expect(await gateway.getRequests("chat.send")).toHaveLength(0);
             expect(questions()).toHaveLength(0);
             expect(updateRuns()).toHaveLength(source === "automatic" ? 0 : 1);
@@ -346,7 +343,6 @@ suite.define(() => {
               .locator(".updates-timeline")
               .getByRole("button", { name: "View logs", exact: true });
             await diagnose.waitFor();
-            expect(await page.locator(".custodian__alert-card").count()).toBe(0);
             expect(await gateway.getRequests("chat.send")).toHaveLength(0);
             expect(
               traffic.filter(

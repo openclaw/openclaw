@@ -498,7 +498,7 @@ const routes: Array<{ id: RouteId; ready?: string }> = [
   { id: "terminal", ready: "openclaw-terminal-page .tp-header" },
   { id: "dashboards" },
   { id: "dashboard", ready: "openclaw-chat-page" },
-  { id: "custodian", ready: "openclaw-custodian-page .custodian-surface" },
+  { id: "system-history", ready: ".system-history__history" },
   { id: "activity", ready: "openclaw-activity-page .content-header" },
   { id: "meetings" },
   { id: "apps" },
@@ -534,6 +534,15 @@ export function createEngineMemoryScenarios(soakRounds: number): EngineScenario[
         ? {
             terminalEnabled: true,
             featureMethods: [...parityBaseScenario.featureMethods!, "terminal.open"],
+          }
+        : {}),
+      ...(id === "system-history"
+        ? {
+            featureMethods: [...parityBaseScenario.featureMethods!, "openclaw.changes.list"],
+            methodResponses: {
+              ...parityBaseScenario.methodResponses,
+              "openclaw.changes.list": { entries: [] },
+            },
           }
         : {}),
       ...(id === "templates"

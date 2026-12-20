@@ -404,21 +404,10 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         );
         return undefined;
       }
-      if (params.reviewPending !== undefined) {
-        const assertCurrent = () => {
-          authority.assertCurrent();
-          assertInitializationCurrent();
-        };
-        const start = boundSession?.engine.historyLength() ?? 0;
-        const result = await reviewPendingSetupChange(sessionId, boundSession, params.reviewPending, assertCurrent);
-        if (boundSession && params.reviewPending !== "inspect") {
-          await persistSystemAgentEngineHistory(boundSession.engine, start, transcript);
-        }
-        assertCurrent();
-        respond(true, result, undefined);
-        return undefined;
-      }
-      if (boundSession && (params.message !== undefined || params.wizardAnswer || params.wizardCancel || params.reset)) {
+      if (
+        boundSession &&
+        (params.message !== undefined || params.wizardAnswer || params.wizardCancel || params.reset)
+      ) {
         // An intervening turn can replace even an identically worded proposal.
         delete boundSession.reviewedDirectProposal;
       }
@@ -462,6 +451,25 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             { details: buildSystemAgentSessionInvalidatedErrorDetails() },
           ),
         );
+        return undefined;
+      }
+      if (params.reviewPending !== undefined) {
+        const assertCurrent = () => {
+          authority.assertCurrent();
+          assertInitializationCurrent();
+        };
+        const start = boundSession?.engine.historyLength() ?? 0;
+        const result = await reviewPendingSetupChange(
+          sessionId,
+          boundSession,
+          params.reviewPending,
+          assertCurrent,
+        );
+        if (boundSession && params.reviewPending !== "inspect") {
+          await persistSystemAgentEngineHistory(boundSession.engine, start, transcript);
+        }
+        assertCurrent();
+        respond(true, result, undefined);
         return undefined;
       }
       let greetingAuditSequence: number | undefined;

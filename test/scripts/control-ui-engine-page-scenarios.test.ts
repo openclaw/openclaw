@@ -49,7 +49,7 @@ it.each(["page-skills-action", "remount-from-new-session", "remount-from-skills"
 it.each([
   { id: "page-cron-visit", origin: "new-session" },
   { id: "page-cloud-workers-revisit", origin: "new-session" },
-  { id: "page-custodian-greeting-visit", origin: "new-session" },
+  { id: "page-system-history-visit", origin: "new-session" },
   { id: "page-terminal-first-create-visit", origin: "new-session" },
   { id: "page-terminal-first-attach-visit", origin: "new-session" },
   { id: "page-terminal-first-output-revisit", origin: "new-session" },

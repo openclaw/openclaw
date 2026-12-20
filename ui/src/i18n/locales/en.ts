@@ -1047,7 +1047,8 @@ const startupEnglish = {
   },
   systemHistory: {
     title: "System history",
-    description: "Review earlier setup conversations, configuration changes and pending setup decisions.",
+    description:
+      "Review earlier setup conversations, configuration changes and pending setup decisions.",
   },
   custodian: {
     title: {},

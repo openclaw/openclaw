@@ -798,24 +798,54 @@ describe("openclaw.chat", () => {
     const engine = makeVerifiedEngine();
     const session = seededSession({ engine });
     sessions.set("s1", session);
-    engine.propose({ kind: "config-set", path: "agents.defaults.userTimezone", value: "Europe/Rome" });
+    engine.propose({
+      kind: "config-set",
+      path: "agents.defaults.userTimezone",
+      value: "Europe/Rome",
+    });
     session.ownerKey = "device:other";
     expect((await inspect()).ok).toBe(false);
     session.ownerKey = "device:device-test";
     const first = (await inspect()).payload as { reply: string; proposalId: string };
     expect(first.reply).toContain("Europe/Rome");
     expect(first.proposalId).toEqual(expect.any(String));
-    engine.propose({ kind: "config-set", path: "agents.defaults.userTimezone", value: "Europe/Vienna" });
-    expect((await answer(first.proposalId)).payload).toMatchObject({ reply: expect.stringContaining("fresh proposal") });
+    engine.propose({
+      kind: "config-set",
+      path: "agents.defaults.userTimezone",
+      value: "Europe/Vienna",
+    });
+    expect((await answer(first.proposalId)).payload).toMatchObject({
+      reply: expect.stringContaining("fresh proposal"),
+    });
     const second = (await inspect()).payload as { proposalId: string };
     expect(second.proposalId).not.toBe(first.proposalId);
+    const originalConfig = context.getRuntimeConfig;
+    context.getRuntimeConfig = () => ({
+      ...originalConfig(),
+      cloudWorkers: { requiredProfile: "dedicated" },
+    });
+    const apply = vi.spyOn(engine, "resolveOperatorApproval");
+    expect(
+      (
+        await callChat(context, {
+          sessionId: "s1",
+          reviewPending: { proposalId: second.proposalId, decision: "allow-once" },
+        })
+      ).ok,
+    ).toBe(false);
+    expect(apply).not.toHaveBeenCalled();
+    context.getRuntimeConfig = originalConfig;
     session.ownerKey = "device:other";
     expect((await answer(second.proposalId)).ok).toBe(false);
     session.ownerKey = "device:device-test";
-    expect((await answer(second.proposalId)).payload).toMatchObject({ reply: expect.stringContaining("Denied") });
+    expect((await answer(second.proposalId)).payload).toMatchObject({
+      reply: expect.stringContaining("Denied"),
+    });
     expect(engine.getPendingOperatorProposal()).toBeNull();
     sessions.clear();
-    expect((await answer(second.proposalId)).payload).toMatchObject({ reply: expect.stringContaining("fresh proposal") });
+    expect((await answer(second.proposalId)).payload).toMatchObject({
+      reply: expect.stringContaining("fresh proposal"),
+    });
     expect(sessions.size).toBe(0);
   });
 

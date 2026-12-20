@@ -4,7 +4,6 @@ import type {
   EnvironmentSummary,
   PortalSummary,
   SkillWorkshopChange,
-  SystemAgentChatResult,
   SystemChangeEntry,
   SystemChangesListResult,
 } from "../../packages/gateway-protocol/src/index.ts";
@@ -110,7 +109,7 @@ export const enginePageFixtureCounts = {
   apps: 100,
   portals: 30,
   systems: 61,
-  custodianChanges: 50,
+  systemChanges: 50,
   advancedRows: 303,
   advancedControls: 437,
 };
@@ -521,24 +520,30 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     },
   },
   custodian: {
-    ready: "openclaw-custodian-page .custodian-surface",
+    ready: "openclaw-chat-page",
+    landed: "chat",
+    actionUnavailable: "Configured Gateways redirect the old setup bookmark to Home.",
+  },
+  "system-history": {
+    ready: ".system-history__history",
     action: {
-      label: "Open the 50-entry change history and present its final record",
-      run: async (page, gateway) => {
-        const before = (await gateway.getRequests("openclaw.changes.list")).length;
-        await page.locator(".custodian__history-toggle").click();
-        await gateway.waitForRequest("openclaw.changes.list", { after: before });
+      label: "Reveal the changed path in the final record of a 50-entry history",
+      run: async (page) => {
+        const history = page.locator(".system-history__history");
         await page.waitForFunction(
-          (count) => document.querySelectorAll(".custodian__change-card").length === count,
-          quantity.custodianChanges,
+          (count) =>
+            document.querySelectorAll(".system-history__history .system-history__change-card")
+              .length === count,
+          quantity.systemChanges,
         );
-        await page
-          .locator(".custodian__change-summary")
-          .getByText(`Updated synthetic setting ${quantity.custodianChanges - 1}`, { exact: true })
-          .waitFor();
-        assert.equal(await page.locator(".custodian__history-error").count(), 0);
+        const last = history.locator(".system-history__change-card").last();
+        const index = quantity.systemChanges - 1;
+        await last.getByText(`Updated synthetic setting ${index}`, { exact: true }).waitFor();
+        await last.locator("summary").click();
+        await last.getByText(`census.setting${index}`, { exact: true }).waitFor();
+        assert.equal(await history.locator(".system-history__history-error").count(), 0);
         await frames(page);
-        return { changeRecords: quantity.custodianChanges };
+        return { changeRecords: quantity.systemChanges };
       },
     },
   },
@@ -1685,7 +1690,7 @@ function createPageFixture(
         },
         "openclaw.changes.list": {
           entries: Array.from(
-            { length: quantity.custodianChanges },
+            { length: quantity.systemChanges },
             (_, index): SystemChangeEntry => ({
               id: `census-change-${index}`,
               at: time - index * 60_000,
@@ -2314,54 +2319,6 @@ export function createEnginePageScenarios(
         },
       };
       return [visit, revisit, action, leave, browse, detail].concat(noChanges);
-    }
-    if (id === "custodian") {
-      const greetingDefinition: PageDefinition = {
-        ...definition,
-        ready:
-          'openclaw-custodian-page .custodian__messages .chat-group.assistant .chat-text a[href="https://custodian-greeting.example.invalid/ready"]',
-        completion: [{ selector: "openclaw-custodian-page textarea:not(:disabled)", minimum: 1 }],
-      };
-      const greeting: EngineScenario = {
-        ...common,
-        id: "page-custodian-greeting-visit",
-        expected:
-          "First Custodian visit renders its synthetic Markdown greeting and enabled composer after empty history.",
-        prepare: boot,
-        fixtureOverrides: (sandbox, base) => {
-          const fixture = common.fixtureOverrides(sandbox, base);
-          return {
-            ...fixture,
-            methodResponses: {
-              ...fixture.methodResponses,
-              "openclaw.chat.history": { turns: [] },
-              "openclaw.chat": {
-                sessionId: "census-custodian-greeting",
-                reply:
-                  "I am **ready** to help with this Gateway. [Census greeting](https://custodian-greeting.example.invalid/ready).",
-                action: "none",
-              } satisfies SystemAgentChatResult,
-            },
-          };
-        },
-        run: async (page) => {
-          const timing = await measureVisit(page, id, greetingDefinition);
-          await page
-            .locator(".custodian__messages .chat-text strong")
-            .getByText("ready", {
-              exact: true,
-            })
-            .waitFor({ state: "visible" });
-          return {
-            visitStartedAtMs: timing.startedAtMs,
-            visitReadyMs: timing.readyMs,
-            visitReadyAtMs: timing.readyAtMs,
-            contentReadyMs: timing.contentReadyMs,
-            greetingVisible: true,
-          };
-        },
-      };
-      return [visit, greeting, revisit, action, leave].concat(noChanges);
     }
     if (id === "model-providers") {
       const marker = "Refreshed credential";

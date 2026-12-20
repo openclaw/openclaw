@@ -634,6 +634,10 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
             return
 
         wait("Models", "heading")
+        wait("AI setup")
+        if self.setup_requests:
+            raise RuntimeError("Opening Models started automatic setup without a click")
+        click("AI setup")
         wait("Using Synthetic provider (fixture/model) on This computer", "heading")
         self.chrome.until(lambda: any(r.get("capabilityAtBoot") and r.get("currentGateway") == {
             "name": "This computer", "kind": "local",
@@ -657,6 +661,7 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
         click("Open chat", role="link")
         wait("Home chat", "heading")
         click("Show unavailable provider", role="link")
+        click("AI setup")
         wait("Couldn’t connect your AI", "heading")
         self.capture("card-unavailable")
         click("Open AI setup")
@@ -666,6 +671,7 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
         self.chrome.record("landed setup card opens permissions and AI setup on the selected Gateway", True)
         click("Open chat", role="link")
         wait("Home chat", "heading")
+        click("AI setup")
         wait("Using Synthetic provider (fixture/model) on This computer", "heading")
         click("Maximize window")
         self.chrome.until(lambda: "_NET_WM_STATE_MAXIMIZED_HORZ" in self.chrome.state(main),
@@ -683,6 +689,7 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
         click("Reload chat")
         self.chrome.until(lambda: len(self.document_requests) > before_reload and
                           self.document_requests[-1]["path"] == "/fixture/chat/main", "chat document reload")
+        click("AI setup")
         wait("Using Synthetic provider (fixture/model) on This computer", "heading")
         click("Use a different Gateway")
         wait("Manage Gateways", "heading")

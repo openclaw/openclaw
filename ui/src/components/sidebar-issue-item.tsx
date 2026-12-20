@@ -285,12 +285,12 @@ export function SidebarIssueItem(props: {
   const visibleFacts = createMemo(() => {
     const action = props.item.action;
     return action.kind === "openClawIdBrowserApproval"
-        ? props.item.detail.split("\n")
-        : action.kind === "openClawIdRecovery"
-          ? [props.item.detail]
-          : action.kind === "openClawIdStandby"
-            ? props.item.detail.split("\n")
-            : [];
+      ? props.item.detail.split("\n")
+      : action.kind === "openClawIdRecovery"
+        ? [props.item.detail]
+        : action.kind === "openClawIdStandby"
+          ? props.item.detail.split("\n")
+          : [];
   });
   return (
     <Show

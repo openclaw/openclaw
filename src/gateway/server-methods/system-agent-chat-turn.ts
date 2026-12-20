@@ -48,21 +48,30 @@ export async function reviewPendingSetupChange(
   const unavailable = {
     sessionId,
     action: "none" as const,
-    reply: "This setup decision is no longer pending. Check the current settings before requesting a fresh proposal.",
+    reply:
+      "This setup decision is no longer pending. Check the current settings before requesting a fresh proposal.",
   };
   const pending = session?.engine.getPendingOperatorProposal();
   if (!session || !pending || session.pendingApproval) {
     return unavailable;
   }
-  if (review === "inspect") {
-    const { question } = session.engine.decorateRejoinReply({ text: "", action: "none" });
+  function present(live: GatewaySystemAgentSession, proposalHash: string): SystemAgentChatResult {
+    const { question } = live.engine.decorateRejoinReply({ text: "", action: "none" });
     if (question?.id !== "operation-approval") {
       return unavailable;
     }
-    if (session.reviewedDirectProposal?.proposalHash !== pending.hash) {
-      session.reviewedDirectProposal = { id: randomUUID(), proposalHash: pending.hash };
+    if (live.reviewedDirectProposal?.proposalHash !== proposalHash) {
+      live.reviewedDirectProposal = { id: randomUUID(), proposalHash };
     }
-    return { sessionId, action: "none", reply: question.question, proposalId: session.reviewedDirectProposal.id };
+    return {
+      sessionId,
+      action: "none",
+      reply: question.question,
+      proposalId: live.reviewedDirectProposal.id,
+    };
+  }
+  if (review === "inspect") {
+    return present(session, pending.hash);
   }
   const receipt = session.reviewedDirectProposal;
   if (!receipt || receipt.id !== review.proposalId || receipt.proposalHash !== pending.hash) {
@@ -70,13 +79,25 @@ export async function reviewPendingSetupChange(
   }
   assertCurrent();
   delete session.reviewedDirectProposal;
-  const result = await session.engine.resolveOperatorApproval(review.decision, receipt.proposalHash, assertCurrent);
-  return result ? buildSystemAgentChatResult({ sessionId, reply: result }) : unavailable;
+  const result = await session.engine.resolveOperatorApproval(
+    review.decision,
+    receipt.proposalHash,
+    assertCurrent,
+  );
+  if (!result) {
+    return unavailable;
+  }
+  const next = session.engine.getPendingOperatorProposal();
+  return next
+    ? present(session, next.hash)
+    : buildSystemAgentChatResult({ sessionId, reply: result });
 }
 
 export function getSystemAgentChatInputError(params: SystemAgentChatParams): string | undefined {
-  if (params.reviewPending !== undefined &&
-      Object.keys(params).some((key) => key !== "sessionId" && key !== "reviewPending")) {
+  if (
+    params.reviewPending !== undefined &&
+    Object.keys(params).some((key) => key !== "sessionId" && key !== "reviewPending")
+  ) {
     return "Review a pending setup change separately from other chat actions.";
   }
   if (params.message !== undefined && params.wizardAnswer !== undefined) {

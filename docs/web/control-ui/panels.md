@@ -48,8 +48,7 @@ The reference stays out of your message text, and the Home dock does not show **
 ## Plugin conversation docks
 
 A plugin page can offer an action to open its conversation beside the page.
-It shares Home’s chat pane, drafts, and attachments. A plugin conversation dock has its own resize range and can move between the right and bottom edges. Opening it replaces Home, Ask OpenClaw,
-or another conversation dock. It stays open across page navigation and hides
+It shares Home’s chat pane, drafts, and attachments. A plugin conversation dock has its own resize range and can move between the right and bottom edges. Opening it replaces Home or another conversation dock. It stays open across page navigation and hides
 while the same conversation is open as the Chat or Dashboard page. Closing
 leaves no dock open. Read-only access and session errors follow the normal
 chat rules. A plugin can include a bounded page reference, shown as

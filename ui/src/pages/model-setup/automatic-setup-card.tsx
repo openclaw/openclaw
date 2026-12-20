@@ -1,13 +1,15 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import { nativeSetupCapability } from "../../app/native-setup.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { WizardStepControls } from "../../components/wizard-step-controls.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import type { AutomaticModelSetup } from "./automatic-setup.ts";
+import { AutomaticModelSetup } from "./automatic-setup.ts";
 import "../../styles/custodian-setup-card.css";
 
 registerPluginManagementEnglish();
@@ -288,5 +290,57 @@ export function AutomaticSetupCard(props: {
         </section>
       </Show>
     </openclaw-custodian-setup-card>
+  );
+}
+
+export function AutomaticSetupPrompt() {
+  const context = useApplication();
+  const gateway = projectGateway(context.gateway);
+  const [started, setStarted] = createSignal<{
+    client: typeof context.gateway.snapshot.client;
+  } | null>(null);
+  const active = () => {
+    const snapshot = gateway.read().snapshot;
+    const owner = started();
+    return owner &&
+      owner.client === snapshot.client &&
+      canCallGatewayMethod(snapshot, "openclaw.setup.auto", "operator.admin")
+      ? owner
+      : null;
+  };
+  return (
+    <Show
+      when={canCallGatewayMethod(gateway.read().snapshot, "openclaw.setup.auto", "operator.admin")}
+    >
+      <Show
+        keyed
+        when={active()}
+        fallback={
+          <button
+            type="button"
+            class="btn"
+            onClick={() => setStarted({ client: context.gateway.snapshot.client })}
+          >
+            {t("custodian.autoSetup.title")}
+          </button>
+        }
+      >
+        {(_owner) => {
+          const [revision, setRevision] = createSignal(0);
+          const setup = new AutomaticModelSetup(() => setRevision((previous) => previous + 1));
+          onSettled(() => {
+            setup.start(context);
+            return () => setup.dispose();
+          });
+          return (
+            <AutomaticSetupCard
+              owner={setup}
+              revision={revision}
+              onDismiss={() => setStarted(null)}
+            />
+          );
+        }}
+      </Show>
+    </Show>
   );
 }

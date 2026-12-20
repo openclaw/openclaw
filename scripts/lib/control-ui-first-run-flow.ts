@@ -16,8 +16,6 @@ const modelChoices = `${wizard} [role="group"][aria-label="Model ID"]`;
 const endpointInput = `${wizard} input[placeholder="custom"]`;
 const aliasInput = `${wizard} input[placeholder="e.g. local, ollama"]`;
 const imageChoice = `${wizard} .wizard-step__message + openclaw-modal-actions button`;
-const setupConsent = '.custodian__option-card [data-option-value="Yes — set it up"]';
-const agentHandoff = '.custodian__option-card [data-option-value="Talk to my agent"]';
 const composer = '.chat-pane-cache__pane--active textarea[aria-label="Chat composer"]';
 const send = '.chat-pane-cache__pane--active button[aria-label="Send message"]';
 const reply = ".chat-pane-cache__pane--active .chat-group.assistant .chat-text";
@@ -72,6 +70,8 @@ export async function runControlUiFirstRunFlow(
     }
   >();
   let initialBootId: string | undefined;
+  let activatedModel: string | undefined;
+  let restartRequired = false;
   let shutdown: { at: number; reason: string; restartExpectedMs: number } | undefined;
   let disconnectedAtMs: number | undefined;
   let gatewayReady:
@@ -105,6 +105,18 @@ export async function runControlUiFirstRunFlow(
       const body = frame.payload;
       if (!body || typeof body !== "object") {
         return;
+      }
+      if (
+        "modelActivation" in body &&
+        body.modelActivation &&
+        typeof body.modelActivation === "object" &&
+        "modelRef" in body.modelActivation &&
+        typeof body.modelActivation.modelRef === "string"
+      ) {
+        activatedModel = body.modelActivation.modelRef;
+        restartRequired =
+          "gatewayRestartRequired" in body.modelActivation &&
+          body.modelActivation.gatewayRestartRequired === true;
       }
       if (
         "event" in frame &&
@@ -170,14 +182,15 @@ export async function runControlUiFirstRunFlow(
       { polling: "raf" },
     );
   try {
-    const choice = 'openclaw-model-setup-page [data-auth-choice="custom-api-key"] button';
+    const catalog = "[data-models-catalog-search]";
+    const choice = '.model-setup-discovery [data-auth-choice="custom-api-key"] button';
     await measure(
       "first-load",
       async () => {
         await page.goto(options.url, { waitUntil: "domcontentloaded" });
-        await wait(choice);
+        await wait(catalog);
         const location = new URL(page.url());
-        assert.equal(location.pathname, "/settings/model-setup");
+        assert.equal(location.pathname, "/settings/model-providers");
         assert.equal(location.searchParams.get("firstRun"), "1");
         assert(methods.includes("openclaw.setup.detect"), "Fresh setup must use real detection");
         assert.deepEqual(
@@ -195,26 +208,17 @@ export async function runControlUiFirstRunFlow(
           assert.equal(await nativeDiscovery.isChecked(), false);
         }
       },
-      `${choice}:not([disabled])`,
+      catalog,
     );
     const initialDocument = await page.evaluate(() => performance.timeOrigin);
 
-    const providerCatalog = "[data-models-login-search]";
     await measure(
-      "provider-catalog-open",
+      "provider-discovery-open",
       async () => {
-        await page.getByRole("button", { name: "Add account", exact: true }).click();
-        await wait(providerCatalog);
+        await page.locator("[data-models-catalog] [data-models-login-discover]").click();
+        await wait(choice);
       },
-      `${providerCatalog}:not([disabled])`,
-    );
-    await measure(
-      "provider-catalog-close",
-      async () => {
-        await page.keyboard.press("Escape");
-        await page.locator(providerCatalog).waitFor({ state: "hidden" });
-      },
-      `${choice}:not([disabled])`,
+      choice,
     );
 
     await measure(
@@ -293,36 +297,26 @@ export async function runControlUiFirstRunFlow(
       },
       imageChoice,
     );
+    const activationStartedAtMs = performance.now() - journeyStartedAt;
     await measure(
       "provider-verify-and-activate",
       async () => {
         await page.locator(wizard).getByRole("button", { name: "No", exact: true }).click();
-        await wait(`${setupConsent}, ${agentHandoff}`);
-        assert.equal(new URL(page.url()).pathname, "/custodian");
-        assert.equal(new URL(page.url()).searchParams.get("onboarding"), "1");
-      },
-      `${setupConsent}, ${agentHandoff}`,
-    );
-
-    const onboarding = (await page.locator(setupConsent).count())
-      ? "apply-setup"
-      : "configured-handoff";
-    await measure(
-      "onboarding-consent-and-handoff",
-      async () => {
-        await page.locator(onboarding === "apply-setup" ? setupConsent : agentHandoff).click();
         await wait(composer);
-        assert.match(new URL(page.url()).pathname, /^\/chat(?:\/|$)/u);
+        assert.equal(new URL(page.url()).pathname, "/chat/main/dashboard/welcome");
+        assert.ok(activatedModel, "The provider wizard must return a verified model activation");
+        assert(methods.includes("openclaw.setup.welcome"), "Setup must open the saved welcome");
       },
       composer,
     );
+    const onboarding = restartRequired || shutdown ? "apply-setup" : "configured-handoff";
     let onboardingRestart: FirstRunRestartObservation = {
       status: "not-required",
       reason: "configured-handoff",
     };
     if (onboarding === "apply-setup") {
       assert(initialBootId, "Fresh Gateway hello must identify its boot before setup");
-      const waitStartedAtMs = performance.now() - journeyStartedAt;
+      const waitStartedAtMs = activationStartedAtMs;
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
           clearTimeout(timer);
@@ -405,29 +399,25 @@ export async function runControlUiFirstRunFlow(
         `body:not(:has(${assistantPanel}:not([hidden]))) ${composer}:not([disabled])`,
       );
     }
-    await page.locator(composer).fill("");
     await measure(
-      "first-message-compose",
+      "saved-welcome-reply",
       async () => {
-        await page.locator(composer).fill("Say hello in one short sentence.");
-        await page.locator(send).waitFor({ state: "visible" });
-        assert.equal(await page.locator(reply).count(), 0, "First chat must have no earlier reply");
+        await page
+          .locator(
+            '.chat-pane-cache__pane--active .chat-group.assistant[data-chat-row-key]:not([data-chat-streaming="true"]):not(.chat-group--working) .chat-text',
+          )
+          .getByText("Synthetic first-run reply.", { exact: true })
+          .waitFor();
+        assert(
+          methods.includes("openclaw.setup.welcome.start"),
+          "The visible chat must start the saved welcome",
+        );
       },
-      `${send}:not([disabled])`,
+      `${reply} p`,
     );
-    await measure(
-      "first-message-reply",
-      async () => {
-        await page.locator(send).click();
-        await wait(`${reply} p`);
-        assert.equal(await page.locator(`${reply} p`).textContent(), "Synthetic first-run reply.");
-        await wait(`${composer}:not([disabled])`);
-      },
-      `body:has(${reply} p) ${composer}:not([disabled])`,
-    );
-
     const assistantGroup = ".chat-pane-cache__pane--active .chat-group.assistant";
     for (const [name, message] of [
+      ["first-message-reply", "Say hello in one short sentence."],
       ["second-message-reply", "Say hello again in one short sentence."],
       ["later-message-reply", "Say hello a third time in one short sentence."],
     ] as const) {
@@ -441,8 +431,15 @@ export async function runControlUiFirstRunFlow(
         }),
       );
       const nextReply = `${assistantGroup}:not([data-chat-streaming="true"]):not(.chat-group--working)${previousReplies.map((key) => `:not([data-chat-row-key=${JSON.stringify(key)}])`).join("")} .chat-text p`;
-      await page.locator(composer).fill(message);
-      await wait(`${send}:not([disabled])`);
+      const compose = async () => {
+        await page.locator(composer).fill(message);
+        await wait(`${send}:not([disabled])`);
+      };
+      if (name === "first-message-reply") {
+        await measure("first-message-compose", compose, `${send}:not([disabled])`);
+      } else {
+        await compose();
+      }
       await measure(
         name,
         async () => {

@@ -347,7 +347,6 @@ describe("production lint suppressions", () => {
         "ui/src/components/solid/sanitized-html.tsx|solid/no-innerhtml|1",
         "ui/src/pages/chat/components/chat-tool-cards.ts|unicorn/no-array-reverse|2",
         "ui/src/pages/chat/yield-chat-task.ts|unicorn/prefer-add-event-listener|1",
-        "ui/src/pages/custodian/custodian-surface.tsx|solid/no-react-specific-props|1",
         "ui/src/pages/logs/view.tsx|solid/no-react-specific-props|1",
         "ui/src/pages/sessions/view.tsx|typescript/only-throw-error|1",
         "ui/src/test-helpers/control-ui-webkit-animations.ts|no-underscore-dangle|1",

@@ -847,7 +847,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "ui/src/e2e/cron-remove.e2e.test.ts",
   "ui/src/e2e/cron-run-feedback.e2e.test.ts",
   "ui/src/e2e/cron-trigger-authoring.e2e.test.ts",
-  "ui/src/e2e/custodian-event-nudge.e2e.test.ts",
   "ui/src/e2e/custodian-panel-toggle.e2e.test.ts",
   "ui/src/e2e/dashboard-fullscreen.e2e.test.ts",
   "ui/src/e2e/dashboard-website.e2e.test.ts",

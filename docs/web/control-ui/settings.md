@@ -287,12 +287,12 @@ Routes are relative to the Control UI base path (for example `/openclaw/settings
 
 A plugin overview shows its description, publisher, skills, tools, MCP servers, README, and release metadata. Select a skill to read its `SKILL.md`, or an MCP server to see its endpoint, transport, authentication, and permissions. Security audits link to ClawHub.
 
-| Plugin state        | Actions                                                    |
-| ------------------- | ---------------------------------------------------------- |
-| Not installed       | **Install**                                                |
+| Plugin state        | Actions                                                      |
+| ------------------- | ------------------------------------------------------------ |
+| Not installed       | **Install**                                                  |
 | Installed, disabled | **Enable**, **Ask your agent**, **Uninstall**, **Settings**  |
 | Installed, enabled  | **Ask your agent**, **Disable**, **Uninstall**, **Settings** |
-| Bundled             | **Enable** or **Disable** only                             |
+| Bundled             | **Enable** or **Disable** only                               |
 
 - **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled; missing required configuration keeps them disabled.
 - **Settings** opens plugin configuration and **Permissions**. Existing `#configuration` links still work.

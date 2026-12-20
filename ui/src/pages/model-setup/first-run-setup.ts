@@ -540,12 +540,14 @@ export class FirstRunSetup {
     const context = this.host.context();
     const welcome = await firstRunChatTarget(context);
     if (this.owns(owner)) {
-      const target = welcome?.options ?? sessionNavigationTarget({
-        context,
-        face: "chat",
-        ...selectedHomeTarget(context),
-        row: null,
-      }).options;
+      const target =
+        welcome?.options ??
+        sessionNavigationTarget({
+          context,
+          face: "chat",
+          ...selectedHomeTarget(context),
+          row: null,
+        }).options;
       context.navigate("chat", target);
     }
   }

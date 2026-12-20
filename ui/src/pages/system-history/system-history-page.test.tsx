@@ -1,11 +1,12 @@
 /* @vitest-environment jsdom */
 import type { SystemChangesListResult } from "@openclaw/gateway-protocol";
+import { GATEWAY_SERVER_CAPS } from "@openclaw/gateway-protocol/frame-guards";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
-import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { SystemHistoryPage } from "./system-history-page.tsx";
 import { createContext } from "./test-support.ts";
 const methods = ["openclaw.changes.list", "openclaw.chat.history"];
@@ -25,27 +26,128 @@ function mount(harness: ReturnType<typeof createContext>) {
 it("reviews and answers the saved browser's proposal only after explicit admin actions", async () => {
   const key = "openclaw.custodian.session.v1";
   vi.stubGlobal("localStorage", createStorageMock());
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   localStorage.setItem(key, "legacy-browser");
   const request = vi.fn(async (method: string, params: { reviewPending?: unknown }) => {
     if (method === "openclaw.changes.list") return { entries: [] };
     if (method === "openclaw.chat.history") return { turns: [] };
     return params.reviewPending === "inspect"
-      ? { sessionId: "legacy-browser", action: "none", reply: "Set timezone to Europe/Rome?", proposalId: "live-decision" }
+      ? {
+          sessionId: "legacy-browser",
+          action: "none",
+          reply: "Set timezone to Europe/Rome?",
+          proposalId: "live-decision",
+        }
       : { sessionId: "legacy-browser", action: "none", reply: "Denied. No change." };
   });
-  const view = mount(createContext(request, [...methods, "openclaw.chat"]));
-  const button = (name: string) => [...view.container.querySelectorAll("button")].find((b) => b.textContent?.trim() === name);
+  const view = mount(
+    createContext(request, [...methods, "openclaw.chat"], {
+      gatewayCapabilities: [GATEWAY_SERVER_CAPS.SYSTEM_AGENT_REVIEW_PENDING],
+    }),
+  );
+  const button = (name: string) =>
+    [...view.container.querySelectorAll("button")].find((b) => b.textContent?.trim() === name);
   await waitForSolid(() => expect(button("Check for a pending change")).toBeDefined());
   expect(request.mock.calls.some(([method]) => method === "openclaw.chat")).toBe(false);
   button("Check for a pending change")!.click();
-  await waitForSolid(() => expect(view.container.textContent).toContain("Set timezone to Europe/Rome?"));
+  await waitForSolid(() =>
+    expect(view.container.textContent).toContain("Set timezone to Europe/Rome?"),
+  );
   button("Deny")!.click();
   await waitForSolid(() => expect(view.container.textContent).toContain("Denied. No change."));
   expect(request.mock.calls.filter(([method]) => method === "openclaw.chat")).toEqual([
     ["openclaw.chat", { sessionId: "legacy-browser", reviewPending: "inspect" }],
-    ["openclaw.chat", { sessionId: "legacy-browser", reviewPending: { proposalId: "live-decision", decision: "deny" } }],
+    [
+      "openclaw.chat",
+      {
+        sessionId: "legacy-browser",
+        reviewPending: { proposalId: "live-decision", decision: "deny" },
+      },
+    ],
   ]);
+});
+it("requires separate consent for a follow-up and opens the resulting agent chat", async () => {
+  vi.stubGlobal("localStorage", createStorageMock());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  localStorage.setItem("openclaw.custodian.session.v1", "browser");
+  const decisions = vi
+    .fn()
+    .mockResolvedValueOnce({
+      action: "none",
+      reply: "Review the first change",
+      proposalId: "first",
+    })
+    .mockResolvedValueOnce({ action: "none", reply: "Review the follow-up", proposalId: "second" })
+    .mockResolvedValueOnce({
+      action: "open-agent",
+      reply: "Agent ready",
+      agentId: "helper",
+      agentDraft: "hatch",
+    });
+  const request = vi.fn((method: string, params: unknown) =>
+    method === "openclaw.chat"
+      ? decisions(params)
+      : Promise.resolve(method === "openclaw.changes.list" ? { entries: [] } : { turns: [] }),
+  );
+  const harness = createContext(request, [...methods, "openclaw.chat"], {
+    gatewayCapabilities: [GATEWAY_SERVER_CAPS.SYSTEM_AGENT_REVIEW_PENDING],
+  });
+  const view = mount(harness);
+  async function click(label: string) {
+    const button = () =>
+      [...view.container.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent?.trim() === label,
+      );
+    await waitForSolid(() => expect(button()).toBeDefined());
+    button()!.click();
+  }
+  await click("Check for a pending change");
+  await click("Allow once");
+  await waitForSolid(() => expect(view.container.textContent).toContain("Review the follow-up"));
+  expect(decisions).toHaveBeenCalledTimes(2);
+  await click("Allow once");
+  await waitForSolid(() =>
+    expect(harness.context.navigate).toHaveBeenCalledWith("chat", {
+      pathname: "/chat/helper",
+      search: "?draft=Wake+up%2C+my+friend%21",
+    }),
+  );
+  expect(decisions.mock.calls).toEqual([
+    [{ sessionId: "browser", reviewPending: "inspect" }],
+    [{ sessionId: "browser", reviewPending: { proposalId: "first", decision: "allow-once" } }],
+    [{ sessionId: "browser", reviewPending: { proposalId: "second", decision: "allow-once" } }],
+  ]);
+});
+it("removes a displayed review when another tab clears the saved session", async () => {
+  vi.stubGlobal("localStorage", createStorageMock());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const key = "openclaw.custodian.session.v1";
+  localStorage.setItem(key, "browser");
+  const request = vi
+    .fn()
+    .mockResolvedValue({ action: "none", reply: "Review the change", proposalId: "pending" });
+  const view = mount(
+    createContext(request, ["openclaw.chat"], {
+      gatewayCapabilities: [GATEWAY_SERVER_CAPS.SYSTEM_AGENT_REVIEW_PENDING],
+    }),
+  );
+  const button = () =>
+    [...view.container.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent?.trim() === "Check for a pending change",
+    );
+  await waitForSolid(() => expect(button()).toBeDefined());
+  button()!.click();
+  await waitForSolid(() => expect(view.container.textContent).toContain("Allow once"));
+  localStorage.removeItem(key);
+  window.dispatchEvent(new StorageEvent("storage", { key }));
+  await waitForSolid(() => expect(view.container.textContent).not.toContain("Allow once"));
+  expect(request).toHaveBeenCalledTimes(1);
 });
 it("keeps expanded changes through a rejected page read and retries without starting an assistant", async () => {
   const more = createDeferred<SystemChangesListResult>();
