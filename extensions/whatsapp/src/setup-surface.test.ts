@@ -1,12 +1,10 @@
 import path from "node:path";
-import {
-  createPluginSetupWizardStatus,
-  createQueuedWizardPrompter,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { createQueuedWizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { whatsappSetupPlugin } from "./channel.setup.js";
+import { whatsappSetupWizard } from "./setup-surface.js";
 import {
   createSeparatePhoneHarness,
   createWhatsAppLinkingHarness,
@@ -46,8 +44,6 @@ vi.mock("./auth-store.js", async () => {
   return { ...actual, readWebAuthState: hoisted.readWebAuthState };
 });
 
-const whatsappGetStatus = createPluginSetupWizardStatus(whatsappSetupPlugin);
-
 describe("whatsapp setup wizard", () => {
   beforeEach(() => {
     hoisted.hasWebCredsSync.mockReset().mockReturnValue(false);
@@ -81,14 +77,22 @@ describe("whatsapp setup wizard", () => {
   it.each([
     ["not-linked", "not linked"],
     ["unstable", "auth stabilizing"],
-  ] as const)("labels the selected account when %s", async (state, label) => {
-    hoisted.readWebAuthState.mockResolvedValue(state);
-    const status = await whatsappGetStatus({
-      cfg: workConfig(),
-      accountOverrides: { whatsapp: "work" },
-    });
+  ] as const)("reports a change from linked to %s on the next check", async (state, label) => {
+    hoisted.readWebAuthState.mockResolvedValueOnce("linked").mockResolvedValue(state);
+    const context = { cfg: workConfig(), accountOverrides: { whatsapp: "work" } };
 
-    expect(status).toMatchObject({ configured: false, statusLines: [`WhatsApp (work): ${label}`] });
+    await expect(whatsappSetupWizard.getStatus(context)).resolves.toMatchObject({
+      configured: true,
+      statusLines: ["WhatsApp (work): linked"],
+      selectionHint: "linked",
+      quickstartScore: 5,
+    });
+    await expect(whatsappSetupWizard.getStatus(context)).resolves.toMatchObject({
+      configured: false,
+      statusLines: [`WhatsApp (work): ${label}`],
+      selectionHint: "not linked",
+      quickstartScore: 4,
+    });
   });
 
   it.each([
@@ -107,7 +111,7 @@ describe("whatsapp setup wizard", () => {
       );
 
       const cfg = workConfig({ defaultAccount, accounts });
-      const status = await whatsappGetStatus({ cfg, accountOverrides: {} });
+      const status = await whatsappSetupWizard.getStatus({ cfg, accountOverrides: {} });
 
       expect(status).toMatchObject({
         configured: true,
@@ -115,6 +119,25 @@ describe("whatsapp setup wizard", () => {
       });
     },
   );
+
+  it("configures the account chosen at the prompt without changing the default", async () => {
+    const { prompter } = createQueuedWizardPrompter({ selectValues: ["work", "separate"] });
+    const result = await whatsappSetupWizard.configure({
+      cfg: whatsappConfig({ defaultAccount: "home", accounts: { home: {}, work: {} } }),
+      accountOverrides: {},
+      shouldPromptAccountIds: true,
+      forceAllowFrom: false,
+      options: { deferDeviceLinkToClient: true },
+      runtime: createRuntimeSpies(),
+      prompter,
+    });
+
+    expect(result.accountId).toBe("work");
+    expect(result.cfg.channels?.whatsapp).toMatchObject({
+      defaultAccount: "home",
+      accounts: { work: { dmPolicy: "pairing" } },
+    });
+  });
 
   it("runs WhatsApp login when not linked and user confirms linking", async () => {
     const harness = createWhatsAppLinkingHarness();

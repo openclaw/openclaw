@@ -1,8 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  createQueuedWizardPrompter,
-  runSetupWizardFinalize,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { createQueuedWizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
 import { expect } from "vitest";
@@ -23,21 +20,17 @@ export async function runFinalizeWithHarness(params: {
   runtime?: RuntimeEnv;
   forceAllowFrom?: boolean;
   accountId?: string;
-  options?: Parameters<NonNullable<typeof whatsappSetupWizard.finalize>>[0]["options"];
+  options?: Parameters<typeof whatsappSetupWizard.configure>[0]["options"];
 }) {
-  const result = await runSetupWizardFinalize({
-    finalize: whatsappSetupWizard.finalize,
+  return await whatsappSetupWizard.configure({
     cfg: params.cfg ?? {},
-    accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
+    accountOverrides: { whatsapp: params.accountId ?? DEFAULT_ACCOUNT_ID },
+    shouldPromptAccountIds: false,
     runtime: params.runtime ?? createRuntimeSpies(),
     prompter: params.harness.prompter,
     options: params.options,
     forceAllowFrom: params.forceAllowFrom ?? false,
   });
-  if (!result?.cfg) {
-    throw new Error("Expected WhatsApp finalize result with cfg");
-  }
-  return { cfg: result.cfg };
 }
 
 export function createSeparatePhoneHarness(selectValues: string[]) {

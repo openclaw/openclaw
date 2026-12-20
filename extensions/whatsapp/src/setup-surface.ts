@@ -1,58 +1,62 @@
 import {
+  promptAccountId,
+  resolveSetupAccountId,
   setSetupChannelEnabled,
-  createSetupTranslator,
-  type ChannelSetupWizard,
-  type OpenClawConfig,
+  type ChannelSetupWizardAdapter,
 } from "openclaw/plugin-sdk/setup";
-import { listWhatsAppAccountIds, resolveWhatsAppAuthDir } from "./accounts.js";
-import { formatWhatsAppWebAuthStatusState, readWebAuthState } from "./auth-store.js";
-
-const t = createSetupTranslator();
+import {
+  listWhatsAppAccountIds,
+  resolveDefaultWhatsAppAccountId,
+  resolveWhatsAppAuthDir,
+} from "./accounts.js";
 
 const channel = "whatsapp" as const;
 
-async function readWhatsAppSetupLinkState(cfg: OpenClawConfig, accountId: string) {
-  const { authDir } = resolveWhatsAppAuthDir({ cfg, accountId });
-  return await readWebAuthState(authDir);
-}
-
-export const whatsappSetupWizard: ChannelSetupWizard = {
+export const whatsappSetupWizard: ChannelSetupWizardAdapter = {
   channel,
-  status: {
-    configuredLabel: t("wizard.channels.statusLinked"),
-    unconfiguredLabel: t("wizard.channels.statusNotLinked"),
-    configuredHint: t("wizard.channels.statusLinked"),
-    unconfiguredHint: t("wizard.channels.statusNotLinked"),
-    configuredScore: 5,
-    unconfiguredScore: 4,
-    resolveConfigured: async ({ cfg, accountId }) => {
-      for (const resolvedAccountId of accountId ? [accountId] : listWhatsAppAccountIds(cfg)) {
-        if ((await readWhatsAppSetupLinkState(cfg, resolvedAccountId)) === "linked") {
-          return true;
-        }
-      }
-      return false;
-    },
-    resolveStatusLines: async ({ cfg, accountId }) => {
-      const accounts = await Promise.all(
-        (accountId ? [accountId] : listWhatsAppAccountIds(cfg)).map(async (id) => ({
-          accountId: id,
-          state: await readWhatsAppSetupLinkState(cfg, id),
-        })),
-      );
-      const selected =
-        accounts.find((account) => account.state === "linked") ??
-        accounts.find((account) => account.state === "unstable");
-      const labelAccountId = selected?.accountId ?? accountId;
-      const label = labelAccountId ? `WhatsApp (${labelAccountId})` : "WhatsApp";
-      const stateLabel = formatWhatsAppWebAuthStatusState(selected?.state ?? "not-linked");
-      return [`${label}: ${stateLabel}`];
-    },
+  async getStatus({ cfg, accountOverrides }) {
+    const { formatWhatsAppWebAuthStatusState, readWebAuthState } = await import("./auth-store.js");
+    const accountId = accountOverrides[channel];
+    const ids = accountId ? [accountId] : listWhatsAppAccountIds(cfg);
+    const accounts = await Promise.all(
+      ids.map(async (id) => {
+        const { authDir } = resolveWhatsAppAuthDir({ cfg, accountId: id });
+        return { accountId: id, state: await readWebAuthState(authDir) };
+      }),
+    );
+    const selected =
+      accounts.find((account) => account.state === "linked") ??
+      accounts.find((account) => account.state === "unstable");
+    const configured = selected?.state === "linked";
+    const labelAccountId = selected?.accountId ?? accountId;
+    const label = labelAccountId ? `WhatsApp (${labelAccountId})` : "WhatsApp";
+    const stateLabel = formatWhatsAppWebAuthStatusState(selected?.state ?? "not-linked");
+    return {
+      channel,
+      configured,
+      statusLines: [`${label}: ${stateLabel}`],
+      selectionHint: configured ? "linked" : "not linked",
+      quickstartScore: configured ? 5 : 4,
+    };
   },
-  resolveShouldPromptAccountIds: ({ shouldPromptAccountIds }) => shouldPromptAccountIds,
-  credentials: [],
-  finalize: async (params) =>
-    await (await import("./setup-finalize.js")).finalizeWhatsAppSetup(params),
+  async configure(ctx) {
+    const { cfg, accountOverrides, shouldPromptAccountIds, prompter } = ctx;
+    const defaultAccountId = resolveDefaultWhatsAppAccountId(cfg);
+    const override = accountOverrides[channel];
+    const accountId =
+      shouldPromptAccountIds && !override?.trim()
+        ? await promptAccountId({
+            cfg,
+            prompter,
+            label: "WhatsApp",
+            listAccountIds: listWhatsAppAccountIds,
+            defaultAccountId,
+          })
+        : resolveSetupAccountId({ accountId: override, defaultAccountId });
+    const { finalizeWhatsAppSetup } = await import("./setup-finalize.js");
+    const result = await finalizeWhatsAppSetup({ ...ctx, accountId });
+    return { ...result, accountId };
+  },
   disable: (cfg) => setSetupChannelEnabled(cfg, channel, false),
   onAccountRecorded: (accountId, options) => {
     options?.onAccountId?.(channel, accountId);

@@ -13,10 +13,6 @@ import {
 import type { ChannelPlugin } from "openclaw/plugin-sdk/core";
 import { createChannelPluginBase } from "openclaw/plugin-sdk/core";
 import {
-  createDelegatedSetupWizardProxy,
-  setSetupChannelEnabled,
-} from "openclaw/plugin-sdk/setup-runtime";
-import {
   hasAnyWhatsAppAuth,
   listWhatsAppAccountIds,
   resolveDefaultWhatsAppAccountId,
@@ -44,6 +40,7 @@ import {
   isLegacyGroupSessionKey,
 } from "./session-contract.js";
 import { whatsappSetupContract } from "./setup-core.js";
+import { whatsappSetupWizard } from "./setup-surface.js";
 
 const WHATSAPP_CHANNEL = "whatsapp" as const;
 
@@ -66,26 +63,6 @@ const whatsappResolveDmPolicy = createScopedDmSecurityResolver<ResolvedWhatsAppA
   policyPathSuffix: "dmPolicy",
   normalizeEntry: normalizeE164,
   inheritSharedDefaultsFromDefaultAccount: true,
-});
-
-const whatsappSetupWizardProxy = createDelegatedSetupWizardProxy({
-  channel: WHATSAPP_CHANNEL,
-  loadWizard: async () => (await import("./setup-surface.js")).whatsappSetupWizard,
-  status: {
-    configuredLabel: "linked",
-    unconfiguredLabel: "not linked",
-    configuredHint: "linked",
-    unconfiguredHint: "not linked",
-    configuredScore: 5,
-    unconfiguredScore: 4,
-  },
-  resolveShouldPromptAccountIds: (params) => params.shouldPromptAccountIds,
-  credentials: [],
-  delegateFinalize: true,
-  disable: (cfg) => setSetupChannelEnabled(cfg, WHATSAPP_CHANNEL, false),
-  onAccountRecorded: (accountId, options) => {
-    options?.onAccountId?.(WHATSAPP_CHANNEL, accountId);
-  },
 });
 
 export function createWhatsAppPluginBase() {
@@ -145,7 +122,7 @@ export function createWhatsAppPluginBase() {
       forceAccountBinding: true,
       preferSessionLookupForAnnounceTarget: true,
     },
-    setupWizard: whatsappSetupWizardProxy,
+    setupWizard: whatsappSetupWizard,
     capabilities: {
       chatTypes: ["direct", "group", "channel"],
       polls: true,
