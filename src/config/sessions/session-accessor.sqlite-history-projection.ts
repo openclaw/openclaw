@@ -171,6 +171,89 @@ export function resolveVisibleHistoryEventCount(projection: CurrentTranscriptPro
   return visibleMessages.total + (count?.event_count ?? 0) + unindexed.length;
 }
 
+type HistorySequenceParameters = HistoryCountParameters & { beforeActivePosition: number };
+
+const historySequenceReaders = createSqliteQueryCache(
+  () =>
+    new Map<
+      HistoryBoundaryQueryShape,
+      (
+        params: HistorySequenceParameters,
+      ) => { event_count: number; navigation_valid: number | null } | undefined
+    >(),
+);
+
+function getHistorySequenceReader(
+  database: CurrentTranscriptProjection["database"],
+  shape: HistoryBoundaryQueryShape,
+) {
+  const readers = historySequenceReaders(database.db);
+  let read = readers.get(shape);
+  if (!read) {
+    read = prepareSqliteQueryTakeFirstSync<
+      HistorySequenceParameters,
+      { event_count: number; navigation_valid: number | null }
+    >(database.db, (parameter) =>
+      selectVisibleHistoryBoundaries(
+        database,
+        parameter((params) => params.sessionId),
+        shape,
+        shape === "reset" ? parameter((params) => params.boundaryActivePosition) : undefined,
+      )
+        .where(
+          "active.active_position",
+          "<",
+          parameter((params) => params.beforeActivePosition),
+        )
+        .select((eb) => [
+          eb.fn.countAll<number>().as("event_count"),
+          eb.fn.min(historyNavigationValidSql(database.db)).as("navigation_valid"),
+        ]),
+    );
+    readers.set(shape, read);
+  }
+  return read;
+}
+
+/**
+ * Display seq of one active message, equal to `resolveHistoryMessageSequence` over the full
+ * projection: its logical message position plus the visible boundaries before it in the window.
+ */
+export function resolveVisibleHistoryMessageSequenceAt(
+  projection: CurrentTranscriptProjection,
+  entry: { activePosition: number; messagePosition: number },
+): number | undefined {
+  if (projection.state.activeEventCount === projection.state.activeMessageCount) {
+    return entry.messagePosition + 1;
+  }
+  const visible = resolveVisibleMessagePositions(projection);
+  const logicalPosition =
+    entry.messagePosition >= visible.postStart
+      ? visible.kept.length + entry.messagePosition - visible.postStart
+      : visible.kept.indexOf(entry.messagePosition);
+  if (logicalPosition < 0) {
+    return undefined;
+  }
+  const windowStart = visible.boundaryActivePosition ?? 0;
+  const readCount = getHistorySequenceReader(
+    projection.database,
+    resolveHistoryBoundaryQueryShape(projection, visible.boundaryActivePosition),
+  );
+  const count = readCount({
+    sessionId: projection.resolved.sessionId,
+    boundaryActivePosition: windowStart,
+    beforeActivePosition: entry.activePosition,
+  });
+  assertTranscriptNavigationValid(count?.navigation_valid ?? undefined);
+  const unindexed = readUnindexedHistoryControls(projection).filter(
+    (row) =>
+      isVisibleHistoryNonMessageEvent(row.event) &&
+      row.active_position >= windowStart &&
+      row.active_position < entry.activePosition,
+  );
+  return logicalPosition + 1 + (count?.event_count ?? 0) + unindexed.length;
+}
+
 export function resolveVisibleHistoryProjection(
   projection: CurrentTranscriptProjection,
 ): VisibleHistoryProjection {

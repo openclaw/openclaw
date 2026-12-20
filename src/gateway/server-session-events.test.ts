@@ -618,9 +618,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
           storePath: "/tmp/explicit-sessions.json",
         },
       });
-      await vi.waitFor(() =>
-        expect(readSessionMessageCountAsyncMock).toHaveBeenCalledOnce(),
-      );
+      await vi.waitFor(() => expect(readSessionMessageCountAsyncMock).toHaveBeenCalledOnce());
       const secondTask = handler({
         ...directUpdate("ordered-2", "second"),
         sessionKey: secondSessionKey,

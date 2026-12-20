@@ -42,7 +42,7 @@ export function sqliteMessageEventWithSeq(
 
 export function projectTranscriptEntryMessage(
   entry: unknown,
-  seq: number,
+  seq: number | undefined,
   transcriptPosition?: TranscriptDisplayPosition,
 ): unknown {
   if (!isVisibleTranscriptRecord(entry)) {
@@ -62,7 +62,7 @@ export function projectTranscriptEntryMessage(
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
       transcriptPosition,
-      seq,
+      ...(seq !== undefined ? { seq } : {}),
     });
   }
   const parsedTimestamp =
@@ -121,7 +121,7 @@ export function projectTranscriptEntryMessage(
 export function projectCommittedTranscriptMessage(
   message: unknown,
   anchor: TranscriptEntryAnchor,
-): { message: unknown; seq: number; transcriptPosition: TranscriptDisplayPosition } {
+): { message: unknown; seq: number | undefined; transcriptPosition: TranscriptDisplayPosition } {
   const backend =
     isIncognitoSessionKey(anchor.sessionKey) ||
     resolveExplicitIncognitoAgentSqliteTarget(anchor.storePath, { agentId: anchor.agentId })
@@ -141,7 +141,7 @@ export function projectCommittedTranscriptMessage(
     activity,
     (id) => (id === activity?.afterEntryId && afterRawSeq != null ? afterRawSeq : undefined),
   );
-  const seq = anchor.activeMessagePosition + 1;
+  const seq = anchor.displaySeq;
   return {
     message: projectTranscriptEntryMessage(
       {

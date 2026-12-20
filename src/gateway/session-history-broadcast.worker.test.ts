@@ -53,68 +53,65 @@ async function seedBroadcastHistory(storePath: string) {
 }
 
 it("awaits the stored count read without host SQLite before broadcasting", () =>
-    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const { target, readers, handler, broadcastToConnIds } = await seedBroadcastHistory(
-        state.statePath("broadcast.sqlite"),
-      );
-      const heldGate = createEnteredGate();
-      const hold =
-        <Args extends unknown[], T>(read: (...args: Args) => Promise<T>) =>
-        async (...args: Args): Promise<T> => {
-          const result = await read(...args);
-          await heldGate.hold();
-          return result;
-        };
-      readSessionMessageCountAsyncMock.mockImplementation(
-        hold(readers.readSessionMessageCountAsync),
-      );
-      const snapshot = vi.spyOn(projection, "withCurrentProjectionSnapshot");
-      const sql = observeMainThreadSql();
-      sql.calibrate();
-      let eventLoopProgress = false;
-      let progressedBeforeDelivery = false;
-      broadcastToConnIds.mockImplementation(() => {
-        progressedBeforeDelivery = eventLoopProgress;
-      });
-      const pending = handler({
-        target,
-        message: { role: "assistant", content: "Queued answer" },
-      });
-      try {
-        await Promise.race([
-          heldGate.entered,
-          pending.then(() => {
-            throw new Error("Broadcast completed before its stored read result was held");
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { target, readers, handler, broadcastToConnIds } = await seedBroadcastHistory(
+      state.statePath("broadcast.sqlite"),
+    );
+    const heldGate = createEnteredGate();
+    const hold =
+      <Args extends unknown[], T>(read: (...args: Args) => Promise<T>) =>
+      async (...args: Args): Promise<T> => {
+        const result = await read(...args);
+        await heldGate.hold();
+        return result;
+      };
+    readSessionMessageCountAsyncMock.mockImplementation(hold(readers.readSessionMessageCountAsync));
+    const snapshot = vi.spyOn(projection, "withCurrentProjectionSnapshot");
+    const sql = observeMainThreadSql();
+    sql.calibrate();
+    let eventLoopProgress = false;
+    let progressedBeforeDelivery = false;
+    broadcastToConnIds.mockImplementation(() => {
+      progressedBeforeDelivery = eventLoopProgress;
+    });
+    const pending = handler({
+      target,
+      message: { role: "assistant", content: "Queued answer" },
+    });
+    try {
+      await Promise.race([
+        heldGate.entered,
+        pending.then(() => {
+          throw new Error("Broadcast completed before its stored read result was held");
+        }),
+      ]);
+      await setImmediate();
+      eventLoopProgress = true;
+      expect(broadcastToConnIds).not.toHaveBeenCalled();
+      sql.expectIdle();
+      heldGate.release();
+      await pending;
+      expect(broadcastToConnIds).toHaveBeenCalledWith(
+        "session.message",
+        expect.objectContaining({
+          messageSeq: 2,
+          message: expect.objectContaining({
+            content: "Queued answer",
           }),
-        ]);
-        await setImmediate();
-        eventLoopProgress = true;
-        expect(broadcastToConnIds).not.toHaveBeenCalled();
-        sql.expectIdle();
-        heldGate.release();
-        await pending;
-        expect(broadcastToConnIds).toHaveBeenCalledWith(
-          "session.message",
-          expect.objectContaining({
-            messageSeq: 2,
-            message: expect.objectContaining({
-              content: "Queued answer",
-            }),
-          }),
-          expect.any(Set),
-          {
-            sessionEventSubscriptionKeys: [target.sessionKey],
-            prepareSessionProjection: expect.any(Function),
-          },
-        );
-        expect(progressedBeforeDelivery).toBe(true);
-        sql.expectIdle();
-        expect(snapshot).not.toHaveBeenCalled();
-      } finally {
-        heldGate.release();
-        await pending.catch(() => undefined);
-        sql.restore();
-        snapshot.mockRestore();
-      }
-    }),
-);
+        }),
+        expect.any(Set),
+        {
+          sessionEventSubscriptionKeys: [target.sessionKey],
+          prepareSessionProjection: expect.any(Function),
+        },
+      );
+      expect(progressedBeforeDelivery).toBe(true);
+      sql.expectIdle();
+      expect(snapshot).not.toHaveBeenCalled();
+    } finally {
+      heldGate.release();
+      await pending.catch(() => undefined);
+      sql.restore();
+      snapshot.mockRestore();
+    }
+  }));

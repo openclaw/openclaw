@@ -3,8 +3,8 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
-import type { TranscriptEventAppendOptions } from "./session-accessor.sqlite-contract.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
+import type { TranscriptEventAppendOptions } from "./session-accessor.sqlite-contract.js";
 import { pruneSessionActorMemoryReactions } from "./session-actor-memory-reactions.js";
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";

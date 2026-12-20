@@ -11,8 +11,10 @@ import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-navigation.js";
+import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
 import {
   getActiveTranscriptKysely,
+  readCurrentProjectionSnapshot,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -81,8 +83,33 @@ function readTranscriptEntrySeqInTransaction(
   )?.seq;
 }
 
+function readCommittedDisplaySeq(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  anchor: TranscriptEntryAnchor,
+): number | undefined {
+  const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+    const active = executeSqliteQueryTakeFirstSync(
+      database.db,
+      getActiveTranscriptKysely(database)
+        .selectFrom("session_transcript_active_events")
+        .select("active_position")
+        .where("session_id", "=", resolved.sessionId)
+        .where("event_seq", "=", anchor.rawSeq)
+        .limit(1),
+    );
+    return active
+      ? resolveVisibleHistoryMessageSequenceAt(projection, {
+          activePosition: active.active_position,
+          messagePosition: anchor.activeMessagePosition,
+        })
+      : undefined;
+  });
+  return result.kind === "value" ? result.value : undefined;
+}
+
 export function stampCommittedTranscriptEntryAnchor(
-  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor | undefined,
   committed: { timestamp: string; message: unknown },
@@ -98,10 +125,12 @@ export function stampCommittedTranscriptEntryAnchor(
       : activity.afterEntryId === null
         ? null
         : readTranscriptEntrySeqInTransaction(database, resolved, activity.afterEntryId);
+  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor);
   return Object.freeze({
     ...anchor,
     ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
     ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
+    ...(displaySeq !== undefined ? { displaySeq } : {}),
   });
 }
 

@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import {
   jsonLastStringValue,
@@ -285,7 +286,7 @@ export function readTranscriptMirrorFacts(
                 row,
               })
             : undefined;
-          const timestamp = event && "timestamp" in event ? event.timestamp : undefined;
+          const timestamp = asOptionalRecord(event)?.timestamp;
           const anchor =
             typeof timestamp === "string"
               ? stampCommittedTranscriptEntryAnchor(database, resolved, entryAnchor, {

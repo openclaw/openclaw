@@ -6,13 +6,25 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
-import { appendTranscriptEvent, waitForSessionTranscriptProjection } from "./session-accessor.js";
-import { buildVisibleHistoryProjection } from "./session-accessor.sqlite-history-projection.js";
+import {
+  appendTranscriptEvent,
+  appendTranscriptMessage,
+  waitForSessionTranscriptProjection,
+} from "./session-accessor.js";
+import {
+  buildVisibleHistoryProjection,
+  resolveHistoryMessageSequence,
+  resolveVisibleHistoryMessageSequenceAt,
+} from "./session-accessor.sqlite-history-projection.js";
 import {
   persistHistory,
   useHistoryEventScope,
 } from "./session-accessor.sqlite-history.test-support.js";
-import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
+import {
+  readCurrentProjectionSnapshot,
+  type CurrentTranscriptProjection,
+} from "./session-accessor.sqlite-projection-read.js";
+import { resolveVisibleMessagePositions } from "./session-accessor.sqlite-reset-window.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
@@ -128,5 +140,115 @@ it("reads history boundary sizes without the payload overflow pages", async () =
     }
   } finally {
     fs.rmSync(copyDir, { recursive: true, force: true });
+  }
+});
+
+function readProjection<T>(
+  target: typeof scope,
+  read: (projection: CurrentTranscriptProjection) => T,
+): T {
+  const resolved = resolveSqliteTranscriptScope(target);
+  const result = withOpenClawAgentDatabaseReadOnly(
+    (database) => readCurrentProjectionSnapshot(database, resolved, read),
+    toDatabaseOptions(resolved),
+  );
+  if (result.kind !== "value") {
+    throw new Error("projection unavailable");
+  }
+  return result.value;
+}
+
+function projectedSequence(projection: CurrentTranscriptProjection, messagePosition: number) {
+  return resolveHistoryMessageSequence(
+    resolveVisibleMessagePositions(projection),
+    buildVisibleHistoryProjection(projection),
+    messagePosition,
+  );
+}
+
+it("stamps each committed append with the seq the visible history projection assigns", async () => {
+  for (let seed = 1; seed <= 12; seed += 1) {
+    let state = seed * 2_654_435_761;
+    const random = () => {
+      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return state / 2_147_483_648;
+    };
+    const target = { ...scope, sessionId: `seq-${seed}`, sessionKey: `agent:main:seq-${seed}` };
+    const messageIds: string[] = [];
+    let parentId: string | null = null;
+    for (let step = 0; step < 60; step += 1) {
+      const id = `e${step}`;
+      const roll = random();
+      if (roll < 0.62 || messageIds.length === 0) {
+        const role = roll < 0.06 ? "toolResult" : step % 2 ? "assistant" : "user";
+        const message =
+          role === "toolResult"
+            ? { role, toolCallId: `call-${step}`, toolName: "read", content: [], isError: false }
+            : { role, content: `${role} ${step}` };
+        const appended = await appendTranscriptMessage(target, { eventId: id, parentId, message });
+        const anchor = appended.anchor!;
+        const expected = readProjection(target, (projection) =>
+          projectedSequence(projection, anchor.activeMessagePosition),
+        );
+        expect({ seed, step, seq: anchor.displaySeq }).toEqual({ seed, step, seq: expected });
+        messageIds.push(id);
+      } else if (roll < 0.7) {
+        await appendTranscriptEvent(target, {
+          type: "custom",
+          id,
+          parentId,
+          customType: "openclaw:bootstrap-context:full",
+        });
+      } else if (roll < 0.78) {
+        await appendTranscriptEvent(target, {
+          type: "custom_message",
+          id,
+          parentId,
+          customType: "note",
+          content: `note ${step}`,
+          display: random() < 0.6,
+        });
+      } else if (roll < 0.9) {
+        await appendTranscriptEvent(target, {
+          type: "compaction",
+          id,
+          parentId,
+          summary: `summary ${step}`,
+          firstKeptEntryId: messageIds[Math.floor(random() * messageIds.length)],
+          tokensBefore: 1,
+        });
+      } else {
+        await appendTranscriptEvent(target, {
+          type: "reset",
+          id,
+          parentId,
+          reason: "reset",
+          timestamp: new Date().toISOString(),
+        });
+      }
+      parentId = id;
+    }
+    await waitForSessionTranscriptProjection(target);
+    readProjection(target, (projection) => {
+      for (let position = 0; position < projection.state.activeMessageCount; position += 1) {
+        const expected = projectedSequence(projection, position);
+        if (expected === undefined) {
+          continue;
+        }
+        const active = projection.database.db
+          .prepare(
+            "SELECT active_position FROM session_transcript_active_events WHERE session_id = ? AND message_position = ?",
+          )
+          .get(target.sessionId, position) as { active_position: number };
+        expect({ seed, position, seq: expected }).toEqual({
+          seed,
+          position,
+          seq: resolveVisibleHistoryMessageSequenceAt(projection, {
+            activePosition: active.active_position,
+            messagePosition: position,
+          }),
+        });
+      }
+    });
   }
 });

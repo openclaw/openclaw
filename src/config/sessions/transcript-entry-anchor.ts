@@ -15,6 +15,8 @@ export type TranscriptEntryAnchor = Readonly<{
   recordTimestampMs?: number;
   /** Writer-stamped raw sequence of a nested tool activity's `afterEntryId`; `null` when it has none. */
   activityAfterRawSeq?: number | null;
+  /** Writer-stamped visible-history seq of the committed entry, as history reads number it. */
+  displaySeq?: number;
 }>;
 
 export function sameTranscriptEntryAnchor(
@@ -66,6 +68,7 @@ export function snapshotTranscriptEntryAnchor(
     ...(anchor.activityAfterRawSeq !== undefined
       ? { activityAfterRawSeq: anchor.activityAfterRawSeq }
       : {}),
+    ...(anchor.displaySeq !== undefined ? { displaySeq: anchor.displaySeq } : {}),
   };
 }
 
