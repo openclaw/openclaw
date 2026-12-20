@@ -46,6 +46,7 @@ const SUSPENDED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 type CompletionMutation = {
   subagent: SubagentRunRecord;
   retire?: boolean;
+  cleanupHandled?: boolean;
 };
 const noMutation = (applied: boolean | null): SubagentCompletionMutationResult => ({
   applied,
@@ -157,7 +158,8 @@ function prepareHistorySettledCompletion(
   markDelivered(subagent, now);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
-  return { subagent };
+  // SQLite clears unfinished cleanup on restore. Keep the live attempt in the receipt.
+  return { subagent, cleanupHandled: expected.cleanupHandled };
 }
 
 function commitCompletionMutations(
@@ -166,9 +168,9 @@ function commitCompletionMutations(
 ): SubagentCompletionMutationResult {
   const rows = mutations
     .filter((mutation) => !mutation.retire)
-    .map(({ subagent }) => ({
+    .map(({ subagent, cleanupHandled = subagent.cleanupHandled }) => ({
       row: bindSubagentRunRecord(subagent),
-      cleanupHandled: subagent.cleanupHandled,
+      cleanupHandled,
     }));
   const retired = mutations.filter((mutation) => mutation.retire);
   const retiredRunIds = retired.map(({ subagent }) => subagent.runId);

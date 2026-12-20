@@ -199,24 +199,30 @@ describe("native subagent completion worker admission", () => {
     });
   });
 
-  it("reconciles an already-consumed pending history result", async () => {
-    await withAdmissionState(async ({ runId, owner, context }) => {
-      await updateCompletionOwner(runId, (current) => ({
-        ...current,
-        delivery: {
-          ...current.delivery!,
-          requesterDelivery: { state: "consumed", runId: "consumed-requester", at: Date.now() },
-        },
-      }));
-      expect(
-        await settleSubagentCompletionInHistory({
-          subagent: expectDefined(subagentRuns.get(runId), "consumed owner"),
-          context,
-        }),
-      ).toBe(true);
-      expect(owner()?.delivery?.status).toBe("delivered");
-    });
-  });
+  it.each([true, false])(
+    "reconciles an already-consumed pending history result with cleanupHandled=%s",
+    async (cleanupHandled) => {
+      await withAdmissionState(async ({ runId, owner, context }) => {
+        await updateCompletionOwner(runId, (current) => ({
+          ...current,
+          cleanupHandled,
+          delivery: {
+            ...current.delivery!,
+            requesterDelivery: { state: "consumed", runId: "consumed-requester", at: Date.now() },
+          },
+        }));
+        expect(
+          await settleSubagentCompletionInHistory({
+            subagent: expectDefined(subagentRuns.get(runId), "consumed owner"),
+            context,
+          }),
+        ).toBe(true);
+        // A live cleanup still owns its attempt. A restored process must be able to retry it.
+        expect(owner()).toMatchObject({ delivery: { status: "delivered" }, cleanupHandled: false });
+        expect(subagentRuns.get(runId)?.cleanupHandled).toBe(cleanupHandled);
+      });
+    },
+  );
 
   it("commits queue and native owner atomically, then acknowledges replay without rewriting them", async () => {
     await withAdmissionState(async ({ input, database, admit, owner, runId }) => {
