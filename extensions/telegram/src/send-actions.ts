@@ -28,7 +28,10 @@ type TelegramReactionOpts = Omit<TelegramMessageActionOpts, "notify"> & {
 };
 
 type TelegramTypingOpts = Omit<TelegramApiCallOpts, "gatewayClientScopes"> &
-  Pick<TelegramSendOpts, "messageThreadId" | "signal" | "assertPlatformSendAuthorized">;
+  Pick<
+    TelegramSendOpts,
+    "messageThreadId" | "expectedThreadChatId" | "signal" | "assertPlatformSendAuthorized"
+  >;
 
 export async function getTelegramAllowedReactions(
   chatId: string | number,

@@ -171,7 +171,7 @@ async function sendTelegramHeartbeatTyping(
   await sendTypingTelegram(to, {
     cfg,
     ...(accountId ? { accountId } : {}),
-    messageThreadId: parseTelegramThreadId(threadId),
+    ...parseTelegramOutboundThread(threadId),
     ...guard,
   });
 }
@@ -182,17 +182,11 @@ const telegramChannelOutbound = createTelegramOutboundAdapter({
     if (hint?.kind !== "approval-pending" || hint.approvalKind !== "exec") {
       return;
     }
-    const threadId =
-      typeof target.threadId === "number"
-        ? target.threadId
-        : typeof target.threadId === "string"
-          ? parseTelegramThreadId(target.threadId)
-          : undefined;
     const { sendTypingTelegram } = await loadTelegramSendModule();
     await sendTypingTelegram(target.to, {
       cfg,
       accountId: target.accountId ?? undefined,
-      ...(threadId !== undefined ? { messageThreadId: threadId } : {}),
+      ...parseTelegramOutboundThread(target.threadId),
     }).catch(() => {});
   },
   shouldTreatDeliveredTextAsVisible: ({ kind }) => kind !== "final",

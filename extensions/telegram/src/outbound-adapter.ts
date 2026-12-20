@@ -283,6 +283,7 @@ export async function sendTelegramPayloadMessages(params: {
       cfg: params.baseOpts.cfg,
       accountId: params.baseOpts.accountId,
       gatewayClientScopes: params.baseOpts.gatewayClientScopes,
+      expectedThreadChatId: params.baseOpts.expectedThreadChatId,
       signal: params.baseOpts.signal,
       assertPlatformSendAuthorized: params.baseOpts.assertPlatformSendAuthorized,
       verbose: false,

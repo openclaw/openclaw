@@ -70,6 +70,7 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
     const chatId = await resolveAndPersistChatId(context, {
       lookupTarget: parseTelegramTarget(rawTarget).chatId,
       persistTarget: rawTarget,
+      expectedThreadChatId: opts.expectedThreadChatId,
       verbose: opts.verbose,
       gatewayClientScopes: writebackAuthority === "internal" ? undefined : opts.gatewayClientScopes,
     });

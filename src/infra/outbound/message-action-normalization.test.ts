@@ -88,7 +88,7 @@ describe("normalizeMessageActionInput", () => {
     const args = { target: "C1", threadId: "   " };
     const plugin = { ...forum, threading: { deliveryThreadIds: { send: () => "  " } } };
     expect(() => normalizeArgs({ action: "send", args, plugin })).toThrow("nonempty string");
-    expect(normalizeArgs({ action: "send", args, plugin: channel })).not.toHaveProperty("threadId");
+    expect(normalizeArgs({ action: "send", args, plugin: forum })).not.toHaveProperty("threadId");
   });
 
   it("normalizes delivery thread IDs before deciding whether to inherit", () => {

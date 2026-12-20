@@ -73,7 +73,9 @@ export type TelegramThreadedSendOpts = TelegramApiCallOpts &
   >;
 
 export type TelegramMessageActionOpts = TelegramApiCallOpts &
-  Pick<TelegramSendOpts, "signal" | "assertPlatformSendAuthorized"> & { notify?: boolean };
+  Pick<TelegramSendOpts, "signal" | "expectedThreadChatId" | "assertPlatformSendAuthorized"> & {
+    notify?: boolean;
+  };
 
 export type TelegramSendResult = {
   messageId: string;

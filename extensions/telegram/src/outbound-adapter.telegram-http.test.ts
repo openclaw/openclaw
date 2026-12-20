@@ -613,6 +613,66 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     },
   );
 
+  it.each(["reaction", "reaction with text", "heartbeat", "approval"] as const)(
+    "checks the resolved forum before a %s prelude",
+    async (kind) => {
+      const to = "@builds_forum";
+      const threadId = "-100123:topic:77";
+      let chatId = -100456;
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+      const invoke = async () => {
+        if (kind === "heartbeat") {
+          return telegramPlugin.heartbeat!.sendTyping!({ cfg, to, threadId });
+        }
+        if (kind === "approval") {
+          return telegramPlugin.outbound!.beforeDeliverPayload!({
+            cfg,
+            target: { channel: "telegram", to, threadId },
+            payload: { text: "Ready?" },
+            hint: { kind: "approval-pending", approvalKind: "exec" },
+          });
+        }
+        return sendPayload(
+          {
+            text: kind === "reaction" ? "" : "Ready",
+            channelData: { telegram: { reaction: { emoji: "👍", replyToId: "777" } } },
+          },
+          { to, threadId },
+        );
+      };
+      if (kind === "approval") {
+        await invoke();
+      } else {
+        await expect(invoke()).rejects.toThrow(/belongs to another chat/);
+      }
+      expectMethods("getChat");
+      expectFields({ chat_id: to });
+      chatId = -100123;
+      await invoke();
+      const typing = kind === "heartbeat" || kind === "approval";
+      const text = kind === "reaction with text";
+      expectMethods(
+        "getChat",
+        "getChat",
+        typing ? "sendChatAction" : "setMessageReaction",
+        ...(text ? ["getChat", "sendMessage"] : []),
+      );
+      expectFields({ chat_id: to }, 1);
+      expectFields(
+        {
+          chat_id: "-100123",
+          ...(typing ? { action: "typing", message_thread_id: 77 } : { message_id: 777 }),
+        },
+        2,
+      );
+      if (text) {
+        expectFields({ chat_id: to }, 3);
+        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 4);
+      }
+    },
+  );
+
   it("routes a registered poll through a legacy topic destination", async () => {
     const result = await telegramOutbound.sendPoll!({
       cfg,
