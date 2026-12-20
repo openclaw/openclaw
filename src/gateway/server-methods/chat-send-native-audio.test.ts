@@ -423,9 +423,19 @@ it.each([
   { parent: "openclaw", runtime: "missing", accepted: false },
   { parent: "google-gemini-cli", runtime: "openclaw", unavailable: true, accepted: false },
   { parent: "openclaw", runtime: "auto", accepted: true },
+  { parent: "openclaw", harness: "codex", locked: true, accepted: false },
+  { parent: "openclaw", harness: "codex", locked: false, accepted: true },
+  { parent: "openclaw", runtime: "openclaw", harness: "codex", locked: true, accepted: false },
+  {
+    parent: "openclaw",
+    runtime: "google-gemini-cli",
+    harness: "openclaw",
+    locked: true,
+    accepted: true,
+  },
 ])(
-  "checks a retained recording on runtime $runtime instead of $parent (accepted: $accepted)",
-  async ({ parent, runtime, unavailable, accepted }) => {
+  "checks a retained recording on runtime $runtime over $parent (harness: $harness, locked: $locked, accepted: $accepted)",
+  async ({ parent, runtime, harness, locked, unavailable, accepted }) => {
     await withOpenClawTestState({ label: "runtime-recording" }, async (state) => {
       const params = attachmentParams("runtime-recording", "clip.wav", wav);
       assert(params.attachments[0]);
@@ -437,7 +447,14 @@ it.each([
       });
       const { result, respond } = await prepareAttachmentFixture({
         params,
-        session: { cfg: enabledConfig(state), entry: { agentRuntimeOverride: runtime } },
+        session: {
+          cfg: enabledConfig(state),
+          entry: {
+            agentRuntimeOverride: runtime,
+            agentHarnessId: harness,
+            modelSelectionLocked: locked,
+          },
+        },
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),

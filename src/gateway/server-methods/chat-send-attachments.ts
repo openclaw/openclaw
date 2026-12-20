@@ -9,6 +9,7 @@ import { findModelCatalogEntry, findModelInCatalog } from "../../agents/model-ca
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
@@ -108,7 +109,10 @@ export async function prepareChatSendAttachments(params: {
       assertInputCurrent();
       const { provider, model } = resolvedSessionModel;
       const row = findModelInCatalog(models ?? [], provider, model);
-      const runtime = normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride);
+      const pinned = resolveSessionPinnedHarnessId(sessionEntry);
+      const runtime = isDefaultAgentRuntimeId(pinned)
+        ? normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride)
+        : pinned;
       const selected =
         isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
           ? row
