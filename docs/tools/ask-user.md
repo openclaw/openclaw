@@ -123,6 +123,8 @@ For a step on a desktop already observed by `computer` in this run, the agent in
 - Cloud desktop: `{ kind: "environment", environmentId }`. The Gateway admits only
   an environment attached to or running that task.
 
+Native desktop presentation requires a compatible app build with the desktop
+handoff adapter; Gateway support alone does not add it to an older app.
 Host and node handoffs require the existing desktop source to be enabled and
 available; metadata grants no desktop or computer-control permission. The
 question retains its existing request ID, session, and run identity. **Open

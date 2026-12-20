@@ -13,8 +13,9 @@ typed layout and navigation surface, not screenshot capture or browser
 automation.
 
 The full tool is exposed when the originating client advertises the
-`ui-commands` capability. iOS and Android advertise `ui-desktop-commands` for
-the narrower desktop presentation surface described below. The selected person's requesting Control UI must still be
+`ui-commands` capability. Compatible iOS and Android builds advertise
+`ui-desktop-commands` for the narrower desktop presentation surface described
+below. The selected person's requesting Control UI must still be
 connected when the tool runs; otherwise the Gateway returns `UNAVAILABLE`.
 
 A client advertises `ui-commands` in the `caps` array it sends during the
@@ -86,8 +87,9 @@ the typed `ui.command` event to the requesting browser.
 
 ## Native desktop presentation
 
-iOS and Android expose only `desktop_show` and `desktop_hide`. A show command
-requires the exact `environmentId` source ID:
+Native clients that advertise `ui-desktop-commands` expose only `desktop_show`
+and `desktop_hide`. This requires a compatible app build as well as Gateway
+support. A show command requires the exact `environmentId` source ID:
 
 ```json
 { "action": "desktop_show", "environmentId": "gateway" }
