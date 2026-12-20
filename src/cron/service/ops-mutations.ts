@@ -378,7 +378,7 @@ export async function resolveLastCronChannel(
     return undefined;
   }
   const route = {
-    agentId: job.agentId ?? defaultAgentId,
+    agentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId),
     sessionKey: resolveCronDeliverySessionKey(job),
   };
   try {

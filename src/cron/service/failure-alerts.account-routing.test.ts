@@ -268,6 +268,10 @@ async function withLastChats(
       resolveGatewayCronOriginDeliveryContext(route, resolveCronTarget);
     for (const [sessionKey, route] of Object.entries(routes)) {
       const agentId = sessionKey.split(":")[1];
+      fixture.cfg.agents = {
+        ...fixture.cfg.agents,
+        entries: { ...fixture.cfg.agents?.entries, [agentId]: {} },
+      };
       const storePath = resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId });
       await updateSessionLastRoute({ storePath, sessionKey, ...route });
     }
@@ -295,6 +299,11 @@ it.each([
   ["its own session", { sessionKey: "agent:main:report" }, { "agent:main:report": slackReports }],
   ["the agent main session", {}, { "agent:main:main": slackReports }],
   ["the default agent", { agentId: undefined }, { "agent:main:main": slackReports }],
+  [
+    "another agent's session",
+    { agentId: undefined, sessionKey: "agent:ops:report" },
+    { "agent:ops:report": slackReports, "agent:main:main": { channel: "telegram", to: "7" } },
+  ],
   [
     "a session target",
     { sessionKey: "agent:main:execution", sessionTarget: "session:agent:main:report" },
