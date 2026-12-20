@@ -83,43 +83,36 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
 
 export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
   const raw = readStringOrNumberParam(params, "threadId");
-  if (!raw?.includes(":")) {
-    return readTelegramThreadId(params);
+  const selected =
+    readTelegramPositiveIntegerParam(params, "messageThreadId") ??
+    (raw?.includes(":") ? raw : readTelegramPositiveIntegerParam(params, "threadId"));
+  if (selected === undefined) {
+    return undefined;
   }
-  // Native sends and polls prefer messageThreadId even when a second ID
-  // names a different chat. Validate the scope only if it actually wins.
-  const native = readTelegramPositiveIntegerParam(params, "messageThreadId");
-  if (native !== undefined) {
-    return native;
-  }
-  const { messageThreadId: id, expectedThreadChatId } = parseTelegramOutboundThread(raw);
-  if (!expectedThreadChatId || !id || id < 0 || !Number.isSafeInteger(id)) {
+  const { messageThreadId: id, expectedThreadChatId } = parseTelegramOutboundThread(selected);
+  if (
+    typeof selected === "string" &&
+    (!expectedThreadChatId || !id || id < 0 || !Number.isSafeInteger(id))
+  ) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
   const resolve = (to: string) => {
     const target = parseTelegramTarget(to);
-    const { threadId } = resolveTelegramDeliveryRoute(target, raw);
+    const { threadId } = resolveTelegramDeliveryRoute(target, selected);
     if (
       threadId === undefined ||
-      (!normalizeTelegramLookupTarget(target.chatId)?.startsWith("@") &&
+      (expectedThreadChatId &&
+        !normalizeTelegramLookupTarget(target.chatId)?.startsWith("@") &&
         expectedThreadChatId !== target.chatId)
     ) {
       throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
     }
     return threadId;
   };
-  resolve.scopedThreadId = raw;
-  return resolve;
-}
-
-export function resolveTelegramActionThread(params: Record<string, unknown>, to: string) {
-  const select = readTelegramDeliveryThreadId(params);
-  if (typeof select === "function") {
-    return select(to);
+  if (typeof selected === "string") {
+    resolve.scopedThreadId = selected;
   }
-  return select === undefined
-    ? undefined
-    : resolveTelegramDeliveryRoute(parseTelegramTarget(to), select).threadId;
+  return resolve;
 }
 
 export function readTelegramThreadControlTarget(

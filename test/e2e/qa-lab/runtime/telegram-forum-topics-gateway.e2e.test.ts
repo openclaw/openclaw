@@ -24,6 +24,8 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const archive = { ...chat, id: -1002, title: "Archive forum" };
   const archiveParent = String(archive.id);
   const alias = "@archive_forum";
+  const inbox = { id: -1006, type: "supergroup", title: "QA inbox", is_direct_messages: true };
+  const inboxTarget = String(inbox.id) + ":direct-topic:42";
   const archiveTopic = `${archiveParent}:topic:77`;
   const api = createTelegramApi({
     token,
@@ -31,6 +33,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
     chat,
     topicId: 77,
     getChat(chatId) {
+      if (chatId === String(inbox.id)) {
+        return inbox;
+      }
       if (chatId === archiveParent || chatId === alias) {
         return archive;
       }
@@ -58,7 +63,12 @@ test("a Telegram topic keeps its address through operator actions and a General 
             telegram: telegramProofChannel(apiRoot, token, {
               commands: { native: false },
               actions: { manageForumTopics: true, deleteForumTopic: true },
-              groups: { "-1001": {}, [archiveParent]: {}, "-1005": { enabled: false } },
+              groups: {
+                "-1001": {},
+                [archiveParent]: {},
+                [inbox.id]: {},
+                "-1005": { enabled: false },
+              },
             }),
             mutateConfig: (cfg) => {
               bindTelegramProof(cfg);
@@ -238,6 +248,33 @@ test("a Telegram topic keeps its address through operator actions and a General 
             ["FORUM-REPLY", archiveParent, 77],
           ]);
         expect(await savedTopic()).toBe(sessionKey);
+        const inboxStart = api.calls.length;
+        await send(inboxTarget, "77", "Inbox");
+        await act("send", { to: inboxTarget, messageThreadId: 77, message: "Native inbox" });
+        await expect(
+          gateway.call("poll", {
+            channel: "telegram",
+            accountId: "proof",
+            to: inboxTarget,
+            threadId: "77",
+            question: "Ship?",
+            options: ["Yes", "No"],
+            idempotencyKey: "inbox-poll",
+          }),
+        ).rejects.toThrow(/polls are not supported in channel Direct Messages/);
+        const inboxWrites = api.calls
+          .slice(inboxStart)
+          .filter(({ method }) => method === "sendMessage" || method === "sendPoll");
+        expect(inboxWrites).toMatchObject(
+          ["Inbox", "Native inbox"].map((text) => ({
+            method: "sendMessage",
+            body: { text, direct_messages_topic_id: 42 },
+          })),
+        );
+        for (const { body } of inboxWrites) {
+          expect(String(body.chat_id)).toBe(String(inbox.id));
+          expect(body).not.toHaveProperty("message_thread_id");
+        }
         await act("thread-close", topic);
         expect(await list()).toMatchObject({
           conversations: [{ target: "-1001:topic:77", label: "Deploys", thread: { closed: true } }],
@@ -339,6 +376,8 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["sendMessage", archiveParent, 77],
           ["sendMessage", archiveParent, 77],
           ["sendMessage", archiveParent, 77],
+          ["sendMessage", String(inbox.id), undefined],
+          ["sendMessage", String(inbox.id), undefined],
           ["closeForumTopic", to, 77],
           ["reopenForumTopic", to, 77],
           ["hideGeneralForumTopic", to, undefined],

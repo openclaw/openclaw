@@ -866,6 +866,26 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       expect(result.details).toMatchObject({ ok: true, receipt: { threadId: "42" } });
     });
 
+    it.each(["send", "poll"] as const)(
+      "resolves scalar and native %s hints against the recipient",
+      (action) => {
+        const parse = telegramPlugin.threading!.deliveryThreadIds![action]!;
+        for (const args of [
+          { threadId: 77 },
+          { threadId: "77" },
+          { messageThreadId: 77, threadId: scopedForum },
+        ]) {
+          const select = parse(args);
+          assert(typeof select === "function");
+          expect(select.scopedThreadId).toBeUndefined();
+          expect(select(inboxTarget)).toBe(42);
+          expect(select("@builds_forum:topic:42")).toBe(77);
+        }
+        expect(parse({})).toBeUndefined();
+        expect(parse({ threadId: null })).toBeUndefined();
+      },
+    );
+
     function selectInboxAddress() {
       const select = telegramPlugin.threading!.deliveryThreadIds!.send!({ threadId: scopedForum });
       assert(typeof select === "function");
