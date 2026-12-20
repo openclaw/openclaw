@@ -1,5 +1,7 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { closeBrowserLogin } from "../browser-login.js";
+import { browserLoginForTab, getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import {
   assertChromeMcpCdpTransportAllowed,
   resolveCdpControlPolicy,
@@ -143,11 +145,13 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     };
   };
 
-  const readTabs = async (options?: BrowserOperationOptions): Promise<BrowserTab[]> => {
+  const readTabs = async (
+    options?: BrowserOperationOptions,
+  ): Promise<{ tabs: BrowserTab[]; rawTargetIds?: Set<string> }> => {
     if (capabilities.usesChromeMcp) {
       assertChromeMcpCdpTransportAllowed(profile, getCdpControlPolicy());
       const { listChromeMcpTabs } = await getChromeMcpModule();
-      return await listChromeMcpTabs(profile.name, profile, options);
+      return { tabs: await listChromeMcpTabs(profile.name, profile, options) };
     }
 
     if (capabilities.usesPersistentPlaywright) {
@@ -197,21 +201,24 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
                   return new Map<string, number>();
                 })
             : undefined;
-        return pages
-          .filter((p) => isSelectableCdpBrowserTarget(p, options))
-          .map((p) => {
-            const webExtensionTabId = webExtensionTabIds?.get(p.targetId);
-            const tab: BrowserTab = {
-              targetId: p.targetId,
-              title: p.title,
-              url: p.url,
-              type: p.type,
-            };
-            if (webExtensionTabId !== undefined) {
-              tab.webExtensionTabId = webExtensionTabId;
-            }
-            return tab;
-          });
+        return {
+          rawTargetIds: new Set(pages.map((p) => p.targetId)),
+          tabs: pages
+            .filter((p) => isSelectableCdpBrowserTarget(p, options))
+            .map((p) => {
+              const webExtensionTabId = webExtensionTabIds?.get(p.targetId);
+              const tab: BrowserTab = {
+                targetId: p.targetId,
+                title: p.title,
+                url: p.url,
+                type: p.type,
+              };
+              if (webExtensionTabId !== undefined) {
+                tab.webExtensionTabId = webExtensionTabId;
+              }
+              return tab;
+            }),
+        };
       }
     }
 
@@ -222,8 +229,12 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       getCdpControlPolicy(),
     );
     const cdpControlPolicy = getCdpControlPolicy();
+    const rawTargetIds = new Set<string>();
     const tabs: BrowserTab[] = [];
     for (const t of raw) {
+      if (t.id) {
+        rawTargetIds.add(t.id);
+      }
       const tab: BrowserTab = {
         targetId: t.id ?? "",
         title: t.title ?? "",
@@ -245,12 +256,28 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       }
       tabs.push(tab);
     }
-    return tabs;
+    return { tabs, rawTargetIds };
   };
 
   const listTabs = async (options?: BrowserOperationOptions): Promise<BrowserTab[]> => {
-    const tabs = await readTabs(options);
+    const requests = getOptionalBrowserStateRuntime()?.loginRequests;
+    const pending = requests?.size
+      ? [...requests.values()].filter((login) => login.tab.profile === profile.name)
+      : [];
+    const { tabs, rawTargetIds } = await readTabs(options);
     options?.signal?.throwIfAborted();
+    if (rawTargetIds) {
+      for (const login of pending) {
+        const { targetId } = login.tab;
+        if (
+          !rawTargetIds.has(targetId) &&
+          requests?.get(targetId) === login &&
+          getOptionalBrowserStateRuntime()?.loginRequests === requests
+        ) {
+          await closeBrowserLogin(targetId);
+        }
+      }
+    }
     const aliased = assignTabAliases(
       runtime,
       tabs.filter((tab) => !isOperatorOnlyBrowserPageUrl(tab.url)),
@@ -283,6 +310,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     const candidates = pageTabs.filter(
       (tab) =>
         tab.targetId !== keepTargetId &&
+        !browserLoginForTab(tab.targetId) &&
         !findRetainedBrowserDashboardTab(tab.targetId, profile.name, retained),
     );
     const excessCount = pageTabs.length - MANAGED_BROWSER_PAGE_TAB_LIMIT;
@@ -300,6 +328,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         profile.name,
         () => {
           options?.signal?.throwIfAborted();
+          if (browserLoginForTab(tab.targetId)) {
+            return Promise.resolve();
+          }
           return fetchOk(
             appendCdpPath(cdpHttpBase, `/json/close/${tab.targetId}`),
             undefined,
@@ -458,7 +489,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
           while (performance.now() < deadline) {
             opts?.signal?.throwIfAborted();
-            const tabs = await readTabs(opts).catch(() => [] as BrowserTab[]);
+            const { tabs } = await readTabs(opts).catch(() => ({ tabs: [] as BrowserTab[] }));
             const found = tabs.find((t) => t.targetId === createdViaCdp.targetId);
             if (found) {
               await assertBrowserNavigationResultAllowed({ url: found.url, ...ssrfPolicyOpts });

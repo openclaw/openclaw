@@ -1,5 +1,3 @@
-export const GOOGLE_PLAN_DEFAULT_MODEL_ID = "gemini-4-hydrogen";
-
 export const GOOGLE_PLAN_MODEL_IDS: ReadonlySet<string> = new Set([
   "gemini-helium",
   "gemini-4-hydrogen",

@@ -4,6 +4,7 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentIdentityResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
@@ -130,7 +131,18 @@ export function createAgentIdentityCapability(
     if (identityChanged || accessLost) {
       identities.clear();
     } else if (connected && hadIdentities) {
-      void capability.ensure([...identities.keys()]);
+      const generation = connectionGeneration;
+      const refresh = () => capability.ensure([...identities.keys()]);
+      const reply = cachedClient && pendingReconnectReply(cachedClient);
+      if (reply) {
+        void reply.then((resume) => {
+          if (resume && generation === connectionGeneration) {
+            void refresh();
+          }
+        });
+      } else {
+        void refresh();
+      }
     }
     if ((identityChanged || accessLost) && hadIdentities) {
       publish();

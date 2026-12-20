@@ -27,6 +27,7 @@ import { readPreferredGitChannelTarget } from "../infra/update-runner-git-target
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { databaseFixture } from "../state/database-preflight-fixtures.test-support.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -1202,9 +1203,12 @@ describe("package release conversion", () => {
   });
 
   it.each(["git", "package"] as const)(
-    "refuses an older %s schema before staging",
+    "reports database checks before refusing an older %s schema",
     async (kind) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const fixture = databaseFixture(path.join(root, "state"));
+      vi.stubEnv("OPENCLAW_STATE_DIR", fixture.dir);
+      fixture.agent();
+      fixture.close();
       const schemaVersions = { state: 36, agent: 43 };
       const target = await repository(false, ">=1", false, schemaVersions);
       const runningRoot = kind === "git" ? target.checkout : path.join(root, "global-package");
@@ -1224,15 +1228,25 @@ describe("package release conversion", () => {
           trigger: "cli",
           before: { version: "2026.11.21" },
         });
+        const progress: (string | undefined)[] = [];
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
           node: kind === "git" ? node : requireNodeTool("node"),
+          onProgress: (record) => {
+            const last = record.steps.at(-1);
+            if (last?.step === "prepare:databases" && last.status === "in_progress") {
+              progress.push(last.detail);
+            }
+          },
         });
+        expect(progress).toEqual([undefined, "1 checked"]);
         expect(outcome).toMatchObject({ status: "failed", reason: "database-schema-preflight" });
-        expect(await listUpdateRunsAsync()).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        const runs = await listUpdateRunsAsync();
+        expect(runs).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        expect(runs[0]?.steps.at(-1)?.detail).toBeUndefined();
         expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
         await expect(fs.stat(path.join(runningRoot, ".openclaw-launcher"))).rejects.toMatchObject({
           code: "ENOENT",

@@ -6,7 +6,10 @@ import {
   rosterResult,
 } from "../lib/agents/roster-activity-store.test-support.ts";
 import { loadModelCatalog } from "../lib/model-catalog-store.ts";
-import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  releasePendingReconnectReply,
+} from "./connection-bootstrap.ts";
 import {
   createGatewayStoreTestStore,
   GATEWAY_STORE_TEST_HELLO,
@@ -46,13 +49,16 @@ function boot() {
   gateway.start();
   vi.stubGlobal("crypto", undefined);
   const client = current();
-  const plan = (advertised = true) =>
+  const plan = (advertised = true, revisions = false) =>
     buildBrowserGatewayConnectPlan({
       opts: client.testOptions,
       nonce: "fixture",
       challengeTs: 1_800_000_000_000,
       generation: 1,
-      serverCapabilities: advertised ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] : [],
+      serverCapabilities: [
+        ...(advertised ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] : []),
+        ...(revisions ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION] : []),
+      ],
       signal: new AbortController().signal,
       remoteIngress: false,
       pendingDeviceTokenRetry: false,
@@ -111,6 +117,163 @@ it.each([true, false])(
     gateway.stop();
   },
 );
+
+it("omits the catalog revision together with the snapshot during a foreground reconnect", async () => {
+  const { plan, accept, close, pending, target, gateway } = boot();
+  expect((await plan(true, true)).params).toMatchObject({
+    modelCatalog: target,
+    knownModelCatalogRevision: "",
+  });
+  accept();
+  close();
+  pending(true);
+  const offer = (await plan(true, true)).params;
+  expect(offer.caps).toContain("presence-on-demand");
+  expect(offer.caps).not.toContain("model-catalog-snapshot");
+  expect(offer).not.toHaveProperty("modelCatalog");
+  expect(offer).not.toHaveProperty("knownModelCatalogRevision");
+  gateway.stop();
+});
+
+it.each([true, false])(
+  "requests presence only for a reconnect with a foreground turn (support: %s)",
+  async (supported) => {
+    const { plan, accept, close, pending, coordinator, gateway, client, pane } = boot();
+    expect((await plan()).params.caps).not.toContain("presence-on-demand");
+    accept();
+    close();
+    pending(true);
+    const offer = (await plan()).params.caps;
+    expect(offer).toContain("presence-on-demand");
+    expect(offer).toContain("chat-cursor-commands-on-demand");
+    expect(offer).toContain("chat-history-silent-reply");
+    const presence = [{ instanceId: "peer", ts: 1 }];
+    client.request.mockResolvedValue({ reset: true, version: 4, keys: ["peer"], presence });
+    client.testOptions.onHello?.({
+      ...GATEWAY_STORE_TEST_HELLO,
+      features: { capabilities: supported ? ["presence-on-demand"] : [] },
+    });
+    expect(client.request).not.toHaveBeenCalledWith("system-presence", { snapshot: true });
+    pending(false);
+    coordinator.reconcileReply(pane);
+    await vi.advanceTimersByTimeAsync(0);
+    const requests = client.request.mock.calls.filter(([m]) => m === "system-presence");
+    expect(requests).toHaveLength(supported ? 1 : 0);
+    if (supported) {
+      expect(gateway.readPresence?.()).toEqual(presence);
+    }
+    close();
+    expect((await plan()).params.caps).not.toContain("presence-on-demand");
+    gateway.stop();
+  },
+);
+
+it("honors roster demand inside the connected notification", async () => {
+  const { plan, accept, close, pending, coordinator, gateway, client } = boot();
+  accept();
+  close();
+  pending(true);
+  await plan();
+  const peer = { instanceId: "online-peer", ts: 3 };
+  client.request.mockResolvedValue({ reset: true, version: 4, keys: ["peer"], presence: [peer] });
+  let requested = false;
+  const stop = gateway.subscribe(({ phase }) => {
+    if (phase === "connected" && !requested) {
+      requested = true;
+      gateway.requestPresence?.();
+    }
+  });
+  try {
+    client.testOptions.onHello?.({
+      ...GATEWAY_STORE_TEST_HELLO,
+      features: { capabilities: ["presence-on-demand"] },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gateway.readPresence?.()).toEqual([peer]);
+    expect(coordinator.foregroundReady).toBe(false);
+  } finally {
+    stop();
+    gateway.stop();
+  }
+});
+
+it("loads the current roster on demand once without releasing the reply", async () => {
+  const { plan, accept, close, pending, coordinator, gateway, client, pane } = boot();
+  accept();
+  close();
+  pending(true);
+  await plan();
+  client.testOptions.onHello?.({
+    ...GATEWAY_STORE_TEST_HELLO,
+    features: { capabilities: ["presence-on-demand"] },
+  });
+  const peer = { instanceId: "new-peer", ts: 4 };
+  client.request.mockResolvedValue({ reset: true, version: 5, keys: ["peer"], presence: [peer] });
+  gateway.requestPresence?.();
+  gateway.requestPresence?.();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gateway.readPresence?.()).toEqual([peer]);
+  expect(coordinator.foregroundReady).toBe(false);
+  pending(false);
+  coordinator.reconcileReply(pane);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(client.request.mock.calls.filter(([m]) => m === "system-presence")).toHaveLength(1);
+  gateway.stop();
+});
+
+it("does not release an old presence hold onto a replacement", async () => {
+  const { plan, accept, close, pending, gateway, client } = boot();
+  accept();
+  close();
+  pending(true);
+  await plan();
+  client.testOptions.onHello?.({
+    ...GATEWAY_STORE_TEST_HELLO,
+    features: { capabilities: ["presence-on-demand"] },
+  });
+  close();
+  pending(false);
+  await plan();
+  client.testOptions.onHello?.({
+    ...GATEWAY_STORE_TEST_HELLO,
+    features: { capabilities: ["presence-on-demand"] },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(client.request.mock.calls.filter(([m]) => m === "system-presence")).toHaveLength(0);
+  gateway.stop();
+});
+
+it("keeps a terminal foreground turn held until its own rendered outcome", async () => {
+  const coordinator = createConnectionBootstrapCoordinator();
+  const client = {};
+  const pane = {};
+  const host = {};
+  const sessionKey = "agent:main:current";
+  const runId = "foreground-run";
+  try {
+    coordinator.setForegroundRoute(sessionKey);
+    coordinator.setForegroundPane(pane, {
+      sessionKey,
+      client,
+      ready: true,
+      replyHost: host,
+      replyRunId: () => runId,
+    });
+    coordinator.prioritizeReconnect(client);
+    coordinator.synchronize({ client, connected: true });
+    const read = vi.fn(async () => {});
+    const deferred = coordinator.run("roster", read, { background: true });
+    coordinator.completeReply([sessionKey], runId);
+    releasePendingReconnectReply(client, {}, runId);
+    releasePendingReconnectReply(client, host, "another-run");
+    expect(read).not.toHaveBeenCalled();
+    releasePendingReconnectReply(client, host, runId);
+    await deferred;
+    expect(read).toHaveBeenCalledOnce();
+  } finally {
+    coordinator.reset();
+  }
+});
 
 it("caps a warm turn once, without restarting the budget on activity", async () => {
   const { accept, close, queue, pending, coordinator, pane, gateway } = boot();
@@ -187,6 +350,44 @@ it("does not extend priority to a replacement turn", async () => {
   expect(read).toHaveBeenCalledOnce();
   await deferred;
   gateway.stop();
+});
+
+it("reserves the reconnect window when a connected send outlives its initial hold", async () => {
+  const coordinator = createConnectionBootstrapCoordinator();
+  const client = {};
+  const host = {};
+  const sessionKey = "agent:main:current";
+  const pane = { sessionKey, client, ready: true, replyHost: host, replyRunId: () => "long-run" };
+  const read = vi.fn(async () => {});
+  const connect = () => {
+    coordinator.synchronize({ client, connected: false });
+    coordinator.setForegroundPane(host, pane);
+    coordinator.prioritizeReconnect(client);
+    coordinator.synchronize({ client, connected: true });
+  };
+  try {
+    coordinator.setForegroundRoute(sessionKey);
+    coordinator.setForegroundPane(host, pane);
+    coordinator.synchronize({ client, connected: true });
+    coordinator.prioritizeReconnect(client, { host, runId: "long-run" });
+    void coordinator.run("connected", read, { background: true });
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledOnce();
+    connect();
+    void coordinator.run("first", read, { background: true });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(read).toHaveBeenCalledOnce();
+    connect();
+    void coordinator.run("again", read, { background: true });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(read).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    coordinator.reset();
+  }
 });
 
 it("keeps one total priority budget when the same turn reconnects again", async () => {
