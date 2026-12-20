@@ -435,6 +435,42 @@ type ClawHubSkillVersionDetail = {
   };
 };
 
+type ClawHubSkillInspectionPart<T> =
+  | ({ ok: true } & T)
+  | { ok: false; status: number; message: string }
+  | null;
+
+type ClawHubSkillInspection = {
+  release: ClawHubSkillInspectionPart<ClawHubSkillVersionDetail>;
+  card: ClawHubSkillInspectionPart<{ content: string }>;
+};
+
+function unwrapInspectionPart<T>(
+  part: ClawHubSkillInspectionPart<T>,
+  path: string,
+): PromiseSettledResult<T> {
+  if (part?.ok === true) {
+    return { status: "fulfilled", value: part };
+  }
+  if (
+    part?.ok === false &&
+    Number.isInteger(part.status) &&
+    part.status >= 400 &&
+    part.status <= 599 &&
+    typeof part.message === "string"
+  ) {
+    return {
+      status: "rejected",
+      reason: new ClawHubRequestError({
+        path,
+        status: part.status,
+        body: part.message.slice(0, 400),
+      }),
+    };
+  }
+  return { status: "rejected", reason: new Error("ClawHub returned incomplete inspection data.") };
+}
+
 export async function fetchClawHubSkillDetail(
   params: ClawHubFetchOptions & {
     slug: string;
@@ -444,11 +480,20 @@ export async function fetchClawHubSkillDetail(
   },
 ): Promise<ClawHubSkillDetail> {
   const registry = resolveClawHubBaseUrl(params.baseUrl);
-  const detail = await fetchClawHubJson<ClawHubSkillDetail>({
+  const skillPath = `/api/v1/skills/${encodeURIComponent(params.slug)}`;
+  const inspect = params.includeInspection || params.version !== undefined;
+  const requestedVersion = normalizeOptionalString(params.version);
+  const { inspection, ...detail } = await fetchClawHubJson<
+    ClawHubSkillDetail & { inspection?: ClawHubSkillInspection }
+  >({
     ...params,
     baseUrl: registry,
-    path: `/api/v1/skills/${encodeURIComponent(params.slug)}`,
-    search: params.ownerHandle ? { ownerHandle: params.ownerHandle } : undefined,
+    path: skillPath,
+    search: {
+      ownerHandle: params.ownerHandle,
+      include: inspect ? "inspection" : undefined,
+      version: inspect ? requestedVersion : undefined,
+    },
   });
   if (detail.skill && detail.skill.slug !== params.slug) {
     throw new Error("ClawHub returned details for a different skill.");
@@ -456,7 +501,7 @@ export async function fetchClawHubSkillDetail(
   if (params.ownerHandle && detail.owner?.handle && detail.owner.handle !== params.ownerHandle) {
     throw new Error("ClawHub returned details for a different publisher.");
   }
-  if (!params.includeInspection && params.version === undefined) {
+  if (!inspect) {
     return {
       ...detail,
       skill: detail.skill
@@ -465,18 +510,24 @@ export async function fetchClawHubSkillDetail(
     };
   }
   const ownerHandle = params.ownerHandle ?? detail.owner?.handle ?? undefined;
-  const version = normalizeOptionalString(params.version) ?? detail.latestVersion?.version;
+  const version = requestedVersion ?? detail.latestVersion?.version;
   const request = { ...params, baseUrl: registry, ownerHandle, version };
   const warnings: string[] = [];
-  const [release, card] = version
-    ? await Promise.allSettled([
-        fetchClawHubJson<ClawHubSkillVersionDetail>({
-          ...request,
-          path: `/api/v1/skills/${encodeURIComponent(params.slug)}/versions/${encodeURIComponent(version)}`,
-          search: ownerHandle ? { ownerHandle } : undefined,
-        }),
-        fetchClawHubSkillCard(request),
-      ])
+  const versionPath = version && `${skillPath}/versions/${encodeURIComponent(version)}`;
+  const [release, card] = versionPath
+    ? inspection
+      ? [
+          unwrapInspectionPart(inspection.release, versionPath),
+          unwrapInspectionPart(inspection.card, `${skillPath}/card`),
+        ]
+      : await Promise.allSettled([
+          fetchClawHubJson<ClawHubSkillVersionDetail>({
+            ...request,
+            path: versionPath,
+            search: ownerHandle ? { ownerHandle } : undefined,
+          }),
+          fetchClawHubSkillCard(request).then((content) => ({ content })),
+        ])
     : [];
   if (release?.status === "rejected") {
     warnings.push(`Selected release details unavailable: ${String(release.reason)}`);
@@ -487,6 +538,10 @@ export async function fetchClawHubSkillDetail(
   if (releaseMismatch) {
     warnings.push("ClawHub returned details for a different release.");
   }
+  const cardContent = card?.status === "fulfilled" ? card.value.content : undefined;
+  const usableCard =
+    typeof cardContent === "string" &&
+    (!inspection || (!releaseMismatch && Buffer.byteLength(cardContent) <= SKILL_CARD_MAX_BYTES));
   const releaseUnavailable =
     release?.status === "rejected" &&
     release.reason instanceof ClawHubRequestError &&
@@ -536,16 +591,17 @@ export async function fetchClawHubSkillDetail(
                   ? "ClawHub returned details for a different release."
                   : "ClawHub does not report downloadability for a selected skill release.",
           },
-    card:
-      card?.status === "fulfilled"
-        ? { status: "available", content: card.value }
-        : {
-            status: "unavailable",
-            reason:
-              card?.status === "rejected"
-                ? String(card.reason)
+    card: usableCard
+      ? { status: "available", content: cardContent }
+      : {
+          status: "unavailable",
+          reason:
+            card?.status === "rejected"
+              ? String(card.reason)
+              : card?.status === "fulfilled"
+                ? "ClawHub returned invalid card content for the selected release."
                 : "No published release is available for a skill card.",
-          },
+        },
     requirements:
       canUseLatest && detail.metadata?.setup
         ? {

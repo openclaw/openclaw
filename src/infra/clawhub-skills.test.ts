@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   reportClawHubPluginInstallTelemetry,
@@ -323,6 +324,100 @@ describe("clawhub skills", () => {
     });
 
     expectRoute(request.url(), "/api/v1/skills/weather", { ownerHandle: "demo-owner" });
+  });
+
+  it.each([true, false])(
+    "inspects an exact release with bundled inspection supported: %s",
+    async (bundled) => {
+      const detail = {
+        skill: { slug: "weather", tags: { latest: "2.0.0", stable: "1.0.0" } },
+        owner: { handle: "demo-owner" },
+        latestVersion: { version: "2.0.0", createdAt: 2 },
+      };
+      const version = {
+        version: "1.0.0",
+        createdAt: 1,
+        security: { status: "clean", hasWarnings: false, hasScanResult: true },
+      };
+      const content = "# Skill Card";
+      const urls: URL[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        urls.push(url);
+        switch (url.pathname) {
+          case "/api/v1/skills/weather":
+            return Response.json({
+              ...detail,
+              ...(bundled && url.searchParams.get("include") === "inspection"
+                ? { inspection: { release: { ok: true, version }, card: { ok: true, content } } }
+                : {}),
+            });
+          case "/api/v1/skills/weather/versions/1.0.0":
+            return Response.json({ version });
+          case "/api/v1/skills/weather/card":
+            return new Response(content);
+          default:
+            throw new Error("Unexpected registry request");
+        }
+      });
+
+      const result = await fetchClawHubSkillDetail({
+        slug: "weather",
+        ownerHandle: "demo-owner",
+        version: "1.0.0",
+        includeInspection: true,
+        baseUrl: "https://registry.example",
+      });
+
+      expect(result).toMatchObject({
+        latestVersion: { version: "2.0.0" },
+        selectedRelease: { version: "1.0.0", createdAt: 1, tags: ["stable"] },
+        security: { status: "available", scanStatus: "clean" },
+        card: { status: "available", content },
+        warnings: [],
+      });
+      expect(result).not.toHaveProperty("inspection");
+      expect(urls).toHaveLength(bundled ? 1 : 3);
+      expectRoute(expectDefined(urls[0], "metadata request"), "/api/v1/skills/weather", {
+        ownerHandle: "demo-owner",
+        include: "inspection",
+        version: "1.0.0",
+      });
+      if (!bundled) {
+        expectRoute(
+          expectDefined(urls[1], "release request"),
+          "/api/v1/skills/weather/versions/1.0.0",
+          {
+            ownerHandle: "demo-owner",
+          },
+        );
+        expectRoute(expectDefined(urls[2], "card request"), "/api/v1/skills/weather/card", {
+          ownerHandle: "demo-owner",
+          version: "1.0.0",
+        });
+      }
+    },
+  );
+
+  it("keeps release metadata when bundled inspection cannot serve the card", async () => {
+    const request = jsonRequest({
+      skill: { slug: "weather", tags: { latest: "2.0.0" } },
+      latestVersion: { version: "2.0.0", createdAt: 2 },
+      inspection: {
+        release: { ok: true, version: { version: "2.0.0", createdAt: 2 } },
+        card: { ok: false, status: 403, message: "Card unavailable" },
+      },
+    });
+
+    await expect(
+      fetchClawHubSkillDetail({ slug: "weather", includeInspection: true }),
+    ).resolves.toMatchObject({
+      selectedRelease: { version: "2.0.0" },
+      card: { status: "unavailable", reason: expect.stringContaining("403") },
+      warnings: [],
+    });
+    expectRoute(request.url(), "/api/v1/skills/weather", { include: "inspection" });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("sends skills-sh references to the ClawHub install resolver", async () => {
