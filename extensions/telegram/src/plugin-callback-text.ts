@@ -1,6 +1,7 @@
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
-import { isTelegramHtmlParseError } from "./rich-plain-fallback.js";
+import { withTelegramPlainFallback } from "./rich-plain-fallback.js";
 
 export type PluginCallbackTextMode = "markdown" | "html";
 
@@ -19,12 +20,12 @@ export async function deliverPluginCallbackText(params: {
     textMode: params.textMode,
     ...(params.tableMode ? { tableMode: params.tableMode } : {}),
   });
-  try {
-    await params.sendHtml(html);
-  } catch (error) {
-    if (!isTelegramHtmlParseError(error)) {
-      throw error;
-    }
-    await params.sendPlain(telegramHtmlToPlainTextFallback(html));
-  }
+  await withTelegramPlainFallback({
+    kind: "html",
+    context: "plugin callback",
+    plainText: telegramHtmlToPlainTextFallback(html),
+    warn: logVerbose,
+    sendFormatted: () => params.sendHtml(html),
+    sendPlain: ({ plainText }) => params.sendPlain(plainText),
+  });
 }
