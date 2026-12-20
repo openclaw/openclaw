@@ -339,15 +339,14 @@ describe("Google Live Duplex relay", () => {
     expect(bridge.pacesInputAudio).toBe(true);
     expect(typeof bridge.sendUserMessage).toBe("undefined");
     expect(typeof bridge.triggerGreeting).toBe("undefined");
-    interactions.authTokens.create.mockResolvedValue({
-      auth_token: "auth_tokens/test-browser-token",
-    });
+    const scopedToken = "auth_tokens/test-browser-token";
+    interactions.authTokens.create.mockResolvedValue({ auth_token: scopedToken });
     const session = await lazy.createBrowserSession?.({ providerConfig });
     expect(session).toMatchObject({
       transport: "webrtc",
       protocol: "google-live-interactions-webrtc",
       providerSessionId: "test-interaction",
-      clientSecret: "auth_tokens/test-browser-token",
+      clientSecret: scopedToken,
     });
     expect(interactions.authTokens.create).toHaveBeenCalledWith(
       "test-interaction",
@@ -370,7 +369,7 @@ describe("Google Live Duplex relay", () => {
     await cancelGoogleDuplexBrowserSession(session);
     expect(interactions.authTokens.delete).toHaveBeenCalledExactlyOnceWith(
       "test-interaction",
-      session.clientSecret,
+      scopedToken,
       { api_version: "v1beta" },
       expect.anything(),
     );
