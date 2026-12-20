@@ -699,7 +699,9 @@ describe("runMessageAction plugin dispatch", () => {
     const channel = "threadchat";
     const resolveTarget = vi.fn(async () => ({ to: "room", kind: "group" as const }));
     const select = vi.fn((to: string) => {
-      if (to !== "room") throw new Error("Wrong thread recipient");
+      if (to !== "room") {
+        throw new Error("Wrong thread recipient");
+      }
       return 77;
     });
     const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));

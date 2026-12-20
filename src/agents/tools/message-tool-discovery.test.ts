@@ -425,7 +425,7 @@ describe("message tool discovery cache stability", () => {
     expect(
       fields({ scheduledAccountScope: { channels: ["telegram"], accountId: "work" } }),
     ).toHaveProperty("threadId");
-    for (const cfg of [
+    const excluded: OpenClawConfig[] = [
       {
         ...params.cfg,
         channels: {
@@ -442,7 +442,8 @@ describe("message tool discovery cache stability", () => {
         tools: { message: { ...message, crossContext: { allowAcrossProviders: false } } },
       },
       { ...params.cfg, tools: { message: { actions: { allow: ["sticker-search"] } } } },
-    ]) {
+    ];
+    for (const cfg of excluded) {
       expect(fields({ cfg })).not.toHaveProperty("threadId");
     }
     const other = {

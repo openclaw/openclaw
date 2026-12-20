@@ -873,7 +873,18 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       (method) => {
         const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
         for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
-          for (const id of ["7.7e1", "77.0", 0, "0", 77.5, {}, false]) {
+          for (const id of [
+            "7.7e1",
+            "77.0",
+            "77.000000000000001",
+            Number.MAX_SAFE_INTEGER + 1,
+            "9007199254740992",
+            0,
+            "0",
+            77.5,
+            {},
+            false,
+          ]) {
             expect(() => parse({ to: "-100123", [key]: id })).toThrow(/positive integer/);
           }
           for (const id of ["0077", 77]) {
