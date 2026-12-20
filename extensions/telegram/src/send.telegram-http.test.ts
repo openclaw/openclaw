@@ -39,6 +39,7 @@ import {
   createForumTopicTelegram,
   deleteMessageTelegram,
   editForumTopicTelegram,
+  editMessageReplyMarkupTelegram,
   editMessageTelegram,
   pinMessageTelegram,
   reactMessageTelegram,
@@ -728,6 +729,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
     "invalid reaction",
     "forbidden delete",
     "already deleted",
+    "deleted",
     "allowed",
   ] as const)("only persists a named destination on action success for %s", async (decision) => {
     const { read, load } = observeTargetWriteback();
@@ -740,8 +742,13 @@ describe("Telegram physical send acceptance over HTTP", () => {
       "forbidden delete": "MESSAGE_DELETE_FORBIDDEN",
       "already deleted": "message to delete not found",
     };
-    const deleting = decision === "forbidden delete" || decision === "already deleted";
-    if (decision === "invalid reaction" || deleting) {
+    const deleting =
+      decision === "forbidden delete" || decision === "already deleted" || decision === "deleted";
+    if (
+      decision === "invalid reaction" ||
+      decision === "forbidden delete" ||
+      decision === "already deleted"
+    ) {
       // Resolve the name successfully before the action itself is refused.
       rejections.push("", `Bad Request: ${errors[decision]}`);
     }
@@ -763,7 +770,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
     const action = deleting
       ? deleteMessageTelegram("@fixture:topic:77", 321, options)
       : reactMessageTelegram("@fixture:topic:77", 321, "👍", options);
-    const accepted = decision === "allowed" || decision === "already deleted";
+    const confirmed = decision === "allowed" || decision === "deleted";
+    const accepted = confirmed || decision === "already deleted";
     if (decision === "veto" || decision === "abort") {
       await expect(action).rejects.toBe(refused);
       expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
@@ -783,9 +791,75 @@ describe("Telegram physical send acceptance over HTTP", () => {
         deleting ? "deleteMessage" : "setMessageReaction",
       ]);
     }
-    expect(read).toHaveBeenCalledTimes(accepted ? 1 : 0);
-    expect(load).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(read).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    expect(load).toHaveBeenCalledTimes(confirmed ? 1 : 0);
   });
+
+  it.each([
+    "editMessageText",
+    "editMessageCaption",
+    "editMessageReplyMarkup",
+    "editForumTopic",
+    "editGeneralForumTopic",
+  ] as const)("retains named targets after an unchanged %s", async (method) => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (operation) =>
+      operation === "getChat" ? { id: -100123, type: "supergroup" } : undefined;
+    const topic = method === "editForumTopic" || method === "editGeneralForumTopic";
+    rejections.push(
+      "",
+      topic ? "Bad Request: TOPIC_NOT_MODIFIED" : "Bad Request: message is not modified",
+    );
+    const opts = { cfg, api: bot.api, gatewayClientScopes: ["operator.admin"] };
+    const result = topic
+      ? await editForumTopicTelegram("@fixture", method === "editGeneralForumTopic" ? 1 : 77, {
+          ...opts,
+          name: "Builds",
+        })
+      : method === "editMessageReplyMarkup"
+        ? await editMessageReplyMarkupTelegram("@fixture", 321, [], opts)
+        : await editMessageTelegram("@fixture", 321, "Builds", {
+            ...opts,
+            editMode: method === "editMessageCaption" ? "caption" : "text",
+          });
+    expect(result.ok).toBe(true);
+    expect(requests.map((request) => request.method)).toEqual(["getChat", method]);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([77, 88])(
+    "preserves a confirmed target when a receipt observer fails on topic %i",
+    async (topic) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -100123, type: "supergroup" }
+          : { message_id: 5, message_thread_id: topic, chat: { id: -100123, type: "supergroup" } };
+      const failure = new Error("receipt store unavailable");
+      const observed: Array<string | undefined> = [];
+      const error = await sendMessageTelegram("@fixture:topic:77", "x".repeat(5000), {
+        cfg,
+        api: bot.api,
+        gatewayClientScopes: ["operator.admin"],
+        onDeliveryResult: async (result) => {
+          observed.push(result.receipt?.parts[0]?.threadId);
+          throw failure;
+        },
+      }).catch((cause: unknown) => cause);
+      expect(isChannelPartialDeliveryError(error)).toBe(true);
+      if (!isChannelPartialDeliveryError(error)) {
+        throw error;
+      }
+      expect(error).toMatchObject({ message: failure.message });
+      expect(error.deliveryResult.messageIds).toEqual(["5"]);
+      expect(error.deliveryResult.receipt?.parts[0]?.threadId).toBe(String(topic));
+      expect(observed).toEqual([String(topic)]);
+      expect(requests.map((request) => request.method)).toEqual(["getChat", "sendMessage"]);
+      expect(read).toHaveBeenCalledTimes(topic === 77 ? 1 : 0);
+      expect(load).toHaveBeenCalledTimes(topic === 77 ? 1 : 0);
+    },
+  );
 
   it("resolves topic-qualified mutations to the base chat while preserving reaction variants", async () => {
     fixture.responseFor = (method) =>

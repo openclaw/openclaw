@@ -57,10 +57,7 @@ type TelegramMessageActionContext<T> = TelegramApiContext & {
   request: ReturnType<typeof createTelegramRequestWithDiag>;
 } & (T extends string | number ? { messageId: number } : { messageId?: undefined });
 
-export function withTelegramMessageAction<
-  T extends { ok: boolean },
-  TMessageId extends string | number | undefined,
->(
+export function withTelegramMessageAction<T, TMessageId extends string | number | undefined>(
   to: string | number,
   messageIdInput: TMessageId,
   opts: TelegramMessageActionOpts & { topicTarget?: TelegramActionTopic },
@@ -77,24 +74,25 @@ export function withTelegramMessageAction<
       verbose: opts.verbose,
       gatewayClientScopes: writebackAuthority === "internal" ? undefined : opts.gatewayClientScopes,
     });
-    const request = createTelegramRequestWithDiag({
+    const runRequest = createTelegramRequestWithDiag({
       cfg,
       retry: opts.retry,
       verbose: opts.verbose,
       shouldRetry,
     });
-    const result = await operation({
+    // Idempotent no-ops can return ok after a rejected delete or edit.
+    // Only a successful Telegram request confirms a new destination.
+    const request: typeof runRequest = async (fn, label, options) => {
+      const result = await runRequest(fn, label, options);
+      await persist();
+      return result;
+    };
+    return operation({
       ...context,
       chatId,
       ...(messageIdInput !== undefined ? { messageId: normalizeMessageId(messageIdInput) } : {}),
       request,
     } as TelegramMessageActionContext<TMessageId>);
-    // Resolving a username only identifies the chat. A refused action must
-    // leave the operator's default and scheduled destinations untouched.
-    if (result.ok) {
-      await persist();
-    }
-    return result;
   });
 }
 
@@ -171,20 +169,31 @@ export async function reportTelegramProviderDelivery(
 ): Promise<TelegramSendResult> {
   const delivery = buildTelegramProviderDeliveryResult(params);
   params.onPrepared?.(delivery);
-  await params.onDeliveryResult?.(delivery);
+  let mismatch: Error | undefined;
   try {
     assertTelegramProviderThread({
       message: params.message,
       successfulSendThread: params.successfulSendThread,
     });
   } catch (error) {
-    throw createChannelPartialDeliveryError(error, {
+    mismatch = createChannelPartialDeliveryError(error, {
       messageIds: [delivery.messageId],
       ...(delivery.receipt ? { receipt: delivery.receipt } : {}),
       visibleReplySent: true,
     });
   }
-  await params.persistTarget?.();
+  // Report the actual receipt even on a mismatch. An observer failure must
+  // not undo a confirmed delivery or turn a different topic into the default.
+  try {
+    await params.onDeliveryResult?.(delivery);
+  } finally {
+    if (!mismatch) {
+      await params.persistTarget?.();
+    }
+  }
+  if (mismatch) {
+    throw mismatch;
+  }
   return delivery;
 }
 
@@ -222,9 +231,6 @@ export async function prepareTelegramOutbound(params: {
     verbose: params.opts.verbose,
     gatewayClientScopes: params.opts.gatewayClientScopes,
   });
-  // Chunks and album parts share a destination. Save it once, after
-  // Telegram confirms a delivery to the requested thread.
-  let writeback: Promise<void> | undefined;
   const threadParams = buildTelegramThreadReplyParams({
     ...params.thread,
     thread: threadSpec,
@@ -236,10 +242,7 @@ export async function prepareTelegramOutbound(params: {
     useApiErrorLogging: params.useApiErrorLogging,
   });
   return {
-    persistTarget: () => {
-      writeback ??= persist();
-      return writeback;
-    },
+    persistTarget: persist,
     requestedTo: rawTarget,
     requestedThreadId: params.thread?.messageThreadId,
     chatId,

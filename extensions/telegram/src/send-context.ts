@@ -233,17 +233,22 @@ export async function resolveTelegramChatTarget(
     api: context.api,
     verbose: params.verbose,
   });
+  // All accepted parts of one send share a target. Save it once, outside
+  // transport retries and only after the first confirmed operation.
+  let writeback: Promise<void> | undefined;
   return {
     chatId,
-    persist: () =>
-      maybePersistResolvedTelegramTarget({
+    persist: () => {
+      writeback ??= maybePersistResolvedTelegramTarget({
         cfg: context.cfg,
         rawTarget: params.persistTarget,
         resolvedChatId: chatId,
         verbose: params.verbose,
         gatewayClientScopes: params.gatewayClientScopes,
         ...(params.gatewayClientScopes === undefined ? { trustedInternalWriteback: true } : {}),
-      }),
+      });
+      return writeback;
+    },
   };
 }
 
