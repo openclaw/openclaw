@@ -603,8 +603,18 @@ it.each([
         for (const published of nestedPublications) {
           expect(published.execution.outcome).toEqual(completedNestedOutcome);
         }
-        expect(subagentRuns.has("nested")).toBe(false);
-        expect(loadSubagentRegistryFromSqlite().has("nested")).toBe(false);
+        if (phase === "requester reset") {
+          expect(subagentRuns.get("nested")?.execution.outcome).toEqual(completedNestedOutcome);
+          await registryTesting.sweepOnceForTests();
+          await fixture.settle();
+          expect(subagentRuns.get("nested")?.execution.outcome).toEqual(completedNestedOutcome);
+          expect(loadSubagentRegistryFromSqlite().get("nested")?.execution.outcome).toEqual(
+            completedNestedOutcome,
+          );
+        } else {
+          expect(subagentRuns.has("nested")).toBe(false);
+          expect(loadSubagentRegistryFromSqlite().has("nested")).toBe(false);
+        }
       }
     } finally {
       execute.resolve();

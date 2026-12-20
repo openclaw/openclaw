@@ -406,6 +406,7 @@ export const finalizeResumedAnnounceGiveUp = async (
       return;
     }
   }
+  const retainCompletedResult = (cleanup ?? entry.cleanup) === "keep";
   await finishSubagentCleanup(context, {
     entry,
     cleanup: cleanup ?? entry.cleanup,
@@ -415,6 +416,12 @@ export const finalizeResumedAnnounceGiveUp = async (
     isCurrent,
     completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
     skipRequesterSettleWake: true,
+    retainForCleanup: retainCompletedResult,
+    finalizeDelivery: retainCompletedResult
+      ? (draft) => {
+          draft.retireAfterSettle = undefined;
+        }
+      : undefined,
   });
 };
 
@@ -428,6 +435,7 @@ async function finishSubagentCleanup(
     stateContext: OpenClawStateWorkerContext;
     isCurrent: () => boolean;
     skipRequesterSettleWake?: boolean;
+    retainForCleanup?: boolean;
     completionReason?: SubagentLifecycleEndedReason;
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
   },
@@ -467,6 +475,7 @@ async function finishSubagentCleanup(
     cleanup,
     completedAt: args.completedAt ?? Date.now(),
     skipRequesterSettleWake: args.skipRequesterSettleWake,
+    retainForCleanup: args.retainForCleanup,
     stateContext,
     isCurrent: cleanupOwnerCurrent,
     finalizeDelivery: args.finalizeDelivery,
