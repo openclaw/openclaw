@@ -1072,7 +1072,7 @@ it.each([
   );
   f.file(
     "upload.log",
-    `${variant === "other-step" ? "2026-12-17T18:58:15Z" : "2026-12-17T19:00:00.1234567Z"} Artifact ${artifactName} has been successfully uploaded! Final size is 1000 bytes. Artifact ID is ${variant === "wrong-upload" ? 999 : 45}\n`,
+    `\u001b[32mPreparing upload\u001b[0m\n${variant === "other-step" ? "2026-12-17T18:58:15Z" : "2026-12-17T19:00:00.1234567Z"} Artifact ${artifactName} has been successfully uploaded! Final size is 1000 bytes. Artifact ID is ${variant === "wrong-upload" ? 999 : 45}\n`,
   );
   if (variant === "duplicate-upload") {
     const line = f.read("upload.log");
@@ -1080,7 +1080,7 @@ it.each([
   }
   f.executable("gh", [
     "#!/bin/sh",
-    'case "$*" in "api repos/openclaw/openclaw/actions/artifacts/45") cat artifact.json;; "api repos/openclaw/openclaw/actions/runs/123/attempts/2") cat run.json;; *"/actions/runs/123/attempts/2/jobs?per_page=100"*) cat jobs.json;; "api repos/openclaw/openclaw/actions/jobs/456/logs") cat upload.log;; *) exit 99;; esac',
+    'case "$*" in "api repos/openclaw/openclaw/actions/artifacts/45") cat artifact.json;; "api repos/openclaw/openclaw/actions/runs/123/attempts/2") cat run.json;; *"/actions/runs/123/attempts/2/jobs?per_page=100"*) cat jobs.json;; "api repos/openclaw/openclaw/actions/jobs/456/logs --allow-escape-sequences") cat upload.log;; *) exit 99;; esac',
   ]);
   const steps = updateWorkflow.jobs["postgres-cutover"].steps;
   const auth = requiredWorkflowStep(steps, "Authenticate Install Smoke producer");
@@ -1104,6 +1104,8 @@ it.each([
   const admitted = variant === "install-smoke" || variant === "release-checks";
   expect(result.status === 0, result.stderr).toBe(admitted);
   if (admitted) {
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
     expect(JSON.parse(readWorkflowOutputs(f.file("outputs")).binding ?? "")).toEqual({
       repository: repo,
       source: target,

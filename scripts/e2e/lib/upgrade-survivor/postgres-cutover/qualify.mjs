@@ -591,7 +591,7 @@ async function authenticateProducer(env) {
   );
   const step = job.steps.find((s) => s.name === stepName);
   producerVerificationStage = "producer-upload-log";
-  const log = gh(["api", `repos/${repo}/actions/jobs/${job.id}/logs`]);
+  const log = gh(["api", `repos/${repo}/actions/jobs/${job.id}/logs`, "--allow-escape-sequences"]);
   producerVerificationStage = "upload-receipt";
   const label = `Artifact ${artifact.name} has been successfully uploaded! Final size is `;
   const matches = log
