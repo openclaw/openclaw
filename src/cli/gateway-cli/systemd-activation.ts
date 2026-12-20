@@ -9,6 +9,7 @@ import {
 } from "../../infra/startup-maintenance-required.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.types.js";
 import { isOpenClawStateWriteContentionError } from "../../state/openclaw-state-ownership.js";
 import { readOwnGatewayServiceCommand } from "../run-main-service-installation.js";
@@ -60,8 +61,15 @@ export async function prepareSystemdGatewayActivation(params: {
     return;
   }
   try {
-    const initial = await prepareDoctorDatabasePreflight();
-    if (!initial.pendingMigrations?.length) {
+    // Doctor refuses any newer schema; ordinary startup admits one whose reader floor this
+    // build supports (a rolled-back update trial) and refuses the rest itself.
+    const initial = await prepareDoctorDatabasePreflight().catch((error: unknown) => {
+      if (error instanceof OpenClawDatabaseSchemaPreflightError) {
+        return undefined;
+      }
+      throw error;
+    });
+    if (!initial?.pendingMigrations?.length) {
       return;
     }
     assertRepairable(initial);
