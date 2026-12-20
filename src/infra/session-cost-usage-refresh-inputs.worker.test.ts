@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -492,6 +495,126 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
       } finally {
         prepareSpy.mockRestore();
         readOnlyScope.close();
+      }
+    });
+  }, 30_000);
+
+  it("reads plain-JSON transcript page byte sizes from record headers without walking overflow pages", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const agentId = "main";
+      const sessionId = "usage-stats-header-bytes";
+      const database = openOpenClawAgentDatabase({ agentId });
+      const scope = resolveSqliteTranscriptScope({
+        agentId,
+        sessionId,
+        sessionKey: `agent:${agentId}:${sessionId}`,
+        storePath: database.path,
+      });
+      const events = [
+        { type: "session", version: CURRENT_SESSION_VERSION, id: sessionId },
+        {
+          ...createUsageTranscriptEntry(1),
+          id: "msg-1",
+          parentId: null,
+          padding: "x".repeat(64 * 1024),
+        },
+      ];
+      runOpenClawAgentWriteTransaction(
+        (owner) => {
+          writeSessionEntry(owner, scope.sessionKey, { sessionId, updatedAt: 2_000 });
+          const insert = owner.db.prepare(
+            "INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_utf8_bytes) VALUES (?, ?, ?, ?, ?)",
+          );
+          for (const [seq, event] of events.entries()) {
+            const eventJson = JSON.stringify(event);
+            insert.run(sessionId, seq, eventJson, 2_000, Buffer.byteLength(eventJson, "utf8"));
+          }
+          owner.db
+            .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+            .run(2_000, sessionId);
+        },
+        { agentId, path: database.path },
+      );
+
+      const expected = database.db
+        .prepare(
+          "SELECT SUM(octet_length(event_json)) AS bytes FROM transcript_events WHERE session_id = ?",
+        )
+        .get(sessionId) as { bytes: number };
+      const expectedSizeBytes = expected.bytes + events.length - 1;
+
+      const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-usage-stats-bytes-"));
+      const copy = path.join(copyDir, "agent.sqlite");
+      const readOnlyScope = new OpenClawAgentDatabaseReadOnlyScope();
+      try {
+        database.db.prepare("VACUUM INTO ?").run(copy);
+        const rebuild = new DatabaseSync(copy);
+        rebuild.exec("PRAGMA auto_vacuum = NONE; VACUUM;");
+        rebuild.close();
+        const inspect = new DatabaseSync(copy, { readOnly: true });
+        const pageSize = Number(inspect.prepare("PRAGMA page_size").get()?.page_size);
+        const overflowPages = inspect
+          .prepare(
+            "SELECT pageno FROM dbstat WHERE name = 'transcript_events' AND pagetype = 'overflow'",
+          )
+          .all()
+          .map(({ pageno }) => Number(pageno));
+        inspect.close();
+        expect(overflowPages.length).toBeGreaterThan(0);
+        const handle = fs.openSync(copy, "r+");
+        try {
+          for (const page of overflowPages) {
+            fs.writeSync(handle, Buffer.alloc(pageSize), 0, pageSize, (page - 1) * pageSize);
+          }
+        } finally {
+          fs.closeSync(handle);
+        }
+
+        const damaged = new DatabaseSync(copy, { readOnly: true });
+        try {
+          expect(() =>
+            damaged
+              .prepare(
+                "SELECT event_utf8_bytes FROM transcript_events WHERE session_id = ? AND event_json IS NOT NULL ORDER BY octet_length(event_json) DESC LIMIT 1",
+              )
+              .get(sessionId),
+          ).toThrow(/malformed/u);
+        } finally {
+          damaged.close();
+        }
+
+        const targetDatabase = { agentId, path: copy };
+        const collection = createUsageCostCollectionAccess({
+          input: {
+            kind: "usage-cost",
+            databases: [targetDatabase],
+            stores: [{ agentId, storePath: copy, database: targetDatabase }],
+            archiveStorePaths: [copy],
+            location: {
+              agentId,
+              databasePath: copy,
+              storePath: copy,
+              env: process.env,
+            },
+            operation: { kind: "refresh", pricingFingerprint: "test" },
+          },
+          target: () => targetDatabase,
+          readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
+          yieldRead: async () => {},
+        });
+        const [stats] = await collection.access.readSqliteStats([
+          { agentId, sessionId, storePath: copy },
+        ]);
+        expect(stats).toMatchObject({
+          eventCount: events.length,
+          maxSeq: events.length - 1,
+          sizeBytes: expectedSizeBytes,
+          lastMutationAtMs: 2_000,
+          cold: false,
+        });
+      } finally {
+        readOnlyScope.close();
+        fs.rmSync(copyDir, { recursive: true, force: true });
       }
     });
   }, 30_000);
