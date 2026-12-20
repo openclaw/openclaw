@@ -15,6 +15,7 @@ import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/te
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bedrockModel, streamEvents, stopEvent, userContext } from "./bedrock.test-support.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
+import { discoverBedrockModels } from "./discovery.js";
 import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-provider.js";
 import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
@@ -1535,4 +1536,128 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
       });
     });
   });
+
+  it.each([
+    ["with IMDS disabled", true],
+    ["with IMDS enabled", false],
+  ] as const)(
+    "shares one cold credential_process lookup across concurrent strict discovery operations on one SDK client (%s)",
+    async (_label, imdsDisabled) => {
+      const dir = tempDirs.make("bedrock-discovery-inflight-");
+      const credentialsFile = path.join(dir, "credentials");
+      const configFile = path.join(dir, "config");
+      const usedFile = path.join(dir, "used.txt");
+      const helperScript = path.join(dir, "one-shot-proc.cjs");
+      await Promise.all([
+        writeFile(credentialsFile, ""),
+        writeFile(
+          helperScript,
+          [
+            'const fs = require("node:fs");',
+            `const used = ${JSON.stringify(usedFile)};`,
+            "try {",
+            '  fs.writeFileSync(used, "1", { flag: "wx" });',
+            "} catch {",
+            "  process.exit(1);",
+            "}",
+            "setTimeout(() => {",
+            "  process.stdout.write(JSON.stringify({",
+            "    Version: 1,",
+            '    AccessKeyId: "TEST_DISCOVERY_ONCE",',
+            '    SecretAccessKey: "synthetic-discovery-secret",',
+            '    SessionToken: "synthetic-discovery-token",',
+            "    Expiration: new Date(Date.now() + 120_000).toISOString(),",
+            "  }));",
+            "}, 40);",
+          ].join("\n"),
+        ),
+        writeFile(
+          configFile,
+          `[profile work]\ncredential_process = "${process.execPath.replaceAll("\\", "/")}" "${helperScript.replaceAll("\\", "/")}"\n`,
+        ),
+      ]);
+      useAwsFiles(credentialsFile, configFile);
+      vi.stubEnv("AWS_PROFILE", "work");
+      vi.stubEnv("AWS_REGION", "us-east-1");
+      if (imdsDisabled) {
+        vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+      }
+
+      const controlRequests: CapturedBedrockHttpRequest[] = [];
+      const discoveryHandler: RequestListener = (req, res) => {
+        controlRequests.push({
+          method: req.method ?? "",
+          path: req.url ?? "",
+          authorization:
+            typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+          securityToken:
+            typeof req.headers["x-amz-security-token"] === "string"
+              ? req.headers["x-amz-security-token"]
+              : undefined,
+        });
+        req.resume();
+        res.writeHead(200, { "content-type": "application/json" });
+        if ((req.url ?? "").startsWith("/inference-profiles")) {
+          res.end(
+            JSON.stringify({
+              inferenceProfileSummaries: [
+                {
+                  inferenceProfileId: "us.anthropic.claude-sonnet-4-6-v1",
+                  inferenceProfileName: "US Claude Sonnet",
+                  status: "ACTIVE",
+                  type: "SYSTEM_DEFINED",
+                  models: [
+                    {
+                      modelArn:
+                        "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6-v1",
+                    },
+                  ],
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            modelSummaries: [
+              {
+                modelId: "anthropic.claude-sonnet-4-6-v1",
+                modelName: "Claude Sonnet",
+                providerName: "Anthropic",
+                responseStreamingSupported: true,
+                inputModalities: ["TEXT"],
+                outputModalities: ["TEXT"],
+                inferenceTypesSupported: ["ON_DEMAND"],
+                modelLifecycle: { status: "ACTIVE" },
+              },
+            ],
+          }),
+        );
+      };
+
+      const imds = createImdsV2Server();
+      await withAwsServer(imds.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+        await withAwsServer(discoveryHandler, "AWS_ENDPOINT_URL_BEDROCK", async () => {
+          const models = await discoverBedrockModels({
+            region: "us-east-1",
+            discoveryMode: "strict",
+            config: { refreshInterval: 0 },
+          });
+          expect(models.map((entry) => entry.id)).toEqual([
+            "anthropic.claude-sonnet-4-6-v1",
+            "us.anthropic.claude-sonnet-4-6-v1",
+          ]);
+          expect(controlRequests.map((req) => req.path).toSorted()).toEqual([
+            "/foundation-models",
+            "/inference-profiles",
+          ]);
+          for (const req of controlRequests) {
+            expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_DISCOVERY_ONCE\//);
+          }
+          expect(imds.state.tokenRequests).toBe(0);
+        });
+      });
+    },
+  );
 });

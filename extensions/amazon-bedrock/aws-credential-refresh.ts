@@ -752,11 +752,50 @@ async function resolveSharedBedrockCredentials(
   }
 }
 
+type CoalescedRuntimeResolver = (
+  init: DefaultProviderInit,
+  options: BedrockCredentialProviderOptions | undefined,
+  signal?: AbortSignal,
+) => Promise<AwsCredentialIdentity | null>;
+
+function createCoalescedRuntimeResolver(): CoalescedRuntimeResolver {
+  const inFlight = new Map<string, SharedFlight<AwsCredentialIdentity | null>>();
+  return (init, options, signal) => {
+    if (signal?.aborted) {
+      return Promise.reject(getAbortError(signal));
+    }
+    const flightKey = options?.forceRefresh === true ? "force" : "default";
+    let pending = inFlight.get(flightKey);
+    if (pending?.signal.aborted) {
+      pending = undefined;
+    }
+    if (pending === undefined) {
+      const removePending = () => {
+        if (inFlight.get(flightKey) === active) {
+          inFlight.delete(flightKey);
+        }
+      };
+      const active: SharedFlight<AwsCredentialIdentity | null> = createSharedFlight(
+        (flightSignal) =>
+          resolveSharedBedrockCredentials(
+            init,
+            options,
+            RUNTIME_RETRY_POLICY,
+            undefined,
+            flightSignal,
+          ).finally(removePending),
+        removePending,
+      );
+      inFlight.set(flightKey, active);
+      pending = active;
+    }
+    return pending.join(signal);
+  };
+}
+
 function createClientCredentialDefaultProvider(
   init: DefaultProviderInit,
-  resolveRuntime?: (
-    options: BedrockCredentialProviderOptions | undefined,
-  ) => Promise<AwsCredentialIdentity | null>,
+  resolveRuntime: CoalescedRuntimeResolver = createCoalescedRuntimeResolver(),
   signal?: AbortSignal,
 ) {
   let clientCredentials: AwsCredentialIdentity | undefined;
@@ -771,15 +810,7 @@ function createClientCredentialDefaultProvider(
     ) {
       return clientCredentials;
     }
-    const credentials = resolveRuntime
-      ? await resolveRuntime(options)
-      : await resolveSharedBedrockCredentials(
-          init,
-          options,
-          RUNTIME_RETRY_POLICY,
-          undefined,
-          signal,
-        );
+    const credentials = await resolveRuntime(init, options, signal);
     if (!credentials) {
       throw new Error("@aws-sdk/credential-provider-node is unavailable");
     }
@@ -805,43 +836,9 @@ export function createBedrockCredentialDefaultProvider(
 export function createBedrockEmbeddingCredentialDefaultProvider(): (
   signal?: AbortSignal,
 ) => typeof bedrockCredentialDefaultProvider {
-  const inFlight = new Map<string, SharedFlight<AwsCredentialIdentity | null>>();
+  const resolveRuntime = createCoalescedRuntimeResolver();
   return (signal?: AbortSignal) => (init: DefaultProviderInit) =>
-    createClientCredentialDefaultProvider(
-      init,
-      (options) => {
-        if (signal?.aborted) {
-          return Promise.reject(getAbortError(signal));
-        }
-        const flightKey = options?.forceRefresh === true ? "force" : "default";
-        let pending = inFlight.get(flightKey);
-        if (pending?.signal.aborted) {
-          pending = undefined;
-        }
-        if (pending === undefined) {
-          const removePending = () => {
-            if (inFlight.get(flightKey) === active) {
-              inFlight.delete(flightKey);
-            }
-          };
-          const active: SharedFlight<AwsCredentialIdentity | null> = createSharedFlight(
-            (flightSignal) =>
-              resolveSharedBedrockCredentials(
-                init,
-                options,
-                RUNTIME_RETRY_POLICY,
-                undefined,
-                flightSignal,
-              ).finally(removePending),
-            removePending,
-          );
-          inFlight.set(flightKey, active);
-          pending = active;
-        }
-        return pending.join(signal);
-      },
-      signal,
-    );
+    createClientCredentialDefaultProvider(init, resolveRuntime, signal);
 }
 
 export function probeBedrockAwsCredentials(
