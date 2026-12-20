@@ -19,7 +19,7 @@ import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 type DictationPhase = "idle" | "starting" | "connecting" | "recording" | "stopping";
 
-type ComposerRecording = { controls: ChatAttachmentControlsProps; revision?: string };
+type ComposerRecording = { controls: ChatAttachmentControlsProps; revision: string };
 
 export type ComposerDictationFailure = {
   kind: "interrupted" | "recovering" | "start" | "busy" | "capture";

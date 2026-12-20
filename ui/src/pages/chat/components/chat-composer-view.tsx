@@ -146,11 +146,7 @@ export function renderChatComposerView(
     ) {
       return undefined;
     }
-    if (catalogState.recording) {
-      return catalogState.recording;
-    }
-    const choice = modelSelection()?.().runtimeEntry;
-    return { supported: choice?.available !== false && choice?.input?.includes("audio") === true };
+    return catalogState.recording;
   };
   const mobileMicrophoneOptions = createMemo(() =>
     props.mobileComposer && context().canCompose && !props.suggestionComposer

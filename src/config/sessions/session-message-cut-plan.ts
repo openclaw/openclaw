@@ -518,7 +518,7 @@ function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undef
             ...(record?.origin === "file" || record?.origin === "paste"
               ? { origin: record.origin }
               : {}),
-            ...(record?.nativeAudio === true && !record.origin
+            ...(record?.nativeAudio === true && record.audioUpload !== true
               ? { nativeAudio: true as const }
               : {}),
           },

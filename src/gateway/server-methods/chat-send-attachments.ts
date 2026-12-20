@@ -71,7 +71,8 @@ export async function prepareChatSendAttachments(params: {
       item.type === "native-audio" ? [index] : [],
     );
     const hasRecording =
-      recordings.length > 0 || mediaPathOffloads.some((fact) => fact.nativeAudio && !fact.origin);
+      recordings.length > 0 ||
+      mediaPathOffloads.some((fact) => fact.nativeAudio && !fact.audioUpload);
     const requiredAudio = hasRecording || mediaPathOffloads.some((fact) => fact.nativeAudio);
     const recordingError = recordingAdmissionError(cfg, hasRecording);
     if (recordingError) {
@@ -212,6 +213,7 @@ export async function prepareChatSendAttachments(params: {
               contentType: ref.mimeType,
               fileName: ref.label,
               nativeAudio: ref.nativeAudio,
+              audioUpload: ref.audioUpload,
               origin: ref.origin,
             }));
         },

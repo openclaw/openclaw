@@ -106,7 +106,7 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
 
 export type ComposerRecordingProps = {
   recordingControls?: ChatAttachmentControlsProps;
-  recording?: { supported: boolean; revision?: string };
+  recording?: { supported: boolean; revision: string };
 };
 
 type ComposerVoiceButtonProps = ComposerRecordingProps & {
@@ -134,7 +134,8 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
       !controls.suggestionComposer &&
       settings?.audioRecordingsEnabled &&
       settings.uploadsEnabled &&
-      props.recording?.supported
+      props.recording?.supported &&
+      props.recording.revision
       ? { controls, revision: props.recording.revision }
       : undefined;
   });

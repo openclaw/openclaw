@@ -124,6 +124,23 @@ type FallbackAuthContext = RateLimitContext & {
   preparedModels?: PreparedModelRuntimeSnapshot["fallbackRateLimitModels"];
 };
 
+export function resolveFallbackAuthProfileId(
+  params: Pick<FallbackAuthContext, "candidate" | "cfg" | "authStore" | "userLockedAuthProfileId">,
+) {
+  const { candidate, cfg, authStore } = params;
+  const userProfileId = params.userLockedAuthProfileId;
+  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
+  return userProfileId &&
+    (!userProfile ||
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider: candidate.provider,
+        credential: userProfile,
+      }))
+    ? userProfileId
+    : candidate.configuredFallbackProfileId;
+}
+
 function prepareFallbackCandidateAuth(
   params: FallbackAuthContext,
   allowTransientCooldownProbe: boolean,
@@ -150,18 +167,7 @@ function prepareFallbackCandidateAuth(
   if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
     return undefined;
   }
-  const userProfileId = params.userLockedAuthProfileId;
-  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
-  const authProfileId =
-    userProfileId &&
-    (!userProfile ||
-      isStoredCredentialCompatibleWithAuthProvider({
-        cfg,
-        provider: candidate.provider,
-        credential: userProfile,
-      }))
-      ? userProfileId
-      : candidate.configuredFallbackProfileId;
+  const authProfileId = resolveFallbackAuthProfileId(params);
   if (authProfileId && !authStore?.profiles[authProfileId]) {
     return undefined;
   }

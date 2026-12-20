@@ -39,7 +39,6 @@ import {
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
   resolveDraftModelTarget,
-  resolveDraftSelectionTarget,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -493,16 +492,12 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     ) {
       return undefined;
     }
-    if (state.recording) {
-      if (!this.effectiveModel) {
-        return state.recording;
-      }
-      return this.recordingReader.pending || this.recordingReader.failed
-        ? undefined
-        : this.recordingReader.snapshot.recording;
+    if (!this.effectiveModel) {
+      return state.recording;
     }
-    const entry = resolveDraftSelectionTarget(this.selectionTarget())?.entry;
-    return { supported: entry?.available !== false && entry?.input?.includes("audio") === true };
+    return !state.recording || this.recordingReader.pending || this.recordingReader.failed
+      ? undefined
+      : this.recordingReader.snapshot.recording;
   }
 
   accessProgramForSubmission(): CyberAccessProgram | undefined {

@@ -101,7 +101,9 @@ export async function prepareSessionModelsList({
     if (
       params.view === "configured" &&
       !params.provider &&
-      (audioInput || currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
+      (audioInput ||
+        request.includeManualSelection ||
+        currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
       const recording = recordingDecision({
         discovered,

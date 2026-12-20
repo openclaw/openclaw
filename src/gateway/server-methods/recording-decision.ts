@@ -9,6 +9,7 @@ import { createModelCatalogDecisions } from "../../agents/model-catalog-decision
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
+import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
 import { supportsRecordingInput } from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
@@ -173,9 +174,15 @@ export function recordingDecision(input: {
   if (!choice || (choice.agentRuntime && choice.agentRuntime.id !== "openclaw")) {
     return unavailable;
   }
-  const profile = attempt.configuredFallbackProfileId;
+  const profile = resolveFallbackAuthProfileId({
+    cfg,
+    authStore: facts?.projector.authStore ?? null,
+    userLockedAuthProfileId: pin,
+    candidate: attempt,
+  });
+  const named = profile !== undefined && profile !== pin;
   const chosen =
-    facts && profile && !pin
+    facts && named
       ? createModelCatalogDecisions({
           ...facts.params,
           profileProvider: provider,
@@ -188,12 +195,12 @@ export function recordingDecision(input: {
   if (
     choice.available === false ||
     evaluation?.availability === false ||
-    (profile && !pin && evaluation?.selectedProfileId !== profile)
+    (named && evaluation?.selectedProfileId !== profile)
   ) {
     return unavailable;
   }
   const supported =
-    entry && profile && !pin
+    entry && named
       ? supportsRecordingInput(entry, evaluation?.selectedRoute)
       : choice.input?.includes("audio") === true;
   if (!supported) {
@@ -214,7 +221,7 @@ export function recordingDecision(input: {
         provider,
         model,
         choice.agentRuntime?.id ?? "openclaw",
-        evaluation?.selectedProfileId ?? pin ?? profile,
+        evaluation?.selectedProfileId ?? profile,
         evaluation?.selectedRoute?.api ?? entry?.api,
         evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
       ]),

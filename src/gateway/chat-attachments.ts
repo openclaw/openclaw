@@ -57,6 +57,7 @@ export type OffloadedRef = {
   mimeType: string;
   label: string;
   nativeAudio?: true;
+  audioUpload?: true;
   origin?: MediaFact["origin"];
   sizeBytes: number;
   sourceIndex: number;
@@ -73,6 +74,7 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
     kind: ref.kind,
     fileName: ref.label,
     ...(ref.nativeAudio ? { nativeAudio: true } : {}),
+    ...(ref.audioUpload ? { audioUpload: true } : {}),
     ...(ref.origin ? { origin: ref.origin } : {}),
     sizeBytes: ref.sizeBytes,
   };
@@ -636,6 +638,7 @@ export async function parseMessageWithAttachments(
           sizeBytes,
           sourceIndex: idx,
           ...(nativeAudio ? { nativeAudio: true as const } : {}),
+          ...(nativeAudio && !recording ? { audioUpload: true as const } : {}),
           ...(!recording && (att.origin === "paste" || att.origin === "file")
             ? { origin: att.origin }
             : {}),

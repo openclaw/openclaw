@@ -30,16 +30,19 @@ export function runtimeModel(
   } satisfies ModelCatalogEntry;
 }
 
+const models = [
+  runtimeModel("voice", "demo", "Voice", [], { input: ["text", "audio"] }),
+  { id: "plain", name: "Text only", provider: "demo", input: ["text"] },
+] satisfies ModelCatalogEntry[];
+
 export const recordingScenario = {
   audioRecordingsEnabled: true,
   agentModel: "demo/voice",
   sessions: [
     { key: "agent:main:main", sessionId: "voice-demo", model: "voice", modelProvider: "demo" },
   ],
-  models: [
-    runtimeModel("voice", "demo", "Voice", [], { input: ["text", "audio"] }),
-    { id: "plain", name: "Text only", provider: "demo", input: ["text"] },
-  ],
+  models,
+  methodResponses: { "models.list": { models, recording: { supported: true, revision: "voice" } } },
 } satisfies ControlUiMockGatewayScenario;
 
 export function modelPicker(root: Page | Locator) {

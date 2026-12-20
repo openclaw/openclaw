@@ -398,18 +398,23 @@ suite.define(() => {
       await openDictation(page, {
         ...recordingScenario,
         sessions: recordingScenario.sessions.map((row) => ({ ...row, agentRuntime })),
-        models: [
-          runtimeModel("voice", "demo", "Voice", [], {
-            input: ["text"],
-            runtimeChoices: [
-              {
-                agentRuntime: { id: agentRuntime.id, source: "model" },
-                available: true,
-                input: ["text", "audio"],
-              },
+        methodResponses: {
+          "models.list": {
+            recording: { supported: true, revision: "alternate" },
+            models: [
+              runtimeModel("voice", "demo", "Voice", [], {
+                input: ["text"],
+                runtimeChoices: [
+                  {
+                    agentRuntime: { id: agentRuntime.id, source: "model" },
+                    available: true,
+                    input: ["text", "audio"],
+                  },
+                ],
+              }),
             ],
-          }),
-        ],
+          },
+        },
       });
       await button(page, "Record audio", true).waitFor();
     }));
@@ -480,12 +485,13 @@ suite.define(() => {
     "keeps recording in %s when an unrelated provider fails to refresh",
     (route) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        await openDictation(page, {
+        const { gateway } = await openDictation(page, {
           ...recordingScenario,
           route,
           methodResponses: {
             "models.list": {
               models: recordingScenario.models,
+              recording: { supported: true, revision: "voice" },
               refreshFailed: true,
               providerOutcomes: [
                 { provider: "demo", status: "ready" },
@@ -496,6 +502,10 @@ suite.define(() => {
         });
         const mic = page.locator(".chat-send-btn--voice");
         await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        await gateway.setMethodResponse("models.list", {
+          models: recordingScenario.models,
+          recording: { supported: false, revision: "unavailable" },
+        });
         await selectChatModel(page, "demo/plain");
         await expect
           .poll(() => mic.getAttribute("aria-label"))
@@ -524,6 +534,10 @@ suite.define(() => {
           await button(page, "Stop recording", true).click();
           const preview = page.locator(".chat-attachments-preview audio");
           await preview.waitFor();
+          await gateway.setMethodResponse("models.list", {
+            models: recordingScenario.models,
+            recording: { supported: false, revision: "unavailable" },
+          });
           await selectChatModel(page, "demo/plain");
           await expect.poll(() => picker.textContent()).toContain("Text only");
           await button(page, route === "new" ? "Dictate" : "Dictation", true).click();
@@ -537,6 +551,10 @@ suite.define(() => {
             await gateway.getRequests(route === "new" ? "sessions.create" : "chat.send"),
           ).toHaveLength(0);
           expect(await preview.count()).toBe(1);
+          await gateway.setMethodResponse(
+            "models.list",
+            recordingScenario.methodResponses["models.list"],
+          );
           await selectChatModel(page, "demo/voice");
           await expect.poll(() => picker.textContent()).toContain("Voice");
           await button(page, "Record audio", true).waitFor();

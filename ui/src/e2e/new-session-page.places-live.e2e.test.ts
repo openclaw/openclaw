@@ -46,6 +46,14 @@ async function openCloud(scenario: ControlUiMockGatewayScenario = {}, profile = 
     workspaceGit: true,
     ...scenario,
     methodResponses: {
+      ...(scenario.audioRecordingsEnabled
+        ? {
+            "models.list": {
+              models: scenario.models,
+              recording: { supported: true, revision: "local" },
+            },
+          }
+        : {}),
       "environments.list": {
         environments: [],
         profiles: [profile],
