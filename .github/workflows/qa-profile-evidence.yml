@@ -861,13 +861,13 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check offline SDK recovery
+    name: Check direct command replies
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
       needs.authorize_actor.outputs.authorized == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 29
     permissions:
       contents: read
     steps:
@@ -886,32 +886,28 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 310256a742d59429e59358c35cf328d6b72a6a44 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 61db0da2067b7bc9cd71af2c1953cd94e1a4b606 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/sdk-recovery-search.patch | cmp - "$out/changed"
-          test ! -L scripts/qa/chaos-claw/sdk-recovery-search.patch
-          echo '9e2eea4b80d3e4cea530cf0ededf0b1d0b3477fce7337e5b3b149495407ba8e2  scripts/qa/chaos-claw/sdk-recovery-search.patch' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/sdk-recovery-search.patch > "$out/harness.sha256"
-          test ! -L scripts/qa/chaos-claw/lineage-planner.ts
-          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
-          cp scripts/qa/chaos-claw/lineage-planner.ts "$RUNNER_TEMP/planner.ts"
-          cp scripts/qa/chaos-claw/sdk-recovery-search.patch "$RUNNER_TEMP/fixture.patch"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/direct-command-reply.patch | cmp - "$out/changed"
+          test ! -L scripts/qa/chaos-claw/direct-command-reply.patch
+          echo '9fc2a8d39d565025a3a5edaf2bab56a21e6fbbb55fb58356524466d0ef215a2d  scripts/qa/chaos-claw/direct-command-reply.patch' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/direct-command-reply.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/direct-command-reply.patch "$RUNNER_TEMP/fixture.patch"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: e28aa7b15650592553816b82877489d2a56efe2e
+          ref: 9194f9a749e49a26fb5f39f00759ff9dd99a419a
           fetch-depth: 1
           persist-credentials: false
       - name: Verify public upstream input
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == e28aa7b15650592553816b82877489d2a56efe2e ]]
-          [[ "$(git rev-parse 'HEAD^{tree}')" == ef3ad7ae4dd09240a79afa0e12b12e10ed8cab5c ]]
+          [[ "$(git rev-parse HEAD)" == 9194f9a749e49a26fb5f39f00759ff9dd99a419a ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == 3f724e0bb65e8fc5300de5524aed73acba4c8fe5 ]]
           git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
           echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
-          test ! -e packages/sdk/src/run-recovery-lineage.test.ts && test ! -L packages/sdk/src/run-recovery-lineage.test.ts
           git diff --exit-code --quiet HEAD
       - uses: ./.github/actions/setup-node-env
         with:
@@ -919,130 +915,142 @@ jobs:
           frozen-lockfile: "true"
           install-bun: "false"
           cache-mode: "off"
-      - name: Verify offline SDK delivery and recovery with a fixed event ledger
-        timeout-minutes: 10
+      - uses: ./.github/actions/setup-test-bun
+        with:
+          cache-mode: "off"
+      - name: Compare the fully delivered command before and after the fix
+        timeout-minutes: 22
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/cc-viewer"
-          file=packages/sdk/src/run-recovery-lineage.test.ts
-          title="^(?:replays SDK delivery from witnessed recovery paths)$"
           patch="$RUNNER_TEMP/fixture.patch"
-          git diff --exit-code --quiet HEAD
-          echo "9e2eea4b80d3e4cea530cf0ededf0b1d0b3477fce7337e5b3b149495407ba8e2  $patch" | sha256sum -c -
-          test ! -e "$file" && test ! -L "$file"
+          git diff --quiet HEAD
+          echo "9fc2a8d39d565025a3a5edaf2bab56a21e6fbbb55fb58356524466d0ef215a2d  $patch" | sha256sum -c -
           git apply --index --check --unidiff-zero --whitespace=error "$patch"
-          git apply --index --unidiff-zero --whitespace=error "$patch"
-          [[ "$(git diff --name-only HEAD)" == "$file" ]]
-          echo "758fca67d9ecde84b244b86d91f53f196a31698c3642de417be0991cc18c1ea5  $file" | sha256sum -c -
-          sha256sum "$file" > "$out/suite.sha256"
-          planner=scripts/qa/chaos-claw/lineage-planner.ts
-          test ! -e "$planner" && test ! -L "$planner"
-          mkdir -p scripts/qa/chaos-claw
-          cp "$RUNNER_TEMP/planner.ts" "$planner"
-          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
-          sha256sum "$planner" > "$out/planner.sha256"
-          check_stock() {
-            echo 'c327889a9b58c78d7c3a1113d6de8e061ab11bf3e7249b8f4ac760fba6bc453d  src/config/sessions/session-accessor.sqlite-transcript-turn.ts' | sha256sum -c -
-            echo 'a025e9afd2be9477c8c4c29af3113d8df1b43cdeefd9fbdc0006be96f0c07572  src/config/sessions/session-accessor.transcript-turn.ts' | sha256sum -c -
-            echo 'c942d99f6d279291765363f64a4fcd35dcb675606eb406bed47020aeab165030  src/config/sessions/session-actor-memory.ts' | sha256sum -c -
-            echo '8712e6313ff34ff47196dcd1fcc81d00d1630bdf98ef8cb8a41e3408784339e8  src/config/sessions/session-actor-storage-binding.ts' | sha256sum -c -
-            echo '51fbb727d32481dcc302f47fae165295484e07ea593f822a9a70bc25b05c887a  src/config/sessions/session-transcript-events.ts' | sha256sum -c -
-            echo '201b8c87191c5f99cea13e923e1b2c2f38b64b87c97d84307f3bd9e55d86d684  src/gateway/agent-turn/agent-dedupe.ts' | sha256sum -c -
-            echo 'ae121b1644f3e7c849b425f27e8711a45e6d9c0949a43355be03897d9885b64a  src/gateway/agent-turn/agent-job-dedupe-observation.ts' | sha256sum -c -
-            echo '0fa544b2ab2531f60fe28827b3b8e4054aae560258df469eb7a9eade0d400c18  src/gateway/agent-turn/agent-job.ts' | sha256sum -c -
-            echo 'd6c43baaaa8f5f2f08e94736beb59eb87362293bcf7ade9621b0e153f7cca3b1  src/gateway/agent-turn/agent-wait.ts' | sha256sum -c -
-            echo 'c7b8a229941bb1e8a168c88811ceed43c11bb5fe591fabcb5e5f829259261ac5  src/gateway/chat-display-projection.history.ts' | sha256sum -c -
-            echo '4dc946f583c6ee6c941d75b641b480280290a819e47e95828effa9665c3608cd  src/gateway/chat-history-response-page.ts' | sha256sum -c -
-            echo 'f76159b37412dfd74118a1e04b978354ce280565b00a9bb334c0354e2cd6a931  src/gateway/server-chat.ts' | sha256sum -c -
-            echo 'b006cd33f48de40cadaee6b1b589338cb6fd99223b2c1f1c555665c6aa088a21  src/gateway/server-methods/chat-broadcast.ts' | sha256sum -c -
-            echo '4aae6083753059c7d1ea9c7595f8964ff4f49f65141324a21403456d2b03ca3c  src/gateway/server-methods/chat-history-handler.ts' | sha256sum -c -
-            echo '4db5a25825904e61a0ab1cce1483e9954f33871edfeda0b76cd432c64669361e  src/gateway/server-methods/chat-history-pages.ts' | sha256sum -c -
-            echo '24d23270182d9a87e93cd0adb5863f671d1ed42cdcad6c72202e8e94df2ef887  src/gateway/server-methods/chat-history-session-read.ts' | sha256sum -c -
-            echo 'd5fcab4de1c2d422addf08c2a09a9dcf860a33fa1acf05eeacac01117881812e  src/gateway/server-methods/chat-reply-media.ts' | sha256sum -c -
-            echo '796dfdae618071ae134363367e79b8f04e351cc67a4edf700948b279ce7713c9  src/gateway/server-methods/chat-send-agent-dispatch.ts' | sha256sum -c -
-            echo '121720a5ba3b1b6edec1ca116770495a239f202374febe9079c1ef62e2bbc749  src/gateway/server-methods/chat-send-input-dispatch.ts' | sha256sum -c -
-            echo '92fdee73d9e2da4c1d135f54036fee00f3563ce0318b98f223fc617d511ad9ea  src/gateway/server-methods/chat-send-reply-finalization.ts' | sha256sum -c -
-            echo 'd295368e2bea9dbab4b3c1d2626e24ff2108fce69d75bcab4ff4dd375d3160fe  src/gateway/server-methods/chat-transcript-inject.ts' | sha256sum -c -
-            echo '647f84cc939e26e1b9b01aef1dac382b84b0439dd15bf77f38a4b78c38db00d4  src/gateway/session-transcript-entry-message.ts' | sha256sum -c -
-            echo 'b001557f43425ceb77a577ded8b54f9f9733962c63a272ff5ca625f217df9a65  src/gateway/session-transcript-memory-reader.ts' | sha256sum -c -
-            echo '5a77373aa639f3c5fc4bc0fed1253a8748d9180cf27d9e2b22a81840c330b88a  src/gateway/session-transcript-message.ts' | sha256sum -c -
-            echo '09f39300591634d13f6c222c9f98210bf4ecb909cd2c20c9f3a73244a8b89867  src/gateway/session-worker-placement-context.ts' | sha256sum -c -
-            echo '06c78ff42935687d8c48edfc651684959b00f0c4f6efb3b20f30b1934086cf46  src/gateway/worker-environments/placement-store.ts' | sha256sum -c -
-            echo '5bb476401078159ae33222e3f4039ddd7d726f899ad0ed150fddcacb94fd6a3e  src/sessions/transcript-events.ts' | sha256sum -c -
-            echo '42c471a2f94e2f1c7ea22bf34b457331bda8d0a1742888e03c715364bade6de4  src/sessions/user-turn-transcript.metadata.ts' | sha256sum -c -
-            echo '9358e363f463c9877f4de4c16f139a0466d8ce8e48b247b226a633d480c5b017  src/state/openclaw-state-db.paths.ts' | sha256sum -c -
-            echo '8fec9cce07e5299c4e0d15c72b47a6211d5dff1a19bda19b0db18f39e307270b  packages/sdk/src/run-event-replay.ts' | sha256sum -c -
-            echo 'c65c088a9c456315ef5b7866aae516e2e43f1025ee4371975073fb985aeea7a4  packages/sdk/src/transport.ts' | sha256sum -c -
-            echo '5b3342eccdac44cb6d9554baa1414bdee1041b063fdfe76350267fedd6f765d3  packages/sdk/src/client.ts' | sha256sum -c -
-            echo 'eb2942cb480e1d022a1da85eb3489899b0e48200b5c9051c68eb0af23a75d6cf  packages/sdk/src/chat-projection.ts' | sha256sum -c -
-            echo 'ec372397f4b6e4dcc88c4d4a8c4cf91779f974c906cd88ab45e48c76812a712a  packages/sdk/src/normalize.ts' | sha256sum -c -
-            echo '953e12b72c8758b4c4e124906c95769fae50abfe918981ba0febc4cb839e26e4  packages/sdk/src/run-terminal.ts' | sha256sum -c -
-            echo 'e11a0c5c86ed1bb996c90bd3cddd1ed680cbc0bdc116d5fe3ab4eadfb2a0a617  packages/sdk/src/event-hub.ts' | sha256sum -c -
-            echo '5159a8959fb3968ed2f1d27e86a676ee2498e3108b1e0e03d0e34fad9a0ba480  packages/gateway-client/src/run-recovery-text.ts' | sha256sum -c -
-            echo '57d635fe2a5505c1ad156238b146089a042a767ccd42e0fd54e1645d95b42507  test/vitest/vitest.unit-support.config.ts' | sha256sum -c -
-            git diff --exit-code --quiet
-          }
-          check_stock
+          git apply --index --unidiff-zero --whitespace=error --include=src/gateway/server-methods/chat-send-command-lifecycle.test.ts --include=src/gateway/server-methods/chat.directive-tags.test.ts "$patch"
+          [[ "$(git write-tree)" == 8008562274f2b53c19f99a4dd9ad5842ed049ed1 ]]
+          git diff --quiet
           work=$(mktemp -d)
-          code=0
-          env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" TMPDIR="$work" \
-            COREPACK_HOME="$COREPACK_HOME" COREPACK_ENABLE_NETWORK=0 npm_config_offline=true \
-            OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_FS_MODULE_CACHE_PATH="$work/fs-cache" \
-            CC_SDK_REPORT="$work/sdk.json" \
-            node scripts/run-vitest.mjs run --config test/vitest/vitest.unit-support.config.ts \
-            --retry=0 --pool=forks --isolate --configLoader=runner --maxWorkers=1 --no-file-parallelism \
-            "$file" --testNamePattern "$title" --reporter=json --outputFile.json="$work/report.json" \
-            >"$work/stdout" 2>"$work/stderr" || code=$?
-          printf '%s\n' "$code" > "$out/exit"
-          check_stock
-          sha256sum -c "$out/suite.sha256" "$out/planner.sha256"
-          [[ "$(git diff --name-only HEAD)" == "$file" ]]
-          python3 -I -S - "$work/report.json" "$out" "$file" "$title" <<'PY'
-          import json,pathlib,re,sys
-          src,out,file,title=sys.argv[1:]
-          p=pathlib.Path(src)
-          def preserve_receipt():
-              evidence=p.parent/'sdk.json'
-              if not evidence.is_file():return False
-              assert not evidence.is_symlink() and 0<evidence.stat().st_size<=500000
-              data=evidence.read_bytes()
-              decoded=json.loads(data)
-              assert isinstance(decoded,dict) and decoded
-              def safe(x):
-                  if x is None or isinstance(x,(bool,int)):return True
-                  if isinstance(x,str):return len(x)<=512 and not re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]',x)
-                  if isinstance(x,list):return len(x)<=512 and all(safe(y) for y in x)
-                  if isinstance(x,dict):return len(x)<=256 and all(safe(k) and safe(v) for k,v in x.items())
-                  return False
-              assert safe(decoded)
-              assert not re.search(rb'://|[/\\](?:tmp|home|Users|work|runner)[/\\]|\.openclaw|agent:|Bearer |gh[pousr]_|github[_]pat_|PRIVATE[ ]KEY',data,re.I)
-              (pathlib.Path(out)/"sdk.json").write_bytes(data)
-              return True
-          saved=preserve_receipt()
-          if not p.is_file(): sys.exit("no isolated test report")
-          doc=json.loads(p.read_bytes())
-          row,=doc["testResults"]
-          assert pathlib.Path(row["name"]).resolve()==pathlib.Path(file).resolve()
-          attempted=row["assertionResults"]
-          titles=["replays SDK delivery from witnessed recovery paths"]
-          assert sorted(t["title"] for t in attempted)==sorted(titles)
-          records=[]
-          for title in titles:
-              test,=[t for t in attempted if t["title"]==title]
-              status=test["status"]
-              item={"title":title,"suite":file,"status":status if status in ("passed","failed","skipped","pending","todo") else "unknown"}
-              if status!="passed":
-                  errors="\n".join(test.get("failureMessages",[]))
-                  item["locations"]=re.findall(re.escape(pathlib.Path(file).name)+r":(\d{1,5}):(\d{1,4})",errors)[:8]
-                  item["assertion"]="AssertionError" in errors
-                  item["timeout"]="timed out" in errors.lower() or "test timeout" in errors.lower()
-              records.append(item)
-          (pathlib.Path(out)/"result.json").write_text(json.dumps(records)+"\n")
-          assert saved,"missing SDK study receipt"
-          assert all(x["status"]=="passed" for x in records) and row["status"]=="passed" and doc["success"] and doc["numPassedTests"]==len(titles) and doc["numFailedTests"]==0 and doc.get("numPendingTests",0)==0 and doc.get("numTodoTests",0)==0
+          cat > "$work/spec.json" <<'SPEC'
+          {"assertionLines": [124, 125, 126, 127], "base": "9194f9a749e49a26fb5f39f00759ff9dd99a419a", "case": "recovers the committed same-session command reply after normal delivery", "config": "test/vitest/vitest.gateway-methods.config.ts", "files": {"src/gateway/server-methods/chat-send-command-lifecycle.test.ts": "562e19e517f719bfd5efb620cd1f72961da34615c5b6ea94eef882a7bcb12771", "src/gateway/server-methods/chat-send-reply-finalization.ts": "4f7e90a2463376f1ffeda302b7499dac4d079579bb8535fc80c2a6beb8e11bc5", "src/gateway/server-methods/chat-transcript-inject.ts": "1d26d302318286f5eec1a03305164a1ff89e61e8a1164abb085ca3deb8f88b66", "src/gateway/server-methods/chat.directive-tags.test.ts": "4be3d32314a84b8e84d72f16566bba6d7c6064c269e9a193ed975641834d2d31"}, "marker": "direct command recovery must return the committed answer", "redTree": "8008562274f2b53c19f99a4dd9ad5842ed049ed1", "regression": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "required": ["recovers the committed same-session command reply after normal delivery", "replays an untagged command answer without rebinding it or accepting conflicts", "replays a tagged command answer without duplicating it or accepting conflicts", "does not broadcast a conflicting command answer as a successful replacement", "persists run-scoped abort partial with rpc metadata and idempotency", "chat.inject broadcasts and routes on the canonical key", "persists non-agent plugin-bound replies in the binding-owned session", "keeps the source command run off a binding-owned answer"], "sha256": "36fcaa8a26774b5036f6d21b3781cc60fadc3e9aaabf3f15eb4a63e740f35e31", "suites": ["src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "src/gateway/server-methods/chat.abort-persistence.test.ts", "src/gateway/server-methods/chat.directive-tags.test.ts"], "targets": {"chat.inject broadcasts and routes on the canonical key": "src/gateway/server-methods/chat.directive-tags.test.ts", "does not broadcast a conflicting command answer as a successful replacement": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "keeps the source command run off a binding-owned answer": "src/gateway/server-methods/chat.directive-tags.test.ts", "persists non-agent plugin-bound replies in the binding-owned session": "src/gateway/server-methods/chat.directive-tags.test.ts", "persists run-scoped abort partial with rpc metadata and idempotency": "src/gateway/server-methods/chat.abort-persistence.test.ts", "recovers the committed same-session command reply after normal delivery": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "replays a tagged command answer without duplicating it or accepting conflicts": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "replays an untagged command answer without rebinding it or accepting conflicts": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts"}, "tree": "93764531bc543f772ca185371afafda713cdb266"}
+          SPEC
+          cat > "$work/test.py" <<'PY'
+          import subprocess as sp,sys,os,pathlib,json,hashlib,re
+          from pathlib import Path
+          phase,out=sys.argv[1],Path(sys.argv[2])
+          work=Path(__file__).parent
+          rules=json.loads((work/'spec.json').read_bytes())
+          case=rules['case']
+          primary=rules['regression']
+          red=phase=='before'
+          suites=[primary] if red else rules['suites']
+          required=[case] if red else rules['required']
+          home=work/phase
+          home.mkdir(mode=0o700)
+          summary=out/(phase+'.json')
+          def save(x):summary.write_text(json.dumps(x,sort_keys=True)+'\n')
+          def verify():
+              for f,h in rules['files'].items():
+                  if red and not f.endswith('.test.ts'):continue
+                  assert not Path(f).is_symlink() and hashlib.sha256(Path(f).read_bytes()).hexdigest()==h
+          verify()
+          env=dict(PATH=os.environ['PATH'],HOME=str(home),CI='true',RUNNER_TEMP=str(home),TMPDIR=str(home),
+              COREPACK_HOME=os.environ['COREPACK_HOME'],COREPACK_ENABLE_NETWORK='0',npm_config_offline='true',
+              OPENCLAW_VITEST_RUNTIME='node',OPENCLAW_VITEST_FS_MODULE_CACHE_PATH=str(home/'fs-cache'))
+          report=home/'results.json'
+          args=['node','scripts/run-vitest.mjs','run','--config',rules['config'],'--configLoader=runner','--pool=forks','--isolate','--maxWorkers=1','--no-file-parallelism','--retry=0',*suites]
+          args.extend(['--testNamePattern','(?:^| )(?:'+'|'.join(re.escape(t).replace('\\ ',' ') for t in required)+')$'])
+          args.extend(['--reporter=json','--reporter='+str(Path('scripts/lib/vitest-report-capture.mts').resolve()),'--outputFile.json='+str(report)])
+          with (home/'test.log').open('xb') as log:rc=sp.run(args,env=env,stdout=log,stderr=sp.STDOUT,timeout=420).returncode
+          verify()
+          state=dict(exit=rc,phase=phase,files={},required={},failureLocations=[],expected=False)
+          save(state)
+          assert report.is_file() and not report.is_symlink()
+          doc=json.loads(report.read_bytes())
+          capture=Path(str(report)+'.capture.json')
+          assert capture.is_file() and not capture.is_symlink()
+          meta=json.loads(capture.read_bytes())
+          end=meta['ended']
+          assert meta['processTimedOut'] is False
+          assert end==dict(reason='failed' if red else 'passed',unhandledErrors=0,failedModules=int(red),suiteErrors=0)
+          state['runner']=end
+          state['failureCount']=0
+          assert len(doc['testResults'])==len(suites)
+          assert doc['numFailedTestSuites']==int(red)
+          assert not doc['snapshot'].get('failure')
+          for row in doc['testResults']:
+              f=Path(row['name']).resolve().relative_to(Path.cwd()).as_posix()
+              assert f in suites and f not in state['files']
+              assert not row.get('message')
+              counts=state['files'][f]=dict(passed=0,failed=0,other=0)
+              for x in row['assertionResults']:
+                  status=x['status'] if x['status'] in ('passed','failed') else 'other'
+                  if status!='failed':assert not x.get('failureMessages')
+                  if x['title'] not in required and x['status'] in ('skipped','pending','todo'):continue
+                  assert x['title'] in required
+                  counts[status]+=1
+                  if x['title'] in required:
+                      assert x['title'] not in state['required']
+                      state['required'][x['title']]=[f,status]
+                  if status=='failed':
+                      failures=x['failureMessages']
+                      assert isinstance(failures,list)
+                      state['failureCount']+=len(failures)
+                      save(state)
+                      assert len(failures)==1 and isinstance(failures[0],str)
+                      errors=failures[0]
+                      state['failureLocations'].append([f,re.findall(re.escape(Path(f).name)+r':(\d{1,5}):(\d{1,4})',errors)[:4]])
+                      if red and x['title']==case and f==primary and 'AssertionError' in errors and rules['marker'] in errors and 'timed out' not in errors.lower():
+                          assert state['failureLocations'][-1][1] and int(state['failureLocations'][-1][1][0][0]) in rules['assertionLines']
+                          state['expected']=True
+              save(state)
+              if not red:assert row['status']=='passed' and counts['passed']>0 and counts['failed']==counts['other']==0
+          assert state['required']=={t:[rules['targets'][t],'failed' if red else 'passed'] for t in required}
+          if red:
+              assert state['failureCount']==1 and row['status']=='failed'
+              assert rc==1 and not doc['success'] and state['expected']
+              assert doc['numFailedTests']==1 and doc['numPassedTests']==0 and len(state['failureLocations'])==1
+              assert state['required'][case]==[primary,'failed'] and state['files'][primary]==dict(passed=0,failed=1,other=0)
+          else:
+              assert rc==0 and doc['success'] and doc['numFailedTests']==0 and doc['numPassedTests']==len(required)
+              assert doc['numPassedTests']==sum(v['passed'] for v in state['files'].values())
+              assert state['required'][case]==[primary,'passed']
           PY
-          git diff --exit-code --quiet
-          test "$code" = 0
+          python3 -I -S "$work/test.py" before "$out"
+          git diff --quiet
+          [[ "$(git write-tree)" == 8008562274f2b53c19f99a4dd9ad5842ed049ed1 ]]
+          git apply --index --unidiff-zero --whitespace=error --include=src/gateway/server-methods/chat-send-reply-finalization.ts --include=src/gateway/server-methods/chat-transcript-inject.ts "$patch"
+          git diff --quiet
+          [[ "$(git write-tree)" == 93764531bc543f772ca185371afafda713cdb266 ]]
+          git diff --cached --check
+          python3 -I -S "$work/test.py" after "$out"
+          git diff --quiet
+          [[ "$(git write-tree)" == 93764531bc543f772ca185371afafda713cdb266 ]]
+          python3 -I -S - "$work" "$out" <<'PY'
+          import json,os,pathlib,re,subprocess as sp,sys
+          from pathlib import Path
+          work,out=map(Path,sys.argv[1:])
+          files=sorted(json.loads((work/'spec.json').read_text())['files'])
+          home=work/'static'
+          home.mkdir(mode=0o700)
+          env=dict(PATH=os.environ['PATH'],HOME=str(home),CI='true',RUNNER_TEMP=str(home),TMPDIR=str(home),
+              COREPACK_HOME=os.environ['COREPACK_HOME'],COREPACK_ENABLE_NETWORK='0',npm_config_offline='true',
+              OPENCLAW_BUN_PATH=os.environ['OPENCLAW_BUN_PATH'],GOMEMLIMIT='7GiB',GOMAXPROCS='2')
+          project=home/'tsconfig.json'
+          project.write_text(json.dumps(dict(extends=str(Path('tsconfig.json').resolve()),compilerOptions=dict(noEmit=True,typeRoots=[str(Path('node_modules/@types').resolve())]),include=[str(Path(f).resolve()) for f in files]+[str(Path.cwd()/'src/types/**/*.d.ts')])))
+          checks={'format':['node_modules/.bin/oxfmt','--check',*files],'lint':['node','scripts/run-oxlint.mjs',*files],'types':['node','scripts/run-tsgo.mjs','--project',str(project),'--noEmit','--pretty','false']}
+          status={}
+          for k,args in checks.items():
+              with (home/(k+'.log')).open('xb') as log:rc=sp.run(args,env=env,stdout=log,stderr=sp.STDOUT,timeout=320).returncode
+              raw=(home/(k+'.log')).read_text(errors='replace')
+              status[k]=dict(code=rc,affected=[f for f in files if f in raw][:20],diagnostics=re.findall(r'\bTS\d{3,6}\b',raw)[:25],locations={f:re.findall(re.escape(f)+r'[( :](\d{1,6})[,:](\d{1,5})',raw)[:10] for f in files if f in raw})
+              (out/'static.json').write_text(json.dumps(status)+'\n')
+          assert all(s['code']==0 for s in status.values())
+          PY
+          git diff --quiet
+          [[ "$(git write-tree)" == 93764531bc543f772ca185371afafda713cdb266 ]]
+          printf '%s\n' 8008562274f2b53c19f99a4dd9ad5842ed049ed1 93764531bc543f772ca185371afafda713cdb266 > "$out/trees"
+          echo 0 > "$out/exit"
           echo "$GITHUB_SHA" > "$out/checked"
 
       - name: Retain only source bindings and assertion outcomes

@@ -1,0 +1,370 @@
+diff --git a/src/gateway/server-methods/chat-send-command-lifecycle.test.ts b/src/gateway/server-methods/chat-send-command-lifecycle.test.ts
+index b6a4a49e3161adf226e26faacea5b9456200f38c..6f095f43f79376fd1f724a32bd26ddb483fe7de6 100644
+--- a/src/gateway/server-methods/chat-send-command-lifecycle.test.ts
++++ b/src/gateway/server-methods/chat-send-command-lifecycle.test.ts
+@@ -1 +1,4 @@
+-import { expect, it } from "vitest";
++import { expectDefined } from "@openclaw/normalization-core";
++import { asRecord } from "@openclaw/normalization-core/record-coerce";
++import { expect, it, vi } from "vitest";
++import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
+@@ -4,0 +8,9 @@ import { loadSessionEntry, patchSessionEntryCore } from "../../config/sessions/s
++import {
++  loadTranscriptReadSnapshotSync,
++  readTranscriptEventId,
++  readTranscriptEventMessage,
++} from "../../config/sessions/session-accessor.sqlite-read.js";
++import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
++import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
++import { serializeGatewayFrame } from "../serialized-json.js";
++import { getSessionRowProjection } from "../session-row-projection-access.js";
+@@ -5,0 +18,2 @@ import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-hel
++import { agentWaitHandler } from "./agent.js";
++import { expectHistorySuccess, requestHistory } from "./chat-history-fixtures.test-support.js";
+@@ -8,0 +23,4 @@ import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-suppo
++import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
++import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
++import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
++import type { RespondFn } from "./types.js";
+@@ -12,0 +31,190 @@ const createFixture = useBrowserFollowupFixture();
++function createCommandFixture() {
++  return createFixture({
++    active: false,
++    emptyTranscript: true,
++    storage: "durable",
++    deviceIdentity: false,
++  });
++}
++
++it("recovers the committed same-session command reply after normal delivery", async (test) => {
++  await using fixture = await createCommandFixture();
++  const { client, context, scope } = fixture;
++  const { agentId, sessionKey, sessionId } = scope;
++  const runId = "command-whoami";
++  const cfg = withFullRuntimeReplyConfig(context.getRuntimeConfig());
++  const dispatch = await loadRealChatDispatch();
++  dispatchInboundMessageMock.mockImplementation((params: unknown) =>
++    dispatch({ ...(params as Parameters<typeof dispatchInboundMessage>[0]), cfg }),
++  );
++  const response = await fixture.send(
++    undefined,
++    undefined,
++    { ...fixture.params, message: "/whoami", idempotencyKey: runId },
++    handleDirectExternalChatSend,
++  );
++  expect(response.mock.calls[0]).toMatchObject({ 0: true, 1: { runId, status: "started" } });
++  await fixture.finishDispatch();
++
++  const broadcasts = vi.mocked(context.broadcast).mock.calls;
++  const finals = broadcasts.filter(
++    ([event, payload]) => event === "chat" && asRecord(payload).state === "final",
++  );
++  expect(finals).toHaveLength(1);
++  const final = asRecord(finals[0]?.[1]);
++  const answer = expectDefined(extractFirstTextBlock(final.message), "delivered command reply");
++  expect(answer).toContain("🧭 Identity");
++  expect(answer).toContain("Channel: webchat");
++  const { events } = loadTranscriptReadSnapshotSync(scope, { readOnly: true });
++  const turns = events.filter(readTranscriptEventMessage);
++  expect(turns).toMatchObject([
++    { message: { role: "user", idempotencyKey: `${runId}:user` } },
++    { message: { role: "assistant", content: [{ type: "text", text: answer }] } },
++  ]);
++  const id = expectDefined(readTranscriptEventId(turns[1]), "committed answer ID");
++  expect(final).toMatchObject({ runId, sessionKey, message: { __openclaw: { id } } });
++
++  await initializeSessionReadContext(context);
++  await expectDefined(
++    getSessionRowProjection(context),
++    "history row projection",
++  ).ensureMaterialized();
++  const respond = vi.fn<RespondFn>();
++  await agentWaitHandler({
++    req: { type: "req", id: "wait", method: "agent.wait" },
++    params: { runId, timeoutMs: 0 },
++    context,
++    client,
++    respond,
++    isWebchatConnect: () => true,
++  });
++  expect(respond).toHaveBeenCalledExactlyOnceWith(
++    true,
++    expect.objectContaining({ runId, status: "ok" }),
++  );
++  let history: unknown;
++  const recovered = await recoverTerminalReply({
++    runId,
++    scope: { agentId, sessionKey, sessionId },
++    result: respond.mock.calls[0]?.[1],
++    signal: test.signal,
++    request: async (method, params, requestSignal) => {
++      const payload = expectHistorySuccess(
++        await requestHistory(method, params, context, client, undefined, true, requestSignal, true),
++      );
++      const frame = serializeGatewayFrame({ type: "res", payload });
++      history = asRecord(JSON.parse(frame.toString())).payload;
++      return history;
++    },
++  });
++  expect(history).toMatchObject({
++    sessionKey,
++    sessionId,
++    messages: [
++      { role: "user" },
++      { role: "assistant", __openclaw: { id }, content: [{ type: "text", text: answer }] },
++    ],
++  });
++  if (recovered.outputText === undefined) {
++    expect(recovered).toStrictEqual({ unavailable: "reply-not-found" });
++  } else {
++    expect(recovered.unavailable).toBeUndefined();
++    expect(recovered.outputText === answer).toBe(true);
++  }
++  expect(
++    Buffer.from(recovered.outputText ?? "").equals(Buffer.from(answer)),
++    "direct command recovery must return the committed answer",
++  ).toBe(true);
++  expect(readTranscriptEventMessage(turns[1])).toHaveProperty("__openclaw.runId", runId);
++  expect(history).toHaveProperty("messages.1.__openclaw.runId", runId);
++});
++
++async function checkCommandReplay(tagged: boolean) {
++  await using fixture = await createCommandFixture();
++  const original = {
++    ...fixture.scope,
++    message: "Original answer",
++    idempotencyKey: "replayed-command",
++    contextFreeCommand: true as const,
++  };
++  const append = appendInjectedAssistantMessageToTranscript;
++  const retry = { ...original, commandRunId: original.idempotencyKey };
++  const first = await append(tagged ? retry : original);
++  expect(first).toMatchObject({ ok: true, messageId: expect.any(String) });
++  const before = fixture.readTranscript();
++  const rows = before.filter(readTranscriptEventMessage);
++  expect(rows).toHaveLength(1);
++  expect(readTranscriptEventId(rows[0])).toBe(first.messageId);
++  const stored = readTranscriptEventMessage(rows[0]);
++  expect(stored).toHaveProperty("__openclaw.contextFreeCommand", true);
++  if (tagged) {
++    expect(stored).toHaveProperty("__openclaw.runId", retry.commandRunId);
++  } else {
++    expect(stored).not.toHaveProperty("__openclaw.runId");
++  }
++  expect(await append(retry)).toMatchObject({
++    ok: true,
++    replayed: true,
++    messageId: first.messageId,
++  });
++  const conflict = {
++    ok: false,
++    commandConflict: true,
++  };
++  expect(await append({ ...retry, message: "Different answer" })).toMatchObject(conflict);
++  expect(await append({ ...retry, commandRunId: "different-run" })).toMatchObject(conflict);
++  expect(fixture.readTranscript()).toEqual(before);
++}
++
++it("replays an untagged command answer without rebinding it or accepting conflicts", () =>
++  checkCommandReplay(false),
++);
++
++it("replays a tagged command answer without duplicating it or accepting conflicts", () =>
++  checkCommandReplay(true),
++);
++
++it("does not broadcast a conflicting command answer as a successful replacement", async () => {
++  await using fixture = await createCommandFixture();
++  const { context, scope } = fixture;
++  const runId = "command-conflict";
++  const commandText = "/whoami";
++  const recorder = createUserTurnTranscriptRecorder({
++    input: { text: commandText, idempotencyKey: `${runId}:user` },
++    target: { ...scope, sessionEntry: loadSessionEntry(scope) },
++  });
++  const finalize = (text: string) =>
++    finalizeChatSendDispatchedReplies({
++      context,
++      session: {
++        ...scope,
++        backingSessionId: scope.sessionId,
++        cfg: context.getRuntimeConfig(),
++        clientRunId: runId,
++        sessionLoadOptions: { agentId: scope.agentId },
++      },
++      accountId: undefined,
++      terminalEntry: undefined,
++      emitFirstAssistantServerTiming: () => {},
++      deliveredReplies: [{ kind: "final", input: { kind: "raw", payload: { text } } }],
++      commandText,
++      foldCommandBlocks: true,
++      persistUserTurnTranscript: () => recorder.persistApproved(),
++      suppressReplies: false,
++      state: "final",
++    });
++  await finalize("Committed answer");
++  const before = fixture.readTranscript();
++  expect(readTranscriptEventMessage(before.at(-1))).toMatchObject({
++    role: "assistant",
++    content: [{ type: "text", text: "Committed answer" }],
++    __openclaw: { runId },
++  });
++  await expect(finalize("Rejected answer")).rejects.toThrow("Command reply conflicts");
++  const finals = vi.mocked(context.broadcast).mock.calls.filter(([event]) => event === "chat");
++  expect(finals).toHaveLength(1);
++  expect(finals[0]?.[1]).toMatchObject({ runId, state: "final" });
++  expect(extractFirstTextBlock(asRecord(finals[0]?.[1]).message)).toBe("Committed answer");
++  expect(fixture.readTranscript()).toEqual(before);
++});
++
+diff --git a/src/gateway/server-methods/chat-send-reply-finalization.ts b/src/gateway/server-methods/chat-send-reply-finalization.ts
+index 2ca0388db68c269b077e8ad40a0d9306e1ff052d..45eb9003dd69573560b5116f5750a8363abafbca 100644
+--- a/src/gateway/server-methods/chat-send-reply-finalization.ts
++++ b/src/gateway/server-methods/chat-send-reply-finalization.ts
+@@ -327,0 +328,7 @@ export async function finalizeChatSendDispatchedReplies(
++      const directCommand =
++        params.commandText !== undefined &&
++        params.state === "final" &&
++        !useTranscriptMirrorOwner &&
++        backingSessionId !== undefined &&
++        latestEntry?.sessionId === backingSessionId &&
++        latestStorePath === session.storePath;
+@@ -335,0 +343 @@ export async function finalizeChatSendDispatchedReplies(
++        ...(directCommand ? { commandRunId: clientRunId } : {}),
+@@ -341,0 +350,3 @@ export async function finalizeChatSendDispatchedReplies(
++      if (appended.commandConflict) {
++        throw new Error(appended.error);
++      }
+diff --git a/src/gateway/server-methods/chat-transcript-inject.ts b/src/gateway/server-methods/chat-transcript-inject.ts
+index 7ee05e3c6b693845332120c0e009faf802a2480b..a33ae22c0fbdb321728a69e9a432dab82c4ecb1c 100644
+--- a/src/gateway/server-methods/chat-transcript-inject.ts
++++ b/src/gateway/server-methods/chat-transcript-inject.ts
+@@ -2,0 +3 @@ import type { SessionManager } from "../../agents/sessions/session-manager.js";
++import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
+@@ -10,0 +12 @@ import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcri
++import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
+@@ -12,0 +15,4 @@ import { formatErrorMessage } from "../../infra/errors.js";
++import {
++  attachSessionTranscriptRunId,
++  readSessionTranscriptRunId,
++} from "../../sessions/transcript-events.js";
+@@ -27,0 +34 @@ export type GatewayInjectedTranscriptAppendResult = {
++  commandConflict?: true;
+@@ -66,0 +74 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
++  commandRunId?: string;
+@@ -189,0 +198,4 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
++    const commandMessage = params.commandRunId
++      ? attachSessionTranscriptRunId(messageBody, params.commandRunId)
++      : undefined;
++    let commandConflict = false;
+@@ -195 +207,15 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
+-      onMessageCommitted: params.onMessageCommitted,
++      onMessageCommitted: commandMessage
++        ? (receipt, accept, committed) => {
++            if (!receipt.appended) {
++              const legacy =
++                params.idempotencyKey === params.commandRunId &&
++                !readSessionTranscriptRunId(receipt.message);
++              const candidate = sanitizeTranscriptMessage(legacy ? messageBody : commandMessage);
++              if (!messagesMatchForIdempotentReplay(receipt.message, candidate)) {
++                commandConflict = true;
++                return;
++              }
++            }
++            params.onMessageCommitted?.(receipt, accept, committed);
++          }
++        : params.onMessageCommitted,
+@@ -201 +227 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
+-          ...(params.notificationHash
++          ...(params.notificationHash || commandMessage
+@@ -204 +230 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
+-                preparation: { prepareMessage: async () => messageBody },
++                preparation: { prepareMessage: async () => commandMessage ?? messageBody },
+@@ -221,0 +248,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
++    if (commandConflict) {
++      return {
++        ok: false,
++        commandConflict: true,
++        error: "Command reply conflicts with the admitted message.",
++      };
++    }
+diff --git a/src/gateway/server-methods/chat.directive-tags.test.ts b/src/gateway/server-methods/chat.directive-tags.test.ts
+index 56290c6e825c31528c493de2bea8175ac3fa9f3e..ebeb2ee9d2839106a93f72132a7b1578859af010 100644
+--- a/src/gateway/server-methods/chat.directive-tags.test.ts
++++ b/src/gateway/server-methods/chat.directive-tags.test.ts
+@@ -2277 +2277 @@ describe("chat directive tag stripping for non-streaming final payloads", () =>
+-  it("persists non-agent plugin-bound replies in the binding-owned session", async () => {
++  async function createBindingHistoryTarget(targetSessionId: string) {
+@@ -2280 +2279,0 @@ describe("chat directive tag stripping for non-streaming final payloads", () =>
+-    const targetSessionId = "plugin-binding-history-session";
+@@ -2282,8 +2281,18 @@ describe("chat directive tag stripping for non-streaming final payloads", () =>
+-    await replaceSessionEntry(
+-      {
+-        agentId: "main",
+-        sessionKey: `agent:main:${targetSessionKey}`,
+-        storePath: mockState.storePath,
+-      },
+-      { sessionId: targetSessionId, updatedAt: Date.now() },
+-    );
++    const target = {
++      agentId: "main",
++      sessionKey: `agent:main:${targetSessionKey}`,
++      sessionId: targetSessionId,
++      storePath: mockState.storePath,
++    };
++    await replaceSessionEntry(target, { sessionId: targetSessionId, updatedAt: Date.now() });
++    const owner = {
++      sessionKey: targetSessionKey,
++      agentId: target.agentId,
++      expectedSessionId: targetSessionId,
++    };
++    return { target, owner };
++  }
++
++  it("persists non-agent plugin-bound replies in the binding-owned session", async () => {
++    const { target, owner } = await createBindingHistoryTarget("plugin-binding-history-session");
++    const targetSessionKey = owner.sessionKey;
+@@ -2295,7 +2304 @@ describe("chat directive tag stripping for non-streaming final payloads", () =>
+-      {
+-        sourceReplyTranscriptMirror: {
+-          sessionKey: targetSessionKey,
+-          agentId: "main",
+-          expectedSessionId: targetSessionId,
+-        },
+-      },
++      { sourceReplyTranscriptMirror: owner },
+@@ -2308,6 +2311 @@ describe("chat directive tag stripping for non-streaming final payloads", () =>
+-    const targetMessages = loadTranscriptEventsSync({
+-      agentId: "main",
+-      sessionKey: `agent:main:${targetSessionKey}`,
+-      sessionId: targetSessionId,
+-      storePath: mockState.storePath,
+-    })
++    const targetMessages = loadTranscriptEventsSync(target)
+@@ -2344,0 +2343,20 @@ describe("chat directive tag stripping for non-streaming final payloads", () =>
++  it("keeps the source command run off a binding-owned answer", async () => {
++    const { target, owner } = await createBindingHistoryTarget("plugin-binding-command-session");
++    const runId = "command-binding-history";
++    mockState.dispatchedReplies = [createSourceReply({ text: "Bound command answer" }, owner)];
++    const { payload } = await sendNewChatRequest({ idempotencyKey: runId, message: "/whoami" });
++    const entries = loadTranscriptEventsSync(target)
++      .map(asOptionalRecord)
++      .filter((entry) => asOptionalRecord(entry?.message)?.role === "assistant");
++    expect(entries).toHaveLength(1);
++    const answer = expectDefined(entries[0], "binding-owned command answer");
++    expect(answer.id).toEqual(expect.any(String));
++    expect(answer.message).toMatchObject({ idempotencyKey: runId });
++    expect(answer.message).not.toHaveProperty("__openclaw.runId");
++    expect(payload).toMatchObject({
++      state: "final",
++      runId,
++      message: { __openclaw: { id: answer.id } },
++    });
++  });
++
+@@ -4283,0 +4302,5 @@ describe("chat directive tag stripping for non-streaming final payloads", () =>
++        const stored = loadTranscriptEventsSync({ ...transcriptScope(), sessionKey: canonicalKey })
++          .map(asOptionalRecord)
++          .find((entry) => entry?.id === response?.[1]?.messageId);
++        expect(stored?.message).toMatchObject({ role: "assistant" });
++        expect(stored?.message).not.toHaveProperty("__openclaw.runId");
