@@ -87,11 +87,23 @@ function createPublicationOwner(projection: SessionRowProjection) {
   const lifecycleBlockedLanes = new Set<LaneKey>();
   let activeLifecycleCount = 0;
   let enqueueTick = 0;
+  let tickTimer: ReturnType<typeof setImmediate> | undefined;
   let turnConsumed = 0;
   let turnStartedAt = 0;
   let turnReset: ReturnType<typeof setImmediate> | undefined;
   let flushTimer: ReturnType<typeof setImmediate> | undefined;
   const track = createPendingPromiseTracker(pending);
+
+  function ensureEnqueueTick(): number {
+    if (!tickTimer) {
+      tickTimer = setImmediate(() => {
+        tickTimer = undefined;
+        enqueueTick++;
+      });
+      tickTimer.unref?.();
+    }
+    return enqueueTick;
+  }
 
   function ensureTurnWindow(): number {
     const now = performance.now();
@@ -216,7 +228,6 @@ function createPublicationOwner(projection: SessionRowProjection) {
 
   function flush() {
     flushTimer = undefined;
-    enqueueTick++;
     clearImmediate(turnReset);
     turnReset = undefined;
     const now = ensureTurnWindow();
@@ -294,6 +305,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
             lane = { entries: [], head: 0, inFlight: false };
             lanes.set(laneKey, lane);
           }
+          const tick = ensureEnqueueTick();
           const tail =
             lane.head < lane.entries.length ? lane.entries[lane.entries.length - 1] : undefined;
           if (
@@ -301,7 +313,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
             sessionKey !== undefined &&
             tail !== undefined &&
             tail.coalesceKey === fullCoalesceKey &&
-            tail.tick === enqueueTick
+            tail.tick === tick
           ) {
             tail.queries = queries;
             tail.consume = consume;
@@ -326,10 +338,26 @@ function createPublicationOwner(projection: SessionRowProjection) {
             onError,
             lifecycleLimited,
             mainThreadTask,
-            tick: enqueueTick,
+            tick,
             inContext,
             waiters: [waiter],
           };
+          if (
+            fullCoalesceKey === undefined &&
+            !lane.inFlight &&
+            lane.head >= lane.entries.length &&
+            !flushTimer &&
+            readyLanes.size === 0 &&
+            (!turnReset || !isTurnBudgetSpent(performance.now())) &&
+            (!lifecycleLimited || activeLifecycleCount < MAX_SESSION_ROW_FACTS_KEYS)
+          ) {
+            lane.inFlight = true;
+            if (lifecycleLimited) {
+              activeLifecycleCount++;
+            }
+            void track(runEntry(laneKey, lane, entry));
+            return;
+          }
           lane.entries.push(entry);
           classifyLane(laneKey, lane);
           if (readyLanes.size > 0) {
@@ -367,6 +395,8 @@ function createPublicationOwner(projection: SessionRowProjection) {
       }
       clearImmediate(flushTimer);
       flushTimer = undefined;
+      clearImmediate(tickTimer);
+      tickTimer = undefined;
       clearImmediate(turnReset);
       turnReset = undefined;
     },
