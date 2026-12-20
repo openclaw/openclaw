@@ -678,16 +678,16 @@ class SecurePrefs(
   ): GatewayProxySaveResult =
     synchronized(gatewayProxyLock) {
       val id = endpoint.stableId
-      if (hasStagedProxyEdit(id) && (!stageBrowserExit || !finishBrowserProxyEdit(id, activate = false))) return@synchronized GatewayProxySaveResult.FAILED
-      if (stageBrowserExit && (usesDirectGatewayLogin(id) || securePrefs.contains(gatewayProxyKey(id)))) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
-      if (gatewayProxyPrincipal(endpoint.stableId)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
+      if (!stageBrowserExit && hasStagedProxyEdit(id)) return@synchronized GatewayProxySaveResult.FAILED
+      if (stageBrowserExit && (usesDirectGatewayLogin(id) || hasActiveProxyRecord(id))) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
+      if (gatewayProxyPrincipal(id)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
       val record =
         if (credentials != null) {
-          val forgetPending = gatewayProxyRecord(endpoint.stableId)?.forgetPending == true
+          val forgetPending = gatewayProxyRecord(id)?.forgetPending == true
           StoredGatewayProxyCredentials(proxySaveDestination(endpoint), credentials.username, credentials.password, forgetPending = forgetPending)
         } else {
           // Remove keeps the account binding so switching accounts still requires Forget Gateway.
-          gatewayProxyAccountBinding(endpoint.stableId)
+          if (stageBrowserExit) null else gatewayProxyAccountBinding(id)
         }
       val saved =
         when {

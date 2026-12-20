@@ -237,7 +237,20 @@ class SecurePrefsCommitTest {
     assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, basic))
   }
 
+  @Test
+  fun directRetryReplacesPendingBasicWithoutBindingItsAccount() {
+    val (prefs, _) = fixture()
+    val basic = GatewayProxyCredentials("first", "synthetic")
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, basic, stageBrowserExit = true))
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, null, stageBrowserExit = true))
+    assertTrue(prefs.finishBrowserProxyEdit(endpoint.stableId, activate = true))
+    assertTrue(prefs.usesDirectGatewayLogin(endpoint.stableId))
+    assertNull(prefs.gatewayProxyPrincipal(endpoint.stableId))
+  }
+
   @Test fun confirmedProxyChangeRecoversIfActivationFailsAfterCleanup() = checkProxyRecovery()
+
+  @Test fun failedImmediateRetryKeepsTheConfirmedProxyChange() = checkProxyRecovery(retry = true)
 
   @Test fun confirmedProxyChangeRetainsItsGatewayReplacement() = checkProxyRecovery(setup = replacement)
 
@@ -246,6 +259,7 @@ class SecurePrefsCommitTest {
   private fun checkProxyRecovery(
     setup: GatewayCredentials? = null,
     supersede: Boolean = false,
+    retry: Boolean = false,
   ) {
     val (prefs, backing) = fixture()
     val id = endpoint.stableId
@@ -272,17 +286,25 @@ class SecurePrefsCommitTest {
             },
           )
         }
+        if (retry) {
+          backing.rejectActivation = "gateway.browserDirect.$id"
+          assertEquals(GatewayProxySaveResult.FAILED, runtime.updateGatewayProxyCredentials(endpoint, GatewayProxyCredentials("retry", "rejected")))
+          backing.rejectActivation = null
+        }
       }
       assertFalse(prefs.hasGatewayProxyCredentials(id))
     }
     val restored = SecurePrefs(RuntimeEnvironment.getApplication(), backing)
+    assertTrue(restored.hasStagedProxyEdit(id))
     val reopened = ReverseProxyBrowserSessions(restored, backend)
     assertFalse(restored.hasGatewayProxyCredentials(id))
     withBrowserRuntime(restored, reopened) {
       drainWithMainLooper {
         withTimeout(5_000) { reopened.signedInOrigins.first { it.isEmpty() } }
       }
-      assertEquals(basic.username, restored.loadGatewayProxyCredentials(endpoint)?.username)
+      val recovered = restored.loadGatewayProxyCredentials(endpoint)
+      assertEquals(basic.username, recovered?.username)
+      assertEquals(basic.password, recovered?.password)
       assertEquals(setup ?: original, restored.loadGatewayCredentials(id))
     }
   }
@@ -320,17 +342,19 @@ class SecurePrefsCommitTest {
     override fun edit(): SharedPreferences.Editor {
       val editor = delegate.edit()
       return object : SharedPreferences.Editor by editor {
+        private var rejected = false
+
         override fun putString(
           key: String?,
           value: String?,
         ): SharedPreferences.Editor {
-          if (key == rejectActivation && !value.isNullOrEmpty()) failNextCommit = true
+          if (key == rejectActivation && !value.isNullOrEmpty()) rejected = true
           editor.putString(key, value)
           return this
         }
 
         override fun commit(): Boolean {
-          if (!failNextCommit) return editor.commit()
+          if (!failNextCommit && !rejected) return editor.commit()
           failNextCommit = false
           // SharedPreferences publishes memory before reporting a failed disk commit.
           editor.apply()
