@@ -66,6 +66,38 @@ describe("buildCliAgentSystemPrompt", () => {
     });
   });
 
+  it("activates the workspace project key for project-tagged CLI bootstrap memory", async () => {
+    const workspaceDir = tempDirs.make("openclaw-cli-prompt-projects-");
+    await fs.mkdir(path.join(workspaceDir, ".git"));
+    vi.mocked(resolveSessionGitCoauthorPrompt).mockResolvedValue(undefined);
+    const workspaceKey = `path:${workspaceDir}`;
+    const contextFiles = [
+      {
+        path: "MEMORY.md",
+        content: [
+          `- Workspace fact. <!-- project: ${workspaceKey} -->`,
+          "- Foreign fact. <!-- project: path:/somewhere/else -->",
+          "- Global fact.",
+        ].join("\n"),
+      },
+    ];
+    const prompt = await prepareCliSystemPrompt({
+      workspaceDir,
+      cwd: workspaceDir,
+      config: {},
+      agentId: "main",
+      sessionKey: "agent:main:direct:projects",
+      sessionId: "cli-project-session",
+      tools: [],
+      modelDisplay: "test/model",
+      contextFiles,
+    });
+
+    expect(prompt).toContain("Workspace fact.");
+    expect(prompt).toContain("Global fact.");
+    expect(prompt).not.toContain("Foreign fact.");
+  });
+
   it("renders skills and the turn's model aliases when the run config is a clone", async () => {
     const isCurrent = vi.fn(() => true);
     const turnConfig = { agents: { defaults: { model: "fixture/current" } } };
