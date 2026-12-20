@@ -1382,15 +1382,28 @@ async function findPublicationArtifactSource(
               : "full-release-artifact-receipt-" + producer.id + "-" + producer.run_attempt;
           const artifacts = client.getRunArtifacts(String(producer.id));
           const matches = artifacts.filter((artifact) => artifact.name === name);
-          return (
-            matches.length === 1 &&
-            matches[0].expired === false &&
-            Date.parse(matches[0].expires_at) > Date.now()
-          );
+          if (
+            matches.length !== 1 ||
+            matches[0].expired !== false ||
+            !(Date.parse(matches[0].expires_at) > Date.now())
+          ) {
+            return undefined;
+          }
+          const digest = matches[0].digest;
+          return {
+            name,
+            digest:
+              typeof digest === "string" && /^sha256:[a-f0-9]{64}$/u.test(digest)
+                ? digest
+                : "unavailable",
+          };
         }),
       );
-      if (available.every((result) => result.status === "fulfilled" && result.value)) {
-        return { runId, runAttempt: Number(parent.run_attempt) };
+      const archives = available.flatMap((result) =>
+        result.status === "fulfilled" && result.value ? [result.value] : [],
+      );
+      if (archives.length === producers.length) {
+        return { pin: { runId, runAttempt: Number(parent.run_attempt) }, archives };
       }
     } catch (error) {
       console.warn(
@@ -2809,15 +2822,19 @@ async function main() {
           aggregatePreview ?? "",
         )
       ) {
-        const pinned = JSON.stringify(source);
+        const pinned = JSON.stringify(source.pin);
         selection = resolveDispatchSelection(workflowSha, {
           ...dispatchInputs,
           publication_artifact_source_json: pinned,
         });
         dispatchInputs.publication_artifact_source_json = pinned;
         console.log(
-          `Pinned publication artifacts: https://github.com/${REPOSITORY}/actions/runs/${source.runId} (attempt ${source.runAttempt})`,
+          `Pinned publication artifacts: https://github.com/${REPOSITORY}/actions/runs/${source.pin.runId} (attempt ${source.pin.runAttempt})`,
         );
+        console.log(`Pinned upgrade baselines: ${JSON.stringify(baselines)}`);
+        for (const { name, digest } of source.archives) {
+          console.log(`Producer metadata (pending hosted verification): ${name} archive=${digest}`);
+        }
       }
     } catch (error) {
       console.warn(
