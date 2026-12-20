@@ -44,9 +44,20 @@ function senderSet(entries: string[] = []) {
   return new Set(entries.map(senderKey));
 }
 
+function sharedSenders(current: string[], inherited: string[]) {
+  if (current.some(isWildcardSender)) {
+    return inherited;
+  }
+  const fallback = senderSet(inherited);
+  return fallback.has("*") ? current : current.filter((sender) => fallback.has(senderKey(sender)));
+}
+
 function resolveAccountAccess(cfg: OpenClawConfig, accountId: string) {
-  const { dmPolicy, groupPolicy, configuredAllowFrom, groupAllowFrom } =
-    resolveWhatsAppInboundPolicy({ cfg, accountId });
+  const { account, dmPolicy, configuredAllowFrom, groupAllowFrom } = resolveWhatsAppInboundPolicy({
+    cfg,
+    accountId,
+  });
+  const groupPolicy = account.groupPolicy ?? "allowlist";
   const groupCommandSenders =
     groupPolicy === "open" ? [...groupAllowFrom, ...configuredAllowFrom] : groupAllowFrom;
   return {
@@ -152,14 +163,14 @@ export async function finalizeWhatsAppSetup(params: {
     prompter,
   };
 
-  function hasInheritedSenders(): boolean {
+  function resolveInheritedSenders(): string[] {
     if (accountKey === undefined) {
-      return false;
+      return [];
     }
     const inherited = isDefault
       ? cfg.channels?.whatsapp
       : resolveMergedWhatsAppAccountConfig({ cfg, accountId: DEFAULT_ACCOUNT_ID });
-    return Boolean(inherited?.allowFrom?.length);
+    return inherited?.allowFrom ?? [];
   }
 
   function checkDefaultAccess(next: OpenClawConfig) {
@@ -208,28 +219,26 @@ export async function finalizeWhatsAppSetup(params: {
       : await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom });
   const wasDisabled = access.selfChatMode && account.dmPolicy === "disabled";
   const removesWildcard = access.selfChatMode && account.allowFrom?.some(isWildcardSender);
+  const inherited = resolveInheritedSenders();
   const needsOwner =
-    access.selfChatMode && !access.allowFrom?.length && (wasDisabled || hasInheritedSenders());
+    access.selfChatMode && !access.allowFrom?.length && (wasDisabled || inherited.length > 0);
   const unset = !access.selfChatMode && "allowFrom" in access && access.allowFrom === undefined;
-  const storedAccount =
-    accountKey === undefined
-      ? cfg.channels?.whatsapp
-      : cfg.channels?.whatsapp?.accounts?.[accountKey];
-  const unsetInherited = unset && storedAccount?.allowFrom === undefined;
 
   function applyAccess(proposed: WhatsAppDmAccess) {
     const patch =
       accountKey !== undefined && !isDefault
-        ? { ...proposed, enabled: storedAccount?.enabled ?? true }
+        ? { ...proposed, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
         : { ...proposed };
     if (
-      (wasDisabled || unsetInherited) &&
+      (wasDisabled || unset) &&
       account.groupPolicy === "open" &&
       account.groupAllowFrom?.length
     ) {
+      const current = account.allowFrom ?? [];
+      const preserve = unset ? sharedSenders(current, inherited) : current;
       const retained = senderSet([...account.groupAllowFrom, ...(proposed.allowFrom ?? [])]);
       const missing: string[] = [];
-      for (const sender of account.allowFrom ?? []) {
+      for (const sender of preserve) {
         const key = senderKey(sender);
         if (!retained.has("*") && !retained.has(key)) {
           missing.push(sender);
@@ -248,7 +257,7 @@ export async function finalizeWhatsAppSetup(params: {
       checkDefaultAccess(applyAccess({ ...access, allowFrom: [] }));
     }
     access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true });
-  } else if (unset && hasInheritedSenders()) {
+  } else if (unset && inherited.length > 0) {
     access = { ...access, ...clearWhatsAppDmSenders(account) };
   }
   const next = applyAccess(access);

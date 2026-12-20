@@ -142,26 +142,29 @@ it.each([
   },
 );
 
-it("keeps inherited open group commands when unsetting DM senders on Work", async () => {
-  const whatsapp = {
-    allowFrom: [groupSender],
-    accounts: { Work: { groupPolicy: "open" as const, groupAllowFrom: [otherSender] } },
-  };
-  const harness = createQueuedWizardPrompter({
-    selectValues: ["separate", "pairing", "unset"],
-    confirmValues: [false],
-  });
-  const result = await configurePhone({ channels: { whatsapp } }, "Work", harness, {
-    deferDeviceLinkToClient: false,
-  });
-  const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
-  expect(saved.allowFrom).toEqual([groupSender]);
-  expect(Object.keys(saved.accounts ?? {})).toEqual(["Work"]);
-  const cfg = await validateTestChannelConfig("whatsapp", saved);
-  const policy = await expectOpenGroupCommands(cfg);
-  expect(policy.dmPolicy).toBe("pairing");
-  expect(policy.configuredAllowFrom).toEqual([]);
-});
+it.each([{}, { allowFrom: ["15550101002", unlisted] }])(
+  "keeps inherited open group commands when unsetting DM senders on Work with %j",
+  async (local) => {
+    const whatsapp = {
+      allowFrom: [groupSender],
+      accounts: { Work: { ...local, groupPolicy: "open" as const, groupAllowFrom: [otherSender] } },
+    };
+    const harness = createQueuedWizardPrompter({
+      selectValues: ["separate", "pairing", "unset"],
+      confirmValues: [false],
+    });
+    const result = await configurePhone({ channels: { whatsapp } }, "Work", harness, {
+      deferDeviceLinkToClient: false,
+    });
+    const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
+    expect(saved.allowFrom).toEqual([groupSender]);
+    expect(Object.keys(saved.accounts ?? {})).toEqual(["Work"]);
+    const cfg = await validateTestChannelConfig("whatsapp", saved);
+    const policy = await expectOpenGroupCommands(cfg);
+    expect(policy.dmPolicy).toBe("pairing");
+    expect(policy.configuredAllowFrom).toEqual([]);
+  },
+);
 
 it("keeps the inherited open group list when Personal retains every command sender", async () => {
   const whatsapp = {

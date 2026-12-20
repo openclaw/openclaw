@@ -56,6 +56,16 @@ it.each([
     conflict: /Work.*groupAllowFrom/,
   },
   {
+    source: "senders with groupPolicy omitted",
+    whatsapp: {
+      accounts: {
+        Default: { dmPolicy: "disabled" as const, allowFrom: [groupSender] },
+        Work: { dmPolicy: "disabled" as const, allowFrom: [groupSender, "+15550101003"] },
+      },
+    },
+    conflict: /Work.*groupAllowFrom/,
+  },
+  {
     source: "open group command access",
     whatsapp: {
       accounts: {
@@ -72,6 +82,7 @@ it.each([
 ])(
   "stops before linking Default if changing $source would affect Work",
   async ({ whatsapp, conflict }) => {
+    vi.mocked(loginWeb).mockClear();
     const cfg = { channels: { whatsapp: structuredClone(whatsapp) } };
     const harness = createQueuedWizardPrompter({
       confirmValues: [true],
