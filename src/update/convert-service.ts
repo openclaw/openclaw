@@ -8,8 +8,10 @@ import { resolveTaskName } from "../daemon/schtasks-layout.js";
 import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
 import { findSystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import {
+  gatewayServiceCommandHasSeparateInaccessibleRoot,
   gatewayServiceCommandMatchesRoot,
   gatewayServiceCommandUsesTree,
+  isInaccessibleServiceProbeError,
   resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
@@ -37,7 +39,7 @@ export async function stageReleaseService(params: {
     .readCommand(params.env, { requireEffective: true })
     .catch(async (error: unknown) => {
       const unit = findSystemdServiceAccountMismatch(error);
-      if (
+      const hostUnit =
         unit &&
         (await service
           .readCommand(params.env, {
@@ -45,11 +47,25 @@ export async function stageReleaseService(params: {
             requireEffective: true,
             requireHostLauncher: true,
           })
-          .then(() => false, findSystemdServiceAccountMismatch)) &&
-        !(await gatewayServiceCommandUsesTree(params.runningRoot, unit)) &&
-        (await gatewayServiceCommandMatchesRoot(params.runningRoot, unit)) === false
-      ) {
-        return null;
+          .then(() => undefined, findSystemdServiceAccountMismatch));
+      if (hostUnit && hostUnit.unitPath === unit?.unitPath && hostUnit.unitName === unit.unitName) {
+        let match: boolean | null = null;
+        try {
+          match = (await gatewayServiceCommandUsesTree(params.runningRoot, hostUnit))
+            ? true
+            : await gatewayServiceCommandMatchesRoot(params.runningRoot, hostUnit);
+        } catch (err) {
+          if (!isInaccessibleServiceProbeError(err)) {
+            throw err;
+          }
+        }
+        if (
+          match === false ||
+          (match === null &&
+            (await gatewayServiceCommandHasSeparateInaccessibleRoot(params.runningRoot, hostUnit)))
+        ) {
+          return null;
+        }
       }
       throw error;
     });

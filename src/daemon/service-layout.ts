@@ -11,7 +11,7 @@ import {
 } from "../infra/git-release-paths.js";
 import { readPackageName, readPackageVersion } from "../infra/package-json.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
-import { isPathInside } from "../infra/path-guards.js";
+import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import {
   runtimeProcessExternalPackageEntrypoints,
   runtimeProcessGatewayEntrypointNames,
@@ -130,10 +130,25 @@ function resolveSystemdScopeFromServicePath(
   return "user";
 }
 
-export function resolveServiceEntrypointIndex(args: readonly string[]): number | undefined {
-  const { position: script } = isStandaloneRuntimeExecutable(args[0] ?? "")
-    ? { position: { kind: "not-runtime" } }
-    : resolveRuntimeScriptPosition(args);
+export function isInaccessibleServiceProbeError(err: unknown): boolean {
+  return hasNodeErrorCode(err, "EACCES") || hasNodeErrorCode(err, "EPERM");
+}
+
+function probeStandaloneRuntimeExecutable(executable: string): boolean | null {
+  try {
+    return isStandaloneRuntimeExecutable(executable);
+  } catch (err) {
+    if (isInaccessibleServiceProbeError(err)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function resolveEntrypointIndexWithScript(
+  args: readonly string[],
+  script: number | { kind: string },
+): number | undefined {
   if (typeof script !== "number" && script.kind === "other") {
     return undefined;
   }
@@ -161,6 +176,13 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
     }
   }
   return undefined;
+}
+
+export function resolveServiceEntrypointIndex(args: readonly string[]): number | undefined {
+  const { position: script } = isStandaloneRuntimeExecutable(args[0] ?? "")
+    ? { position: { kind: "not-runtime" } }
+    : resolveRuntimeScriptPosition(args);
+  return resolveEntrypointIndexWithScript(args, script);
 }
 
 export function resolveServiceEntrypoint(
@@ -283,7 +305,18 @@ export async function resolveGatewayServicePackage(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
   checkDeadline?: () => void,
 ) {
-  const entrypoint = resolveServiceEntrypoint(command, checkDeadline);
+  const rawIndex = resolveServiceEntrypointIndex(command.programArguments);
+  const rawEntry = rawIndex === undefined ? undefined : command.programArguments[rawIndex];
+  const cwd = command.workingDirectory?.trim();
+  const resolvedCommand =
+    rawEntry &&
+    !path.isAbsolute(rawEntry) &&
+    !path.win32.isAbsolute(rawEntry) &&
+    cwd &&
+    path.isAbsolute(cwd)
+      ? { ...command, workingDirectory: await tryRealpath(cwd) }
+      : command;
+  const entrypoint = resolveServiceEntrypoint(resolvedCommand, checkDeadline);
   checkDeadline?.();
   const entrypointReal = await tryRealpath(entrypoint);
   checkDeadline?.();
@@ -352,6 +385,11 @@ export async function gatewayServiceCommandOverlapsPhysicalInstallation(
   return haveSameDirectoryIdentity(destination, serving);
 }
 
+function isPosixInside(parent: string, child: string): boolean {
+  const rel = path.posix.relative(parent, child);
+  return rel !== ".." && !rel.startsWith("../");
+}
+
 export async function gatewayServiceCommandUsesTree(
   root: string,
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
@@ -361,7 +399,11 @@ export async function gatewayServiceCommandUsesTree(
   const cwd = command.workingDirectory;
   const entry =
     raw &&
-    (path.isAbsolute(raw) ? raw : cwd && path.isAbsolute(cwd) ? path.resolve(cwd, raw) : undefined);
+    (path.isAbsolute(raw)
+      ? raw
+      : cwd && path.isAbsolute(cwd)
+        ? path.resolve(await tryRealpath(cwd), raw)
+        : undefined);
   if (!entry) {
     return true;
   }
@@ -370,6 +412,104 @@ export async function gatewayServiceCommandUsesTree(
     isPathInside(rootReal, entryReal) ||
     (await haveSameDirectoryIdentity(rootReal, path.dirname(entryReal)))
   );
+}
+
+export async function gatewayServiceCommandHasSeparateInaccessibleRoot(
+  root: string,
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory"> & {
+    serviceUser: string;
+  },
+): Promise<boolean> {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const uid = process.geteuid?.();
+  const serviceUser = command.serviceUser.trim();
+  if (
+    !(typeof uid === "number" && uid > 0) ||
+    !serviceUser ||
+    serviceUser === "root" ||
+    serviceUser === "0"
+  ) {
+    return false;
+  }
+
+  const args = command.programArguments;
+  const { position: script } =
+    probeStandaloneRuntimeExecutable(args[0] ?? "") === true
+      ? { position: { kind: "not-runtime" } }
+      : resolveRuntimeScriptPosition(args);
+  const idx = resolveEntrypointIndexWithScript(args, script);
+  const raw = idx === undefined ? undefined : args[idx]?.trim();
+  if (!raw) {
+    return false;
+  }
+  let unnormalized = raw;
+  if (!path.posix.isAbsolute(raw)) {
+    const cwd = command.workingDirectory?.trim();
+    if (!cwd || !path.posix.isAbsolute(cwd)) {
+      return false;
+    }
+    unnormalized = `${cwd.replace(/\/+$/u, "")}/${raw}`;
+  }
+  const parts = unnormalized.split("/").filter(Boolean);
+  if (parts.length === 0 || parts.includes(".") || parts.includes("..")) {
+    return false;
+  }
+
+  const rootReal = await fs.realpath(root).catch(() => null);
+  if (!rootReal || !path.posix.isAbsolute(rootReal)) {
+    return false;
+  }
+  try {
+    await fs.realpath(unnormalized);
+    return false;
+  } catch (err) {
+    if (!hasNodeErrorCode(err, "EACCES") && !hasNodeErrorCode(err, "EPERM")) {
+      return false;
+    }
+  }
+
+  let current = "/";
+  let lastStat = await fs.lstat("/").catch(() => null);
+  if (!lastStat?.isDirectory()) {
+    return false;
+  }
+  let separate = false;
+  for (const part of parts) {
+    const next = path.posix.join(current, part);
+    let st;
+    try {
+      st = await fs.lstat(next);
+    } catch (err) {
+      separate =
+        (hasNodeErrorCode(err, "EACCES") || hasNodeErrorCode(err, "EPERM")) &&
+        lastStat.uid !== uid &&
+        !isPosixInside(current, rootReal) &&
+        !isPosixInside(rootReal, current);
+      break;
+    }
+    if (!st.isDirectory()) {
+      return false;
+    }
+    current = next;
+    lastStat = st;
+  }
+  if (!separate) {
+    return false;
+  }
+
+  let hasPrivate = false;
+  for (let dir = rootReal; ; dir = path.posix.dirname(dir)) {
+    const st = await fs.lstat(dir).catch(() => null);
+    if (!st?.isDirectory()) {
+      return false;
+    }
+    hasPrivate ||= st.uid === uid && (st.mode & 0o077) === 0;
+    if (dir === "/") {
+      return hasPrivate;
+    }
+  }
 }
 
 export async function gatewayServiceCommandMatchesRoot(
