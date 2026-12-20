@@ -577,7 +577,8 @@ describe("ModelSetupPage utility roles", () => {
     const success = page.querySelector(".model-setup-success")!;
     expect(success.textContent).not.toMatch(/start chatting|Active model/u);
     modalButton(page, "Choose primary model")!.click();
-    await waitForFast(() => expect(page.querySelector(".model-setup-success")).toBeNull());
+    await page.updateComplete;
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("openclaw.setup.welcome");
     expect(request.mock.calls[0]?.[1]).toMatchObject(utilitySelection);
     expect(context.navigate).not.toHaveBeenCalled();
   });
