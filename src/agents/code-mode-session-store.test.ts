@@ -412,24 +412,31 @@ it.each(["empty", "previously saved"])(
   },
 );
 
-it("bounds the stored-key list in a full-store error", async () => {
-  const owner = run();
-  const seed = owner.cell();
-  for (let index = 0; index < 40; index += 1) {
-    await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index), false);
-  }
-  await seed.commit();
-  const error = await owner
-    .cell()
-    .save("more", "y".repeat(64 * 1024), false)
-    .catch((rejection: unknown) => rejection);
-  expect(error).toBeInstanceOf(RangeError);
-  const message = (error as RangeError).message;
-  expect(message.match(/"key-\d+"/g)).toHaveLength(10);
-  expect(message).toContain('"key-39"');
-  expect(message).toMatch(/, and 30 more\.$/);
-  owner.close();
-});
+it.each([
+  { networkIndex: 39, listed: true },
+  { networkIndex: 0, listed: false },
+])(
+  "preserves network provenance for listed keys only (listed=$listed)",
+  async ({ networkIndex, listed }) => {
+    const owner = run();
+    const seed = owner.cell();
+    for (let index = 0; index < 40; index += 1) {
+      await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index), index === networkIndex);
+    }
+    await seed.commit();
+    const error = await owner
+      .cell()
+      .save("more", "y".repeat(64 * 1024), false)
+      .catch((rejection: unknown) => rejection);
+    expect(error).toBeInstanceOf(RangeError);
+    const message = (error as RangeError).message;
+    expect(error).toMatchObject({ networkContent: listed });
+    expect(message.match(/"key-\d+"/g)).toHaveLength(10);
+    expect(message).toContain('"key-39"');
+    expect(message).toMatch(/, and 30 more\.$/);
+    owner.close();
+  },
+);
 
 it("discards a completed cell's buffer when ownership closes before queued write admission", async () => {
   const { manager, ...owner } = run();

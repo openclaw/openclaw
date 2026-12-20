@@ -212,18 +212,26 @@ function applyWrites(projection: Projection, writes: StoreWrites, priorWrites?: 
     bytes += value.bytes;
   }
   if (bytes > MAX_TOTAL_BYTES) {
-    const visible = priorWrites ? mergeWrites(projection, priorWrites) : projection;
-    throw new RangeError(
-      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write.${describeStoredKeys(visible)}`,
+    throw new CodeModeStoreCapacityError(
+      priorWrites ? mergeWrites(projection, priorWrites) : undefined,
     );
   }
   return next;
 }
 
-function describeStoredKeys(projection: Projection): string {
-  if (projection.size === 0) {
-    return "";
+export class CodeModeStoreCapacityError extends RangeError {
+  readonly networkContent: boolean;
+
+  constructor(visible?: Projection) {
+    const hint = visible?.size ? describeStoredKeys(visible) : undefined;
+    super(
+      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write.${hint?.text ?? ""}`,
+    );
+    this.networkContent = hint?.networkContent ?? false;
   }
+}
+
+function describeStoredKeys(projection: Projection) {
   const largest: [string, StoredValue][] = [];
   for (const entry of projection) {
     const index = largest.findIndex(([, value]) => value.bytes < entry[1].bytes);
@@ -240,7 +248,10 @@ function describeStoredKeys(projection: Projection): string {
     ([key, value]) => `${JSON.stringify(key)} (${Math.ceil(value.bytes / 1024)} KiB)`,
   );
   const more = projection.size - largest.length;
-  return ` Stored keys, largest first: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+  return {
+    text: ` Stored keys, largest first: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
+    networkContent: largest.some(([, value]) => value.networkContent),
+  };
 }
 
 function replay(entries: readonly unknown[]): Projection {
