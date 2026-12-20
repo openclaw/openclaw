@@ -96,6 +96,15 @@ describe("installSessionToolResultGuard", () => {
           details: { text: "redacted" },
         }),
       ]);
+      await sm[append]("openclaw.system-update", "private", false, {
+        kind: "runtime-context",
+        turnScoped: true,
+        replay: "append",
+      });
+      expect(sm.buildSessionContext().messages.at(-1)).toMatchObject({
+        content: "redacted",
+        details: { text: "redacted", kind: "runtime-context", turnScoped: true, replay: "append" },
+      });
     },
   );
 

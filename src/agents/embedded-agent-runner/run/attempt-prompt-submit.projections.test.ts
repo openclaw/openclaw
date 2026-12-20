@@ -133,9 +133,11 @@ describe("durable model prompt projection at provider dispatch", () => {
     { precommitted: false, policy: "none" },
     { precommitted: true, policy: "none" },
     { precommitted: false, policy: "redact" },
+    { precommitted: false, policy: "replace" },
     { precommitted: false, policy: "block" },
   ] as const)("keeps filtered context (%j)", async ({ precommitted, policy }) => {
     await withOpenClawTestState({ label: "actor-prompt-projection" }, async (state) => {
+      const redacted = policy === "redact" || policy === "replace";
       const identifiers = [
         "private-chat",
         "private-sender",
@@ -161,6 +163,14 @@ describe("durable model prompt projection at provider dispatch", () => {
             message.content = redact(message.content);
             for (const fragment of readRuntimeContextFragments(message)) {
               fragment.text = redact(fragment.text);
+            }
+            if (policy === "replace") {
+              return {
+                message: {
+                  ...message,
+                  details: { fragments: readRuntimeContextFragments(message) },
+                },
+              };
             }
             return policy === "block" ? { block: true } : { message };
           },
@@ -333,8 +343,7 @@ describe("durable model prompt projection at provider dispatch", () => {
                   type: "custom_message",
                   customType: "openclaw.runtime-context",
                   parentId: contextParent.id,
-                  content:
-                    policy === "redact" ? redact(runtimeContext.content) : runtimeContext.content,
+                  content: redacted ? redact(runtimeContext.content) : runtimeContext.content,
                   details: expect.objectContaining({
                     beforeUserIdempotencyKey: "actor-projection:user",
                   }),
@@ -351,11 +360,11 @@ describe("durable model prompt projection at provider dispatch", () => {
               }),
             );
             const originalPrefix = policy === "none" ? requests[0] : requests[0]?.slice(1);
-            const start = policy === "redact" ? 1 : 0;
+            const start = redacted ? 1 : 0;
             expect(replayed.slice(start, start + (originalPrefix?.length ?? 0))).toEqual(
               originalPrefix,
             );
-            if (policy === "redact") {
+            if (redacted) {
               expect(replayed[0]).toMatchObject({ role: "user", runtimeContext: {} });
               expect(JSON.stringify(replayed[0])).toContain("[redacted]");
             }

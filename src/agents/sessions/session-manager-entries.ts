@@ -1,5 +1,8 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRuntimeContextCarrier } from "../../../packages/agent-core/src/harness/messages.js";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { getOpenClawSystemUpdateKind } from "../../../packages/agent-core/src/operator-messages.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
@@ -272,21 +275,48 @@ export class SessionManagerEntries extends SessionManagerAppend {
     if (!isIndexedSessionEntry(copy) || copy.type !== "custom_message") {
       throw new Error("Invalid session transcript entry: custom_message");
     }
-    const prepared = filter({
+    const input: CustomMessage = {
       role: "custom",
       customType: copy.customType,
       content: copy.content,
       display: copy.display,
       details: copy.details,
       timestamp,
-    });
+    };
+    const originalDetails = asOptionalRecord(input.details);
+    const kind = getOpenClawSystemUpdateKind(input);
+    const operationalDetails = kind
+      ? {
+          kind,
+          turnScoped:
+            typeof originalDetails?.turnScoped === "boolean"
+              ? originalDetails.turnScoped
+              : undefined,
+          replay: originalDetails?.replay === "append" ? "append" : undefined,
+        }
+      : isRuntimeContextCarrier(input)
+        ? {
+            source: originalDetails?.source,
+            runtimeContextCarrier:
+              typeof originalDetails?.runtimeContextCarrier === "boolean"
+                ? originalDetails.runtimeContextCarrier
+                : undefined,
+            beforeUserIdempotencyKey:
+              typeof originalDetails?.beforeUserIdempotencyKey === "string"
+                ? originalDetails.beforeUserIdempotencyKey
+                : undefined,
+          }
+        : undefined;
+    const prepared = filter(input);
     return prepared
       ? {
           ...copy,
           customType: prepared.customType,
           content: prepared.content,
           display: prepared.display,
-          details: prepared.details,
+          details: operationalDetails
+            ? { ...asOptionalRecord(prepared.details), ...operationalDetails }
+            : prepared.details,
           timestamp: new Date(prepared.timestamp).toISOString(),
         }
       : undefined;
