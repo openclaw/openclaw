@@ -944,13 +944,17 @@ It replaces the old issue action, separate bug marker, inline backfill and globa
 | Contributor-assigned ordinary issue or PR | 14 days                     | 7 days            |
 | Bug issue, assigned or unassigned         | 30 days                     | 14 days to retest |
 
+For maintainer authors, maintainer assignees or items labeled `maintainer`,
+the inactivity threshold is **45 days** instead of the table value. The full
+notice grace still applies: 14 days for bug issues and 7 days otherwise.
+
 Creation age does not override recent human activity. Human comments, reviews,
 content edits, assignment changes and PR head changes restart the clock. Bot
 comments, review ratings and automation-only edits do not. Unknown history,
 ownership or head timing preserves the item. PR exact-head executed CI protection
 remains: a successful named CI gate, or a product check with a successful aggregate.
 
-Security/P0/P1, current maintainer authors/assignees, `no-stale`, `bad-barnacle`,
+Security/P0/P1, `no-stale`, `bad-barnacle`,
 pinned/hold/in-progress labels and `clawsweeper:queueable-fix` are protected.
 On PRs, `merge-risk: 🚨 security-boundary` describes merge risk; by itself it does
 not block an inactivity warning or closure after the full notice grace. It still

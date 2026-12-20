@@ -80,6 +80,9 @@ export const verifiedComment = (comment, body, expectedAppId, existing = false) 
   (existing || comment.performed_via_github_app.id === expectedAppId);
 export const labelsOf = (pr) =>
   (pr.labels ?? []).map((label) => (typeof label === "string" ? label : label.name).toLowerCase());
+export function hasMaintainerMetadata(item) {
+  return ASSOCIATIONS.has(item.author_association) || labelsOf(item).includes("maintainer");
+}
 export function cheapProtection(pr, policy = "response") {
   if (pr.state !== "open" || pr.merged || pr.locked) {
     return "closed-or-merged";
@@ -129,6 +132,7 @@ export async function freshTarget(github, context, number) {
 }
 
 export async function ownershipProtection(io, item) {
+  let maintainer = false;
   for (const user of [item.user, ...(item.assignees ?? [])]) {
     if (!user?.login) {
       return "unknown-ownership";
@@ -138,7 +142,7 @@ export async function ownershipProtection(io, item) {
         username: user.login,
       });
       if (ROLES.has(data.permission) || ROLES.has(data.role_name)) {
-        return "maintainer-ownership";
+        maintainer = true;
       }
     } catch (error) {
       if (error.status === 403 || error.status === 404) {
@@ -147,7 +151,7 @@ export async function ownershipProtection(io, item) {
       throw error;
     }
   }
-  return null;
+  return maintainer ? "maintainer-ownership" : null;
 }
 
 export function securityProtection(comments, pr) {

@@ -526,6 +526,8 @@ describe("Barnacle unified lifecycle", () => {
 
   for (const mutation of [
     "valid",
+    "maintainer-valid",
+    "maintainer-early",
     "missing",
     "edited",
     "human-reply",
@@ -535,11 +537,18 @@ describe("Barnacle unified lifecycle", () => {
   ]) {
     it(`audits actual administrative bug closure receipts: ${mutation}`, async () => {
       const seed = issueSnapshot({ bug: true });
+      if (mutation.startsWith("maintainer-")) {
+        seed.pr.author_association = "OWNER";
+      }
       seed.pr.state = "closed";
       seed.pr.state_reason = mutation === "completed" ? "completed" : "not_planned";
       seed.pr.closed_at = new Date(NOW).toISOString();
       const at =
-        mutation === "short-grace" ? new Date(NOW - 13 * 86_400_000).toISOString() : WARNING;
+        mutation === "maintainer-valid"
+          ? "2026-08-15T00:00:00Z"
+          : mutation === "short-grace"
+            ? new Date(NOW - 13 * 86_400_000).toISOString()
+            : WARNING;
       seed.comments = [
         comment(1, noticeBody(seed.pr), at),
         comment(2, closeBody(seed.pr, 1, Date.parse(OLD)), RECENT),
@@ -560,7 +569,7 @@ describe("Barnacle unified lifecycle", () => {
       const h = harness(seed);
       h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
       const run = () => auditRecentBugClosures(h.options);
-      if (mutation === "valid") {
+      if (mutation === "valid" || mutation === "maintainer-valid") {
         assert.deepEqual((await run()).violations, []);
       } else {
         await assert.rejects(run(), /Unauthenticated or premature/);
@@ -1754,20 +1763,60 @@ describe("Barnacle PR inactivity", () => {
     assert.equal(evaluateItem(seed, NOW).action, "preserve");
   });
 
-  for (const kind of ["issue", "pull-request"]) {
-    it(`closes a warned maintainer ${kind} after the normal grace period`, async () => {
-      const seed = kind === "issue" ? issueSnapshot() : snapshot();
-      seed.pr.author_association = "MEMBER";
-      seed.pr.labels.push({ name: "maintainer" });
-      seed.comments = [comment(1, noticeBody(seed.pr))];
-      const h = harness(seed);
-      h.options.github.rest.repos.getCollaboratorPermissionLevel = async () => ({
-        data: { permission: "write", role_name: "maintain" },
+  for (const signal of ["author", "label", "assignee"]) {
+    for (const kind of ["issue", "pull-request", "bug"]) {
+      it(`maintainer ${signal} ${kind}: warns at 45 days and waits for full grace`, async () => {
+        const seed = kind === "pull-request" ? snapshot() : issueSnapshot({ bug: kind === "bug" });
+        seed.pr.labels = kind === "bug" ? [{ name: "bug" }] : [];
+        const day = 86_400_000;
+        const start = NOW - 45 * day;
+        seed.pr.created_at = new Date(start).toISOString();
+        for (const run of seed.workflowRuns) {
+          run.created_at = seed.pr.created_at;
+        }
+        if (signal === "assignee") {
+          seed.pr.assignees = [{ id: 456, login: "maintainer", type: "User" }];
+        }
+        seed.comments = [comment(1, noticeBody(seed.pr), new Date(start + 31 * day).toISOString())];
+        if (signal === "author") {
+          seed.pr.author_association = "MEMBER";
+        }
+        if (signal === "label") {
+          seed.pr.labels.push({ name: "maintainer" });
+        }
+        const h = harness(seed);
+        h.options.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => ({
+          data: { permission: username === "maintainer" ? "write" : "read" },
+        });
+        const run = (at) => runStaleLifecycle({ ...h.options, dryRun: false, now: () => at });
+        await run(NOW - 1);
+        assert.deepEqual(h.writes, []);
+        await run(NOW);
+        assert.deepEqual(h.writes, ["warning", "label"]);
+        assert.match(h.state.comments.at(-1).body, /45 days/);
+        const closeAt = NOW + (kind === "bug" ? 14 : 7) * day;
+        await run(closeAt - 1);
+        assert.deepEqual(h.writes, ["warning", "label"]);
+        await run(closeAt);
+        assert.deepEqual(h.writes, ["warning", "label", "close-comment", "close"]);
       });
-      await runStaleLifecycle({ ...h.options, dryRun: false });
-      assert.deepEqual(h.writes, ["close-comment", "close"]);
-    });
+    }
   }
+
+  it("preserves unresolved assignees after a maintainer match", async () => {
+    const seed = snapshot();
+    seed.pr.assignees = [{ id: 456, login: "unknown", type: "User" }];
+    const h = harness(seed);
+    h.options.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => {
+      if (username === "unknown") {
+        throw Object.assign(new Error("missing"), { status: 404 });
+      }
+      return { data: { permission: "write" } };
+    };
+    const result = await runStaleLifecycle({ ...h.options, dryRun: false });
+    assert.equal(result.decisions[0].reason, "unknown-ownership");
+    assert.deepEqual(h.writes, []);
+  });
 
   it("keeps maintainer exemptions for non-stale responses", () => {
     const { pr } = snapshot();
