@@ -57,7 +57,9 @@ export interface ShellNavigationHost {
 }
 
 export function isFirstUseRoute({ routeId, location }: ShellRouteState): boolean {
-  return routeId === "model-providers" && !!location && modelProvidersFirstRun(location.search);
+  return (
+    routeId === "model-providers" && location != null && modelProvidersFirstRun(location.search)
+  );
 }
 
 export class ShellNavigationOwner {

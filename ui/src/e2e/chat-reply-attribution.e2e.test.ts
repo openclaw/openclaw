@@ -102,7 +102,7 @@ suite.define(() => {
         await thread.locator(".chat-group.user .chat-avatar:visible").first().waitFor();
         await thread.locator(".chat-group.assistant .chat-avatar:visible").first().waitFor();
         await page.locator(".sidebar-footer-bar__home").click();
-        const panel = page.locator('openclaw-assistant-panel-content[destination="home"]');
+        const panel = page.locator(".assistant-panel--home > openclaw-assistant-panel-content");
         await panel.locator(".chat-group.assistant .chat-group-messages").first().waitFor();
         await replyButton(panel, "Replying to Jordan Lee").waitFor();
         if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {

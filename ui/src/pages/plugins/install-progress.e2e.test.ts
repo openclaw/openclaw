@@ -175,7 +175,7 @@ describeControlUiE2e("plugin install button progress", () => {
     "keeps truthful progress through the final %s response",
     async (outcome, message, label, completed) => {
       const evidence = createControlUiE2eArtifactDir(`plugin-install-progress-${outcome}`);
-      const methods = [...pluginMethods, "openclaw.chat", "openclaw.chat.history"];
+      const methods = [...pluginMethods, "chat.send"];
       const { page, gateway } = await setupPluginPage({}, { featureMethods: methods }, undefined, {
         hasTouch: true,
         ...(captureUiProof ? { recordVideo: { dir: evidence } } : {}),

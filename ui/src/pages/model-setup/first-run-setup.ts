@@ -10,7 +10,7 @@ import { t } from "../../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { formatDateTimeMs } from "../../lib/format.ts";
 import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
-import { selectedHomeTarget } from "../../lib/sessions/home-session.ts";
+import { selectedHomeTarget } from "../../lib/sessions/home-target.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import {
   clearFirstRunActivationReceipt,

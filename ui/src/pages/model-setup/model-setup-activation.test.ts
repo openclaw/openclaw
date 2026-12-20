@@ -84,7 +84,10 @@ describe("ModelSetupPage first-run activation ownership", () => {
       expect(pendingReceipt()).toBe(receipt);
       response.resolve(success);
       await waitForOnboarding(context);
-      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "openclaw.setup.activate.start",
+        "openclaw.setup.welcome",
+      ]);
     } finally {
       response.resolve(success);
     }

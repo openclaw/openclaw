@@ -137,6 +137,7 @@ describe("ModelSetupPage first-run inference", () => {
             modelRef: "anthropic/replacement",
           },
         ],
+        ["openclaw.setup.welcome", {}],
       ]);
       expect(context.navigate).toHaveBeenCalledWith(
         "chat",
@@ -171,12 +172,15 @@ describe("ModelSetupPage first-run inference", () => {
       expect(context.navigate).not.toHaveBeenCalled();
       const retry = pageButton(page, ".model-setup__recovery .btn.primary")!;
       expect(retry.disabled).toBe(false);
-      request.mockResolvedValueOnce({ ok: true, modelRef: "openai/relaunch", latencyMs: 31 });
+      request
+        .mockResolvedValueOnce({ ok: true, modelRef: "openai/relaunch", latencyMs: 31 })
+        .mockResolvedValueOnce({ sessionKey: null });
       retry.click();
       await waitForOnboarding(context);
       expect(request.mock.calls.map(([method]) => method)).toEqual([
         "openclaw.setup.verify",
         "openclaw.setup.verify",
+        "openclaw.setup.welcome",
       ]);
     },
   );
@@ -241,6 +245,7 @@ describe("ModelSetupPage first-run inference", () => {
             "openclaw.setup.activate.start",
             "openclaw.setup.detect",
             "openclaw.setup.verify",
+            "openclaw.setup.welcome",
           ]);
           expect(context.navigate).toHaveBeenCalledWith(
             "chat",
@@ -336,6 +341,7 @@ describe("ModelSetupPage first-run inference", () => {
             modelRef: "anthropic/fresh",
           },
         ],
+        ["openclaw.setup.welcome", {}],
       ]);
     });
     await waitForOnboarding(context);
@@ -512,6 +518,7 @@ describe("ModelSetupPage first-run application recovery", () => {
       expect(relaunched.request.mock.calls.map(([method]) => method)).toEqual([
         "openclaw.setup.detect",
         "openclaw.setup.activate.start",
+        "openclaw.setup.welcome",
       ]);
       expect(relaunched.context.navigate).toHaveBeenCalledWith(
         "chat",

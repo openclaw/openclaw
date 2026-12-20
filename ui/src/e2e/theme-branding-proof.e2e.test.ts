@@ -86,7 +86,6 @@ suite.define(() => {
       expect(await identity.locator(".about-identity__clawd").count()).toBe(0);
       expect(await page.locator("openclaw-about-page nav").count()).toBe(0);
       expect(await page.title()).toBe("About — Northstar");
-      await page.getByRole("link", { name: "Ask Northstar", exact: true }).waitFor();
       await page.goto(suite.server.baseUrl + "settings/appearance");
       const tabIcon = page.locator(".settings-tab-icon");
       await tabIcon.waitFor();
@@ -106,6 +105,7 @@ suite.define(() => {
       await page.locator(".lobsterdex-page__card").first().waitFor();
       await page.goto(suite.server.baseUrl + "settings/about");
       await expect.poll(() => name.textContent()).toBe("Northstar Lab");
+      await expect.poll(() => page.title()).toBe("About — Northstar Lab");
       await setTheme(gateway, {
         ...definition,
         brandName: "OpenClaw",

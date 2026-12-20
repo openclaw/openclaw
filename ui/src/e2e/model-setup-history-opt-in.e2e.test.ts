@@ -80,7 +80,7 @@ suite.define(() => {
       const activation = (await gateway.waitForRequest(rpc.activate)).params;
       expect(activation).toMatchObject({ kind: "codex-cli", modelRef: "openai/gpt-5" });
       expect(activation).not.toHaveProperty("nativeSessionCatalogsEnabled");
-      await waitForControlUiRoute(page, { routeId: "custodian", search: "?onboarding=1" });
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
 
       await page.evaluate(() =>
         window.openclawControlUi!.navigate("new-session", {

@@ -933,7 +933,9 @@ it("restores the delegated shell after a pending update and can select another w
   for (const [routeId, search] of [
     ["model-providers", "?firstRun=1"],
     ["model-providers", "?firstRun=explicit"],
+    ["custodian", ""],
     ["custodian", "?onboarding=true"],
+    ["custodian", "?intent=new-agent"],
   ] as const) {
     owner.routeState = {
       routeId,
@@ -942,7 +944,7 @@ it("restores the delegated shell after a pending update and can select another w
     refresh();
     expect(query("openclaw-plugin-view")).toBeNull();
     expect(query(".shell")).toBe(shell);
-    route(routeId);
+    route(routeId === "custodian" ? "chat" : routeId);
     await delegatedWorkspace();
     expect(view.getByRole("heading", { name: "Custom workspace" })).toBeTruthy();
   }

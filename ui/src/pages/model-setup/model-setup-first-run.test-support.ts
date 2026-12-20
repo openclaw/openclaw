@@ -19,7 +19,7 @@ export const waitForOnboarding = (context: Pick<ApplicationContext, "navigate">)
   waitForFast(() =>
     expect(context.navigate).toHaveBeenCalledWith(
       "chat",
-      expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+      expect.objectContaining({ pathname: "/openclaw/chat/main" }),
     ),
   );
 
@@ -102,6 +102,9 @@ export function mockRequests(
   handlers: Record<string, (params: unknown) => unknown>,
 ) {
   request.mockImplementation(async (method, params) => {
+    if (method === "openclaw.setup.welcome" && !Object.hasOwn(handlers, method)) {
+      return { sessionKey: null };
+    }
     const handler = handlers[method];
     if (!Object.hasOwn(handlers, method) || !handler) {
       throw new Error(`Unexpected method ${method}`);

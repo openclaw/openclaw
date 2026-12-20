@@ -96,7 +96,7 @@ export async function reviewPendingSetupChange(
 export function getSystemAgentChatInputError(params: SystemAgentChatParams): string | undefined {
   if (
     params.reviewPending !== undefined &&
-    Object.keys(params).some((key) => key !== "sessionId" && key !== "reviewPending")
+    Object.keys(params).some((key) => !["sessionId", "reviewPending"].includes(key))
   ) {
     return "Review a pending setup change separately from other chat actions.";
   }

@@ -66,7 +66,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
   {
     properties: {
       active: { default: false, type: Boolean },
-      destination: { default: "home", reflect: true },
+      destination: { default: "home" },
       sessionKey: { default: "" },
       agentId: { default: "" },
       sessionContext: { default: undefined, attribute: false },

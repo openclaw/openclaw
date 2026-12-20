@@ -31,8 +31,12 @@ it("reviews and answers the saved browser's proposal only after explicit admin a
   });
   localStorage.setItem(key, "legacy-browser");
   const request = vi.fn(async (method: string, params: { reviewPending?: unknown }) => {
-    if (method === "openclaw.changes.list") return { entries: [] };
-    if (method === "openclaw.chat.history") return { turns: [] };
+    if (method === "openclaw.changes.list") {
+      return { entries: [] };
+    }
+    if (method === "openclaw.chat.history") {
+      return { turns: [] };
+    }
     return params.reviewPending === "inspect"
       ? {
           sessionId: "legacy-browser",

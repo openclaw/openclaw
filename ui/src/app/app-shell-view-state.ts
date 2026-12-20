@@ -274,6 +274,7 @@ export function readShellView(host: ShellViewHost) {
   const workspacePluginsEnabled =
     activeRoute !== "plugins" &&
     activeRoute !== "plugin-settings" &&
+    activeRoute !== "custodian" &&
     !isFirstUseRoute(host.routeState);
   const uiSettings = context.theme.settings;
   const chatLikeRoute = sessionRoute || activeRoute === "new-session" || activeRoute === "systems";

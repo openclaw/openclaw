@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
-import { captureHomeHelpTarget, openHomeHelp } from "../app/home-help.ts";
+import { openHomeHelp } from "../app/home-help.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
@@ -22,6 +22,7 @@ import {
   sharedSessionsRevision,
 } from "../lib/reactive/shared-application-projections.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import { captureHomeHelpTarget } from "../lib/sessions/home-target.ts";
 import { showToast } from "../lib/toast.ts";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import { registerModalSurface } from "./overlay-registry.ts";

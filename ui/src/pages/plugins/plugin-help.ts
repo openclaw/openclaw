@@ -5,7 +5,6 @@ import {
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { onSettled } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
-import { captureHomeHelpTarget, openHomeHelp } from "../../app/home-help.ts";
 import { hasSensitiveConfigData } from "../../components/config-form.shared.ts";
 import { t } from "../../i18n/index.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
@@ -15,6 +14,7 @@ import type {
   PluginListResult,
   PluginsInspectResult,
 } from "../../lib/plugins/index.ts";
+import { captureHomeHelpTarget } from "../../lib/sessions/home-target.ts";
 import { showToast } from "../../lib/toast.ts";
 import type { PluginSettingsField } from "./settings-editor.tsx";
 
@@ -95,7 +95,10 @@ export function createPluginHelp(context: ApplicationContext) {
           return;
         }
         try {
-          const { formatPluginHelpValue } = await import("./plugin-help-value.ts");
+          const [{ formatPluginHelpValue }, { openHomeHelp }] = await Promise.all([
+            import("./plugin-help-value.ts"),
+            import("../../app/home-help.ts"),
+          ]);
           if (!current()) {
             return;
           }

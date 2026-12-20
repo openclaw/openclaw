@@ -4,7 +4,7 @@ import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { selectedHomeTarget } from "../lib/sessions/home-session.ts";
+import { selectedHomeTarget } from "../lib/sessions/home-target.ts";
 import {
   prepareSessionNavigationHandoff,
   runSessionNavigationIntent,

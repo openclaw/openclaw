@@ -20,7 +20,7 @@ openclaw-assistant-panel-content {
     min-width: 0;
   }
 
-  &[destination="home"] {
+  .assistant-panel--home > & {
     .chat-context-attachment {
       display: none;
     }

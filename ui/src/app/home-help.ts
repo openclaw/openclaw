@@ -1,36 +1,10 @@
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { HOME_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
-import { selectedHomeTarget } from "../lib/sessions/home-session.ts";
+import type { captureHomeHelpTarget } from "../lib/sessions/home-target.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { chatInputOwnerForContext } from "./chat-input-owner.ts";
 import type { ApplicationContext } from "./context.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
-
-export function captureHomeHelpTarget(context: ApplicationContext) {
-  const target = selectedHomeTarget(context);
-  const { client, selfUser, hello } = context.gateway.snapshot;
-  const connectionRevision = context.gateway.connectionRevision;
-  const selectionRevision = context.agentSelection.intentRevision;
-  const selectedId = context.agentSelection.state.selectedId;
-  const recoveryScope = hello?.auth?.recoveryScope;
-  return {
-    ...target,
-    isCurrent: () => {
-      const snapshot = context.gateway.snapshot;
-      const current = selectedHomeTarget(context);
-      return (
-        snapshot.client === client &&
-        snapshot.selfUser?.id === selfUser?.id &&
-        snapshot.hello?.auth?.recoveryScope === recoveryScope &&
-        context.gateway.connectionRevision === connectionRevision &&
-        context.agentSelection.intentRevision === selectionRevision &&
-        context.agentSelection.state.selectedId === selectedId &&
-        current.agentId === target.agentId &&
-        current.sessionKey === target.sessionKey
-      );
-    },
-  };
-}
 
 type Target = ReturnType<typeof captureHomeHelpTarget>;
 type HelpDraft = { target: Target; text: string };

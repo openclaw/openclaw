@@ -3,7 +3,7 @@ import { pathForRoute, routePageSpec } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
-import { selectedHomeTarget } from "../../lib/sessions/home-session.ts";
+import { selectedHomeTarget } from "../../lib/sessions/home-target.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 
 /** Shipped bookmarks/native URLs only. Visiting a URL never creates an agent. */

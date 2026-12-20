@@ -21,7 +21,7 @@ import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "../../lib/g
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { selectedHomeTarget } from "../../lib/sessions/home-session.ts";
+import { selectedHomeTarget } from "../../lib/sessions/home-target.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { buildAgentMainSessionKey } from "../../lib/sessions/session-key.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";

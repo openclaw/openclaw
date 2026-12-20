@@ -1,7 +1,6 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { nativeSetupCapability } from "../../app/native-setup.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
-import { WizardStepControls } from "../../components/wizard-step-controls.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -10,6 +9,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { AutomaticModelSetup } from "./automatic-setup.ts";
+import { LazyWizardStepControls } from "./lazy-wizard-step-controls.tsx";
 import "../../styles/custodian-setup-card.css";
 
 registerPluginManagementEnglish();
@@ -60,7 +60,7 @@ function SignInWizard(props: { setup: () => AutomaticModelSetup; actions: Automa
                 </p>
               )}
             </Show>
-            <WizardStepControls
+            <LazyWizardStepControls
               step={current().step}
               value={props.setup().wizardValue}
               busy={props.actions.answering || current().busy}

@@ -51,6 +51,7 @@ export function createContext() {
           "config.set",
           "openclaw.setup.detect",
           "openclaw.setup.verify",
+          "openclaw.setup.welcome",
           "openclaw.setup.activate.start",
           "openclaw.setup.prepare.start",
         ],
