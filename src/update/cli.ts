@@ -390,16 +390,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let expiredBeforeRestart = false;
   let lastLine = "";
   const logProgress = (run: UpdateRunRecord) => {
-    const latest = run.steps.at(-1);
-    let step = latest?.step ?? run.phase;
-    if (latest?.step === "database-schema-preflight") {
-      if (run.status !== "running" || latest.status === "failed") {
-        return;
-      }
-      step = `Checking database compatibility${latest.detail ? ` (${latest.detail})` : ""}`;
+    const { step = run.phase, detail, status } = run.steps.at(-1) ?? {};
+    const isDb = step === "prepare:databases";
+    if (isDb && (run.status !== "running" || status === "failed")) {
+      return;
     }
+    const label = isDb ? `Checking database compatibility${detail ? ` (${detail})` : ""}` : step;
     const line =
-      step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${step}`;
+      step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${label}`;
     if (!opts.json && line !== lastLine) {
       defaultRuntime.log(line);
       lastLine = line;

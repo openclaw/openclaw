@@ -19,7 +19,6 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
-import type { UpdateRunStep } from "../infra/update-run-record.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -104,7 +103,7 @@ export async function preflight(params: {
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
-  recordStep?: (step: UpdateRunStep) => Promise<void>;
+  onStep?: (status: "in_progress" | "completed" | "failed", detail?: string) => Promise<void>;
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
@@ -181,41 +180,28 @@ export async function preflight(params: {
         return refuse(reason, mismatch);
       }
     }
-    if (params.target.schemaVersions) {
-      const step = "database-schema-preflight";
-      reason = step;
-      await params.recordStep?.({ step, status: "in_progress", startedAtMs: Date.now() });
+    const versions = params.target.schemaVersions;
+    if (versions) {
+      reason = "database-schema-preflight";
+      await params.onStep?.("in_progress");
+      let checked = 0;
+      const progress = async (total: number) => {
+        if (++checked % Math.ceil(total / 10) === 0) {
+          await params.onStep?.("in_progress", `${checked} checked`);
+        }
+      };
       const context = await withArtifactPreservingStateReads(() =>
         captureTargetDatabaseSchemaContext(env, {
           validateConfigForAdmission: (config) =>
             projectLegacyConfigForUpdateAdmission(config, env, false),
         }),
       );
-      let checked = 0;
-      const schemas = await checkTargetDatabaseSchemasForContexts(
-        params.target.schemaVersions,
-        [context],
-        async (candidates) => {
-          checked++;
-          if (checked % Math.ceil(candidates / 10) === 0) {
-            await params.recordStep?.({
-              step,
-              status: "in_progress",
-              detail: `${checked} checked`,
-            });
-          }
-        },
-      );
-      const refused = hasSchemaRefusal(schemas);
-      await params.recordStep?.({
-        step,
-        status: refused ? "failed" : "completed",
-        endedAtMs: Date.now(),
-        detail: !refused && checked ? `${checked} checked` : undefined,
-      });
-      if (refused) {
+      const schemas = await checkTargetDatabaseSchemasForContexts(versions, [context], progress);
+      if (hasSchemaRefusal(schemas)) {
+        await params.onStep?.("failed");
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
       }
+      await params.onStep?.("completed", checked ? `${checked} checked` : undefined);
     }
     reason = "disk-space-unavailable";
     const stat = await (params.statfs ?? fs.statfs)(ancestor);

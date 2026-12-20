@@ -1237,7 +1237,7 @@ describe("package release conversion", () => {
           node: kind === "git" ? node : requireNodeTool("node"),
           onProgress: (record) => {
             const last = record.steps.at(-1);
-            if (last?.step === "database-schema-preflight" && last.status === "in_progress") {
+            if (last?.step === "prepare:databases" && last.status === "in_progress") {
               progress.push(last.detail);
             }
           },
