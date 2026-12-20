@@ -224,6 +224,14 @@ describe("runNodeDaemonInstall", () => {
       expect(mocks.service.install).not.toHaveBeenCalled();
     });
 
+    it("names the wrapper refusal in JSON output", async () => {
+      await runNodeDaemonInstall({ json: true });
+
+      expectJson({ ok: false, result: "container-wrapper-required" });
+      expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.service.install).not.toHaveBeenCalled();
+    });
+
     it.each([
       ["a wrapper starts it", { OPENCLAW_WRAPPER: "/home/test/.local/bin/openclaw-dev-box" }, null],
       ["the service already exists", {}, { programArguments: ["/opt/node", "node", "run"] }],

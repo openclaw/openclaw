@@ -113,7 +113,7 @@ export function createDaemonActionContext(params: {
   const fail = (
     message: string,
     hints?: string[],
-    result?: "restart-health-failed" | "still-starting",
+    result?: "restart-health-failed" | "still-starting" | "container-wrapper-required",
   ) => {
     if (params.json) {
       emit({

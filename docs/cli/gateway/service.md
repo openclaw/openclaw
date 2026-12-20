@@ -350,7 +350,7 @@ openclaw gateway restart
 
 ### Install inside distrobox or Toolbx
 
-distrobox boxes without `--init` and Toolbx containers share the host's systemd user manager, so installs there need a wrapper. This wrapper passes the service's environment on standard input, keeping credentials off command lines:
+distrobox boxes without `--init` and Toolbx containers share the host's systemd user manager, so installs there need a wrapper; `--json` refusals report `result: "container-wrapper-required"`. This wrapper passes the service's environment on standard input, keeping credentials off command lines:
 
 ```bash
 #!/bin/sh

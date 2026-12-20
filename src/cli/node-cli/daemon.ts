@@ -175,7 +175,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         wrapperPath: installEnv.OPENCLAW_WRAPPER,
       });
   if (containerBlock) {
-    fail(containerBlock.message, containerBlock.hints);
+    fail(containerBlock.message, containerBlock.hints, "container-wrapper-required");
     return;
   }
   let pinSnapshot;

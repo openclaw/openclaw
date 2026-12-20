@@ -704,6 +704,7 @@ describe("runDaemonInstall inside a distrobox container", () => {
 
     expectFailure('OpenClaw is running inside the distrobox container "dev-box"');
     expect(actionState.failed[0]?.hints?.[0]).toContain("/usr/bin/distrobox-enter -n dev-box --");
+    expect(actionState.failed[0]?.result).toBe("container-wrapper-required");
     expectNoCalls(
       pinMigrationMock,
       readConfigFileSnapshotMock,
