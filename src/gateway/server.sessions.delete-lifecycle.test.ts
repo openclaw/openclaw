@@ -14,8 +14,12 @@ import {
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { loadRequesterSessionEntry } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
-import { deleteSubagentSessionForCleanup } from "../agents/subagents/registry/subagent-session-cleanup.js";
+import {
+  captureSubagentChildCleanupSource,
+  deleteSubagentSessionForCleanup,
+} from "../agents/subagents/registry/subagent-session-cleanup.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
@@ -162,6 +166,61 @@ function lifecycleHold<T>(result: T) {
     },
   };
 }
+
+test.each(["native", "in-process"] as const)(
+  "%s cleanup deletes a retained mixed-case child key",
+  async (route) => {
+    const session = await seedSession("agent:main:subagent:mixed-key", "mixed-key-child", {
+      lifecycleRevision: "mixed-key-revision",
+    });
+    const childSessionKey = session.key.toUpperCase();
+    const run = createSubagentRunRecord({
+      runId: "mixed-key-cleanup",
+      childSessionKey,
+      childAgentId: "main",
+      childSessionIdentity: {
+        sessionId: session.id,
+        lifecycleRevision: session.entry.lifecycleRevision!,
+      },
+    });
+    const captured = await loadRequesterSessionEntry(childSessionKey, "main");
+    expect(captured.entry?.sessionId).toBe(session.id);
+    const selected = captureSubagentChildCleanupSource(new Map(), run, captured);
+    assert(selected.status === "ready");
+    const context = createDirectChatContext({ getRuntimeConfig });
+    if (route === "in-process") {
+      const [{ createGatewayInstanceRuntime }, { createRequestGatewayMethodRegistry }] =
+        await Promise.all([import("./server-instance-runtime.js"), import("./server-methods.js")]);
+      const runtime = createGatewayInstanceRuntime({
+        getContext: () => context,
+        getMethodRegistry: () => createRequestGatewayMethodRegistry(),
+        isDispatchAvailable: () => true,
+      });
+      context.localEmbedded = true;
+      context.lifecycleRuntime = runtime.lifecycle;
+      onTestFinished(() => runtime.close());
+    }
+    expect(
+      await deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
+        gatewayBinding: { resolveGatewayContext: () => context },
+        childSessionKey,
+        childAgentId: "main",
+        expectedSessionId: session.id,
+        expectedLifecycleRevision: session.entry.lifecycleRevision,
+        expectedSessionMutationTarget: selected.expectedSessionMutationTarget,
+        isCurrent: () => {
+          selected.assertSourceCurrent();
+          return true;
+        },
+      }),
+    ).toBe("deleted");
+    expect(session.read()).toBeUndefined();
+    await expect(
+      fs.access(path.join(path.dirname(session.storePath), `${session.id}.jsonl`)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 test.each(["native", "in-process"] as const)(
   "%s subagent cleanup refuses a copied store with the same child incarnation",

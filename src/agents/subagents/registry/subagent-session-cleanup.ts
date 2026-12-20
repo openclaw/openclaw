@@ -8,6 +8,7 @@ import type { CapturedSessionEntryReadSource } from "../../../config/sessions/se
 import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import type { ExpectedSessionMutationTarget } from "../../../gateway/session-sharing-authorization.js";
+import { resolveSessionStoreKey } from "../../../gateway/session-store-key.js";
 import {
   getCanonicalGatewayContextResolver,
   getGatewayContextLifetime,
@@ -59,6 +60,12 @@ export function captureSubagentChildCleanupSource(
   if (currentSession.agentId !== childAgentId) {
     return { status: "changed" };
   }
+  // The requester spelling can differ from the Gateway's canonical deletion target.
+  const canonicalKey = resolveSessionStoreKey({
+    cfg: currentSession.cfg,
+    sessionKey: entry.childSessionKey,
+    storeAgentId: childAgentId,
+  });
   const key = getSubagentRunRuntimeKey(entry);
   let captured = sources.get(key);
   if (captured) {
@@ -67,7 +74,7 @@ export function captureSubagentChildCleanupSource(
     }
     if (
       captured.agentId !== childAgentId ||
-      captured.sessionKey !== currentSession.canonicalKey ||
+      captured.sessionKey !== canonicalKey ||
       captured.source?.agentId !== currentSession.source?.agentId ||
       captured.source?.databaseIdentity !== currentSession.source?.databaseIdentity ||
       captured.source?.databaseBirthtime !== currentSession.source?.databaseBirthtime
@@ -102,7 +109,7 @@ export function captureSubagentChildCleanupSource(
     captured = {
       source: currentSession.source,
       agentId: authority.childAgentId,
-      sessionKey: currentSession.canonicalKey,
+      sessionKey: canonicalKey,
       sessionIdentity: authority.sessionIdentity,
     };
     sources.set(key, captured);
