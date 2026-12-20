@@ -8,6 +8,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { resolveAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
 import { t } from "../../i18n/index.ts";
+import { trimAccumulatedStreamPrefix } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
@@ -377,18 +378,23 @@ export function handleChatGatewayEvent(
       return fallback?.source === "current" && fallback.runId === payload.runId;
     });
     if (index >= 0) {
-      const text = extractText(payload.message) ?? "";
+      const current = asRecord(state.chatMessages[index]);
+      const fallback = asRecord(current?.openclawStreamFallback);
+      const previous = fallback?.replacementText;
+      const tail = extractText(current);
+      const prefix =
+        typeof previous === "string" && tail && previous.endsWith(tail)
+          ? previous.slice(0, -tail.length).trimEnd()
+          : null;
+      const replacementText = extractText(payload.message) ?? "";
+      const text = trimAccumulatedStreamPrefix(replacementText, prefix);
       const visible = text.trim() && !isHiddenAssistantStreamText(text);
       if (visible || payload.replace) {
-        const current = asRecord(state.chatMessages[index]);
         const messages = visible
           ? state.chatMessages.with(index, {
               ...current,
               content: [{ type: "text", text }],
-              openclawStreamFallback: {
-                ...asRecord(current?.openclawStreamFallback),
-                replacementText: text,
-              },
+              openclawStreamFallback: { ...fallback, replacementText },
             })
           : state.chatMessages.toSpliced(index, 1);
         publishChatSessionProjectionMessages(state, messages, { scope });

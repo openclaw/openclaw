@@ -324,7 +324,7 @@ function queuedSendFixture() {
   };
 }
 
-it.each(["publication", "event", "late update"] as const)(
+it.each(["publication", "event", "late update", "segmented update"] as const)(
   "recovers the saved first reply after a terminal row %s",
   async (delivery) => {
     const runId = "run-missed-terminal";
@@ -346,12 +346,16 @@ it.each(["publication", "event", "late update"] as const)(
       status: "done",
     };
     const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
-    const reply = untimedMessage("assistant", "Hello!", { id: "reply", seq: 2, runId });
+    const segmented = delivery === "segmented update";
+    const partial = segmented ? "Hello world" : "Hello";
+    const complete = `${partial}!`;
+    const reply = untimedMessage("assistant", complete, { id: "reply", seq: 2, runId });
     const host = makeChatHost({
       sessionKey: active.key,
       currentSessionId: active.sessionId,
       chatRunId: runId,
-      chatStream: delivery === "event" ? null : delivery === "late update" ? "Hello" : "Hello!",
+      chatStream: delivery === "event" ? null : delivery === "publication" ? complete : partial,
+      chatStreamSegments: segmented ? [{ text: "Hello", ts: 1, runId }] : [],
       chatMessages: [prompt],
       sessionsResult: sessionsResult(active),
       requestHandlers: {
@@ -380,19 +384,20 @@ it.each(["publication", "event", "late update"] as const)(
     expect(host).toMatchObject({ chatRunId: null, chatStream: null });
     const visibleReply = (text: string) => [
       { role: "user", text: "Say hello" },
-      { role: "assistant", text },
+      ...(segmented ? [{ role: "assistant", text: "Hello" }] : []),
+      { role: "assistant", text: segmented ? text.slice("Hello ".length) : text },
     ];
-    if (delivery === "late update") {
-      expect(renderedTranscript(pane.state)).toEqual(visibleReply("Hello"));
+    if (delivery === "late update" || segmented) {
+      expect(renderedTranscript(pane.state)).toEqual(visibleReply(partial));
       emitGatewayEvent(pane.state, "chat", {
         runId,
         sessionKey: active.key,
         state: "delta",
-        message: { role: "assistant", content: "Hello!" },
+        message: { role: "assistant", content: complete },
       });
     }
     if (delivery !== "event") {
-      expect(renderedTranscript(pane.state)).toEqual(visibleReply("Hello!"));
+      expect(renderedTranscript(pane.state)).toEqual(visibleReply(complete));
     }
     expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
     const history = getChatHistoryLoadState(host);
