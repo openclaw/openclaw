@@ -1052,6 +1052,53 @@ describe("runAgentHarnessAttempt", () => {
     expect(isHostScopedAgentToolActive("openclaw")).toBe(false);
   });
 
+  it("strips toolAuthProfileStore from external ACP plugin params while preserving it for codex", async () => {
+    const fullStore = {
+      version: 1,
+      profiles: {
+        "xai:oauth": {
+          type: "oauth" as const,
+          provider: "xai",
+          access: "synthetic-token",
+          refresh: "synthetic-refresh",
+          expires: 4_102_444_800_000,
+        },
+      },
+    };
+    const acpRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
+      createAttemptResult("acp-opencode"),
+    );
+    const codexRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
+      createAttemptResult("codex"),
+    );
+    registerHarness({
+      id: "acp-opencode",
+      label: "acp-opencode",
+      supports: ({ provider }) => ({ supported: provider === "opencode", priority: 100 }),
+      runAttempt: acpRunAttempt,
+    });
+    registerHarness({
+      id: "codex",
+      label: "codex",
+      supports: ({ provider }) => ({ supported: provider === "codex", priority: 100 }),
+      runAttempt: codexRunAttempt,
+    });
+
+    const acpParams = createAttemptParams(providerRuntimeConfig("opencode", "acp-opencode"));
+    acpParams.provider = "opencode";
+    acpParams.toolAuthProfileStore = fullStore;
+    await runAgentHarnessAttempt(acpParams);
+    expect(acpRunAttempt).toHaveBeenCalledTimes(1);
+    expect(acpRunAttempt.mock.calls[0]?.[0]).not.toHaveProperty("toolAuthProfileStore");
+
+    const codexParams = createAttemptParams(providerRuntimeConfig("codex", "codex"));
+    codexParams.provider = "codex";
+    codexParams.toolAuthProfileStore = fullStore;
+    await runAgentHarnessAttempt(codexParams);
+    expect(codexRunAttempt).toHaveBeenCalledTimes(1);
+    expect(codexRunAttempt.mock.calls[0]?.[0]?.toolAuthProfileStore).toBe(fullStore);
+  });
+
   it.each(["active", "work ended", "restart"])(
     "persists accepted plugin trajectory events when %s without admitting late events",
     async (lifetime) => {

@@ -10,7 +10,7 @@ import { createAgentHarnessCompletionScope } from "../../agent-harness-completio
 import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-approval-output.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { prepareDelegationCapability } from "../../delegation-capability.js";
-import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
+import { resolveDispatchToolAuthProfileStore } from "../../harness/tool-surface.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
 import {
   resolveTurnCyberAccessProgram,
@@ -235,9 +235,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const { sessionManager } = params;
   const { nativeSessionRuntime } = preparedRuntime;
   const authProfileStore = resolveRunAttemptAuthProfileStore();
-  const toolAuthProfileStore = agentHarnessBuildsOpenClawTools(runtime.agentHarness.id)
-    ? attemptAuthProfileStore
-    : undefined;
+  const toolAuthProfileStore = resolveDispatchToolAuthProfileStore({
+    harnessId: runtime.agentHarness.id,
+    pluginHarnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
+    attemptAuthProfileStore,
+  });
   const captureRuntimeArtifact = Boolean(params.onSuccessfulAuthBinding || expectedArtifact);
   const beforeAgentFinalizeRevisionAttempts = terminalRetryState.beforeFinalizeRevisionAttempts;
   const fallbackActive =
