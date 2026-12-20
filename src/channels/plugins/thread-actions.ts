@@ -44,7 +44,8 @@ export function resolveCliThreadAction(
   function finishReply(request: ReturnType<typeof adapt>, typedRoot?: string) {
     // SDK readers treat these spellings as one ID. Check the surviving pair
     // after a typed root has replaced any translated quote fields.
-    const [field, other] = messageIdKeys.filter((key) => Object.hasOwn(request.args, key));
+    const fields = messageIdKeys.filter((key) => Object.hasOwn(request.args, key));
+    const [field, other] = fields;
     const id = field && normalizeOptionalString(request.args[field]);
     if (other && (!id || id !== normalizeOptionalString(request.args[other]))) {
       throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
@@ -52,7 +53,9 @@ export function resolveCliThreadAction(
     const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];
     const root =
       typedRoot ??
-      (!operations?.reply && field && !aliases?.aliases.includes(field) ? id : undefined);
+      (!operations?.reply && fields.some((key) => !aliases?.aliases.includes(key))
+        ? id
+        : undefined);
     // Only this resolver can supply the preview anchor. A hook can copy
     // its input, but cannot turn a resource alias into a routing decision.
     const { cliThreadRootMessageId: _preview, ...options } = request.args;
