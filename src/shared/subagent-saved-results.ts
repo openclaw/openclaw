@@ -5,7 +5,14 @@ export type SavedTaskResults = {
   id: string;
   sessionId: string;
   reason: (typeof REASONS)[number];
-  tasks: { runId: string; label: string; sessionKey: string; canOpen?: true; question?: string }[];
+  tasks: {
+    runId: string;
+    label: string;
+    sessionKey: string;
+    canOpen?: true;
+    stopped?: true;
+    question?: string;
+  }[];
 };
 
 export function readSavedTaskResults(value: unknown): SavedTaskResults | undefined {
@@ -35,6 +42,7 @@ export function readSavedTaskResults(value: unknown): SavedTaskResults | undefin
       typeof task.sessionKey !== "string" ||
       !task.sessionKey ||
       (task.canOpen !== undefined && task.canOpen !== true) ||
+      (task.stopped !== undefined && task.stopped !== true) ||
       (task.question !== undefined && typeof task.question !== "string")
     ) {
       return undefined;
@@ -44,6 +52,7 @@ export function readSavedTaskResults(value: unknown): SavedTaskResults | undefin
       label: task.label,
       sessionKey: task.sessionKey,
       ...(task.canOpen === true ? { canOpen: true } : {}),
+      ...(task.stopped === true ? { stopped: true } : {}),
       question: task.question,
     });
   }

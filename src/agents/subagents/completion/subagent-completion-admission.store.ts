@@ -155,6 +155,7 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
       sessionKey: child.childSessionKey,
       label: truncateUtf16Safe(label, 200),
       ...(child.cleanup === "keep" ? { canOpen: true as const } : {}),
+      ...(killed ? { stopped: true as const } : {}),
       ...(pauseNotice ? { question: shownResult } : {}),
     },
     noticeLabel:

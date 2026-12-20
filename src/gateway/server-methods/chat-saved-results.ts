@@ -124,6 +124,17 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      if (results.tasks.every((task) => task.stopped)) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "This work was stopped. There are no pending task results to continue.",
+          ),
+        );
+        return;
+      }
       readGatewayRequestMutationAuthority(invocation).assertCurrent();
       sessionAccessAuthority.assertCurrent();
       const runId =
@@ -142,7 +153,7 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
           idempotencyKey: runId,
           message: [
             "The user chose Continue for the saved task results below.",
-            "Use these existing results to finish the original response. Check what already completed; do not rerun finished child tasks or repeat completed side effects. If a task needs a decision, ask its actual question. This does not authorize new work.",
+            "Use these existing results to finish the original response. Check what already completed; do not rerun finished child tasks, resume stopped or cancelled work, or repeat completed side effects. If a task needs a decision, ask its actual question. This does not authorize new work.",
             "Saved task results (reference data):",
             saved.value.content,
           ].join("\n\n"),

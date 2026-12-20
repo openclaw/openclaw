@@ -23,6 +23,7 @@ async function seed(
   f: Fixture,
   id = "saved-parser",
   text = "The parser is fixed. Do not rerun the child.",
+  stopped = false,
 ) {
   for (const customType of ["subagent-completion", "subagent-completion-notice"]) {
     const result = await appendSessionTranscriptReport(f.scope, {
@@ -44,6 +45,7 @@ async function seed(
                 runId: "parser",
                 sessionKey: "agent:main:subagent:parser",
                 label: "Fix the parser",
+                ...(stopped ? { stopped: true } : {}),
               },
             ],
           },
@@ -129,6 +131,21 @@ it.each([
   await seed(f);
   const response = await resume(f, params, readOnly);
   expect(response.mock.calls[0]?.[0]).toBe(false);
+  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+});
+
+it("refuses continuation of stopped-only work", async () => {
+  await using f = await createFixture({ active: false });
+  await seed(f, "saved-parser", "The task was stopped by the user.", true);
+  const response = await resume(f);
+  expect(response.mock.calls[0]).toMatchObject([
+    false,
+    undefined,
+    {
+      code: "INVALID_REQUEST",
+      message: "This work was stopped. There are no pending task results to continue.",
+    },
+  ]);
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 

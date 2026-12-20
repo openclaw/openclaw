@@ -15,6 +15,8 @@ const catalog = {
       savedTaskSignIn: "Sign in again in Models, then continue.",
       savedTaskUnknown: "The agent could not continue automatically. Your task results are saved.",
       savedTaskContinuing: "Continuing…",
+      savedTaskNotContinued:
+        "The conversation did not continue. Check its latest status before trying again.",
       modelSignIn: "OpenClaw couldn’t sign in. Check your account in Models.",
       managedRules:
         "OpenClaw couldn’t apply one of your organization’s rules. Ask your admin to review it.",

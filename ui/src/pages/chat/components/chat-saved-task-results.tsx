@@ -64,8 +64,10 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
       (props.recovery.historyState?.currentSessionId ??
         props.recovery.selectedSession?.sessionId) === saved().sessionId,
     );
+  const hasPendingResults = () => saved().tasks.some((task) => !task.stopped);
   const canContinue = () =>
     current() &&
+    hasPendingResults() &&
     !props.recovery?.runActive &&
     !saved().tasks.some((task) => task.question) &&
     app &&
@@ -76,6 +78,7 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     }).allowed;
   const openModels = () =>
     current() &&
+    hasPendingResults() &&
     app &&
     canOpenModelProviderSettings(app.gateway.snapshot) &&
     ["sign_in", "billing", "usage_limit"].includes(saved().reason);
@@ -90,14 +93,18 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     setSending(true);
     setError(undefined);
     try {
-      await client.request("chat.tasks.resume", {
+      const result = await client.request<{ status?: string }>("chat.tasks.resume", {
         sessionKey: key,
         agentId: agentId(),
         sessionId: identity.sessionId,
         statusId: identity.id,
       });
       if (saved() === identity && props.recovery?.sessionKey === key) {
-        setAccepted(true);
+        if (["started", "accepted", "in_flight", "completed"].includes(result.status ?? "")) {
+          setAccepted(true);
+        } else {
+          setError(t("chat.systemNotice.savedTaskNotContinued"));
+        }
       }
     } catch (cause) {
       if (saved() === identity && props.recovery?.sessionKey === key) {
@@ -115,8 +122,10 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
           {(task) => (
             <div class="chat-saved-task-results__task">
               <ChatSubagentCompletion
-                completions={[task()]}
-                resultState={task().question ? "waiting" : "saved"}
+                completions={[
+                  { ...task(), ...(task().stopped ? { outcome: "killed" as const } : {}) },
+                ]}
+                resultState={task().stopped ? undefined : task().question ? "waiting" : "saved"}
               />
               <Show when={task().question}>
                 {(question) => (
@@ -139,7 +148,7 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
             </div>
           )}
         </For>
-        <Show when={!saved().tasks.some((task) => task.question)}>
+        <Show when={hasPendingResults() && !saved().tasks.some((task) => task.question)}>
           <p class="chat-saved-task-results__reason">
             {t("chat.systemNotice." + REASON_KEYS[saved().reason])}
           </p>

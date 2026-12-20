@@ -381,9 +381,11 @@ it("keeps a refused pause without losing the final status after a beta.1 upgrade
     expect(subagent.delivery?.status).toBe("pending");
     await settleSubagentCompletionInHistory({ subagent });
     expect((await customRows(scope, "subagent-completion")).at(-1)?.content).toContain(": killed");
-    expect((await customRows(scope, "subagent-completion-notice")).at(-1)?.content).toContain(
-      "results saved",
-    );
+    const stoppedNotice = (await customRows(scope, "subagent-completion-notice")).at(-1);
+    expect(stoppedNotice?.content).toContain("results saved");
+    expect(stoppedNotice).toMatchObject({
+      details: { savedResults: { tasks: [{ stopped: true }] } },
+    });
   }));
 
 it("holds a child's status until the running parent's turn ends", () =>

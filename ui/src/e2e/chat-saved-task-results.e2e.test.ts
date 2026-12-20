@@ -201,6 +201,70 @@ suite.define(() => {
     });
   });
 
+  it("does not hide recovery when a successful RPC response reports an aborted attempt", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [request, notice("unknown")],
+        heldMethods: [method],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      const button = task.getByRole("button", { name: /^Continue from saved results:/u });
+      await button.click();
+      await gateway.waitForRequest(method);
+      await gateway.resolveDeferred(method, { status: "aborted", aborted: true });
+      await task
+        .getByRole("alert")
+        .getByText(
+          "The conversation did not continue. Check its latest status before trying again.",
+          { exact: true },
+        )
+        .waitFor();
+      expect(await button.isEnabled()).toBe(true);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator(".chat-thread"),
+          [task],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "aborted-continuation.png"), frame.png);
+      }
+    });
+  });
+
+  it("shows stopped tasks without offering continuation", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const saved = notice("unknown");
+      for (const task of saved.details.savedResults.tasks) {
+        task.stopped = true;
+      }
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [request, saved],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      await task.getByLabel("Review parser changes stopped", { exact: true }).waitFor();
+      expect(
+        await task.getByRole("button", { name: /^Continue from saved results:/u }).count(),
+      ).toBe(0);
+      expect(await gateway.getRequests(method)).toHaveLength(0);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator(".chat-thread"),
+          [task],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "stopped-tasks.png"), frame.png);
+      }
+    });
+  });
+
   it("keeps recovery cleared when loading a consumed continuation from history", async () => {
     await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
       await installMockGateway(page, {
