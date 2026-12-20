@@ -334,6 +334,10 @@ describe("runMessageAction core send routing", () => {
     for (const fields of [
       { replyTo: "msg-internal-1" },
       { reply_to: "msg-internal-1" },
+      { replyTo: "msg-internal-1", topLevel: true },
+      { reply_to: "msg-internal-1", thread_id: null },
+      { replyTo: "msg-internal-1", threadId: null },
+      { message: "[[reply_to:msg-internal-1]] Build passed", topLevel: true },
       { message: "`[[reply_to:1712345678.000200]]` Build passed", threadId: "stale" },
       { replyTo: "msg-internal-1", threadId: "invalid" },
       { thread_id: " " },

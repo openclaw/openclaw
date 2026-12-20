@@ -65,6 +65,9 @@ export function resolveSlackActionThreadTs(
   if (threadTs) {
     return threadTs;
   }
+  if (readStringParam(args, "replyTo")) {
+    return requireSlackThreadTs(parent);
+  }
   if (
     readBooleanParam(args, "topLevel") === true ||
     args.threadId === null ||

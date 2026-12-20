@@ -50,7 +50,7 @@ To send a thread reply from the CLI, use the parent message's [Slack timestamp](
 openclaw message thread reply --channel slack --target channel:C123 --thread-id 1712345678.000100 --message "Build passed"
 ```
 
-Use `--reply-to` for the same parent if you already have its timestamp. A thread reply needs one unambiguous parent. It stays in that thread by default.
+Use `--reply-to` for the same parent if you already have its timestamp. When you pass `--thread-id`, a conflicting inline reply tag stops the command. An explicit `--reply-to` takes precedence over an inline tag. Both flags must name the same parent.
 
 For explicit Slack thread replies from the `message` tool, set `replyBroadcast: true` with `action: "send"` and `threadId` or `replyTo` to ask Slack to also broadcast the thread reply to the parent channel. This maps to Slack's `chat.postMessage` `reply_broadcast` flag and is only supported for text or Block Kit sends, not media uploads.
 The flag also applies when the tool explicitly targets a channel such as

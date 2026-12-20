@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getChannelPlugin } from "../../../channels/plugins/index.js";
 import type { ChannelThreadOperations } from "../../../channels/plugins/types.core.js";
@@ -67,6 +68,56 @@ describe("registerMessageThreadCommands", () => {
     );
     messageCliMocks.command.mockClear();
   });
+
+  it.each([
+    ["inline", "[[reply_to:005]] Build passed", [], "005"],
+    ["matching", "[[reply_to:001.002]] Build passed", [], "001.002"],
+    ["quoted", "`[[reply_to:005]]` Build passed", [], undefined],
+    ["fenced", "```\n[[reply_to:005]]\n```", [], undefined],
+    ["explicit", "[[reply_to:005]] Build passed", ["--reply-to", "006"], "006"],
+  ] as const)(
+    "lets the thread adapter validate the %s parent before sending",
+    async (_, message, flags, replyTo) => {
+      const reply = expectDefined(
+        getChannelPlugin("root-chat")?.threading?.operations?.reply,
+        "test reply adapter",
+      );
+      const resolveTarget = vi.spyOn(reply, "resolveTarget");
+      try {
+        await createMessageCliProgram("root-chat").parseAsync(
+          [
+            "message",
+            "thread",
+            "reply",
+            "--channel",
+            "root-chat",
+            "--target",
+            "room",
+            "--thread-id",
+            "001.002",
+            "--message",
+            message,
+            ...flags,
+            "--dry-run",
+          ],
+          { from: "user" },
+        );
+        expect(resolveTarget).toHaveBeenCalledWith({
+          target: "room",
+          threadId: "001.002",
+          replyTo,
+        });
+        expect(messageCliMocks.command.mock.calls.at(-1)?.[0]).toMatchObject({
+          action: "send",
+          target: "room",
+          threadId: "001.002",
+          message,
+        });
+      } finally {
+        resolveTarget.mockRestore();
+      }
+    },
+  );
 
   it("hands the selected adapter an opaque thread ID and keeps reply-to separate", async () => {
     await createMessageCliProgram("root-chat").parseAsync(

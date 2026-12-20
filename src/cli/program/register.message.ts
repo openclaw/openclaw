@@ -202,8 +202,20 @@ async function selectMessageChannel(
 }
 
 async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
-  const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
-    const request = resolveCliThreadAction(plugin, action, { ...args, channel: selectedChannel });
+  const adapt = async (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
+    const input = { ...args, channel: selectedChannel };
+    if (
+      action === "thread-reply" &&
+      plugin?.threading?.operations?.reply?.action === "send" &&
+      args.threadId !== undefined &&
+      !args.replyTo &&
+      typeof args.message === "string"
+    ) {
+      const { prepareMessageSendText } =
+        await import("../../infra/outbound/message-action-normalization.js");
+      prepareMessageSendText(input);
+    }
+    const request = resolveCliThreadAction(plugin, action, input);
     return {
       action: request.action,
       args: {
@@ -246,7 +258,7 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
         ) {
           throw selected.error;
         }
-        const request = adapt(only, getChannelPlugin(only));
+        const request = await adapt(only, getChannelPlugin(only));
         if (request.action !== "send") {
           throw selected.error;
         }
