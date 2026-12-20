@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -7,6 +8,11 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import * as pdfExtract from "../../media/pdf-extract.js";
 import * as webMedia from "../../media/web-media.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook, createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -321,6 +327,35 @@ it("keeps local extraction worker overload out of provider fallback", async () =
   );
   expect(extract).toHaveBeenCalledOnce();
   expect(completeMock).not.toHaveBeenCalled();
+});
+
+it("stops PDF provider fallback after a model-request policy denial", async () => {
+  const { pdf } = await extraction("openai-completions", {
+    agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } },
+  });
+  const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
+  const policy = vi.fn(() => {
+    throw new Error("Blocked by screening policy");
+  });
+  const registry = createMockPluginRegistry([]);
+  addTestHook({
+    registry,
+    pluginId: "test-plugin",
+    hookName: "before_model_request",
+    handler: policy,
+  });
+  initializeGlobalHookRunner(registry);
+  completeMock.mockImplementation(defaultLlmRuntime.completeSimple);
+  try {
+    await expect(
+      pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
+    ).rejects.toThrow("Blocked by screening policy");
+    expect(policy).toHaveBeenCalledOnce();
+    expect(completeMock).toHaveBeenCalledOnce();
+    expect(analyze).not.toHaveBeenCalled();
+  } finally {
+    resetGlobalHookRunner();
+  }
 });
 
 it("reuses successful extraction after a genuine provider failure", async () => {

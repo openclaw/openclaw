@@ -1,5 +1,7 @@
 import { extractEmbeddedAssistantText } from "../agents/embedded-agent-utils.js";
+import { recordModelFallbackStop } from "../agents/model-fallback-stop.js";
 import type { AssistantMessage } from "../llm/types.js";
+import { isTerminalAssistantError } from "../llm/utils/retry.js";
 
 export class MediaAssistantNoTextError extends Error {}
 
@@ -12,11 +14,15 @@ export function createMediaAssistantTextCoercer(kind: "Image" | "PDF") {
       params.message.stopReason === "aborted" ||
       errorMessage
     ) {
-      throw new Error(
+      const error = new Error(
         errorMessage
           ? `${kind} model failed (${label}): ${errorMessage}`
           : `${kind} model failed (${label})`,
       );
+      if (isTerminalAssistantError(params.message)) {
+        recordModelFallbackStop(error);
+      }
+      throw error;
     }
     const text = extractEmbeddedAssistantText(params.message).trim();
     if (text) {
