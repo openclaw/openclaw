@@ -23,17 +23,15 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const chat = { id: -1001, type: "supergroup", title: "QA forum", is_forum: true };
   const archive = { ...chat, id: -1002, title: "Archive forum" };
   const archiveParent = String(archive.id);
-  const alias = "@builds_forum";
+  const alias = "@archive_forum";
+  const archiveTopic = `${archiveParent}:topic:77`;
   const api = createTelegramApi({
     token,
     bot,
     chat,
     topicId: 77,
     getChat(chatId) {
-      if (chatId === alias) {
-        return chat;
-      }
-      if (chatId === archiveParent) {
+      if (chatId === archiveParent || chatId === alias) {
         return archive;
       }
       if (chatId === "-1004") {
@@ -199,16 +197,16 @@ test("a Telegram topic keeps its address through operator actions and a General 
             (row) =>
               row.lastChannel === "telegram" &&
               row.lastAccountId === "proof" &&
-              row.lastTo === "telegram:" + topic.to &&
+              row.lastTo === "telegram:" + archiveTopic &&
               String(row.lastThreadId) === "77",
           );
           expect(matches).toHaveLength(1);
           return matches[0]!.key;
         };
-        await send(to, "77", "Seed");
+        await send(archiveParent, "77", "Seed");
         const sessionKey = await savedTopic();
         const aliasStart = api.calls.length;
-        await send(alias, topic.to, "Alias", sessionKey);
+        await send(alias, archiveTopic, "Alias", sessionKey);
         expect(api.calls.slice(aliasStart)).toContainEqual(
           expect.objectContaining({
             method: "getChat",
@@ -236,8 +234,8 @@ test("a Telegram topic keeps its address through operator actions and a General 
             { timeout: 30_000 },
           )
           .toEqual([
-            ["Alias", to, 77],
-            ["FORUM-REPLY", to, 77],
+            ["Alias", archiveParent, 77],
+            ["FORUM-REPLY", archiveParent, 77],
           ]);
         expect(await savedTopic()).toBe(sessionKey);
         await act("thread-close", topic);
@@ -338,9 +336,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["createForumTopic", to, undefined],
           ["editForumTopic", to, 77],
           ["sendMessage", to, 77],
-          ["sendMessage", to, 77],
-          ["sendMessage", to, 77],
-          ["sendMessage", to, 77],
+          ["sendMessage", archiveParent, 77],
+          ["sendMessage", archiveParent, 77],
+          ["sendMessage", archiveParent, 77],
           ["closeForumTopic", to, 77],
           ["reopenForumTopic", to, 77],
           ["hideGeneralForumTopic", to, undefined],
