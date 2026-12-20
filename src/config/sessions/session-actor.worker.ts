@@ -140,7 +140,7 @@ export function createSessionActorWorker(
         }
       },
       commit() {
-        residents.remember(working);
+        residents.rememberCommitted(working);
         pendingStates.delete(sessionKey);
       },
       invalidate() {
@@ -186,7 +186,7 @@ export function createSessionActorWorker(
                 throw new Error("Session actor lost its committed participant revision");
               }
               working.hot.writeToken = committedToken;
-              residents.remember(working);
+              residents.rememberCommitted(working);
             },
             invalidate: () => residents.drop(sessionKey),
           });
@@ -321,7 +321,7 @@ export function createSessionActorWorker(
             !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
               commit() {
                 if (readSqliteNativeMutationRevision(opened.db) === mutationRevision) {
-                  residents.remember(working);
+                  residents.rememberCommitted(working);
                 } else {
                   residents.drop(rewrite.sessionKey);
                 }
@@ -558,7 +558,7 @@ export function createSessionActorWorker(
               !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
                 commit() {
                   committed = true;
-                  residents.remember(state);
+                  residents.rememberCommitted(state);
                 },
                 invalidate() {
                   residents.drop(target.sessionKey);

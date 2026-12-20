@@ -9,9 +9,13 @@ read_when:
 
 The agent gets **one tool** for browser automation:
 
-- `browser` - doctor/status/start/stop/tabs/open/focus/close/snapshot/screenshot/navigate/act/requests/errors/text/emulate
+- `browser` - doctor/status/start/stop/tabs/open/focus/close/snapshot/screenshot/navigate/requestLogin/act/requests/errors/text/emulate
 
 How it maps:
+
+- If a site requires sign-in, call `requestLogin` on the host browser with the
+  existing tab's `targetId`. The user can [sign in from chat](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in).
+  End your turn and wait for the browser to return the tab. Never ask for passwords or codes in chat.
 
 - On Playwright-backed profiles, `browser open` honors `timeoutMs` for opening
   navigation, capped at 120 seconds, with a 30-second default. If the load event times

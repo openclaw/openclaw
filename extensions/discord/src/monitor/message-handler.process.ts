@@ -68,9 +68,9 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
 
 export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
   if (
-    !ctx.isGuildMessage ||
     ctx.inboundEventKind !== "user_request" ||
-    (ctx.historyLimit <= 0 && !resolveDiscordReferencedReplyMessage(ctx.message))
+    ((!ctx.isGuildMessage || ctx.historyLimit <= 0) &&
+      !resolveDiscordReferencedReplyMessage(ctx.message))
   ) {
     return await processDiscordMessageWithHistory(ctx);
   }

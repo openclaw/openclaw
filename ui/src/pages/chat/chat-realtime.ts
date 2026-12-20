@@ -135,10 +135,26 @@ export function stopChatRealtimeTalk(
       : createRealtimeTalkConversationState(),
   });
   playback?.stop();
-  void session?.stop(
-    { disposition: options.disposition ?? "detach" },
-    options.userStopped === true,
-  );
+  const retired = state.realtimeTalk.snapshot;
+  const sessionKey = state.sessionKey;
+  const client = state.client;
+  void session
+    ?.stop({ disposition: options.disposition ?? "detach" }, options.userStopped === true)
+    .catch((error: unknown) => {
+      // Stop retires the old callbacks before the provider confirms shutdown. Only the still-current
+      // End Talk action can present its error; a replacement call or navigation owns its own status.
+      if (
+        options.userStopped &&
+        state.realtimeTalk.snapshot === retired &&
+        state.client === client &&
+        state.sessionKey === sessionKey
+      ) {
+        state.realtimeTalk.update({
+          realtimeTalkStatus: "error",
+          realtimeTalkDetail: formatUiError(error),
+        });
+      }
+    });
 }
 
 export function dismissRealtimeTalkError(state: ChatRealtimeState) {

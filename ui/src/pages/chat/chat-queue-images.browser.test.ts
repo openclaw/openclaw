@@ -182,6 +182,7 @@ it("uses retained payloads, ignores non-images, and preserves image-only copy", 
     ["mixed", "Compare", [file, payloadOnly, attachments[0]!]],
     ["image-only", "", [attachments[1]!]],
     ["missing", "Unavailable payload", [{ id: "missing-image", mimeType: "image/png" }]],
+    ["file-only", "", [file]],
   ];
   draw(
     examples.map(([id, text, images], index) => ({
@@ -200,4 +201,5 @@ it("uses retained payloads, ignores non-images, and preserves image-only copy", 
     t("chat.queue.imageCount", { count: "1" }),
   );
   expect(rows[3]!.querySelector(".chat-queue__images")).toBeNull();
+  expect(rows[4]!.querySelector(".chat-queue__text")!.textContent).toBe("notes.pdf");
 });
