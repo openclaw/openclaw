@@ -391,7 +391,15 @@ export async function ensureOutboundSessionEntry(
   params: OutboundSessionEntryParams,
 ): Promise<void> {
   try {
-    await persistOutboundSessionEntry(params);
+    // A delayed receipt may initialize a thread, but it cannot reclaim one
+    // after its primary changed. Dispatch-only owners are absent from the route.
+    await persistOutboundSessionEntry({
+      ...params,
+      onlyIfUnbound:
+        params.route.threadId !== undefined ||
+        params.route.threadOwnerId !== undefined ||
+        params.onlyIfUnbound,
+    });
   } catch (error) {
     if (params.creation?.sandbox === "required" || params.sourceSessionKey) {
       createSubsystemLogger("outbound/session").warn(

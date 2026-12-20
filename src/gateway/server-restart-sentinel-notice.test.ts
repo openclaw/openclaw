@@ -173,8 +173,8 @@ describe("restart sentinel notice recovery", () => {
     return getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, queueId, stateDir);
   }
 
-  function sendLifecycleNotice(deliveryIntentId: string, matrix = false) {
-    return sendGatewayLifecycleNotice({
+  async function sendLifecycleNotice(deliveryIntentId: string, matrix = false) {
+    const { delivered } = await sendGatewayLifecycleNotice({
       cfg: {},
       deps: {},
       channel: matrix ? "matrix" : "whatsapp",
@@ -183,6 +183,7 @@ describe("restart sentinel notice recovery", () => {
       ...(matrix ? {} : { sessionKey: "agent:main:main" }),
       deliveryIntentId,
     });
+    return delivered;
   }
 
   it.each(["owner", "owner-crash", "suppressed", "non-owner", "no-owners", "control-ui"] as const)(
@@ -314,6 +315,70 @@ describe("restart sentinel notice recovery", () => {
       expect(sendBatch).not.toHaveBeenCalled();
       expect(recover).not.toHaveBeenCalled();
       expect(queueStatus(id)).toBe("failed");
+    },
+  );
+
+  it.each(["previous", null] as const)(
+    "reports a skipped acknowledgement after permanent dispatch rejection for %s",
+    async (ownerId) => {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      await useRealDelivery();
+      const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+      const deliveryContext = {
+        channel: "matrix",
+        to: "@owner:example.org",
+        accountId: "default",
+        threadId: "89",
+      };
+      const noticeThread = { ...deliveryContext, ownerId };
+      const run = runs.createUpdateRun({
+        trigger: "chat",
+        origin: { deliveryContext, noticeThread },
+      });
+      let endpoint: string | null = ownerId;
+      mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "allowed",
+            prepareDeliveryThreadOwner: () => endpoint,
+          }),
+        },
+      });
+      hooks.hasHooks.mockImplementation(
+        (name) => name === "message_sending" || name === "message_sent",
+      );
+      hooks.runMessageSending.mockImplementationOnce(async () => {
+        endpoint = "replacement";
+        return undefined;
+      });
+      const attempts: unknown[] = [];
+      useMatrixPlugin(async ({ threadOwnerId }) => {
+        attempts.push({ threadOwnerId, endpoint });
+        throw notDispatched(false);
+      });
+      const notify = await createUpdateRunNotifier(run, () => cfg, {});
+      const expected = { delivered: false, owned: false, skipped: true };
+      expect(await notify(run, "ack")).toEqual(expected);
+      expect(attempts).toEqual([{ threadOwnerId: ownerId, endpoint: "replacement" }]);
+      const id = "update-run-ack:" + run.runId;
+      expect(queueStatus(id)).toBe("failed");
+      stateDb.closeOpenClawStateDatabaseForTest();
+      const persisted = runs.getUpdateRun(run.runId);
+      if (!persisted) {
+        throw new Error("missing acknowledged update");
+      }
+      expect(persisted.verification.noticeDelivered).toBeUndefined();
+      expect(persisted.steps).toContainEqual(
+        expect.objectContaining({
+          step: "notice:ack",
+          status: "skipped",
+          detail: expect.stringContaining("before dispatch"),
+        }),
+      );
+      const again = await createUpdateRunNotifier(persisted, () => cfg, {});
+      expect(await again(persisted, "ack")).toEqual(expected);
+      expect(sendBatch).toHaveBeenCalledOnce();
+      expect(hooks.runMessageSent).toHaveBeenCalledOnce();
     },
   );
 
@@ -598,13 +663,16 @@ describe("restart sentinel notice recovery", () => {
         message: "finished",
         deliveryIntentId: id,
       };
-      expect(await sendGatewayLifecycleNotice(request)).toBe(false);
+      expect(await sendGatewayLifecycleNotice(request)).toEqual({
+        delivered: false,
+        rejectionReason: expect.stringContaining("before dispatch"),
+      });
       expect(attempts).toEqual([{ threadOwnerId: ownerId, endpoint: "replacement" }]);
       expect(queueStatus(id)).toBe("failed");
       expect(hooks.runMessageSent).toHaveBeenCalledOnce();
       stateDb.closeOpenClawStateDatabaseForTest();
       expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(false);
-      expect(await sendGatewayLifecycleNotice(request)).toBe(false);
+      expect(await sendGatewayLifecycleNotice(request)).toEqual({ delivered: false });
       expect(sendBatch).toHaveBeenCalledOnce();
       expect(hooks.runMessageSent).toHaveBeenCalledOnce();
     },

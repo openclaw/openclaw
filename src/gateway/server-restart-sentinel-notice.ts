@@ -27,6 +27,7 @@ import {
   withStableDeliveryPreparation,
   type StableDeliveryPreparationOwner,
 } from "../infra/outbound/delivery-queue-preparation.js";
+import { needsUnknownSendReconciliation } from "../infra/outbound/delivery-queue-reconciliation.js";
 import {
   drainPendingDeliveriesCore,
   settleQueuedFailure,
@@ -72,8 +73,9 @@ export async function sendGatewayLifecycleNotice(
     deliveryIntentId: string;
   },
   capturedContext?: DeliveryQueueStateContext,
-): Promise<boolean> {
+): Promise<{ delivered: boolean; rejectionReason?: string }> {
   let delivered = false;
+  let rejectionReason: string | undefined;
   try {
     const context = capturedContext ?? captureDeliveryQueueStateContext();
     await withTimeout(
@@ -84,12 +86,13 @@ export async function sendGatewayLifecycleNotice(
           context,
         );
         if (queued.rejectionReason !== undefined) {
+          rejectionReason = queued.rejectionReason;
           log.warn(`update.run notice skipped: ${queued.rejectionReason}`);
         }
         if (!queued.created) {
           return;
         }
-        await deliverGatewayLifecycleNoticeAttempt(
+        const claim = await deliverGatewayLifecycleNoticeAttempt(
           {
             ...params,
             summary: "update.run notice",
@@ -100,6 +103,9 @@ export async function sendGatewayLifecycleNotice(
           },
           context,
         );
+        if (claim.status === "claimed" && typeof claim.value === "object") {
+          rejectionReason = claim.value.rejectionReason;
+        }
       }),
       10_000,
       "update.run notice",
@@ -107,7 +113,7 @@ export async function sendGatewayLifecycleNotice(
   } catch (error) {
     log.warn(`update.run notice failed: ${formatErrorMessage(error)}`);
   }
-  return delivered;
+  return rejectionReason === undefined ? { delivered } : { delivered, rejectionReason };
 }
 
 type RestartSentinelNoticeEnqueueResult = {
@@ -501,6 +507,13 @@ async function deliverGatewayLifecycleNoticeAttempt(
           context,
         );
         warn(`${params.summary}: outbound delivery permanently rejected: ${error}`);
+        if (
+          settled === "moved-to-failed" &&
+          !pending.settlement &&
+          !needsUnknownSendReconciliation(pending)
+        ) {
+          return { rejectionReason: "The channel rejected the notice before dispatch." };
+        }
         return settled !== "failed";
       }
       const results = send.status === "sent" ? send.results : [];

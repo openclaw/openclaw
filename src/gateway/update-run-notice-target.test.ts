@@ -101,7 +101,7 @@ it("authorizes linked admins through Discord's direct-recipient grammar and curr
           to: target.route.to,
           accountId: "team",
         });
-        return true;
+        return { delivered: true };
       });
     try {
       const notify = await createUpdateRunNotifier(run, () => cfg, {}, admitted);

@@ -100,7 +100,11 @@ export async function createUpdateRunNotifier(
           ? run.verification.noticeDelivered === true
           : noticeStep?.status === "completed";
       if (recorded || noticeStep?.status === "skipped") {
-        return { delivered: false, owned: recorded };
+        return {
+          delivered: false,
+          owned: recorded,
+          ...(kind === "ack" && !recorded ? { skipped: true } : {}),
+        };
       }
       const recordNoticeStep = (status: "completed" | "skipped", detail?: string) =>
         recordUpdateRunStep(
@@ -165,7 +169,7 @@ export async function createUpdateRunNotifier(
       }
       let delivered: boolean;
       if (currentTarget.kind === "route") {
-        delivered = await sendGatewayLifecycleNotice(
+        const result = await sendGatewayLifecycleNotice(
           {
             ...currentTarget.route,
             cfg,
@@ -178,6 +182,12 @@ export async function createUpdateRunNotifier(
           },
           context,
         );
+        // Terminal completions are recorded with the queue transaction.
+        // Only the producer can distinguish a refused ACK from a failed tombstone.
+        if (kind !== "finished" && result.rejectionReason !== undefined) {
+          return skipNotice(result.rejectionReason);
+        }
+        delivered = result.delivered;
       } else {
         const internal = currentTarget.session;
         const append =
