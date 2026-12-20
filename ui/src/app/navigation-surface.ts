@@ -3,7 +3,8 @@ import { isCommandPaletteShortcut } from "../components/command-palette-contract
 import { activeElement, tabbableElements } from "../components/focus-navigation.ts";
 import { containsComposed } from "../components/overlay-registry.ts";
 import { isTerminalPanelShortcut } from "../components/panel-toggle-contract.ts";
-import type {} from "../components/sidebar-attention-element.ts";
+// The tag-name augmentation gives this shell its panel contract in standalone typecheck lanes.
+import "../components/sidebar-attention-element.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
