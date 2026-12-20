@@ -47,14 +47,36 @@ export function resolveCliThreadAction(
     const { cliThreadRootMessageId: _preview, ...options } = request.args;
     return { action: request.action, args: options };
   };
-  const aliases =
-    action === "thread-reply"
-      ? plugin?.actions?.messageActionTargetAliases?.[operations?.reply?.action ?? action]
-      : undefined;
-  const deliveryAliases =
-    aliases?.deliveryTargetAliases ?? (aliases?.resolveDeliveryTarget ? aliases.aliases : []);
-  function finishReply(request: ReturnType<typeof adapt>, typedRoot?: string) {
+  function finishReply(
+    request: ReturnType<typeof adapt>,
+    destination?: ReturnType<NonNullable<ChannelThreadOperations["reply"]>["resolveTarget"]>,
+  ) {
+    const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];
+    const deliveryAliases =
+      aliases?.deliveryTargetAliases ?? (aliases?.resolveDeliveryTarget ? aliases.aliases : []);
     const options = request.args;
+    if (destination) {
+      const { messageId, ...address } = destination;
+      for (const key of [
+        "to",
+        "channelId",
+        "channel_id",
+        "threadId",
+        "thread_id",
+        ...deliveryAliases,
+      ]) {
+        delete options[key];
+      }
+      for (const key of messageIdKeys) {
+        if (messageId || !aliases?.aliases.includes(key)) {
+          delete options[key];
+        }
+      }
+      if (messageId) {
+        options.messageId = messageId;
+      }
+      Object.assign(options, address);
+    }
     for (const key of messageIdKeys) {
       if (options[key] == null) {
         delete options[key];
@@ -70,15 +92,14 @@ export function resolveCliThreadAction(
     if (first && second) {
       const different = first.id !== second.id;
       const twoRoots = !first.aliased && !second.aliased;
-      if (!first.id || !second.id || (different && (operations?.reply || twoRoots))) {
+      if (!first.id || !second.id || (different && twoRoots)) {
         throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
       }
       if (different && !aliases?.deliveryTargetAliases) {
         return request;
       }
     }
-    const root =
-      typedRoot ?? (!operations?.reply ? ids.find((field) => !field.aliased)?.id : undefined);
+    const root = destination ? destination.messageId : ids.find((field) => !field.aliased)?.id;
     return args.dryRun === true && root ? { ...request, rootMessageId: root } : request;
   }
   if (action === "thread-reply") {
@@ -105,28 +126,9 @@ export function resolveCliThreadAction(
       ) {
         throw new Error("The channel could not resolve a thread destination.");
       }
-      const options = adapt().args;
-      for (const key of [
-        "to",
-        "channelId",
-        "channel_id",
-        "threadId",
-        "thread_id",
-        ...deliveryAliases,
-      ]) {
-        delete options[key];
-      }
-      for (const key of messageIdKeys) {
-        if (messageId || !aliases?.aliases.includes(key)) {
-          delete options[key];
-        }
-      }
-      if (messageId) {
-        options.messageId = messageId;
-      }
       return finishReply(
-        { action: operations.reply.action, args: { ...options, ...destination } },
-        messageId,
+        { action: operations.reply.action, args: adapt().args },
+        { ...destination, messageId },
       );
     }
     if (threadId !== undefined) {
@@ -136,7 +138,7 @@ export function resolveCliThreadAction(
   const request = adapt();
   if (
     action === "thread-reply" &&
-    request.action === "thread-reply" &&
+    (request.action === "thread-reply" || request.action === "reply") &&
     plugin?.actions?.resolveCliActionRequest
   ) {
     return finishReply(request);

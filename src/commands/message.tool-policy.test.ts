@@ -116,7 +116,7 @@ it.each([
   },
   {
     action: "reply",
-    args: { messageId: "007" },
+    args: { messageId: "007", cliThreadRootMessageId: "007" },
     expected: { rootMessageId: "007" },
   },
   {
@@ -295,6 +295,8 @@ it.each(["messageId", "message_id"] as const)(
 );
 
 it.each([
+  ["typed resources", "both", "005", "007", false],
+  ["typed resources", "both", "007", "005", false],
   ["native resources", "both", "005", "007", false],
   ["native resources", "both", "007", "005", false],
   ["native resources", "both", 7, "007", false],
@@ -339,6 +341,17 @@ it.each([
     pinConfig({ profile: "full" });
     const aliases = resource === "both" ? ["messageId", "message_id"] : [resource];
     const plugin = {
+      threading:
+        _case === "typed resources"
+          ? {
+              operations: {
+                reply: {
+                  action: "thread-reply" as const,
+                  resolveTarget: () => ({ target: opts.target }),
+                },
+              },
+            }
+          : undefined,
       actions: {
         describeMessageTool: () => ({ actions: [] }),
         messageActionTargetAliases:
@@ -392,7 +405,7 @@ it.each([
       expect(params.messageId).toBe(camel ?? undefined);
       expect(params.message_id).toBe(snake ?? undefined);
       expect(readStringOrNumberParam(params, "messageId")).toBe(expectedId);
-      if (_case.startsWith("unspecified") || _case === "native resources") {
+      if (_case.startsWith("unspecified") || _case.endsWith("resources")) {
         expect(readStringOrNumberParam(params, "message_id")).toBe(String(snake).trim());
       }
       if (_case === "distinct roles") {
@@ -412,20 +425,25 @@ it.each([
   },
 );
 
-it("keeps hook metadata out of a remapped native reply", async () => {
+it.each([
+  ["root", "messageId"],
+  ["root", "message_id"],
+  ["resource", "messageId"],
+  ["resource", "message_id"],
+] as const)("classifies a remapped %s from %s using the selected action", async (role, field) => {
+  const resource = role === "resource";
   pinConfig({ profile: "full" });
+  const payload = { [field]: "007", replyTo: "003", postId: "008" };
   const plugin = {
     actions: {
       describeMessageTool: () => ({ actions: [] }),
+      messageActionTargetAliases: {
+        "thread-reply": { aliases: resource ? [] : [field], deliveryTargetAliases: [] },
+        reply: { aliases: resource ? [field] : [], deliveryTargetAliases: [] },
+      },
       resolveCliActionRequest: () => ({
         action: "reply" as const,
-        args: {
-          target: opts.target,
-          messageId: "007",
-          replyTo: "003",
-          postId: "008",
-          cliThreadRootMessageId: "005",
-        },
+        args: { target: opts.target, ...payload, cliThreadRootMessageId: "005" },
       }),
     },
   };
@@ -434,7 +452,14 @@ it("keeps hook metadata out of a remapped native reply", async () => {
     const request = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun });
     const output = createThrowingTestRuntime();
     await messageCommand(
-      { ...opts, ...request.args, dryRun, action: request.action, cliThreadAction: "thread-reply" },
+      {
+        ...opts,
+        ...request.args,
+        dryRun,
+        action: request.action,
+        cliThreadAction: "thread-reply",
+        cliThreadRootMessageId: request.rootMessageId,
+      },
       {},
       output,
     );
@@ -443,11 +468,11 @@ it("keeps hook metadata out of a remapped native reply", async () => {
   };
   expect((await invoke(true)).threadPreview).toStrictEqual({
     target: opts.target,
-    rootMessageId: "007",
+    ...(resource ? {} : { rootMessageId: "007" }),
   });
   expect(dispatch).not.toHaveBeenCalled();
   dispatch.mockImplementationOnce(async ({ params }) => {
-    expect(params).toMatchObject({ messageId: "007", replyTo: "003", postId: "008" });
+    expect(params).toMatchObject(payload);
     expect(params).not.toHaveProperty("cliThreadRootMessageId");
     return { content: [], details: { ok: true } };
   });

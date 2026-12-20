@@ -174,7 +174,10 @@ describe("channel thread operations", () => {
         args: { target: "room/001", messageId: "007" },
       });
       for (const dryRun of [true, false]) {
-        expect(() => adapt(undefined, dryRun, "009")).toThrow("Use one message ID");
+        expect(adapt(undefined, dryRun, "009")).toStrictEqual({
+          action: "thread-reply",
+          args: { target: "room/001", [field]: "005", [other]: "009" },
+        });
         expect(adapt(undefined, dryRun, "005").args).toStrictEqual({
           target: "room/001",
           messageId: "005",

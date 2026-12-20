@@ -121,63 +121,40 @@ const threading = {
 } satisfies NonNullable<ChannelPlugin["threading"]>;
 ```
 
-Use `action: "thread-reply"` when the plugin has a dedicated reply action.
-When the provider implements a thread as a native message reply, declare
-`action: "reply"` and return an explicit `messageId`. A reply action alone
-does not advertise threading. Keep the
-quoted message in `replyTo` separate unless the endpoint uses it as the
-thread anchor. Reject conflicting IDs and incomplete
-addresses before dispatch. For a typed reply, the plugin still receives
-the original command once through `resolveCliActionRequest`. Use the hook
-to validate or translate options like media. The declared action and
-the destination from `resolveTarget` take precedence. OpenClaw removes
-the selected action's `deliveryTargetAliases` from the hook result and
-keeps resource references such as a post ID. If you provide
-`resolveDeliveryTarget` without a delivery list, OpenClaw treats all
-declared aliases as destinations. Set `deliveryTargetAliases` explicitly
-when the same action also accepts resource references.
+Use `action: "thread-reply"` for a dedicated thread action. For native
+message replies, declare `action: "reply"` and return a `messageId`.
+A reply action alone does not advertise threading. Keep quotes in
+`replyTo` unless the endpoint uses the quote as its thread anchor.
+Reject incomplete or conflicting addresses before dispatch.
 
-If the hook translates a quote to `messageId` or `message_id`, declare
-that spelling as a resource alias. An explicit `messageId` returned by
-`resolveTarget` replaces both spellings. OpenClaw drops `null` and
-`undefined` message IDs before preview or delivery. The same delivery
-list applies to a native hook. A delivery alias must agree with the target.
-If the other spelling is unaliased, it supplies the thread root. For example,
-a plugin can use `messageId` for the destination and read the root with
-`readStringOrNumberParam(args, "message_id")`. Declare the other spelling as a
-resource alias instead to keep it out of the preview.
+With a typed reply adapter, `resolveCliActionRequest` runs once on the
+original command. Use it to translate options such as media. The declared
+action and the destination from `resolveTarget` take precedence. OpenClaw
+trims the resolver's `messageId` and replaces both hook spellings with it.
+Without a typed adapter, the hook selects the action and can supply a root.
 
-A native hook can keep a quote in `messageId` and a different root in
-`message_id`, or reverse the fields. Declare only the quote in `aliases`
-and set `deliveryTargetAliases: []` if neither field is a destination.
-Read each value by its exact key. If a field is optional, check that it
-exists first because a missing `messageId` can fall back to `message_id`.
+Declare `messageActionTargetAliases` on the selected action. When a hook
+maps `thread-reply` to `reply`, declare them on `reply`.
 
-If a native hook declares an alias without a delivery list or resolver,
-OpenClaw cannot tell what the alias means. When both message IDs are
-present and differ, OpenClaw passes them to the handler unchanged and
-omits the preview root. Set the delivery list to make the roles explicit.
+- Put destination fields in `deliveryTargetAliases`. They must match
+  the target. OpenClaw removes them from typed hook output. If you provide
+  `resolveDeliveryTarget` without a list, all aliases are destinations.
+- For a quote in `messageId` and a root in `message_id`, put only
+  `messageId` in `aliases` and set `deliveryTargetAliases: []`. You can
+  reverse the spellings. Read each field by its exact key, such as
+  `readStringOrNumberParam(args, "message_id")`. Check optional keys first.
+  A missing `messageId` can fall back to `message_id`.
+- Both spellings can hold distinct resources, even on typed replies.
+  Neither appears as the preview root. Without a delivery list or resolver,
+  differing IDs with an ambiguous alias pass through without a preview root.
 
-When a native hook declares both fields as resources, they can hold
-different IDs. Neither becomes the preview root. Read each by its exact
-key. A typed reply adapter must return a single message anchor or keep
-the two spellings consistent. Only the resolver can set preview metadata,
-including when a hook changes the action to `reply`.
-
-Two unaliased roots must agree. OpenClaw compares IDs using the SDK's
-`readStringOrNumberParam`, which trims strings and converts finite numbers
-to strings. For example, `7` matches `" 7 "` but conflicts with `"007"`.
-Conflicts stop preview and delivery. Only the thread anchor appears
-as `rootMessageId` in a reply preview. The preview runs automatic
-thread selection without calling the action handler.
-
-Without a reply declaration, the hook also selects the action. For a
-native `thread-reply`, an unaliased `messageId` or `message_id` from the
-hook names the root unless the pair is ambiguous. When both spellings
-carry the same ID, preview shows it as the root if either spelling is
-unaliased. Use `replyTo` for a separate quote. Keep leading zeros in IDs.
-OpenClaw trims whitespace around the root from `resolveTarget` for both
-preview and delivery.
+For a native hook, an unaliased message ID supplies the root. Two unaliased
+IDs must agree. Matching values identify the root if either is unaliased.
+OpenClaw drops nullish IDs and compares the rest using `readStringOrNumberParam`.
+It trims strings and converts finite numbers to strings, so `7` matches
+`" 7 "` but conflicts with `"007"`. Conflicts stop preview and delivery.
+Preview reports the resolved anchor as `rootMessageId` and runs the selected
+action's thread policy without calling its handler.
 
 For creation, `operations.create` selects the advertised action after the hook
 has translated the options.
