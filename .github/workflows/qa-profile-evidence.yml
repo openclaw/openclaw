@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check observed lineage and finite schedules
+    name: Verify adaptive healthy observations
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == ff44797b9a35927367a3a5d4236658898abc06e3 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 858010ea1188ea9c53155c135ad30f03759e8deb && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,7 +897,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'ab5791dd1356e2ec247b4c2ad691a4f805527a5b95b184ff7dfe4efe216f13d7  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo '5a193841fd00ab48ec2a7ecc42e30325003ef0f16e4cdef53cb4e05e8daf93af  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -967,366 +967,190 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "ab5791dd1356e2ec247b4c2ad691a4f805527a5b95b184ff7dfe4efe216f13d7  $box/fixture.patch" | sha256sum -c -
+          echo "5a193841fd00ab48ec2a7ecc42e30325003ef0f16e4cdef53cb4e05e8daf93af  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           cmp "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == cdcf0f337b2ff275d4563072cd7b177cb4df5410 ]]
+          [[ "$(git write-tree)" == c37c7e0e809a2907bbf9f948ca1843587f98048a ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
           {
-            "beforeTrailingBlankRemoval": {
-              "scripts/qa/chaos-claw/bounded-search.test.ts": "b53b3d8cbf0bccf3212ec3993cb71e49fad97a6014d845482ff666140da9a73e",
-              "scripts/qa/chaos-claw/bounded-search.ts": "9d333e57455f10cdc091e3f24642380f24cf527b730f9e3242459c4c7b233882"
-            },
+            "version": 1,
             "base": "652780671000868b20ed4fb29b73f62d42c5a38f",
-            "tree": "cdcf0f337b2ff275d4563072cd7b177cb4df5410",
+            "tree": "c37c7e0e809a2907bbf9f948ca1843587f98048a",
+            "patch": "5a193841fd00ab48ec2a7ecc42e30325003ef0f16e4cdef53cb4e05e8daf93af",
+            "manifestSha256": "69910842fd2dfb41f223a4fc36c12f7f4d9adb9b74db2ae780e10eb6a757e436",
+            "verifier": "8e0c1c953c82d964ace827e86ea68e3f954e93a947e12f5cd44fde64ae1612bf",
             "files": {
-              "packages/gateway-client/src/run-recovery-firings.report.ts": "691b13a93d0ed90919006c4fbc4defbb84c4ed3249020edde5b8cd35dcf22e84",
-              "packages/gateway-client/src/run-recovery-firings.test-support.ts": "30fa9e54ba7dd62d279b238e773caf4bc149ce5d94ac82766a27516d07c37926",
-              "packages/gateway-client/src/run-recovery-firings.test.ts": "a3f61c1844764f5b006417fb41f3dc682b4542fa55757023697ae7f88bbd8c99",
-              "scripts/qa/chaos-claw/bounded-oracle.test.ts": "2beb3b7afc39a2036ff341cbd7ea1aa004b821dbae44be3a92cfbb8e169e6342",
-              "scripts/qa/chaos-claw/bounded-search.test.ts": "0db30492b17d482f5d3f239a72496cdb2ccc4aeb4409a1f2a79865cbabcf268b",
-              "scripts/qa/chaos-claw/bounded-search.ts": "809a026c589d135fe3d64aa674ef355e2a9a774fd7690418741f6e6ecf0eefbc",
               "scripts/qa/chaos-claw/lineage-planner.ts": "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501",
-              "scripts/qa/chaos-claw/molly-schedule-expected.json": "3884ca458793727e492a5c3f21336d31acfa32d90bf6a8c04f4f2388f57acfd9",
-              "scripts/qa/chaos-claw/molly-schedule-oracle.test.ts": "ccecbd553c523cc1842b08466107550ac34f096147d2e6d330ee97ef89417b33",
-              "scripts/qa/chaos-claw/molly-schedule-oracle.ts": "a3264ef6612e67424eefdbd624f0281480d21900565c995bb9a324a1e30be516",
-              "scripts/qa/chaos-claw/observed-lineage.test.ts": "bfe0e3b04dccb70055e52946c6757a2323845f638c7e982350ead432bee2dbfb",
               "scripts/qa/chaos-claw/observed-lineage.ts": "1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730",
-              "src/gateway/queued-chat-inputs.firings.test-support.ts": "76a8292bd90d86e114cfeb74f4cb8815119c90745e508cf31cd5dfdff2836090",
-              "src/gateway/queued-chat-inputs.metadata.test.ts": "17483d9732699f11000d9b282bdd7ecea1b21bcb1940b3976d387b799119c57d",
-              "src/gateway/server-methods/chat-send-pending-inputs.test-support.ts": "9fbed2edc6ea13644f385d831d253598791d3e5b457ad40057bbd775f152e320",
-              "src/agents/subagents/announce/subagent-announce.requester-settle-firings.test-support.ts": "552b7eecc2a2f98ffd14dc9d8e67bdabb3ca4ee5599f27c7765ea5f38ecaa633",
-              "src/agents/subagents/announce/subagent-announce.requester-settle-firings.test.ts": "dca9db3bc77e61384edf8a8f4d41d9e79a460711a3486a61b8a458a6f9c15b48"
+              "scripts/qa/chaos-claw/healthy-views.ts": "9cccd57ebf4baf68e933fd3f7fe0c809f3161824d6bca8654d76fad69f93b17c",
+              "scripts/qa/chaos-claw/healthy-views.test-support.ts": "6b44c010acb8a757e70347ab3aa63fa32a9ebf161b14cbb3de61006d4c41302b",
+              "scripts/qa/chaos-claw/healthy-views.test.ts": "1b1068eff74be7b408ca2ba3bb0761038ac0106d7bd74e20648a7aace65dda8c"
             },
             "suites": {
-              "packages/gateway-client/src/run-recovery-firings.test.ts": {
-                "project": "gateway-client",
-                "suite": [],
-                "titles": [
-                  "derives one reply from two witnessed reader consumptions without crediting its equal-text sibling"
-                ]
-              },
-              "scripts/qa/chaos-claw/bounded-oracle.test.ts": {
+              "scripts/qa/chaos-claw/healthy-views.test.ts": {
                 "project": "tooling-isolated",
                 "suite": [],
                 "titles": [
-                  "matches the independent finite schedule table for overlap",
-                  "matches the independent finite schedule table for suffix",
-                  "matches the independent finite schedule table for pre-loss",
-                  "matches the independent finite schedule table for guard",
-                  "matches the independent finite schedule table for unknown",
-                  "matches the independent finite schedule table for budget",
-                  "does not stop on the first falsifier with a legal assignment still open",
-                  "rejects a single foreign clock encoded like two legal clocks"
-                ]
-              },
-              "scripts/qa/chaos-claw/bounded-search.test.ts": {
-                "project": "tooling-isolated",
-                "suite": [],
-                "titles": [
-                  "separates all enabled firings from repeated evidence for one route",
-                  "reports minimal action explanations separately from minimal clock falsifiers",
-                  "falsifies a postcondition without awarding a violation when the premise was lost",
-                  "does not close a negative model upward or count unresolved facts as absent",
-                  "learns the guarded fallback before the next prediction and replays without a choice override"
-                ]
-              },
-              "scripts/qa/chaos-claw/molly-schedule-oracle.test.ts": {
-                "project": "tooling-isolated",
-                "suite": [
-                  "finite proof-graph oracle"
-                ],
-                "titles": [
-                  "matches every legal schedule, deleted clock, truth value and minimum in the literal tables",
-                  "separates breaking a witnessed derivation from losing the goal",
-                  "distinguishes exact minima from coverage by a larger genuine falsifier",
-                  "separates a suffix crash from one omitted send at the EFF and EOT boundaries",
-                  "refuses to substitute a different crash schedule with identical deleted clocks",
-                  "keeps lost preconditions apart from goal loss and refuses an unsuccessful control",
-                  "rejects failure closure across negation and never fills an unknown guard with false",
-                  "accounts for queried, inferred and open assignments at every prefix budget",
-                  "recomputes a complete JSON trace and rejects false winners, proofs, order and termination"
-                ]
-              },
-              "scripts/qa/chaos-claw/observed-lineage.test.ts": {
-                "project": "tooling-isolated",
-                "suite": [
-                  "observed proof derivations"
-                ],
-                "titles": [
-                  "attributes only routes consumed by the selected occurrence at its firing tick",
-                  "deduplicates rereads without treating them as new independent causes",
-                  "cannot replace missing premises with a future firing, a replay or an unobserved goal"
-                ]
-              },
-              "src/gateway/queued-chat-inputs.metadata.test.ts": {
-                "project": "gateway-database-workers",
-                "suite": [],
-                "titles": [
-                  "joins each restored queued dispatch to its own fresh user event"
-                ]
-              },
-              "src/agents/subagents/announce/subagent-announce.requester-settle-firings.test.ts": {
-                "project": "agents-support",
-                "suite": [],
-                "titles": [
-                  "binds the selected child wake to the reserved requester input without crediting its acknowledgement as consumption"
+                  "generates and replays healthy views for reply",
+                  "generates and replays healthy views for queue",
+                  "generates and replays healthy views for child",
+                  "keeps untouched healthy settings open when no observed view can challenge them"
                 ]
               }
             },
-            "patch": "ab5791dd1356e2ec247b4c2ad691a4f805527a5b95b184ff7dfe4efe216f13d7",
-            "readerChecker": "9923711548400f46175d1c9cb7b96fa92102e8d36f66af75b326449775b1766f",
-            "scope": "Unexecuted. Conditional reply observation, restored queue promotion and wake selection only. No parent persistence. Finite truth tables only.",
-            "queueChecker": "f9b157f6450cdb88df683b6c551a7638c3010eb422f7f5852090f13272a01144",
-            "queueBase": "264e1c36a3fa62641da19edaab00113f54592abd",
-            "modelChecker": "6a64969bb4d57999a6be97384d72b80be93e0e94937f5b3c8d74a7db8969eb52",
-            "preReport": "aa1a4c2f6820d1e939d4ff5ff90ef845650087f5",
-            "collector": "b97b28c35bbcda8c2ede51f1a963f9517f099c9a13b03e52004e8eb2cef709a8",
-            "childChecker": "66d4161c7a9daa347562b0a162202fa4d0d84372dd154b63129f282f000c512d",
-            "childBase": "4964a98d481a09d506107935f3be7bb2b67a5bd6",
-            "preChild": "d68a69f6908b862425c11589a9c0e8fb1dc5a55d"
+            "processes": [
+              "first",
+              "replay"
+            ]
           }
           SPEC
-          sha256sum -c - <<< "0aa3ab1754026cfab20f318cdbe43bc2f7b9ece0168deb87d8ce073165c70544  $box/spec.json"
-          cp scripts/qa/chaos-claw/molly-schedule-expected.json "$box/gold.json"
-          sha256sum -c - <<< "3884ca458793727e492a5c3f21336d31acfa32d90bf6a8c04f4f2388f57acfd9  $box/gold.json"
+          sha256sum -c - <<< "753c3ca01969a6cdf8ea0dfbdf8d589270b2b41f4a7f8375f93e09e932f4167e  $box/spec.json"
           cp "$box/spec.json" "$RUNNER_TEMP/cc-viewer/inputs.json"
-      - name: Prepare reviewed evidence checker outside test container
+      - name: Prepare independent healthy views checker
         run: |
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/check.py" <<'CHECK'
-          # Standalone independent finite reader proof check, no runtime inputs except bounded JSON.
-          from itertools import combinations,product
+          """Independent checker for synthetic healthy-view certificates, not a test launcher."""
+          import hashlib
+          import json
+          import re
+          from copy import deepcopy
 
-          def require(value):
-              if not value:
-                  raise ValueError("reader certificate mismatch")
+
+          def need(ok):
+              if not ok:
+                  raise ValueError("healthy view certificate rejected")
+
+
+          def encode(x, sorted_keys=False):
+              return json.dumps(x, sort_keys=sorted_keys, separators=(",", ":"), allow_nan=False).encode()
+
+
+          def eq(a, b):
+              need(encode(a, True) == encode(b, True))
+
+
+          def H(x):
+              return hashlib.sha256(encode(x)).hexdigest()
+
+
+          def rank(menu, tried, priority=()):
+              # Cost is the number of substitutions from control, not CPU or elapsed time.
+              rows = [dict(bits=n, cost=n.bit_count(), fresh=n in priority,
+                           tie=H(["healthy-views-v1", len(tried), n])) for n in menu]
+              return sorted(rows, key=lambda r: (not r["fresh"], r["cost"], r["tie"], r["bits"]))
+
+
+          def minimal(cases):
+              return [n for n in cases if not any(m != n and (m | n) == n for m in cases)]
+
+
+          def certificate(lane, data):
+              # Explicit finite truth table of admissible input shapes. Do not use solver code.
+              known = {"reply": {0: (3, 0), 1: (3, 1), 2: (7, 2), 3: (7, 3), 6: (7, 6), 7: (7, 7)},
+                       "child": {0: (1, 0), 1: (1, 1)}, "queue": {0: (1, 0), 1: (1, 1)}}[lane]
+              axes = {"reply": ["receipt", "point", "blocks"], "queue": ["transcript"], "child": ["retained"]}[lane]
+              need(set(data) == {"evidence", "rows", "reason", "open", "epoch", "binding"})
+              epoch, binding = data["epoch"], data["binding"]
+              need(re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", epoch))
+              need(re.fullmatch("[0-9a-f]{64}", binding))
+              tried, seals, expected = [], [], []
+
+              def eligible(opened, receipts):
+                  if not receipts:
+                      return []
+                  unlocked = set()
+                  for r in receipts:
+                      unlocked.update(j for j in range(len(axes)) if known[r][0] & (1 << j))
+                  possible = []
+                  for x in opened:
+                      active = {j for j in range(len(axes)) if x & (1 << j)}
+                      if active <= unlocked and all((x & known[r][0]) != known[r][1] for r in receipts):
+                          possible.append(x)
+                  return minimal(possible)
+
+              need(len(data["evidence"]) == len(known))
+              for i in range(len(known) + 1):
+                  opened = sorted(set(known).difference(tried))
+                  menu = eligible(opened, tried)
+                  # On this table only a first point read can expose the nested block representation.
+                  new = []
+                  if lane == "reply" and tried and tried[-1] in (2, 3) and all(r < 2 for r in tried[:-1]):
+                      new = [tried[-1] + 4]
+                  live = rank(menu, tried, new)
+                  choice = 0 if not i else live[0]["bits"] if live else None
+                  expected.append(dict(open=opened, menu=live, frozen=rank(menu, tried),
+                                     attempts=rank(minimal(opened), tried) if i else [],
+                                     withheld=rank(eligible(opened, tried[:-1]), tried),
+                                     terms=[dict(mask=known[r][0], values=known[r][1]) for r in tried],
+                                     selected=choice))
+                  if not opened:
+                      break
+                  need(choice in opened)
+                  mask, val = known[choice]
+                  k = epoch + ":"
+                  roots = [k + "binding"] + [k + axis + "-" + str((val >> j) & 1)
+                                             for j, axis in enumerate(axes) if mask & (1 << j)]
+                  goal = k + lane + "-exact"
+                  event = dict(rule=lane + "-view", output=goal, inputs=roots, source=k + "q" + str(i) + "-consumer")
+                  proof = H([epoch, goal, roots, [event]])
+                  seal = H([lane, epoch, binding, i, choice, proof])
+                  eq(data["evidence"][i], dict(index=i, bits=choice, roots=roots, event=event, proof=proof, seal=seal))
+                  seals.append(seal)
+                  tried.append(choice)
+              eq(data["rows"], expected)
+              eq([data["reason"], data["open"]], ["views-exhausted", []])
+              if lane == "reply":
+                  row = expected[2]
+                  eq([tried[:3], [x["bits"] for x in row["menu"]], [x["bits"] for x in row["withheld"]],
+                      [x["bits"] for x in row["frozen"]], [x["bits"] for x in row["attempts"]]],
+                     [[0, 2, 6], [6, 1], [1], [1, 6], [1, 6]])
+              return tried, [epoch, binding, *seals]
+
 
           def validate(doc):
-              require(set(doc)=={'schema','property','prefix','live','replay'})
-              require(type(doc['schema']) is int and doc['schema']==1 and doc['property']=='conditional-reader')
-              require(doc['live']==doc['replay'])
-              for name in ('prefix','live','replay'):
-                  data=doc[name]
-                  require(set(data)=={'goal','roots','events','routes','cuts','scope'})
-                  require(data['scope']=='known-only' and data['goal']=='reply-a-readable')
-                  roots=['history-envelope','target-binding','page-1']
-                  if name!='prefix':
-                      roots.extend(['page-2','point-response-2'])
-                  require(data['roots']==roots)
-                  events=data['events']
-                  require(len(events)==(5 if name=='prefix' else 11))
-                  expected=[]
-                  for index in ('1',) if name=='prefix' else ('1','2'):
-                      for who in ('a','b'):
-                          expected.append(('page-row','row-'+index+'-'+who,['history-envelope','page-'+index]))
-                      row='row-'+index+'-a'
-                      if index=='2':
-                          expected.append(('point-row','restored-2-a',[row,'point-response-2']))
-                          row='restored-2-a'
-                      expected.extend([('on-message','callback-'+index,[row]),('returned-exact','return-'+index,[row]),
-                          ('exact-reply',data['goal'],['target-binding','callback-'+index,'return-'+index])])
-                  paths={r:{frozenset([r])} for r in roots}
-                  for tick,(f,(rule,out,inputs)) in enumerate(zip(events,expected,strict=True)):
-                      source=('source-oracle-'+str(1 if tick==4 else 2)) if rule=='exact-reply' else 'source-'+out
-                      require(type(f['tick']) is int and f==dict(tick=tick,source=source,rule=rule,output=out,inputs=inputs))
-                      families=product(*(paths[var] for var in inputs))
-                      paths.setdefault(out,set()).update(frozenset.union(*joint) for joint in families)
-                  proofs=paths[data['goal']]
-                  require(data['routes']==sorted(sorted(s) for s in proofs))
-                  cuts=[]
-                  for size in range(1,len(roots)+1):
-                      for row in combinations(sorted(roots),size):
-                          if all(s.intersection(row) for s in proofs) and not any(set(c)<=set(row) for c in cuts):
-                              cuts.append(list(row))
-                  require(sorted(data['cuts'])==sorted(cuts))
-              require(doc['live']['events'][:5]==doc['prefix']['events'])
-              return dict(derivations=len(doc['live']['routes']),knownCuts=len(doc['live']['cuts']),
-                          scope='conditional-reader',matchingReplay=True)
+              need(set(doc) == {"reply", "queue", "child"})
+              tokens, result = set(), {}
+              for lane, run in doc.items():
+                  need(set(run) == {"lane", "seed", "budget", "first", "replay"})
+                  eq([run["lane"], run["seed"], run["budget"]], [lane, "healthy-views-v1", 8])
+                  for which in ("first", "replay"):
+                      order, ids = certificate(lane, run[which])
+                      need(len(ids) == len(set(ids)) and tokens.isdisjoint(ids))
+                      tokens.update(ids)
+                      result[lane] = order
+                  eq(run["first"]["rows"], run["replay"]["rows"])
+              return result
 
 
-          import re
+          def check_with_controls(doc):
+              result = validate(doc)
+              for name in ("copied", "splice", "winner", "stop", "missing", "cost"):
+                  bad = deepcopy(doc)
+                  first, replay = bad["reply"]["first"], bad["reply"]["replay"]
+                  if name == "copied":
+                      bad["reply"]["replay"] = first
+                  elif name == "splice":
+                      replay["evidence"][2] = first["evidence"][2]
+                  elif name == "winner":
+                      replay["rows"][2]["selected"] = 1
+                  elif name == "stop":
+                      first["reason"] = "budget"
+                  elif name == "missing":
+                      first["evidence"].pop()
+                  else:
+                      first["rows"][2]["frozen"][0]["cost"] = True
+                  try:
+                      validate(bad)
+                  except ValueError:
+                      continue
+                  raise ValueError("invalid control accepted: " + name)
+              return result
 
-
-          def check_queue(doc):
-              def need(ok):
-                  if not ok:
-                      raise ValueError("invalid queue witness")
-
-              need(set(doc) == {"version", "first", "replay"})
-              need(type(doc["version"]) is int and doc["version"] == 2)
-              epochs, tokens = set(), set()
-              for trial in (doc["first"], doc["replay"]):
-                  need(set(trial) == {"requestedGoal", "returnedGoal", "certificates"})
-                  certs = trial["certificates"]
-                  need(type(certs) is list and len(certs) == 2)
-                  epoch = certs[0]["trace"]["epoch"]
-                  need(re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", epoch))
-                  need(epoch not in epochs)
-                  epochs.add(epoch)
-                  need(trial["requestedGoal"] == trial["returnedGoal"] == epoch + ":verified-event-a")
-                  for alias, cert in zip(("a", "b"), certs, strict=True):
-                      need(set(cert) == {"trace", "commit", "readback"})
-                      root = epoch + ":request-" + alias
-                      prev, events = root, []
-                      for rule, role in (("retain-input", "queued"), ("restore-input", "admission"),
-                                         ("receive-recorder", "dispatch"), ("promote-fresh", "commit"),
-                                         ("verify-stored-event", "verified-event")):
-                          output = epoch + ":" + role + "-" + alias
-                          events.append(dict(rule=rule, inputs=[prev], source=epoch + ":source-" + role + "-" + alias,
-                                             output=output))
-                          prev = output
-                      need(cert["trace"] == dict(epoch=epoch, roots=[root], goal=prev, firings=events))
-                      row = cert["commit"]["row"]
-                      need(row.startswith(epoch + ":row-"))
-                      token = row[len(epoch) + 5:]
-                      need(re.fullmatch("[0-9a-f]{64}", token) and token not in tokens)
-                      tokens.add(token)
-                      need(cert["commit"] == dict(at=events[-2]["output"], row=row))
-                      need(cert["readback"] == dict(at=prev, row=row))
-              return dict(scope="conditional-queue-promotion", epochs=len(epochs), joins=len(tokens),
-                          witnessedRoutesPerInput=1)
-
-          import json
-          from hashlib import sha256
-
-
-          def check_bounded(data, gold):
-              def need(ok):
-                  if not ok:
-                      raise ValueError("finite schedule certificate mismatch")
-
-              def canonical(row):
-                  return json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-              def same(a, b):
-                  need(canonical(a) == canonical(b))
-
-              need(set(data) == set(gold["cases"]) == {"overlap", "suffix", "guard", "pre-loss", "budget", "unknown"})
-              totals = dict(schedules=0, evaluatedDeletionSets=0, inapplicable=0, violations=0, unresolved=0)
-              for key, case in gold["cases"].items():
-                  actual = data[key]
-                  census = case["rows"]
-                  by_mask = {}
-                  for schedule, row in census.items():
-                      mask = row[0]
-                      if mask in by_mask:
-                          same(row, by_mask[mask])
-                      by_mask[mask] = row
-                  expected = dict(case=key, window=gold["window"], rows=census, inferred=0, open=[],
-                                  complete=case["coverage"] == "complete", baseline=True,
-                                  falsifiers=case["falsifiers"], violations=case["violations"],
-                                  inapplicable=case["inapplicable"], unresolved=case["unknown"])
-                  need(set(actual) == set(expected) | {"steps"})
-                  same({k: actual[k] for k in expected}, expected)
-                  remaining = set(by_mask)
-                  need(isinstance(actual["steps"], list) and len(actual["steps"]) == len(remaining))
-                  for i, step in enumerate(actual["steps"]):
-                      need(type(step) is list and len(step) == 4)
-                      schedule, mask, pre, post = step
-                      need(schedule in census and mask in remaining)
-                      need(i != 0 or schedule == "ok")
-                      if key == "suffix" and mask == "a,b":
-                          # The pinned enumerator reaches the early suffix before the two redundant assignments.
-                          need(schedule == "S@1")
-                      ref = census[schedule]
-                      same([mask, pre, post], [ref[0], ref[2], ref[3]])
-                      remaining.remove(mask)
-                  need(not remaining)
-                  if key == "budget":
-                      same([s[1] for s in actual["steps"]], ["0", "a", "a,b", "b"])
-                  totals["schedules"] += len(census)
-                  totals["evaluatedDeletionSets"] += len(by_mask)
-                  for label in ("inapplicable", "violations", "unresolved"):
-                      status = {"violations": "violated", "unresolved": "unknown"}.get(label, label)
-                      totals[label] += sum(1 for row in by_mask.values() if row[-1] == status)
-              need(totals["schedules"] == 28 and totals["evaluatedDeletionSets"] == 26 and totals["unresolved"] == 1)
-              return dict(scope="six-finite-models", inferred=0, **totals,
-                          digest=sha256(canonical(data).encode()).hexdigest())
-
-
-          def check_schedule_substitution(data, gold):
-              # Feed the exact, already validated receipt back in with just the action label changed.
-              result = check_bounded(data, gold)
-              copied = json.loads(json.dumps(data))
-              row, = [s for s in copied["suffix"]["steps"] if s[1] == "a,b"]
-              if row[0] != "S@1" or copied["suffix"]["rows"][row[0]] != copied["suffix"]["rows"]["-a,S@2"]:
-                  raise ValueError("expected equivalent schedule unavailable")
-              row[0] = "-a,S@2"
-              try:
-                  check_bounded(copied, gold)
-              except ValueError as err:
-                  if str(err) != "finite schedule certificate mismatch":
-                      raise
-                  return dict(result, rejectedEquivalentSchedule=True)
-              raise ValueError("wrong representative accepted")
-
-          # Verify the opaque wake-selection join; the fixture does not pass the stock recorder.
-          def check_child(doc):
-              def need(ok):
-                  if not ok:
-                      raise ValueError("invalid child selection")
-
-              def same(a, b):
-                  need(json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False))
-
-              need(set(doc) == {"version", "first", "replay"} and type(doc["version"]) is int and doc["version"] == 1)
-              seen = set()
-              gen = None
-              for episode in ("first", "replay"):
-                  c = doc[episode]
-                  epoch = c["trace"]["epoch"]
-                  need(re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", epoch))
-                  need(epoch not in seen)
-                  seen.add(epoch)
-
-                  def local(role):
-                      return epoch + ":" + role
-
-                  def check_token(role, value):
-                      need(re.fullmatch(local(role) + r"-[0-9a-f]{64}", value))
-                      fingerprint = value[-64:]
-                      need(fingerprint not in seen)
-                      seen.add(fingerprint)
-                      return value
-
-                  target = c["target"]
-                  a = check_token("child", target["child"])
-                  decoy = check_token("child", c["decoy"])
-                  generation = target["generation"]
-                  need(type(generation) is int and generation == 1)
-                  if gen is None:
-                      gen = generation
-                  need(generation == gen)
-                  continuation = check_token("continuation", target["continuation"])
-                  parent = check_token("parent", target["parent"])
-                  batch = check_token("batch", target["batch"])
-                  input_id = check_token("input", c["envelope"]["input"])
-                  common = dict(child=a, parent=parent, batch=batch, continuation=continuation)
-                  endpoint = dict(common, input=input_id)
-                  steps = [
-                      ("observe-wake", "wake", ["child-a"]),
-                      ("observe-batch", "batch", ["wake"]),
-                      ("receive-input", "received", ["wake"]),
-                      ("verify-selection", "wake-selected-a", ["batch", "received"]),
-                  ]
-                  events = [dict(rule=rule, output=local(role), inputs=[local(i) for i in refs],
-                                 source=local("source-" + role)) for rule, role, refs in steps]
-                  trace = dict(epoch=epoch, goal=local("wake-selected-a"), roots=[local("child-a")], firings=events)
-                  same(c, dict(trace=trace, target=dict(common, generation=generation), decoy=decoy,
-                               transition=dict(child=a, generation=generation, continuation=continuation),
-                               envelope=endpoint, requester=endpoint,
-                               deliveryFacts=[dict(kind="accepted", continuation=continuation)],
-                               boundary="wake-selection-only", submission="not-observed", persistence="not-observed"))
-              return dict(scope="wake-selection-only", epochs=2, witnessedRoutesPerChild=1,
-                          submission="not-observed", persistence="not-observed")
-
-          # Hosted receipt checker for the four currently assembled projects; not source for the PR.
-          # The workflow must bind the pinned spec, reference data, test files and this checker first.
           from pathlib import Path
           import hashlib, json, sys
 
@@ -1352,12 +1176,12 @@ jobs:
               return json.loads(raw, object_pairs_hook=no_duplicates)
 
 
-          def read_results(box, plan, project):
+          def read_results(box, plan, project, slot):
               suites = {"/workspace/" + path: item for path, item in plan["suites"].items()
                         if item["project"] == project}
               require_test(suites)
-              report = load_json(box / (project + ".json"))
-              capture = load_json(box / (project + ".json.capture.json"))
+              report = load_json(box / (slot + ".json"))
+              capture = load_json(box / (slot + ".json.capture.json"))
               require_test(capture["root"] == "/workspace" and capture["processTimedOut"] is False
                            and capture["ignoreUnhandledErrors"] is False)
               require_test(capture["ended"]["reason"] == "passed")
@@ -1377,39 +1201,18 @@ jobs:
                   seen = []
                   for test in suite["assertionResults"]:
                       require_test(not test.get("failureMessages"))
-                      if test["title"] not in expected["titles"]:
-                          # Queue fixture shares a stock test module; selecting that one case filters its siblings.
-                          require_test(project == "gateway-database-workers" and test["status"] in ("pending", "skipped", "todo"))
-                          continue
+                      require_test(test["title"] in expected["titles"])
                       require_test(test["status"] == "passed" and test["ancestorTitles"] == expected["suite"])
                       title = test["title"]
                       require_test(title not in selected)
                       selected[title] = test.get("meta") or {}
                       seen.append(title)
                   require_test(sorted(seen) == sorted(expected["titles"]))
-              require_test(report["numPassedTests"] == len(selected))
+              require_match([report["numTotalTests"],report["numPassedTests"]],[4,4])
+              require_test(len(selected)==4 and len(capture["modules"])==1 and capture["modules"][0]["name"]==project)
               return selected
-
-
-          def receipt(box, plan, gold):
-              clients = read_results(box, plan, "gateway-client")
-              queue = read_results(box, plan, "gateway-database-workers")
-              wakes = read_results(box, plan, "agents-support")
-              require_test(len(wakes) == 1)
-              child = next(iter(wakes.values()))["childFiringsV1"]
-              math = read_results(box, plan, "tooling-isolated")
-              require_test(len(clients) == len(queue) == 1 and len(math) == 25)
-              prefix = "matches the independent finite schedule table for "
-              tables = {k[len(prefix):]: v["boundedTable"] for k, v in math.items() if k.startswith(prefix)}
-              reads = load_json(box / "observation.json")
-              promotions = next(iter(queue.values()))["queueFiringsV2"]
-              counts = {"child": check_child(child), "reader": validate(reads), "queue": check_queue(promotions), "finite": check_schedule_substitution(tables, gold)}
-              require_test(set(gold["cases"]) == set(tables))
-              # Export only allowlisted proof graphs or literal-checked results, never general reporter metadata.
-              return dict(version=1, tree=plan["tree"], checks=counts, titles=sorted([*clients, *queue, *math, *wakes]),
-                          evidence=dict(child=child, reader=reads, queue=promotions, schedules=tables))
           CHECK
-          sha256sum -c - <<< "b97b28c35bbcda8c2ede51f1a963f9517f099c9a13b03e52004e8eb2cef709a8  $box/check.py"
+          sha256sum -c - <<< "01e7cb87552dddfa6ef7af5775a4110d0a2f10cb8a2de7e8a89f3e9d25744945  $box/check.py"
       - name: Prepare pinned GATE for isolated proof run
         run: |
           set -euo pipefail
@@ -1502,9 +1305,9 @@ jobs:
           mkdirSync("/workspace/.openclaw/tmp",{mode:0o700});
           step("input");
           const specBytes=readFileSync("/opt/cc/spec.json");
-          assert.equal(createHash("sha256").update(specBytes).digest("hex"),"0aa3ab1754026cfab20f318cdbe43bc2f7b9ece0168deb87d8ce073165c70544");
+          assert.equal(createHash("sha256").update(specBytes).digest("hex"),"753c3ca01969a6cdf8ea0dfbdf8d589270b2b41f4a7f8375f93e09e932f4167e");
           const spec=JSON.parse(specBytes);
-          assert.equal(spec.tree,"cdcf0f337b2ff275d4563072cd7b177cb4df5410");
+          assert.equal(spec.tree,"c37c7e0e809a2907bbf9f948ca1843587f98048a");
           for (const [name, digest] of Object.entries(spec.files)) {
             assert.equal(createHash("sha256").update(readFileSync(name)).digest("hex"),digest);
           }
@@ -1521,16 +1324,19 @@ jobs:
 
           import { spawnSync } from "node:child_process";
           import { existsSync,lstatSync,realpathSync,renameSync } from "node:fs";
-          const projects=["tooling-isolated","gateway-client","gateway-database-workers","agents-support"];
-          const required=[
-            ["scripts/qa/chaos-claw/bounded-oracle.test.ts","scripts/qa/chaos-claw/bounded-search.test.ts",
-             "scripts/qa/chaos-claw/molly-schedule-oracle.test.ts","scripts/qa/chaos-claw/observed-lineage.test.ts"],
-            ["packages/gateway-client/src/run-recovery-firings.test.ts"],
-            ["src/gateway/queued-chat-inputs.metadata.test.ts"],
-            ["src/agents/subagents/announce/subagent-announce.requester-settle-firings.test.ts"],
-          ];
-          const suiteCounts=[[8,5,9,3],[1],[1],[1]];
-          assert.deepEqual(Object.keys(spec.suites).sort(),required.flat().sort());
+          const file="scripts/qa/chaos-claw/healthy-views.test.ts", project="tooling-isolated";
+          const config="test/vitest/vitest.tooling-isolated.config.ts";
+          const slots=["first","replay"];
+          assert.deepEqual(spec.processes,slots);
+          assert.deepEqual(Object.keys(spec.suites),[file]);
+          const s=spec.suites[file];
+          assert(s.project===project && Object.hasOwn(spec.files,file));
+          assert.deepEqual(s.suite,[]);
+          const titles=s.titles;
+          assert(titles.length===4 && new Set(titles).size===4 && titles.every(t=>/^[a-z ]+$/.test(t)));
+          const pattern="^(?:"+titles.join("|")+")$";
+          const include="/opt/cc/tooling-files.json";
+          assert.deepEqual(JSON.parse(readFileSync(include,"utf8")),[file]);
           const hash=(bytes)=>createHash("sha256").update(bytes).digest("hex");
           function bytes(f,cap){
             const st=lstatSync(f);
@@ -1549,43 +1355,26 @@ jobs:
           function checkSeals(){
             for(const [f,seal] of seals)assert.equal(hash(bytes(f,1<<20)),seal);
           }
-          for(const [i,project] of projects.entries()){
-            const paths=required[i], config="test/vitest/vitest."+project+".config.ts";
-            const report="/results/"+project+".json",capture=report+".capture.json";
-            const mine=[report,capture,...(i===1?["/results/observation.json"]:[])];
-            const progress={project,status:"starting",exit:null};
+          function checkInputs(){
+            for(const [f,digest] of Object.entries(spec.files))
+              assert.equal(hash(bytes("/workspace/"+f,1<<20)),digest);
+          }
+          for(const slot of slots){
+            const report="/results/"+slot+".json", capture=report+".capture.json", mine=[report,capture];
+            const progress={slot,project,status:"starting",exit:null};
             journal.push(progress);
             record();
             try {
-              checkSeals();
+              checkInputs();checkSeals();
               assert(mine.every(f=>!existsSync(f)));
-              const env={...inner,HOME:inner.HOME+"/"+project,TMPDIR:inner.TMPDIR+"/"+project};
+              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot,
+                OPENCLAW_VITEST_INCLUDE_FILE:include};
               mkdirSync(env.HOME,{mode:0o700});
               mkdirSync(env.TMPDIR,{mode:0o700});
               const args=["scripts/run-vitest.mjs","run","--config",config,"--configLoader=runner",
                 "--pool=forks","--isolate","--maxWorkers=1","--no-file-parallelism","--retry=0",
                 "--reporter=json","--reporter=/workspace/scripts/lib/vitest-report-capture.mts",
-                "--outputFile.json="+report];
-              let count=0;
-              for(const [j,file] of paths.entries()){
-                const s=spec.suites[file];
-                assert(s.project===project && Object.hasOwn(spec.files,file) &&
-                  Array.isArray(s.suite) && Array.isArray(s.titles) && s.titles.length===suiteCounts[i][j] &&
-                  s.titles.every(n=>typeof n==="string" && n.length>0));
-                count+=s.titles.length;
-              }
-              if(i===0){
-                env.OPENCLAW_VITEST_INCLUDE_FILE="/opt/cc/tooling-files.json";
-                assert.deepEqual(JSON.parse(readFileSync(env.OPENCLAW_VITEST_INCLUDE_FILE,"utf8")),paths);
-                assert(Object.hasOwn(spec.files,"scripts/qa/chaos-claw/molly-schedule-expected.json"));
-              } else {
-                const s=spec.suites[paths[0]];
-                assert.deepEqual(s.suite,[]);
-                const title=s.titles[0].replace(/[.*+?^$()|[\]{}\\]/g,"\\$&");
-                args.push("--testNamePattern=^"+title+"$");
-                if(i===1)env.CC_READER_REPORT="/results/observation.json";
-              }
-              args.push(...paths);
+                "--outputFile.json="+report,"--testNamePattern="+pattern,file];
               const left=Math.floor(end-performance.now());
               assert(left>0);
               progress.status="running";record();
@@ -1597,34 +1386,28 @@ jobs:
                 throw new Error("process incomplete");
               }
               progress.status="verify";progress.exit=0;record();
-              const docs=mine.map(f=>bytes(f,f.endsWith("/observation.json")?12000:1<<20));
+              checkInputs();
+              const docs=mine.map(f=>bytes(f,1<<20));
               const a=JSON.parse(docs[0]), c=JSON.parse(docs[1]);
-              const expected=paths.map(f=>"/workspace/"+f).sort();
+              const testPath="/workspace/"+file;
               assert(a.success===true && !a.snapshot?.failure && a.numFailedTests===0 && a.numFailedTestSuites===0 &&
-                a.numPassedTests===count);
-              assert.deepEqual(a.testResults.map(row=>row.name).sort(),expected);
+                a.numTotalTests===titles.length && a.numPassedTests===titles.length);
+              assert.deepEqual(a.testResults.map(row=>row.name),[testPath]);
               assert(c.root==="/workspace" && c.processTimedOut===false && c.ignoreUnhandledErrors===false);
               assert.deepEqual(c.ended,{reason:"passed",unhandledErrors:0,failedModules:0,suiteErrors:0});
-              assert.deepEqual(c.modules.map(m=>m.file).sort(),expected);
-              assert(c.modules.every(m=>m.name===project && m.config==="/workspace/"+config &&
-                m.pool==="forks" && m.root==="/workspace"));
-              for(const row of a.testResults){
-                const s=spec.suites[row.name.slice("/workspace/".length)];
-                assert(row.status==="passed" && !row.message);
-                const passed=[];
-                for(const test of row.assertionResults){
-                  assert(!test.failureMessages?.length);
-                  if(s.titles.includes(test.title)){
-                    assert(test.status==="passed");
-                    assert.deepEqual(test.ancestorTitles,s.suite);
-                    passed.push(test.title);
-                  } else {
-                    assert(i===2 && ["pending","skipped","todo"].includes(test.status));
-                  }
-                }
-                assert.deepEqual(passed.sort(),[...s.titles].sort());
+              assert.deepEqual(c.modules.map(m=>m.file),[testPath]);
+              assert(c.modules[0].name===project && c.modules[0].config==="/workspace/"+config &&
+                c.modules[0].pool==="forks" && c.modules[0].root==="/workspace");
+              const row=a.testResults[0];
+              assert(row.status==="passed" && !row.message);
+              assert.deepEqual(row.assertionResults.map(x=>x.title).sort(),[...titles].sort());
+              for(const test of row.assertionResults){
+                assert(test.status==="passed" && !test.failureMessages?.length);
+                assert.deepEqual(test.ancestorTitles,[]);
+                const cert=test.meta?.healthyViewsV2;
+                if(test.title===titles[3]) assert(cert===undefined);
+                else assert(cert && typeof cert==="object" && !Array.isArray(cert));
               }
-              if(i===1)JSON.parse(docs[2]);
               for(const [j,f] of mine.entries())seals.set(f,hash(docs[j]));
               checkSeals();
               progress.status="pass";record();
@@ -1636,16 +1419,14 @@ jobs:
             }
           }
           if(!process.exitCode){
-            assert(journal.length===4 && journal.every(x=>x.status==="pass" && x.exit===0) && seals.size===9);
-            for(const [f,digest] of Object.entries(spec.files)){
-              assert.equal(hash(bytes("/workspace/"+f,1<<20)),digest);
-            }
+            assert(journal.length===slots.length && journal.every(x=>x.status==="pass" && x.exit===0) && seals.size===4);
+            checkInputs();
             checkSeals();
             writeFileSync("/results/report-hashes.json",JSON.stringify(Object.fromEntries(
               [...seals].map(([f,seal])=>[f.slice("/results/".length),seal])))+"\n",{flag:"wx",mode:0o600});
           }
           GATE
-          sha256sum -c - <<< "04736c5c55dcce7fae1859beb29590841a8b622aaad968c40592b7805ce518d9  $box/isolation.mjs"
+          sha256sum -c - <<< "94a852b2ffccca749a131cceb3691dec2da21b285ad6731c807bd626ea7ead12  $box/isolation.mjs"
       - name: Prepare pinned HOST for isolated proof run
         run: |
           set -euo pipefail
@@ -1663,8 +1444,9 @@ jobs:
           const out=path.join(tmp,"cc-viewer"), info={stage:"setup",gatePassed:false,removed:false};
           const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
           const name="cc-"+randomUUID(), label="io.openclaw.qa";
-          const projects=["tooling-isolated","gateway-client","gateway-database-workers","agents-support"];
-          const outputs=projects.flatMap(p=>[p+".json",p+".json.capture.json"]).concat("observation.json");
+          const slots=["first","replay"], project="tooling-isolated";
+          const testFile="scripts/qa/chaos-claw/healthy-views.test.ts";
+          const outputs=slots.flatMap(slot=>[slot+".json",slot+".json.capture.json"]);
           const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
           let spec;
           const env={PATH:"/usr/bin:/bin",HOME:process.env.HOME,LANG:"C.UTF-8",
@@ -1716,9 +1498,9 @@ jobs:
             assert(fs.realpathSync(root)===root && fs.realpathSync(runDir)===runDir);
             info.stage="inputs";
             const raw=bounded(box+"/spec.json");
-            assert.equal(sha(raw),"0aa3ab1754026cfab20f318cdbe43bc2f7b9ece0168deb87d8ce073165c70544");
+            assert.equal(sha(raw),"753c3ca01969a6cdf8ea0dfbdf8d589270b2b41f4a7f8375f93e09e932f4167e");
             spec=JSON.parse(raw);
-            assert(spec.base==="652780671000868b20ed4fb29b73f62d42c5a38f" && spec.tree==="cdcf0f337b2ff275d4563072cd7b177cb4df5410");
+            assert(spec.base==="652780671000868b20ed4fb29b73f62d42c5a38f" && spec.tree==="c37c7e0e809a2907bbf9f948ca1843587f98048a");
             for(const f of [...outputs,"processes.json"])
               assert(!fs.lstatSync(box+"/"+f,{throwIfNoEntry:false}));
             const git=(...args)=>execFileSync("/usr/bin/git",["-c","core.fsmonitor=false",...args],{cwd:root,
@@ -1729,7 +1511,9 @@ jobs:
             git("diff","--no-ext-diff","--no-textconv","--quiet","--");
             assert.deepEqual(git("diff","--cached","--name-only","--no-renames","-z",spec.base,"--").split("\0").filter(Boolean).sort(),
               Object.keys(spec.files).sort());
-            assert(Object.hasOwn(spec.files,"scripts/qa/chaos-claw/molly-schedule-expected.json"));
+            assert.deepEqual(spec.processes,slots);
+            assert.deepEqual(Object.keys(spec.suites),[testFile]);
+            assert(Object.keys(spec.files).length===5 && Object.hasOwn(spec.files,testFile));
             for(const [f,want] of Object.entries(spec.files)) assert.equal(sha(bounded(root+"/"+f)),want);
             info.stage="rootless";
             for(const file of ["/usr/share/containers/mounts.conf","/etc/containers/mounts.conf",env.HOME+"/.config/containers/mounts.conf"]){
@@ -1759,8 +1543,10 @@ jobs:
             assert.equal(createHash("sha256").update(bun).digest("hex"),pin.executableSha256);
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
             for(const file of ["spec.json","isolation.mjs"]) fs.copyFileSync(box+"/"+file,tools+"/"+file,fs.constants.COPYFILE_EXCL);
-            const include=Object.keys(spec.suites).filter(f=>spec.suites[f].project==="tooling-isolated").sort();
-            assert.equal(include.length,4);
+            assert.equal(sha(bounded(tools+"/isolation.mjs")),"94a852b2ffccca749a131cceb3691dec2da21b285ad6731c807bd626ea7ead12");
+            assert.equal(sha(bounded(tools+"/spec.json")),sha(raw));
+            const include=Object.keys(spec.suites).filter(f=>spec.suites[f].project===project);
+            assert.deepEqual(include,[testFile]);
             fs.writeFileSync(tools+"/tooling-files.json",JSON.stringify(include),{flag:"wx",mode:0o400});
             info.stage="snapshot";
             const helper="scripts/lib/vitest-isolated-source.mts";
@@ -1854,10 +1640,10 @@ jobs:
                 info.isolation=checks;
                 info.gatePassed=true;info.stage="reports";
                 const rows=plain(results+"/progress.json");
-                assert(Array.isArray(rows) && rows.length>0 && rows.length<=4);
+                assert(Array.isArray(rows) && rows.length>0 && rows.length<=slots.length);
                 for(const [i,row] of rows.entries()){
-                  assert.deepEqual(Object.keys(row).sort(),["exit","project","status"]);
-                  assert(row.project===projects[i] && ["starting","running","verify","pass","timeout","nonzero","launch","signal","incomplete"].includes(row.status));
+                  assert.deepEqual(Object.keys(row).sort(),["exit","project","slot","status"]);
+                  assert(row.slot===slots[i] && row.project===project && ["starting","running","verify","pass","timeout","nonzero","launch","signal","incomplete"].includes(row.status));
                   assert(row.exit===null || (Number.isInteger(row.exit) && row.exit>=0 && row.exit<=255));
                   if(i<rows.length-1 || row.status==="pass")assert(row.status==="pass" && row.exit===0);
                 }
@@ -1866,13 +1652,13 @@ jobs:
                 for(const f of outputs){
                   const file=results+"/"+f;
                   if(!fs.lstatSync(file,{throwIfNoEntry:false})){complete=false;continue;}
-                  const raw=bounded(file,f==="observation.json"?12000:1<<20);
+                  const raw=bounded(file,1<<20);
                   JSON.parse(raw);
                   fs.writeFileSync(box+"/"+f,raw,{flag:"wx",mode:0o600});
                   hashes[f]=sha(raw);
                 }
                 fs.writeFileSync(box+"/processes.json",JSON.stringify({tree:spec.tree,rows,hashes})+"\n",{flag:"wx",mode:0o600});
-                assert(complete && rows.length===4 && rows.every(x=>x.status==="pass" && x.exit===0) && info.exit===0);
+                assert(complete && rows.length===slots.length && rows.every(x=>x.status==="pass" && x.exit===0) && info.exit===0);
                 assert.deepEqual(hashes,plain(results+"/report-hashes.json"));
                 info.reportsComplete=true; code=0;
               } catch {code=1;process.exitCode=1;}
@@ -1888,16 +1674,17 @@ jobs:
           }
           process.exitCode=(process.exitCode || code || (!info.scratchRemoved?1:0));
           HOST
-          sha256sum -c - <<< "9bcc7dff0141d83d3995e473e4c008a16432d0ec4d4d824aaf3104d39e0463e7  $box/container.mjs"
-      - name: Run four exact no-fault projects in an isolated container
+          sha256sum -c - <<< "23fe151f2500660bb7b43dc32413a9401f4d86dae56f15b1abd294c0900f69c0  $box/container.mjs"
+      - name: Run adaptive views in two fresh processes
         timeout-minutes: 19
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          sha256sum -c - <<< "9bcc7dff0141d83d3995e473e4c008a16432d0ec4d4d824aaf3104d39e0463e7  $box/container.mjs"
-          sha256sum -c - <<< "04736c5c55dcce7fae1859beb29590841a8b622aaad968c40592b7805ce518d9  $box/isolation.mjs"
-          node "$box/container.mjs" >/dev/null 2>&1
+          sha256sum -c - <<< "23fe151f2500660bb7b43dc32413a9401f4d86dae56f15b1abd294c0900f69c0  $box/container.mjs"
+          sha256sum -c - <<< "94a852b2ffccca749a131cceb3691dec2da21b285ad6731c807bd626ea7ead12  $box/isolation.mjs"
+          sha256sum -c - <<< "753c3ca01969a6cdf8ea0dfbdf8d589270b2b41f4a7f8375f93e09e932f4167e  $box/spec.json"
+          node "$box/container.mjs" </dev/null >/dev/null 2>&1
       - name: Check every project receipt and retain bounded evidence
         if: always()
         run: |
@@ -1905,23 +1692,10 @@ jobs:
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-viewer"
-          sha256sum -c - <<< "b97b28c35bbcda8c2ede51f1a963f9517f099c9a13b03e52004e8eb2cef709a8  $box/check.py"
+          sha256sum -c - <<< "01e7cb87552dddfa6ef7af5775a4110d0a2f10cb8a2de7e8a89f3e9d25744945  $box/check.py"
           cat > "$box/contract.py" <<'CONTRACT'
           def require_match(a,b):
               require_test(json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False))
-
-          def confirm_evidence(doc, plan, gold):
-              require_test(set(doc)=={"version","tree","checks","titles","evidence"})
-              require_match(doc["version"],1)
-              require_test(doc["tree"]==plan["tree"])
-              names=sorted(n for entry in plan["suites"].values() for n in entry["titles"])
-              require_test(len(names)==len(set(names))==28 and doc["titles"]==names)
-              obs=doc["evidence"]
-              require_test(set(obs)=={"reader","queue","child","schedules"})
-              checks=dict(reader=validate(obs["reader"]),queue=check_queue(obs["queue"]),
-                          child=check_child(obs["child"]),finite=check_schedule_substitution(obs["schedules"],gold))
-              require_match(doc["checks"],checks)
-              return checks
 
           def confirm_host(meta):
               require_test(all(meta.get(k) is True for k in ('rootless','gatePassed','reportsComplete','removed','scratchRemoved')))
@@ -1932,48 +1706,77 @@ jobs:
               require_match(meta["isolation"],dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,
                             elevated=False,node='v24.24.0',pnpm='12.15.0',resourceLimits=True,inputsVerified=True))
 
+          slots=("first","replay")
+          project="tooling-isolated"
+          lanes=("reply","queue","child")
           def confirm_processes(p,plan):
-              projects=["tooling-isolated","gateway-client","gateway-database-workers","agents-support"]
               require_test(set(p)=={"tree","rows","hashes"} and p["tree"]==plan["tree"])
-              require_match(p["rows"],[dict(project=k,status="pass",exit=0) for k in projects])
-              names={k+suffix for k in projects for suffix in [".json",".json.capture.json"]}|{"observation.json"}
-              require_test(set(p["hashes"])==names)
-              require_test(all(re.fullmatch("[a-f0-9]{64}",v) for v in p["hashes"].values()))
+              require_match(p["rows"],[dict(slot=k,project=project,status="pass",exit=0) for k in slots])
+              names={k+suffix for k in slots for suffix in [".json",".json.capture.json"]}
+              require_test(set(p["hashes"])==names and all(re.fullmatch("[a-f0-9]{64}",v) for v in p["hashes"].values()))
+
+          def confirm_evidence(doc,plan):
+              require_test(set(doc)=={"tree","titles","evidence","version"} and doc["tree"]==plan["tree"])
+              require_match(doc["version"],2)
+              suite,=plan["suites"].values()
+              require_match(doc["titles"],suite["titles"])
+              require_test(len(set(doc["titles"]))==4 and set(doc["evidence"])==set(slots))
+              seen=set()
+              runs=doc["evidence"]
+              orders=[]
+              for slot in slots:
+                  run=runs[slot]
+                  orders.append(check_with_controls(run))
+                  for lane in lanes:
+                      for key in ("first","replay"):
+                          part=run[lane][key]
+                          tokens=[part["epoch"],part["binding"]]+[e["seal"] for e in part["evidence"]]
+                          require_test(seen.isdisjoint(tokens))
+                          seen.update(tokens)
+                          require_match(part["rows"],runs["first"][lane]["first"]["rows"])
+              require_match(*orders)
+              return dict(orders=orders[0],processes=2,epochsPerLane=4,controlsPerProcess=6,scope="healthy-views-only")
+
+          def receipt(box,plan):
+              suite,=plan["suites"].values()
+              titles=suite["titles"]
+              result={}
+              for slot in slots:
+                  rows=read_results(box,plan,project,slot)
+                  require_test(len(rows)==4 and not rows[titles[3]].get("healthyViewsV2"))
+                  result[slot]={lane:rows[titles[i]]["healthyViewsV2"] for i,lane in enumerate(lanes)}
+              return dict(tree=plan["tree"],version=2,titles=titles,evidence=result)
 
           def verify_reports(box,out):
-              plan=load_json(box/"spec.json","0aa3ab1754026cfab20f318cdbe43bc2f7b9ece0168deb87d8ce073165c70544")
-              gold=load_json(box/"gold.json",plan["files"]["scripts/qa/chaos-claw/molly-schedule-expected.json"])
+              plan=load_json(box/"spec.json","753c3ca01969a6cdf8ea0dfbdf8d589270b2b41f4a7f8375f93e09e932f4167e")
               def retain(name,obj):
                   raw=(json.dumps(obj,sort_keys=True,allow_nan=False,separators=(",",":"))+"\n").encode()
-                  require_test(len(raw)<100000)
+                  require_test(len(raw)<140000)
                   with (out/name).open("xb") as fd:fd.write(raw)
-              status={"phase":"setup","verified":False,"projects":[]}
+              status=dict(phase="container",verified=False,projects=[])
               try:
-                  status["phase"]="container"
                   meta=load_json(out/"container.json")
-                  if (box/"processes.json").is_file():
-                      p=load_json(box/"processes.json")
-                      projects=["tooling-isolated","gateway-client","gateway-database-workers","agents-support"]
-                      for i,row in enumerate(p["rows"]):
-                          require_test(i<len(projects) and row["project"]==projects[i] and row["status"] in
-                              ["starting","running","verify","pass","timeout","nonzero","launch","signal","incomplete"])
-                          require_test(row["exit"] is None or (type(row["exit"]) is int and 0<=row["exit"]<=255))
-                          status["projects"].append({k:row[k] for k in ["project","status","exit"]})
+                  p=load_json(box/"processes.json")
+                  for i,row in enumerate(p["rows"]):
+                      require_test(i<len(slots) and row["slot"]==slots[i] and row["project"]==project)
+                      require_test(row["status"] in ["starting","running","verify","pass","timeout","nonzero","launch","signal","incomplete"])
+                      require_test(row["exit"] is None or (type(row["exit"]) is int and 0<=row["exit"]<=255))
+                      status["projects"].append({k:row[k] for k in ["slot","project","status","exit"]})
                   confirm_host(meta)
                   status["phase"]="fingerprints"
                   confirm_processes(p,plan)
                   for filename,digest in p["hashes"].items():
                       load_json(box/filename,digest)
                   status["phase"]="receipts"
-                  doc=receipt(box,plan,gold)
-                  confirm_evidence(doc,plan,gold)
+                  doc=receipt(box,plan)
+                  confirm_evidence(doc,plan)
                   retain("observation.json",doc)
                   retain("processes.json",p)
                   status.update(phase="complete",verified=True)
               finally:
                   retain("assertions.json",status)
           CONTRACT
-          sha256sum -c - <<< "bd7f98badc6369510c06c347ee1783dcf7267d36238e4466ed25fdc8128b5aee  $box/contract.py"
+          sha256sum -c - <<< "9d41e8bbf4487793a543eca8ace9523785ee9ecd19f02b86b0f80a1a08c25f5a  $box/contract.py"
           { cat "$box/check.py"; echo; cat "$box/contract.py"; echo 'verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
           echo "$GITHUB_SHA" > "$out/checked"
 

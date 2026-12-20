@@ -1,1004 +1,498 @@
-diff --git a/packages/gateway-client/src/run-recovery-firings.report.ts b/packages/gateway-client/src/run-recovery-firings.report.ts
+diff --git a/scripts/qa/chaos-claw/healthy-views.test-support.ts b/scripts/qa/chaos-claw/healthy-views.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..90a342d32c816645c95e7b4815400c74f91f6f87
+index 0000000000000000000000000000000000000000..d9cc8334aee2a81566643dfd1149473f6aeb0031
 --- /dev/null
-+++ b/packages/gateway-client/src/run-recovery-firings.report.ts
-@@ -0,0 +1,42 @@
-+import { writeFileSync } from "node:fs";
-+import { extractObserved, verifyFreshTrace, type ProofTrace } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
-+
-+// Called only after the fixture's exact source, identity, replay and copied controls succeed.
-+// No mode log or wire content. The collector recomputes closures from this graph.
-+function certificate(trace: ProofTrace) {
-+  const local = (key: string) => {
-+    const suffix = key.slice(trace.epoch.length + 1);
-+    if (!key.startsWith(trace.epoch + ":") || !/^[a-z][a-z0-9-]{0,42}$/u.test(suffix)) {
-+      throw new Error("unsafe evidence locator");
-+    }
-+    return suffix;
-+  };
-+  const observed = extractObserved(trace);
-+  return {
-+    goal: local(trace.goal),
-+    roots: trace.roots.map(local),
-+    events: trace.firings.map((f, tick) => ({
-+      tick, rule: f.rule, source: local(f.source), output: local(f.output), inputs: f.inputs.map(local),
-+    })),
-+    routes: observed.supports.map((s) => s.members.map(local)),
-+    cuts: observed.structure.cuts.map((c) => c.map(local)),
-+    scope: observed.structure.scope,
-+  };
-+}
-+
-+export function reportReads(prefix: ProofTrace, live: ProofTrace, replay: ProofTrace) {
-+  const target = process.env.CC_READER_REPORT;
-+  if (!target) {
-+    return;
-+  }
-+  if (target !== "/results/observation.json" || prefix.epoch !== live.epoch ||
-+      !verifyFreshTrace(live, replay)) {
-+    throw new Error("reader evidence context");
-+  }
-+  const data = JSON.stringify({ schema: 1, property: "conditional-reader",
-+    prefix: certificate(prefix), live: certificate(live), replay: certificate(replay) });
-+  if (Buffer.byteLength(data) > 12000) {
-+    throw new Error("reader evidence limit");
-+  }
-+  writeFileSync(target, data, { flag: "wx", mode: 0o600 });
-+}
-diff --git a/packages/gateway-client/src/run-recovery-firings.test-support.ts b/packages/gateway-client/src/run-recovery-firings.test-support.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..f3abd61eaa135cd8e02b839f135c5fd8e75ef883
---- /dev/null
-+++ b/packages/gateway-client/src/run-recovery-firings.test-support.ts
-@@ -0,0 +1,193 @@
++++ b/scripts/qa/chaos-claw/healthy-views.test-support.ts
+@@ -0,0 +1,187 @@
++import assert from "node:assert/strict";
 +import { randomUUID } from "node:crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import { recoverTerminalReply } from "./run-recovery-text.js";
-+
-+type Firing = { rule: string; output: string; inputs: string[]; source: string };
-+export type ReplyTrace = { epoch: string; goal: string; roots: string[]; firings: Firing[] };
-+type Row = Record<string, unknown>;
-+type Origin = { key: string; source: string };
-+type Selection = { row: Row; origin: Origin | undefined };
-+type Page = { sessionId: string; hasMore: false; messages: Row[] };
-+type Point = { requestedId: string; reference: Row; response: { ok: true; message: Row } };
-+type Turn = Readonly<{ alias: string; run: string; entry: string; prompt: string; text: string }>;
-+type Read = {
-+  physical: string;
-+  target: Turn;
-+  page: Page;
-+  point: Point | undefined;
-+  sources: WeakMap<object, Origin>;
-+  callbacks: Selection[];
-+  returned: Awaited<ReturnType<typeof recoverTerminalReply>>;
-+};
-+
-+function requireFact(condition: unknown, tag: string): asserts condition {
-+  if (!condition) {
-+    throw new Error(tag);
-+  }
-+}
-+
-+function meta(row: Row) {
-+  return asRecord(row["__openclaw"]);
-+}
-+
-+export function checkedSelection(read: Read): Origin {
-+  const { target, callbacks, sources, page, point, returned } = read;
-+  requireFact(callbacks.length === 1, "callback-count");
-+  const selected = callbacks[0];
-+  requireFact(selected, "missing-callback");
-+  const { row, origin } = selected;
-+  requireFact(origin && sources.get(row) === origin, "unbound-callback");
-+  requireFact(
-+    page.sessionId === read.physical && row.role === "assistant" &&
-+    meta(row).id === target.entry && meta(row).runId === target.run,
-+    "selected-occurrence",
-+  );
-+  const boundary = page.messages.findIndex((item) =>
-+    item.role === "user" && meta(item).id === target.prompt &&
-+    meta(item).idempotencyKey === target.run + ":user",
-+  );
-+  const candidates = page.messages.slice(boundary + 1).filter((item) => item.role === "assistant");
-+  requireFact(
-+    boundary >= 0 && candidates.filter((item) =>
-+      meta(item).runId === target.run && meta(item).id === target.entry,
-+    ).length === 1,
-+    "page-range",
-+  );
-+  if (point) {
-+    const refs = page.messages.filter((item) => meta(item).id === point.requestedId);
-+    requireFact(
-+      refs.length === 1 && refs[0] === point.reference && point.requestedId === target.entry &&
-+      meta(point.reference).truncated === true && meta(point.reference).runId === target.run &&
-+      point.response.ok && point.response.message === row,
-+      "unconsumed-point",
-+    );
-+  } else {
-+    requireFact(page.messages.includes(row), "unconsumed-page");
-+  }
-+  requireFact(meta(row).truncated !== true && row.content === target.text, "incomplete-row");
-+  requireFact(
-+    returned.unavailable === undefined && typeof returned.outputText === "string" &&
-+    target.text.length > 0 && Buffer.from(returned.outputText).equals(Buffer.from(target.text)),
-+    "unverified-return",
-+  );
-+  return origin;
-+}
-+
-+export async function captureReplyReads(epoch: string = randomUUID()) {
-+  requireFact(/^[a-z0-9][a-z0-9-]{0,63}$/.test(epoch), "epoch");
-+  const key = (slug: string) => epoch + ":" + slug;
-+  const turn = (alias: string): Turn => Object.freeze({
-+    alias, run: randomUUID(), entry: randomUUID(), prompt: randomUUID(), text: "same café reply",
-+  });
-+  const turns = Object.freeze([turn("a"), turn("b")] as const);
-+  const [target, sibling] = turns;
-+  const envelope = Object.freeze({
-+    sessionId: randomUUID(), sessionKey: "agent:main:reader-fixture", hasMore: false, turns,
-+  });
-+  requireFact(
-+    target.entry !== sibling.entry && target.run !== sibling.run && target.text === sibling.text,
-+    "ledger",
-+  );
-+  const roots = new Set<string>();
-+  const root = (slug: string) => {
-+    const id = key(slug);
-+    roots.add(id);
-+    return id;
-+  };
-+  const envelopeKey = root("history-envelope");
-+  const binding = root("target-binding");
-+  const goal = key("reply-" + target.alias + "-readable");
-+  const firings: Firing[] = [];
-+  const snapshot = (): ReplyTrace => ({ epoch, goal, roots: [...roots], firings: structuredClone(firings) });
-+
-+  async function readPage(number: number, presentReference: boolean) {
-+    const sources = new WeakMap<object, Origin>();
-+    const remember = (object: object, slug: string): Origin => {
-+      const origin = { key: key(slug), source: key("source-" + slug) };
-+      sources.set(object, origin);
-+      return origin;
-+    };
-+    const emit = (rule: string, origin: Origin, inputs: string[]) => {
-+      firings.push({ rule, output: origin.key, inputs, source: origin.source });
-+    };
-+    let page: Page | undefined;
-+    let point: Point | undefined;
-+    const callbacks: Selection[] = [];
-+    const returned = await recoverTerminalReply({
-+      runId: target.run,
-+      scope: { sessionKey: envelope.sessionKey, sessionId: envelope.sessionId },
-+      result: { status: "ok" },
-+      signal: new AbortController().signal,
-+      request: async (method, params) => {
-+        requireFact(params.sessionKey === envelope.sessionKey, "request-scope");
-+        if (method === "chat.history") {
-+          requireFact(!page && params.offset === undefined && params.limit === 200, "history-request");
-+          page = { sessionId: envelope.sessionId, hasMore: envelope.hasMore, messages: [] };
-+          const pageId = remember(page, "page-" + number).key;
-+          roots.add(pageId);
-+          for (const item of envelope.turns) {
-+            const user = {
-+              role: "user", content: "request " + item.alias,
-+              __openclaw: { id: item.prompt, idempotencyKey: item.run + ":user" },
-+            };
-+            const clipped = presentReference && item.entry === target.entry;
-+            const answer = {
-+              role: "assistant", content: clipped ? "…" : item.text,
-+              __openclaw: { id: item.entry, runId: item.run, ...(clipped ? { truncated: true, reason: "oversized" } : {}) },
-+            };
-+            page.messages.push(user, answer);
-+            remember(user, "prompt-" + number + "-" + item.alias);
-+            emit("page-row", remember(answer, "row-" + number + "-" + item.alias), [envelopeKey, pageId]);
-+          }
-+          return page;
-+        }
-+        requireFact(method === "chat.message.get" && page && !point, "point-request");
-+        const requestedId = params.messageId;
-+        const refs = page.messages.filter((row) => meta(row).id === requestedId);
-+        const item = envelope.turns.find((candidate) => candidate.entry === requestedId);
-+        requireFact(typeof requestedId === "string" && item && refs.length === 1, "point-identity");
-+        const [reference] = refs;
-+        requireFact(reference, "missing-point-reference");
-+        const refSource = sources.get(reference);
-+        requireFact(refSource && meta(reference).truncated === true, "point-reference");
-+        const message = {
-+          role: "assistant", content: item.text, __openclaw: { id: item.entry, runId: item.run },
-+        };
-+        point = { requestedId, reference, response: { ok: true, message } };
-+        roots.add(remember(point.response, "point-response-" + number).key);
-+        remember(message, "restored-" + number + "-" + item.alias);
-+        return point.response;
-+      },
-+      onMessage: (row) => { callbacks.push({ row, origin: sources.get(row) }); },
-+    });
-+    requireFact(page, "missing-page");
-+    const read: Read = { physical: envelope.sessionId, target, page, point, callbacks, sources, returned };
-+    const consumed = checkedSelection(read);
-+    if (read.point) {
-+      const reference = sources.get(read.point.reference);
-+      const payload = sources.get(read.point.response);
-+      requireFact(reference && payload, "unbound-point");
-+      emit("point-row", consumed, [reference.key, payload.key]);
-+    }
-+    const selected = callbacks[0];
-+    requireFact(selected, "missing-selection");
-+    const callback = remember(selected, "callback-" + number);
-+    emit("on-message", callback, [consumed.key]);
-+    const result = remember(returned, "return-" + number);
-+    emit("returned-exact", result, [consumed.key]);
-+    firings.push({
-+      rule: "exact-reply", output: goal, inputs: [binding, callback.key, result.key],
-+      source: key("source-oracle-" + number),
-+    });
-+    return read;
-+  }
-+
-+  const inline = await readPage(1, false);
-+  const first = snapshot();
-+  const point = await readPage(2, true);
-+  return { first, trace: snapshot(), observed: [inline, point] as const };
-+}
-+
-+export async function observeReplyFirings(epoch?: string): Promise<ReplyTrace> {
-+  return (await captureReplyReads(epoch)).trace;
-+}
-diff --git a/packages/gateway-client/src/run-recovery-firings.test.ts b/packages/gateway-client/src/run-recovery-firings.test.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..d2eb296991cd681b52b7a0ec124aa010ad44532b
---- /dev/null
-+++ b/packages/gateway-client/src/run-recovery-firings.test.ts
-@@ -0,0 +1,186 @@
-+import { reportReads } from "./run-recovery-firings.report.js";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import { expect, it } from "vitest";
-+import { extractObserved, verifyFreshTrace } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
++import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
++import { makeSettledChild } from "../../../src/agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
 +import {
-+  captureReplyReads,
-+  checkedSelection,
-+  type ReplyTrace,
-+} from "./run-recovery-firings.test-support.js";
++  buildRequesterSettleWakeIdentity,
++  isRequesterSettleWakeForRun,
++} from "../../../src/agents/subagents/registry/subagent-requester-settle-identity.js";
++import { createSessionActorMemoryPending } from "../../../src/config/sessions/session-actor-memory-pending.js";
++import { createMemoryTestState } from "../../../src/config/sessions/session-actor-memory-publication.test-support.js";
++import type { Space } from "./healthy-views.js";
++import type { ProofTrace } from "./observed-lineage.js";
 +
-+function slug(epoch: string, key: string) {
-+  const prefix = epoch + ":";
-+  const role = key.slice(prefix.length);
-+  if (!key.startsWith(prefix) || !/^[a-z][a-z0-9-]*$/.test(role)) {
-+    throw new Error("foreign-occurrence");
-+  }
-+  return role;
-+}
++export const spaces = {
++  reply: { name: "reply", axes: ["receipt", "point", "blocks"],
++    legal: (bits: number) => !(bits & 4) || !!(bits & 2) },
++  queue: { name: "queue", axes: ["transcript"], legal: () => true },
++  child: { name: "child", axes: ["retained"], legal: () => true },
++} as const satisfies Record<string, Space>;
 +
-+function slices(trace: ReplyTrace) {
-+  const local = (key: string) => slug(trace.epoch, key);
-+  const known = new Map(trace.roots.map((key) => [key, new Set([local(key)])] as const));
-+  const sources = new Set<string>();
-+  const paths: Set<string>[] = [];
-+  if (known.has(trace.goal) || known.size !== trace.roots.length) {
-+    throw new Error("ambiguous-root");
-+  }
-+  for (const { inputs, output, rule, source } of trace.firings) {
-+    const path = new Set([local(output)]);
-+    if (sources.has(local(source)) || !inputs.length || !/^[a-z][a-z0-9-]*$/.test(rule)) {
-+      throw new Error("invalid-firing");
-+    }
-+    sources.add(local(source));
-+    for (const input of inputs) {
-+      local(input);
-+      const ancestors = known.get(input);
-+      if (!ancestors) {
-+        throw new Error("unwitnessed-input");
-+      }
-+      for (const ancestor of ancestors) {
-+        path.add(ancestor);
-+      }
-+    }
-+    if (output === trace.goal) {
-+      if (!path.has("history-envelope") || !path.has("target-binding")) {
-+        throw new Error("missing-shared-edge");
-+      }
-+      paths.push(path);
++type Lane = keyof typeof spaces;
++const value = "same healthy answer";
++type Seen = (axis: string, variant: boolean) => void;
++
++// Keep the keyed proposition constant within an epoch. Each call constructs a
++// separate projection. The binding root is never a replaceable parameter.
++export function adapter(lane: Lane) {
++  const epoch = randomUUID();
++  const sessionId = randomUUID();
++  const scope = { sessionId, sessionKey: "agent:main:fixture-" + sessionId };
++  const runId = randomUUID();
++  const eventId = randomUUID();
++  const sibling = randomUUID();
++  const key = runId + ":user";
++  const sourceId = randomUUID();
++  const aggregate = randomUUID() + ":collected";
++  const answerKey = runId + ":answer";
++
++  async function reply(bits: number, seen: Seen) {
++    const receipt = Boolean(bits & 1);
++    const point = Boolean(bits & 2);
++    const blocks = Boolean(bits & 4);
++    const expected = {
++      id: eventId, ...(receipt ? { idempotencyKey: answerKey } : { runId }),
++    };
++    const assistant = {
++      role: "assistant",
++      __openclaw: expected,
++      content: blocks ? [{ type: "text", text: value }] : value,
++    };
++    const inline = point
++      ? { role: "assistant", content: "…", __openclaw: { ...expected, truncated: true, reason: "oversized" } }
++      : assistant;
++    const page = [
++      { role: "user", content: "question", __openclaw: { idempotencyKey: key } },
++      inline,
++      { role: "user", content: "question", __openclaw: { idempotencyKey: sibling + ":user" } },
++      { role: "assistant", content: value, __openclaw: { id: sibling, runId: sibling } },
++    ];
++    const callbacks: unknown[] = [];
++    const methods: string[] = [];
++    let expansion: typeof assistant | undefined;
++    const output = await recoverTerminalReply({
++      scope, runId, signal: new AbortController().signal,
++      result: {terminalReceipt: {runId, sessionId,
++        ...(receipt ? {assistantTranscriptIdempotencyKey: answerKey} : {})}},
++      request: async (method, params) => {
++        assert.equal(params.sessionKey, scope.sessionKey);
++        methods.push(method);
++        if (method === "chat.history") {
++          assert.equal(params.limit, 200);
++          assert.equal(params.offset, undefined);
++          return { sessionId, messages: page, hasMore: false };
++        }
++        assert.equal(method, "chat.message.get");
++        assert.equal(params.messageId, eventId);
++        assert.notEqual(inline, assistant);
++        expansion = assistant;
++        return {ok: true, message: expansion};
++      },
++      onMessage: (row) => callbacks.push(row),
++    });
++    assert.deepEqual(methods, point ? ["chat.history", "chat.message.get"] : ["chat.history"]);
++    assert.deepEqual(output, {outputText: value});
++    assert.equal(callbacks.length, 1);
++    assert.equal(callbacks[0], assistant);
++    assert.equal(assistant.__openclaw.id, eventId);
++    const fromPoint = expansion !== undefined && expansion === callbacks[0];
++    assert.notEqual(inline === callbacks[0], fromPoint);
++    if ("runId" in assistant.__openclaw) {
++      assert.equal(assistant.__openclaw.runId, runId);
++      seen("receipt", false);
 +    } else {
-+      if (known.has(output)) {
-+        throw new Error("ambiguous-intermediate");
++      assert.equal(assistant.__openclaw.idempotencyKey, answerKey);
++      seen("receipt", true);
++    }
++    seen("point", fromPoint);
++    if (fromPoint) {
++      seen("blocks", Array.isArray(assistant.content));
++    }
++  }
++
++  function queue(bits: number, seen: Seen) {
++    // Two constructed receipt-reader inputs only: collected source retained, or direct event
++    // represented by its transcript index. No live store or promotion is touched.
++    const state = createMemoryTestState(scope.sessionKey, { sessionId, updatedAt: 1, incognito: true });
++    const owner = createSessionActorMemoryPending(state, { agentId: "main", path: ":memory:views", admit() {} });
++    const message = {role: "user", timestamp: 1, content: value, idempotencyKey: key};
++    const collected = !(bits & 1);
++    const event = {type: "message", id: eventId,
++      message: collected ? {...message, idempotencyKey: aggregate} : message};
++    let fromPending = false;
++    let fromTranscript = false;
++    state.events.push({rawSeq: 1, event, eventJson: JSON.stringify(event)});
++    state.hot.transcript.idempotency.push({
++      key: event.message.idempotencyKey, rawSeq: 1, get eventId() { fromTranscript = true; return event.id; },
++    });
++    if (collected) {
++      assert.notEqual(aggregate, key);
++      assert.notEqual(sourceId, event.id);
++      state.pendingInputs.set(key, {
++        seq: 1, input_id: sourceId, session_key: scope.sessionKey, session_id: sessionId,
++        idempotency_key: key, run_id: runId, request_hash: "fixture", message_json: JSON.stringify(message),
++        lifecycle_generation: epoch, state: "queued", accepted_at: 1, end_cause: null, origin_source_json: null,
++        get consumed_event_id() { fromPending = true; return event.id; },
++      });
++    }
++    const rows = owner.receipts({...scope, runIds: [sibling, runId, runId]});
++    assert.deepEqual(rows, [{runId, state: "consumed", consumedByEventId: event.id}]);
++    assert.notEqual(fromPending, fromTranscript);
++    seen("transcript", fromTranscript);
++  }
++
++  function child(bits: number, seen: Seen) {
++    // No scheduling or delivery. With a next attempt retained, the earlier
++    // identity must still be recognized by the stock ownership predicate.
++    const owner = {requesterAgentId: "main", requesterSessionKey: scope.sessionKey};
++    const generation = 1;
++    const batchRunIds = [runId, sibling];
++    const retained = Boolean(bits & 1);
++    const current = "announce:requester-settle:main:" + scope.sessionKey + ":" +
++      batchRunIds.toSorted().join(",") + ":yield-" + generation;
++    assert(current.length + ":retry-1".length < 256);
++    const params = {
++      status: "pending" as const, attemptCount: retained ? 1 : 0,
++      nextAttemptAt: retained ? 30_000 : undefined,
++      rearmGeneration: generation, batchRunIds,
++    };
++    const identity = buildRequesterSettleWakeIdentity({...owner, batchRunIds,
++      rearmGeneration: generation, retainedWake: params});
++    assert.equal(identity.retainedRunId ?? identity.runId, current);
++    assert.equal(identity.runId, retained ? current + ":retry-1" : current);
++    let inspected = false;
++    const members = batchRunIds.map((id) =>
++      makeSettledChild({...owner, runId: id, requesterSettleWake: {
++        ...params, get nextAttemptAt() { inspected = true; return params.nextAttemptAt; },
++      }}));
++    const runsById = new Map(members.map((entry) => [entry.runId, entry] as const));
++    const entry = runsById.get(runId);
++    assert(entry);
++    inspected = false;
++    assert(isRequesterSettleWakeForRun({...owner, entry, runsById, runId: current}));
++    assert(inspected);
++    const nextAttempt = current + ":retry-1";
++    assert(!isRequesterSettleWakeForRun({...owner, entry, runsById,
++      runId: retained ? identity.runId : nextAttempt}));
++    assert(!isRequesterSettleWakeForRun({...owner, entry, runsById, runId: current + "-other"}));
++    seen("retained", identity.retainedRunId === current);
++  }
++
++  async function evaluate(bits: number, index: number): Promise<ProofTrace> {
++    const inputs = new Map<string, boolean>();
++    const see: Seen = (axis, variant) => {
++      assert(!inputs.has(axis));
++      inputs.set(axis, variant);
++    };
++    await ({reply, queue, child})[lane](bits, see);
++    const id = (slug: string) => epoch + ":" + slug;
++    const roots = [id("binding"), ...[...inputs].map(([axis, set]) => id(axis + "-" + Number(set)))];
++    const goal = id(lane + "-exact");
++    const source = id("q" + index + "-consumer");
++    // Conditional observation at the API seam. Do not claim the internal
++    // predicate fired just because an input was offered.
++    return { epoch, goal, roots, firings: [{rule: lane + "-view", inputs: [...roots], output: goal, source}] };
++  }
++  return {epoch, evaluate, identities: [sessionId, epoch, runId, eventId, sibling, sourceId, aggregate]};
++}
+diff --git a/scripts/qa/chaos-claw/healthy-views.test.ts b/scripts/qa/chaos-claw/healthy-views.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6533cc2e06232a8b0ffb7daad91050334fced33a
+--- /dev/null
++++ b/scripts/qa/chaos-claw/healthy-views.test.ts
+@@ -0,0 +1,147 @@
++import assert from "node:assert/strict";
++import { it } from "vitest";
++import { checkViewRun, planViews, runViews, type Reading } from "./healthy-views.js";
++import { adapter, spaces } from "./healthy-views.test-support.js";
++import { createHash } from "node:crypto";
++import { extractObserved, verifyFreshTrace } from "./observed-lineage.js";
++
++const seed = "healthy-views-v1";
++const budget = 8;
++const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
++const cases = [
++  ["reply", [0, 1, 2, 3, 6, 7]],
++  ["queue", [0, 1]],
++  ["child", [0, 1]],
++] as const;
++
++// Independently enumerate the exact observed fields of each representation.
++// Proof roots must come from the observed API edge, never the decoy, callback or success.
++function checkRead(lane: keyof typeof spaces, epoch: string, r: Reading, index: number) {
++  const {bits} = r;
++  const key = (name: string) => epoch + ":" + name;
++  const roots = [key("binding")];
++  if (lane === "reply") {
++    roots.push(key("receipt-" + (bits % 2)), key("point-" + (bits & 2 ? 1 : 0)));
++    if (bits & 2) {
++      roots.push(key("blocks-" + (bits >= 4 ? 1 : 0)));
++    }
++  } else {
++    roots.push(key((lane === "child" ? "retained-" : "transcript-") + bits));
++  }
++  const goal = key(lane + "-exact");
++  assert.deepEqual(r.trace, {epoch, goal, roots,
++    firings: [{rule: lane + "-view", inputs: roots, output: goal, source: key("q" + index + "-consumer")}]});
++}
++
++for (const [lane, expected] of cases) {
++  it("generates and replays healthy views for " + lane, async ({ task }) => {
++    const space = spaces[lane];
++    async function trial() {
++      const {epoch, identities, evaluate} = adapter(lane);
++      const report = await runViews(space, epoch, seed, budget, evaluate);
++      checkViewRun(space, epoch, seed, budget, report);
++      const {reads, reason} = report;
++      assert.equal(reason, "views-exhausted");
++      assert.deepEqual(reads.map((r) => r.bits).toSorted((a, b) => a - b), expected);
++      assert.equal(new Set(identities).size, identities.length);
++      const rows = Array.from({length: reads.length + 1}, (_, i) => {
++        const prefix = reads.slice(0, i);
++        const view = planViews(space, epoch, seed, prefix);
++        const {open, menu, withheld, frozen, attempts, terms} = view;
++        assert.deepEqual(open, expected.filter((value) => !prefix.some((r) => r.bits === value)));
++        assert.equal(terms.length, i);
++        const row = reads[i];
++        if (row) {
++          checkRead(lane, epoch, row, i);
++          assert.equal(row.bits, i === 0 ? 0 : menu[0]?.bits);
++          for (const t of terms) {
++            assert.notEqual(row.bits & t.mask, t.values);
++          }
++        }
++        if (i === 0) {
++          assert.deepEqual(menu, []);
++        } else if (i === 1) {
++          assert.deepEqual(menu.map((m) => m.bits).toSorted((a,b) => a-b), lane === "reply" ? [1,2] : [1]);
++          assert.deepEqual(withheld, []);
++        }
++        // The exact same prefix must be a legitimate budget stop under its own cap.
++        if (open.length) {
++          checkViewRun(space, epoch, seed, i, {reads: prefix, plan: view, reason: "budget"});
++          assert.throws(() => checkViewRun(space, epoch, seed, i,
++            {reads: prefix, plan: view, reason: "views-exhausted"}), /false stop/);
++        }
++        return {open, menu, withheld, frozen, attempts, terms, selected: row?.bits ?? null};
++      });
++      if (lane === "reply") {
++        const firstPoint = reads.findIndex((r) => r.bits === 2);
++        const after = rows[firstPoint + 1];
++        assert(firstPoint > 0 && after);
++        // Changing the full payload shape becomes actionable only after a
++        // point response is consumed. Freeze the already spent view choices.
++        assert.deepEqual(rows[1]?.menu.map((m) => m.bits), [2,1]);
++        assert.equal(firstPoint, 1);
++        assert.deepEqual(after.menu.map((m) => m.bits), [6,1]);
++        assert.deepEqual(after.frozen.map((m) => m.bits), [1,6]);
++        assert.deepEqual(after.attempts.map((m) => m.bits), [1,6]);
++        assert.deepEqual(after.withheld.map((m) => m.bits), [1]);
++        assert.equal(after.selected, 6);
++        assert.equal(reads[firstPoint + 1]?.bits, after.selected);
++        // Every scoring input except newly observed reachability stays fixed.
++        assert.deepEqual(after.frozen.map(({bits,cost,tie}) => [bits,cost,tie]),
++          after.menu.toReversed().map(({bits,cost,tie}) => [bits,cost,tie]));
++        assert(after.withheld.every((m) => (m.bits & 4) === 0));
++        assert(reads.some((r) => r.bits === 6));
++        const alternative = rows[1]?.menu[1]?.bits;
++        rejectNonWinner(alternative, reads, epoch);
 +      }
-+      known.set(output, path);
++      const binding = digest([lane, ...identities]);
++      const evidence = reads.map(({bits, trace}, index) => {
++        const event = trace.firings[0];
++        assert(event);
++        const proof = extractObserved(trace).receipt;
++        return {index, bits, roots: trace.roots, event, proof,
++          seal: digest([lane, epoch, binding, index, bits, proof])};
++      });
++      return {identities, epoch, reads, rows,
++        certificate: {epoch, binding, evidence, rows, reason, open: report.plan.open}};
 +    }
-+  }
-+  return paths;
-+}
-+
-+function normalized(trace: ReplyTrace) {
-+  const local = (key: string) => slug(trace.epoch, key);
-+  return {
-+    goal: local(trace.goal),
-+    roots: trace.roots.map(local),
-+    firings: trace.firings.map(({ rule, output, inputs, source }) => ({
-+      rule, output: local(output), inputs: inputs.map(local), source: local(source),
-+    })),
-+  };
-+}
-+
-+it("derives one reply from two witnessed reader consumptions without crediting its equal-text sibling", async () => {
-+  const { first, trace, observed: [inline, point] } = await captureReplyReads();
-+  const prefix = slices(first);
-+  const paths = slices(trace);
-+  expect(prefix).toHaveLength(1);
-+  expect(paths).toHaveLength(2);
-+  const [inlinePath, pointPath] = paths;
-+  if (!inlinePath || !pointPath) {
-+    throw new Error("missing-path");
-+  }
-+  expect(inlinePath).toEqual(prefix[0]);
-+  const one = extractObserved(first);
-+  const both = extractObserved(trace);
-+  expect(one.supports).toHaveLength(1);
-+  expect(both.supports).toHaveLength(2);
-+  expect(both.supports.every((record) => record.fact === trace.goal)).toBe(true);
-+  const expectedRoutes = paths.map((path) =>
-+    trace.roots.filter((id) => path.has(slug(trace.epoch, id))).toSorted(),
-+  );
-+  expect(one.supports.map((s) => s.members)).toEqual([expectedRoutes[0]]);
-+  expect(both.supports.map((s) => s.members)).toEqual(expect.arrayContaining(expectedRoutes));
-+  expect(both.structure.scope).toBe("known-only");
-+  expect(both.structure.cuts.filter((cut) => cut.length === 1)).toEqual([
-+    [trace.epoch + ":history-envelope"],
-+    [trace.epoch + ":target-binding"],
-+  ]);
-+  // The successful return and callback are witnesses, not targetable inputs.
-+  const id = (role: string) => trace.epoch + ":" + role;
-+  expect(both.structure.cuts).toEqual([
-+    [id("history-envelope")],
-+    [id("page-1"), id("page-2")],
-+    [id("page-1"), id("point-response-2")],
-+    [id("target-binding")],
-+  ]);
-+  expect(both.supports.map((s) => s.members)).toEqual([
-+    ["history-envelope", "page-1", "target-binding"].map(id),
-+    ["history-envelope", "page-2", "point-response-2", "target-binding"].map(id),
-+  ]);
-+  expect(trace.firings.filter((f) => f.rule === "returned-exact").map((f) => f.inputs))
-+    .toEqual([[id("row-1-a")], [id("restored-2-a")]]);
-+  expect(first.goal).toBe(trace.goal);
-+  expect(trace.firings.slice(0, first.firings.length)).toEqual(first.firings);
-+  expect(inlinePath.has("row-1-a") && inlinePath.has("page-1")).toBe(true);
-+  expect(inlinePath.has("page-2") || inlinePath.has("point-response-2")).toBe(false);
-+  expect(["row-2-a", "restored-2-a", "page-2", "point-response-2"].every((key) => pointPath.has(key))).toBe(true);
-+  expect(pointPath.has("page-1")).toBe(false);
-+  expect(trace.firings.filter((firing) => /:row-[12]-b$/.test(firing.output))).toHaveLength(2);
-+  expect(paths.some((path) => [...path].some((key) => /-b$/.test(key)))).toBe(false);
-+
-+  const identities = (page: typeof inline.page) => page.messages.map((row) => {
-+    const identity = asRecord(row["__openclaw"]);
-+    return [row.role, identity.id, identity.runId, identity.idempotencyKey];
-+  });
-+  expect(inline.page !== point.page && inline.page.sessionId === point.page.sessionId).toBe(true);
-+  expect(JSON.stringify(identities(inline.page)) === JSON.stringify(identities(point.page))).toBe(true);
-+
-+  const callback = inline.callbacks[0];
-+  if (!callback) {
-+    throw new Error("missing-inline-callback");
-+  }
-+  expect(() => checkedSelection({ ...inline, callbacks: [{ ...callback, row: { ...callback.row } }] }))
-+    .toThrow("unbound-callback");
-+  const sibling = inline.page.messages.find((row) => row.role === "assistant" && row !== callback.row);
-+  if (!sibling || !point.point) {
-+    throw new Error("missing-control-witness");
-+  }
-+  const boundary = inline.page.messages.findIndex((row) =>
-+    row.role === "user" && asRecord(row["__openclaw"]).idempotencyKey === inline.target.run + ":user",
-+  );
-+  expect(boundary).toBeGreaterThanOrEqual(0);
-+  const candidates = inline.page.messages.slice(boundary + 1).filter((row) => row.role === "assistant");
-+  expect(candidates.length === 2 && candidates[0] === callback.row && candidates[1] === sibling).toBe(true);
-+  expect(sibling.content === callback.row.content).toBe(true);
-+  expect(() => checkedSelection({
-+    ...inline, callbacks: [{ row: sibling, origin: inline.sources.get(sibling) }],
-+  })).toThrow("selected-occurrence");
-+  const reference = point.point.reference;
-+  expect(() => checkedSelection({
-+    ...point, callbacks: [{ row: reference, origin: point.sources.get(reference) }],
-+  })).toThrow("unconsumed-point");
-+  expect(() => checkedSelection({ ...inline, returned: {} })).toThrow("unverified-return");
-+
-+  const cut = structuredClone(trace);
-+  const referenceEdge = cut.firings.find((edge) => edge.output === point.sources.get(reference)?.key);
-+  if (!referenceEdge) {
-+    throw new Error("missing-reference-edge");
-+  }
-+  referenceEdge.inputs = referenceEdge.inputs.filter((key) => key !== trace.epoch + ":history-envelope");
-+  expect(() => slices(cut)).toThrow("missing-shared-edge");
-+
-+  const { trace: replay, observed: [fresh] } = await captureReplyReads();
-+  const ids = (view: typeof inline) => [
-+    view.physical,
-+    ...view.page.messages.flatMap((row) => {
-+      const data = asRecord(row["__openclaw"]);
-+      return row.role === "user" ? [data.id] : [data.id, data.runId];
-+    }),
-+  ];
-+  const census = [...ids(inline), ...ids(fresh)];
-+  expect(census.every((id) => typeof id === "string" && id.length > 0)).toBe(true);
-+  expect(new Set(census).size).toBe(14);
-+  expect(verifyFreshTrace(trace, replay)).toBe(true);
-+  expect(verifyFreshTrace(trace, trace)).toBe(false);
-+  expect(replay.epoch).not.toBe(trace.epoch);
-+  expect(slices(replay)).toEqual(paths);
-+  expect(normalized(replay)).toEqual(normalized(trace));
-+  const spliced = structuredClone(replay);
-+  const final = trace.firings.at(-1);
-+  if (!final) {
-+    throw new Error("missing-replay-result");
-+  }
-+  spliced.firings[spliced.firings.length - 1] = structuredClone(final);
-+  expect(verifyFreshTrace(trace, spliced)).toBe(false);
-+  expect(() => extractObserved(spliced)).toThrow();
-+  expect(() => slices(spliced)).toThrow("foreign-occurrence");
-+  reportReads(first, trace, replay);
-+});
-diff --git a/scripts/qa/chaos-claw/bounded-oracle.test.ts b/scripts/qa/chaos-claw/bounded-oracle.test.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..3415808e3eb5ed3a1a5f6c6c2cf9ca190814f3ec
---- /dev/null
-+++ b/scripts/qa/chaos-claw/bounded-oracle.test.ts
-@@ -0,0 +1,166 @@
-+import { expect, it } from "vitest";
-+import { exploreBounded, verifyBounded } from "./bounded-search.js";
-+import { type CaseId, tableFor, overlapWitnesses } from "./molly-schedule-oracle.js";
-+
-+type Program = Parameters<typeof exploreBounded>[0];
-+type Run = ReturnType<typeof exploreBounded>;
-+type Action = Run["domain"][number]["actions"][number];
-+const cases: CaseId[] = ["overlap", "suffix", "pre-loss", "guard", "unknown", "budget"];
-+const via = (id: string, body: string[], unless: string[] = []) => ({ id, head: "g", body, unless });
-+const options = { seed: "finite-prefix-1", budget: 16 };
-+const labels: Record<CaseId, string[]> = {
-+  overlap: ["a", "b", "c"], suffix: ["a", "b", "p"], "pre-loss": ["p", "q"],
-+  guard: ["a", "s"], unknown: ["a"], budget: ["a", "b"],
-+};
-+const rules: Record<CaseId, Program["layers"]> = {
-+  overlap: [[via("ab", ["a", "b"]), via("ac", ["a", "c"])]],
-+  suffix: [[via("first", ["a"]), via("second", ["b"])]],
-+  "pre-loss": [[via("answer", ["q"])]],
-+  guard: [[via("direct", ["a"]), via("quiet", ["ready"], ["s"])]],
-+  unknown: [[via("live", ["a"]), via("other", ["u"])]],
-+  budget: [[via("first", ["a"]), via("fallback", ["b"], ["a"])]],
-+};
-+function program(id: CaseId): Program {
-+  const suffix = id === "suffix";
-+  return {
-+    clocks: suffix ? [
-+      { id: "a", from: "s", to: "r", send: 1, arrival: 3 },
-+      { id: "b", from: "s", to: "t", send: 2, arrival: 3 },
-+      { id: "p", from: "p", to: "u", send: 2, arrival: 3 },
-+    ] : labels[id].map((name) => ({
-+      id: name, from: name, to: "r", send: 1,
-+      arrival: id === "pre-loss" && name === "p" ? 3 : 2,
-+    })),
-+    senders: suffix ? ["s"] : labels[id],
-+    pre: suffix || id === "pre-loss" ? "p" : "ready", post: "g",
-+    maxOmissions: suffix ? 1 : labels[id].length, maxCrashes: suffix ? 1 : 0,
-+    eff: 2, eot: 3, constants: ["ready"], unknown: id === "unknown" ? ["u"] : [],
-+    layers: rules[id],
-+  };
-+}
-+
-+const key = (keys: readonly string[], empty = "0") => keys.toSorted().join(",") || empty;
-+const nameOf = (a: Action) => a.kind === "omit" ? "-" + a.clock : a.sender.toUpperCase() + "@" + a.onset;
-+function clockKey(id: CaseId, mask: readonly string[]) {
-+  if (new Set(mask).size !== mask.length || !mask.every((item) => labels[id].includes(item))) {
-+    throw new Error("invalid clock set");
-+  }
-+  return key(mask);
-+}
-+function compare(id: CaseId) {
-+  const maskKey = (mask: readonly string[]) => clockKey(id, mask);
-+  const minimal = (list: string[][] | null) => list?.map(maskKey).toSorted() ?? null;
-+  const p = program(id);
-+  const actual = exploreBounded(p, options);
-+  const oracle = tableFor(id);
-+  expect({ eff: p.eff, eot: p.eot }).toEqual(oracle.window);
-+  expect(actual.baseline).toBe(true);
-+  expect(actual.open).toEqual([]);
-+  expect(actual.inferred).toBe(0);
-+  expect(actual.complete).toBe(oracle.coverage === "complete");
-+  const byMask = new Map(actual.steps.map((step) => [maskKey(step.deleted), step]));
-+  expect(byMask.size).toBe(actual.steps.length);
-+  expect(byMask.size).toBe(new Set(actual.domain.map((row) => maskKey(row.deleted))).size);
-+  const rows: Record<string, unknown[]> = {};
-+  for (const step of actual.steps) {
-+    const schedule = key(step.actions.map(nameOf), "ok");
-+    expect(oracle.rows[schedule]?.[0]).toBe(maskKey(step.deleted));
-+    expect(actual.domain).toContainEqual({ actions: step.actions, deleted: step.deleted });
-+  }
-+  const exactMasks = (masks: string[][], expected: string[]) => {
-+    const codes = expected.map((schedule) => oracle.rows[schedule]?.[0]);
-+    expect(codes.every((code) => typeof code === "string")).toBe(true);
-+    expect(masks.map((d) => maskKey(d)).toSorted()).toStrictEqual([...new Set(codes)].toSorted());
-+  };
-+  exactMasks(actual.falsified, oracle.falsifiers.schedules);
-+  exactMasks(actual.violated, oracle.violations.schedules);
-+  exactMasks(actual.inapplicable, oracle.inapplicable);
-+  exactMasks(actual.unresolved, oracle.unknown);
-+  const expand = (masks: string[][]) => actual.domain.filter((a) =>
-+    masks.some((d) => maskKey(d) === maskKey(a.deleted))).map((a) => key(a.actions.map(nameOf), "ok")).toSorted();
-+  for (const assignment of actual.domain) {
-+    const schedule = key(assignment.actions.map(nameOf), "ok");
-+    const mask = maskKey(assignment.deleted);
-+    const step = byMask.get(mask);
-+    if (!step || Object.hasOwn(rows, schedule)) {
-+      throw new Error("missing evaluation or duplicated schedule");
++    function rejectNonWinner(bits: number | undefined, reads: Reading[], epoch: string) {
++      const [control, next] = reads;
++      assert(control && next && bits !== undefined);
++      const other = reads.find((r) => r.bits === bits);
++      assert(other && bits !== next.bits);
++      const swapped = {...other, trace: {...other.trace, firings: other.trace.firings.map((f) => ({
++        ...f, source: epoch + ":q1-consumer",
++      }))}};
++      assert.throws(() => planViews(space, epoch, seed, [control, swapped]), /unexpected view/);
 +    }
-+    const available = step.trace.roots.map((k) => k.slice(step.trace.epoch.length + 1))
-+      .filter((k) => labels[id].includes(k));
-+    const verdict = step.pre === false ? "inapplicable" :
-+      step.post === "unknown" || step.pre === "unknown" ? "unknown" :
-+      step.post ? "holds" : "violated";
-+    rows[schedule] = [mask, maskKey(available), step.pre, step.post, verdict];
-+    if (id === "overlap") {
-+      expect(step.proofs.map((s) => maskKey(s)).toSorted()).toEqual(overlapWitnesses(assignment.deleted));
++    const a = await trial();
++    const b = await trial();
++    assert(a.identities.every((id) => !b.identities.includes(id)));
++    assert.deepEqual(a.rows, b.rows);
++    for (const [i, r] of b.reads.entries()) {
++      const earlier = a.reads[i];
++      assert(earlier && verifyFreshTrace(earlier.trace, r.trace));
 +    }
-+  }
-+  expect(rows).toEqual(oracle.rows);
-+  expect(expand(actual.violated)).toEqual(oracle.violations.schedules);
-+  expect(expand(actual.falsified)).toEqual(oracle.falsifiers.schedules);
-+  expect(expand(actual.inapplicable)).toEqual(oracle.inapplicable);
-+  expect(expand(actual.unresolved)).toEqual(oracle.unknown);
-+  expect(minimal(actual.minimalFalsifiers)).toEqual(oracle.falsifiers.minimalClocks);
-+  expect(minimal(actual.minimalViolations)).toEqual(oracle.violations.minimalClocks);
-+  const actions = (sets: Run["minimalActions"]) => sets?.map((a) =>
-+    key(a.map((v) => nameOf(JSON.parse(v) as Action)))).toSorted() ?? null;
-+  expect(actions(actual.minimalActions)).toEqual(oracle.falsifiers.minimalActions);
-+  expect(actions(actual.minimalViolationActions)).toEqual(oracle.violations.minimalActions);
-+  expect(verifyBounded(p, options, structuredClone(actual))).toBe(true);
-+  return {
-+    case: id, window: { eff: p.eff, eot: p.eot }, rows, inferred: actual.inferred,
-+    open: actual.open, complete: actual.complete, baseline: actual.baseline,
-+    steps: actual.steps.map((s) => [key(s.actions.map(nameOf), "ok"), maskKey(s.deleted), s.pre, s.post]),
-+    falsifiers: { schedules: expand(actual.falsified), minimalClocks: minimal(actual.minimalFalsifiers),
-+      minimalActions: actions(actual.minimalActions) },
-+    violations: { schedules: expand(actual.violated), minimalClocks: minimal(actual.minimalViolations),
-+      minimalActions: actions(actual.minimalViolationActions) },
-+    inapplicable: expand(actual.inapplicable), unresolved: expand(actual.unresolved),
-+  };
-+}
-+
-+for (const id of cases) {
-+  it("matches the independent finite schedule table for " + id, ({ task }) => {
-+    Object.assign(task.meta, { boundedTable: compare(id) });
++    const [before] = a.reads;
++    assert(before);
++    assert.throws(() => planViews(space, b.epoch, seed, [before]), /goal\/epoch/);
++    // Retain synthetic epochs and sealed query evidence only. No message or actual run IDs.
++    Object.assign(task.meta, { healthyViewsV2: {lane, seed, budget, first:a.certificate, replay:b.certificate} });
 +  });
 +}
 +
-+
-+it("does not stop on the first falsifier with a legal assignment still open", () => {
-+  const p = program("budget");
-+  const order = ["0", "a", "a,b", "b"];
-+  const oracle = tableFor("budget");
-+  for (let budget = 0; budget <= 4; budget += 1) {
-+    const bound = { ...options, budget };
-+    const result = exploreBounded(p, bound);
-+    expect(result.steps.map((s) => clockKey("budget", s.deleted))).toStrictEqual(order.slice(0, budget));
-+    expect(result.open.map((m) => clockKey("budget", m)).toSorted()).toStrictEqual(order.slice(budget).toSorted());
-+    expect(result.inferred).toBe(0);
-+    expect(result.complete).toBe(budget === 4);
-+    expect(result.baseline).toBe(budget > 0);
-+    expect(result.violated).toEqual(budget >= 3 ? [["a", "b"]] : []);
-+    expect(result.falsified).toEqual(result.violated);
-+    for (const step of result.steps) {
-+      const schedule = key(step.actions.map(nameOf), "ok");
-+      const row = oracle.rows[schedule];
-+      if (!row) {
-+        throw new Error("unknown schedule");
-+      }
-+      expect([clockKey("budget", step.deleted), step.pre, step.post]).toEqual([row[0], row[2], row[3]]);
-+    }
-+    if (!result.complete) {
-+      expect(result.minimalFalsifiers).toBeNull();
-+      expect(result.minimalViolations).toBeNull();
-+      expect(result.minimalActions).toBeNull();
-+      expect(result.minimalViolationActions).toBeNull();
-+    }
-+    expect(verifyBounded(p, bound, JSON.parse(JSON.stringify(result)))).toBe(true);
-+    expect(verifyBounded(p, bound, { ...result, complete: !result.complete })).toBe(false);
-+  }
++it("keeps untouched healthy settings open when no observed view can challenge them", async () => {
++  const space = {name:"queue", axes:["transcript","unseen"], legal: () => true};
++  const {epoch, evaluate} = adapter("queue");
++  const full = await runViews(space, epoch, seed, budget, evaluate);
++  checkViewRun(space, epoch, seed, budget, full);
++  assert.deepEqual(full.reads.map((r) => r.bits), [0,1]);
++  assert.deepEqual(full.plan.open, [2,3]);
++  assert.equal(full.reason, "no-known-challenge");
++  assert.throws(() => checkViewRun(space, epoch, seed, budget, {...full, reason:"views-exhausted"}));
++  const empty = await runViews(space, epoch, seed, 0, async () => { throw new Error("no budget"); });
++  assert.equal(empty.reason, "budget");
++  assert.equal(empty.plan.controlRequired, true);
++  assert.deepEqual(empty.plan.menu, []);
 +});
-+
-+it("rejects a single foreign clock encoded like two legal clocks", () => {
-+  expect(clockKey("suffix", ["a", "b"])).toBe("a,b");
-+  expect(() => clockKey("suffix", ["a,b"])).toThrow("invalid clock set");
-+  expect(() => clockKey("suffix", ["a", "a"])).toThrow("invalid clock set");
-+});
-diff --git a/scripts/qa/chaos-claw/bounded-search.test.ts b/scripts/qa/chaos-claw/bounded-search.test.ts
+diff --git a/scripts/qa/chaos-claw/healthy-views.ts b/scripts/qa/chaos-claw/healthy-views.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..625953376b5540019c09204c944d521cdc2715ad
+index 0000000000000000000000000000000000000000..44996c3e15d05922e82e3a378ba19eb41976a951
 --- /dev/null
-+++ b/scripts/qa/chaos-claw/bounded-search.test.ts
-@@ -0,0 +1,112 @@
-+import { expect, it } from "vitest";
-+import { enumerateDomain, exploreBounded, verifyBounded } from "./bounded-search.js";
-+
-+type Input = Parameters<typeof exploreBounded>[0];
-+const bounds = { seed: "audit", budget: 16 };
-+function fixture(ids: string[], layers: Input["layers"], edit: Partial<Input> = {}): Input {
-+  return {
-+    clocks: ids.map((id) => ({ id, from: "s", to: id + "-receiver", send: 1, arrival: 3 })),
-+    constants: ["ready"], unknown: [], senders: ["s"], eff: 2, eot: 3,
-+    maxOmissions: ids.length, maxCrashes: 0, pre: "ready", post: "g", layers, ...edit,
-+  };
-+}
-+const via = (id: string, body: string[], unless: string[] = []) => ({ id, head: "g", body, unless });
-+
-+it("separates all enabled firings from repeated evidence for one route", () => {
-+  const family = fixture(["a", "b", "c"], [[via("one", ["a", "b"]), via("two", ["a", "c"]),
-+    via("alias", ["b", "a"])]]);
-+  const r = exploreBounded(family, bounds);
-+  expect(r.steps[0]?.trace.firings).toHaveLength(3);
-+  expect(r.steps[0]?.learned).toEqual([["a", "b"], ["a", "c"]]);
-+  expect(r.minimalFalsifiers).toEqual([["a"], ["b", "c"]]);
-+  expect(r.complete && r.inferred === 0 && r.steps.length === 8).toBe(true);
-+});
-+
-+it("reports minimal action explanations separately from minimal clock falsifiers", () => {
-+  const p = fixture([], [[via("first", ["a"]), via("second", ["b"])]], {
-+    clocks: [
-+      { id: "a", from: "s", to: "x", send: 1, arrival: 3 },
-+      { id: "b", from: "s", to: "y", send: 2, arrival: 3 },
-+      { id: "sentinel", from: "peer", to: "x", send: 1, arrival: 2 },
-+    ],
-+    pre: "sentinel", maxOmissions: 1, maxCrashes: 1,
-+  });
-+  const r = exploreBounded(p, bounds);
-+  expect(r.domain).toHaveLength(6);
-+  expect(r.steps).toHaveLength(4);
-+  expect(r.minimalFalsifiers).toEqual([["a", "b"]]);
-+  expect(r.domain.every((d) => !d.deleted.includes("sentinel"))).toBe(true);
-+  expect(r.domain.some((d) => d.actions.some((a) => a.kind === "omit" && a.clock === "b"))).toBe(false);
-+  expect(r.minimalActions?.map((row) => row.map((text) => JSON.parse(text)))).toEqual([
-+    [{ kind: "crash", sender: "s", onset: 1 }],
-+    [{ kind: "omit", clock: "a" }, { kind: "crash", sender: "s", onset: 2 }],
-+  ]);
-+  expect(() => enumerateDomain({ ...p, eff: 3 })).toThrow("horizon");
-+  const replay = structuredClone(r);
-+  const crash = replay.domain.flatMap((d) => d.actions).find((a) => a.kind === "crash");
-+  if (!crash || crash.kind !== "crash") {
-+    throw new Error("no crash witness");
-+  }
-+  crash.onset += 1;
-+  expect(verifyBounded(p, bounds, replay)).toBe(false);
-+});
-+
-+it("falsifies a postcondition without awarding a violation when the premise was lost", () => {
-+  const p = fixture(["p", "q"], [[via("copy", ["q"])]], { pre: "p" });
-+  const r = exploreBounded(p, bounds);
-+  expect(r.falsified).toEqual([["q"], ["p", "q"]]);
-+  expect(r.violated).toEqual([["q"]]);
-+  expect(r.inapplicable).toContainEqual(["p", "q"]);
-+  expect(r.minimalViolations).toEqual([["q"]]);
-+  const missing = exploreBounded({ ...p, unknown: ["missing"], pre: "missing" }, bounds);
-+  expect(missing.baseline || missing.complete).toBe(false);
-+  expect(missing.violated).toEqual([]);
-+});
-+
-+it("does not close a negative model upward or count unresolved facts as absent", () => {
-+  const guarded = fixture(["a", "s"], [[via("direct", ["a"]), via("quiet", ["ready"], ["s"])]]);
-+  const r = exploreBounded(guarded, bounds);
-+  expect(r.falsified).toEqual([["a"]]);
-+  expect(r.steps.find((s) => s.deleted.length === 2)?.post).toBe(true);
-+  expect(r.complete).toBe(true);
-+  const u = fixture(["a"], [[via("live", ["a"]), via("gap", ["unread"])]], { unknown: ["unread"] });
-+  const unknown = exploreBounded(u, bounds);
-+  expect(unknown.unresolved).toEqual([["a"]]);
-+  expect(unknown.violated).toEqual([]);
-+  expect(unknown.minimalFalsifiers).toBeNull();
-+  expect(unknown.complete).toBe(false);
-+});
-+
-+it("learns the guarded fallback before the next prediction and replays without a choice override", () => {
-+  const p = fixture(["a", "b"], [[via("first", ["a"]), via("fallback", ["b"], ["a"])]]);
-+  const first = exploreBounded(p, { ...bounds, budget: 1 });
-+  expect(first.complete).toBe(false);
-+  expect(first.open).toEqual(expect.arrayContaining([["a"], ["a", "b"]]));
-+  const r = exploreBounded(p, bounds);
-+  expect(r.steps.map((step) => step.deleted)).toEqual([[], ["a"], ["a", "b"], ["b"]]);
-+  expect(r.steps[1]?.learned).toEqual([["absent:a", "b"]]);
-+  expect(r.steps[1]?.post).toBe(true);
-+  expect(r.steps[2]?.prediction).toBe("breaks-known-proofs");
-+  expect(r.steps[3]?.prediction).toBe("coverage");
-+  expect(r.minimalViolations).toEqual([["a", "b"]]);
-+  expect(verifyBounded(p, bounds, JSON.parse(JSON.stringify(r)))).toBe(true);
-+  const forged = structuredClone(r);
-+  const step = forged.steps[1];
-+  if (!step) {
-+    throw new Error("missing witness");
-+  }
-+  step.deleted = ["b"];
-+  expect(verifyBounded(p, bounds, forged)).toBe(false);
-+  expect(verifyBounded(p, bounds, { ...r, steps: r.steps.slice(0, -1) })).toBe(false);
-+  expect(verifyBounded(p, bounds, { ...r, steps: [...r.steps, step] })).toBe(false);
-+  const one = { ...bounds, budget: 1 };
-+  expect(verifyBounded(p, one, first)).toBe(true);
-+  expect(verifyBounded(p, one, { ...first, complete: true })).toBe(false);
-+  const changed = structuredClone(r);
-+  const observed = changed.steps[1]?.trace.firings.at(0);
-+  if (!observed) {
-+    throw new Error("missing fallback firing");
-+  }
-+  Object.assign(observed, { source: "step-1:firing:other" });
-+  expect(verifyBounded(p, bounds, changed)).toBe(false);
-+});
-diff --git a/scripts/qa/chaos-claw/bounded-search.ts b/scripts/qa/chaos-claw/bounded-search.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..3e638a61afc71b985f4a8079ebc083d43408c57d
---- /dev/null
-+++ b/scripts/qa/chaos-claw/bounded-search.ts
-@@ -0,0 +1,267 @@
++++ b/scripts/qa/chaos-claw/healthy-views.ts
+@@ -0,0 +1,144 @@
 +import { createHash } from "node:crypto";
 +import { isDeepStrictEqual } from "node:util";
 +import { extractObserved, type ProofTrace } from "./observed-lineage.js";
 +
-+// A finite data-only reference model. No transport, signal, fault or product executor.
-+// One clock ID denotes one (sender, recipient, send time), NOT one message.
-+// Bounds restrict the domain, not just the search budget.
-+type Clock = Readonly<{ id: string; from: string; to: string; send: number; arrival: number }>;
-+type Rule = Readonly<{
-+  id: string;
-+  head: string;
-+  body: readonly string[];
-+  unless?: readonly string[];
++// The adapter owns legal *representations*, not an ordered experiment menu.
++// A bit is a healthy input format, never an instruction to an external system.
++export type Space = Readonly<{
++  name: string;
++  axes: readonly string[];
++  legal: (bits: number) => boolean;
 +}>;
-+type Program = Readonly<{
-+  clocks: readonly Clock[];
-+  constants: readonly string[];
-+  unknown: readonly string[];
-+  // Each layer defines exactly one fresh head. Body atoms refer only to prior layers.
-+  layers: readonly (readonly Rule[])[];
-+  pre: string;
-+  post: string;
-+  // Fixed, non-failing endpoints stay in the clock census but cannot be targeted.
-+  senders: readonly string[];
-+  eff: number;
-+  eot: number;
-+  maxOmissions: number;
-+  maxCrashes: number;
++export type Reading = Readonly<{
++  bits: number;
++  trace: ProofTrace;
 +}>;
-+type Action = { kind: "omit"; clock: string } | { kind: "crash"; sender: string; onset: number };
-+type Assignment = { actions: Action[]; deleted: string[] };
-+type Value = true | false | "unknown";
-+type Bounds = { seed: string; budget: number };
-+const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
-+const subset = (a: string[], b: string[]) => a.every((id) => b.includes(id));
-+const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-+const valid = (s: string) => typeof s === "string" && /^[a-z][a-z0-9-]{0,31}$/u.test(s);
-+const limit = (n: number, max: number) => Number.isSafeInteger(n) && n >= 0 && n <= max;
-+
-+function check(ok: unknown, label: string): asserts ok {
-+  if (!ok) {
-+    throw new Error(label);
++type Term = {mask: number; values: number};
++const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
++const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
++const pop = (n: number) => n.toString(2).replaceAll("0", "").length;
++function need(value: unknown, message: string): asserts value {
++  if (!value) {
++    throw new Error(message);
 +  }
 +}
 +
-+function compile(p: Program) {
-+  check(limit(p.eot, 16) && limit(p.eff, p.eot - 1), "horizon");
-+  check(limit(p.maxCrashes, 4) && limit(p.maxOmissions, 10), "action bounds");
-+  const names = [...p.clocks.map((c) => c.id), ...p.constants, ...p.unknown];
-+  const facts = new Set(names);
-+  check(names.length <= 32 && names.every(valid) && names.length === facts.size, "root identity");
-+  check(p.clocks.length <= 10 && p.senders.length <= 4 &&
-+    new Set(p.senders).size === p.senders.length && p.senders.every(valid), "domain size");
-+  const tuples = new Set<string>();
-+  for (const c of p.clocks) {
-+    check(valid(c.from) && valid(c.to) && limit(c.send, p.eot - 1) &&
-+      limit(c.arrival, p.eot) && c.send < c.arrival, "clock");
-+    tuples.add(JSON.stringify([c.from, c.to, c.send]));
-+  }
-+  check(tuples.size === p.clocks.length, "aliased clock");
-+  const rules = new Set<string>();
-+  for (const layer of p.layers) {
-+    const head = layer[0]?.head;
-+    check(head && valid(head) && !facts.has(head), "head");
-+    for (const r of layer) {
-+      check(valid(r.id) && !rules.has(r.id) && r.head === head, "rule id");
-+      rules.add(r.id);
-+      const dependencies = [...r.body, ...(r.unless ?? [])];
-+      check(r.body.length > 0 && dependencies.length <= 16 &&
-+        new Set(dependencies).size === dependencies.length &&
-+        dependencies.every((k) => facts.has(k)), "not grounded or cyclic");
-+    }
-+    facts.add(head);
-+  }
-+  check(rules.size <= 64 && facts.has(p.pre) && facts.has(p.post) &&
-+    !names.includes(p.post) && p.post !== p.pre, "property");
-+}
-+
-+// Preserve different action explanations even if they remove the very same facts.
-+// Algorithm 2: EFF is the first protected send. Crashes include self clocks.
-+export function enumerateDomain(p: Program) {
-+  compile(p);
-+  let rows: Assignment[] = [{ actions: [], deleted: [] }];
-+  function extend(options: Action[], kind: Action["kind"], budget: number) {
-+    const more: Assignment[] = [];
-+    for (const row of rows) {
-+      if (row.actions.filter((a) => a.kind === kind).length >= budget) {
-+        continue;
-+      }
-+      for (const a of options) {
-+        const removed = p.clocks.filter((c) =>
-+          a.kind === "omit" ? c.id === a.clock : c.from === a.sender && c.send >= a.onset,
-+        );
-+        more.push({
-+          actions: [...row.actions, a],
-+          deleted: [...new Set([...row.deleted, ...removed.map((c) => c.id)])].toSorted(),
-+        });
-+        check(rows.length + more.length <= 4096, "assignment cap");
-+      }
-+    }
-+    rows = rows.concat(more);
-+  }
-+  for (const c of p.clocks) {
-+    if (p.senders.includes(c.from) && c.from !== c.to && c.send < p.eff) {
-+      extend([{ kind: "omit", clock: c.id }], "omit", p.maxOmissions);
-+    }
-+  }
-+  for (const sender of p.senders) {
-+    // The declared onset domain starts at the first send, ends at the final send.
-+    const times = p.clocks.filter((c) => c.from === sender).map((c) => c.send);
-+    check(times.length > 0, "empty sender");
-+    const options: Action[] = [];
-+    for (let onset = Math.min(...times); onset <= Math.max(...times); onset += 1) {
-+      options.push({ kind: "crash", sender, onset });
-+    }
-+    extend(options, "crash", p.maxCrashes);
-+  }
++function domain(space: Space) {
++  const { axes, name } = space;
++  need(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length &&
++    [name, ...axes].every((s) => /^[a-z][a-z0-9-]{0,31}$/.test(s)), "axis declaration");
++  const rows = Array.from({length: 2 ** axes.length}, (_, i) => i).filter((i) => space.legal(i));
++  need(rows[0] === 0, "control inadmissible");
 +  return rows;
 +}
 +
-+function evaluate(p: Program, deleted: string[], epoch: string) {
-+  const key = (id: string) => epoch + ":" + id;
-+  const values = new Map<string, Value>();
-+  const roots: string[] = [];
-+  for (const id of p.constants) {
-+    values.set(id, true);
-+    roots.push(key(id));
-+  }
-+  for (const id of p.unknown) {
-+    values.set(id, "unknown");
-+  }
-+  for (const c of p.clocks) {
-+    values.set(c.id, !deleted.includes(c.id));
-+    if (!deleted.includes(c.id)) {
-+      roots.push(key(c.id));
-+    }
-+  }
-+  const firings: ProofTrace["firings"][number][] = [];
-+  for (const layer of p.layers) {
-+    const head = layer[0]?.head;
-+    check(head, "missing head");
-+    let result: Value = false;
-+    for (const rule of layer) {
-+      const absent = rule.unless ?? [];
-+      if (rule.body.some((id) => values.get(id) === false) ||
-+          absent.some((id) => values.get(id) === true)) {
++// Read the actual proof, not every supplied root. The identity of the queried
++// occurrence stays fixed; callbacks, returned values and call counts are not axes.
++function observe(space: Space, read: Reading, epoch: string, index: number) {
++  const {trace, bits} = read;
++  const prefix = epoch + ":";
++  need(trace.epoch === epoch && trace.goal === prefix + space.name + "-exact", "goal/epoch");
++  need(trace.firings.every((f) => f.source.startsWith(prefix + "q" + index + "-")), "foreign locator");
++  const proof = extractObserved(trace);
++  const terms: Term[] = [];
++  for (const route of proof.supports) {
++    need(route.members.includes(prefix + "binding"), "missing shared binding");
++    let mask = 0;
++    for (const member of route.members) {
++      if (member === prefix + "binding") {
 +        continue;
 +      }
-+      if ([...rule.body, ...absent].some((id) => values.get(id) === "unknown")) {
-+        if (result !== true) {
-+          result = "unknown";
-+        }
-+        continue;
-+      }
-+      result = true;
-+      const guards = absent.map((id) => key("absent:" + id));
-+      for (const guard of guards) {
-+        if (!roots.includes(guard)) {
-+          roots.push(guard);
-+        }
-+      }
-+      firings.push({ rule: rule.id, output: key(head), inputs: [...rule.body.map(key), ...guards],
-+        source: key("firing:" + rule.id) });
++      const n = space.axes.findIndex((axis, i) => member === prefix + axis + "-" + ((bits >> i) & 1));
++      need(n >= 0, "unobserved or inconsistent view");
++      mask |= 1 << n;
 +    }
-+    values.set(head, result);
++    need(mask !== 0, "unobservable view");
++    terms.push({ mask, values: bits & mask });
 +  }
-+  const pre = values.get(p.pre);
-+  const post = values.get(p.post);
-+  check(pre !== undefined && post !== undefined, "property unbound");
-+  const trace = { epoch, roots, goal: key(p.post), firings };
-+  const proofs = post === true ? extractObserved(trace).supports.map((s) =>
-+    s.members.map((id) => id.slice(epoch.length + 1))) : [];
-+  // Scope the absence certificates to the evaluated finite program and deletion set.
-+  const watermark = hash([p, deleted, [...values.entries()]]);
-+  return { pre, post, trace, proofs, watermark };
++  return {terms, receipt: proof.receipt};
 +}
 +
-+type Step = ReturnType<typeof evaluate> & Assignment & {
-+  menu: string[];
-+  rank: number;
-+  prediction: "baseline" | "breaks-known-proofs" | "coverage";
-+  learned: string[][];
-+};
-+
-+function minimal(rows: string[][]) {
-+  return rows.filter((a) => !rows.some((b) => b.length < a.length && subset(b, a)));
++// A learned term stands for one conditional read, not for every program
++// execution containing these settings. An unseen compatible view stays open.
++function menuFor(rows: number[], seen: Set<number>, terms: Term[] | null) {
++  if (terms && !terms.length) {
++    return [];
++  }
++  const unlocked = terms?.reduce((acc, t) => acc | t.mask, 0) ?? 15;
++  const eligible = rows.filter((bits) => !seen.has(bits) && (bits & ~unlocked) === 0 &&
++    (!terms || terms.every((t) => ((bits ^ t.values) & t.mask) !== 0)));
++  return eligible.filter((x) => !eligible.some((y) => x !== y && (x & y) === y));
 +}
 +
-+// Curate candidates using learned witnesses, then audit every remaining deletion set.
-+// Negation is grounded in prior layers. Never infer failure of any superset.
-+export function exploreBounded(p: Program, bounds: Bounds) {
-+  check(limit(bounds.budget, 1024) && valid(bounds.seed), "budget or seed");
-+  const domain = enumerateDomain(p);
-+  const unique = new Map<string, Assignment>();
-+  for (const row of domain) {
-+    const id = JSON.stringify(row.deleted);
-+    if (!unique.has(id)) {
-+      unique.set(id, row);
-+    }
-+  }
-+  const evidence = new Map<string, string[]>();
-+  const steps: Step[] = [];
-+  const falsified: string[][] = [];
-+  const violated: string[][] = [];
-+  const unresolved: string[][] = [];
-+  const inapplicable: string[][] = [];
-+  const remaining = new Map(unique);
-+  const signature = hash([p, bounds]);
-+  let baseline = false;
-+  while (remaining.size && steps.length < bounds.budget) {
-+    const tick = steps.length;
-+    const candidates = [...remaining].map(([id, row]) => {
-+      const disrupts = [...evidence.values()].every((path) =>
-+        path.some((member) => row.deleted.includes(member)));
-+      return { id, row, disrupts, tie: hash([bounds.seed, tick, id]) };
-+    });
-+    const ranked = candidates.toSorted((a, b) =>
-+      Number(b.disrupts) - Number(a.disrupts) ||
-+      a.row.deleted.length - b.row.deleted.length || order(a.tie, b.tie) || order(a.id, b.id));
-+    const pick = ranked[0];
-+    check(pick, "open domain but no candidate");
-+    const { id, row } = pick;
-+    remaining.delete(id);
-+    const result = evaluate(p, row.deleted, "step-" + tick);
-+    const learned: string[][] = [];
-+    for (const route of result.proofs) {
-+      const k = JSON.stringify(route);
-+      if (!evidence.has(k)) {
-+        evidence.set(k, route);
-+        learned.push(route);
-+      }
-+    }
-+    steps.push({ ...result, ...row, learned, menu: ranked.map((r) => r.id), rank: 0,
-+      prediction: !tick ? "baseline" : pick.disrupts ? "breaks-known-proofs" : "coverage" });
-+    if (!tick) {
-+      baseline = row.deleted.length === 0 && result.pre === true && result.post === true;
-+      if (!baseline) {
-+        unresolved.push(row.deleted);
-+        break;
-+      }
-+    }
-+    if (result.post === false) {
-+      falsified.push(row.deleted);
-+    }
-+    if (result.pre === "unknown" || result.post === "unknown") {
-+      unresolved.push(row.deleted);
-+    } else if (!result.pre) {
-+      inapplicable.push(row.deleted);
-+    } else if (!result.post) {
-+      violated.push(row.deleted);
-+    }
-+  }
-+  const complete = baseline && remaining.size === 0 && unresolved.length === 0;
-+  const actionSets = (family: string[][]) => domain.filter((a) => family.some((d) => isDeepStrictEqual(a.deleted, d)))
-+    .map((row) => row.actions.map((a) => JSON.stringify(a)));
-+  return { signature, steps, domain, complete, baseline, falsified, violated, inapplicable, unresolved,
-+    open: [...remaining.values()].map((a) => a.deleted), inferred: 0,
-+    // Do not claim global minimality from just the known subset.
-+    minimalFalsifiers: complete ? minimal(falsified) : null,
-+    minimalViolations: complete ? minimal(violated) : null,
-+    minimalActions: complete ? minimal(actionSets(falsified)) : null,
-+    minimalViolationActions: complete ? minimal(actionSets(violated)) : null };
++function rank(menu: number[], tried: Set<number>, seed: string, gained: number) {
++  const last = [...tried].at(-1) ?? 0;
++  return menu.map((bits) => {
++    const delta = last ^ bits;
++    const fresh = pop(delta) === 1 && (delta & gained) !== 0;
++    return {bits, fresh, cost: pop(bits), tie: hash([seed, tried.size, bits])};
++  }).toSorted((a,b) => Number(b.fresh) - Number(a.fresh) || a.cost - b.cost ||
++    cmp(a.tie,b.tie) || a.bits - b.bits);
 +}
 +
-+export function verifyBounded(p: Program, bounds: Bounds, report: unknown) {
-+  return isDeepStrictEqual(exploreBounded(p, bounds), report);
++export function planViews(space: Space, epoch: string, seed: string, prefix: readonly Reading[]) {
++  const rows = domain(space);
++  const seen = new Set<number>();
++  const terms: Term[] = [];
++  const receipts = new Set<string>();
++  let gained = 0;
++  let observed = 0;
++  const live = () => rank(menuFor(rows, seen, terms), seen, seed, gained);
++  let prior: ReturnType<typeof rank> = [];
++  for (const [index, read] of prefix.entries()) {
++    const wanted = index === 0 ? 0 : live()[0]?.bits;
++    need(read.bits === wanted && rows.includes(read.bits) && !seen.has(read.bits), "unexpected view");
++    const fresh = observe(space, read, epoch, index);
++    need(!receipts.has(fresh.receipt), "reused proof");
++    seen.add(read.bits);
++    receipts.add(fresh.receipt);
++    // Drop only the newest proof. Never undo the cost of its already executed query.
++    prior = rank(menuFor(rows, seen, terms), seen, seed, 0);
++    const previous = observed;
++    observed = fresh.terms.reduce((all, t) => all | t.mask, previous);
++    gained = index === 0 ? 0 : observed & ~previous;
++    terms.push(...fresh.terms);
++  }
++  const menu = live();
++  const open = rows.filter((i) => !seen.has(i));
++  const frozen = rank(menu.map((m) => m.bits), seen, seed, 0);
++  const attempts = seen.size ? rank(menuFor(rows, seen, null), seen, seed, 0) : [];
++  return { menu, withheld: prior, frozen, attempts, open, terms, controlRequired: !seen.size };
++}
++
++export async function runViews(
++  space: Space, epoch: string, seed: string, budget: number,
++  evaluate: (bits: number, index: number) => Promise<ProofTrace>,
++) {
++  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16, "budget");
++  const reads: Reading[] = [];
++  let plan = planViews(space, epoch, seed, reads);
++  while (reads.length < budget) {
++    const bits = plan.controlRequired ? 0 : plan.menu[0]?.bits;
++    if (bits === undefined) {
++      break;
++    }
++    const trace = await evaluate(bits, reads.length);
++    reads.push({bits, trace: structuredClone(trace)});
++    plan = planViews(space, epoch, seed, reads);
++  }
++  const reason = !plan.open.length ? "views-exhausted" :
++    reads.length === budget ? "budget" : "no-known-challenge";
++  return { reads, plan, reason };
++}
++
++export function checkViewRun(
++  space: Space, epoch: string, seed: string, budget: number, report: Awaited<ReturnType<typeof runViews>>,
++) {
++  const plan = planViews(space, epoch, seed, report.reads);
++  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16 && report.reads.length <= budget,
++    "budget");
++  const reason = !plan.open.length ? "views-exhausted" :
++    report.reads.length === budget ? "budget" : "no-known-challenge";
++  need(isDeepStrictEqual(report.plan, plan) && report.reason === reason &&
++    (reason !== "no-known-challenge" || (!plan.controlRequired && !plan.menu.length)), "false stop");
 +}
 diff --git a/scripts/qa/chaos-claw/lineage-planner.ts b/scripts/qa/chaos-claw/lineage-planner.ts
 new file mode 100644
@@ -1139,538 +633,6 @@ index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a4
 +  });
 +  return isDeepStrictEqual(live, actualLive) && isDeepStrictEqual(baseline, actualWithout);
 +}
-diff --git a/scripts/qa/chaos-claw/molly-schedule-expected.json b/scripts/qa/chaos-claw/molly-schedule-expected.json
-new file mode 100644
-index 0000000000000000000000000000000000000000..7c377733f3e7c30c69f8debe29ec517929ce9ab0
---- /dev/null
-+++ b/scripts/qa/chaos-claw/molly-schedule-expected.json
-@@ -0,0 +1,88 @@
-+{
-+  "version": 1,
-+  "window": { "eff": 2, "eot": 3 },
-+  "cases": {
-+    "overlap": {
-+      "rows": {
-+        "ok": ["0", "a,b,c", true, true, "holds"],
-+        "-a": ["a", "b,c", true, false, "violated"],
-+        "-b": ["b", "a,c", true, true, "holds"],
-+        "-c": ["c", "a,b", true, true, "holds"],
-+        "-a,-b": ["a,b", "c", true, false, "violated"],
-+        "-a,-c": ["a,c", "b", true, false, "violated"],
-+        "-b,-c": ["b,c", "a", true, false, "violated"],
-+        "-a,-b,-c": ["a,b,c", "0", true, false, "violated"]
-+      },
-+      "coverage": "complete",
-+      "falsifiers": { "schedules": ["-a","-a,-b","-a,-b,-c","-a,-c","-b,-c"], "minimalActions": ["-a","-b,-c"], "minimalClocks": ["a","b,c"] },
-+      "violations": { "schedules": ["-a","-a,-b","-a,-b,-c","-a,-c","-b,-c"], "minimalActions": ["-a","-b,-c"], "minimalClocks": ["a","b,c"] },
-+      "inapplicable": [], "unknown": []
-+    },
-+    "suffix": {
-+      "rows": {
-+        "ok": ["0", "a,b,p", true, true, "holds"],
-+        "-a": ["a", "b,p", true, true, "holds"],
-+        "S@1": ["a,b", "p", true, false, "violated"],
-+        "-a,S@1": ["a,b", "p", true, false, "violated"],
-+        "S@2": ["b", "a,p", true, true, "holds"],
-+        "-a,S@2": ["a,b", "p", true, false, "violated"]
-+      },
-+      "coverage": "complete",
-+      "falsifiers": { "schedules": ["-a,S@1","-a,S@2","S@1"], "minimalActions": ["-a,S@2","S@1"], "minimalClocks": ["a,b"] },
-+      "violations": { "schedules": ["-a,S@1","-a,S@2","S@1"], "minimalActions": ["-a,S@2","S@1"], "minimalClocks": ["a,b"] },
-+      "inapplicable": [], "unknown": []
-+    },
-+    "pre-loss": {
-+      "rows": {
-+        "ok": ["0", "p,q", true, true, "holds"],
-+        "-p": ["p", "q", false, true, "inapplicable"],
-+        "-q": ["q", "p", true, false, "violated"],
-+        "-p,-q": ["p,q", "0", false, false, "inapplicable"]
-+      },
-+      "coverage": "complete",
-+      "falsifiers": { "schedules": ["-p,-q","-q"], "minimalActions": ["-q"], "minimalClocks": ["q"] },
-+      "violations": { "schedules": ["-q"], "minimalActions": ["-q"], "minimalClocks": ["q"] },
-+      "inapplicable": ["-p","-p,-q"], "unknown": []
-+    },
-+    "guard": {
-+      "rows": {
-+        "ok": ["0", "a,s", true, true, "holds"],
-+        "-a": ["a", "s", true, false, "violated"],
-+        "-s": ["s", "a", true, true, "holds"],
-+        "-a,-s": ["a,s", "0", true, true, "holds"]
-+      },
-+      "coverage": "complete",
-+      "falsifiers": { "schedules": ["-a"], "minimalActions": ["-a"], "minimalClocks": ["a"] },
-+      "violations": { "schedules": ["-a"], "minimalActions": ["-a"], "minimalClocks": ["a"] },
-+      "inapplicable": [], "unknown": []
-+    },
-+    "unknown": {
-+      "rows": {
-+        "ok": ["0", "a", true, true, "holds"],
-+        "-a": ["a", "0", true, "unknown", "unknown"]
-+      },
-+      "coverage": "partial",
-+      "falsifiers": { "schedules": [], "minimalActions": null, "minimalClocks": null },
-+      "violations": { "schedules": [], "minimalActions": null, "minimalClocks": null },
-+      "inapplicable": [], "unknown": ["-a"]
-+    },
-+    "budget": {
-+      "rows": {
-+        "ok": ["0", "a,b", true, true, "holds"],
-+        "-a": ["a", "b", true, true, "holds"],
-+        "-b": ["b", "a", true, true, "holds"],
-+        "-a,-b": ["a,b", "0", true, false, "violated"]
-+      },
-+      "coverage": "complete",
-+      "falsifiers": { "schedules": ["-a,-b"], "minimalActions": ["-a,-b"], "minimalClocks": ["a,b"] },
-+      "violations": { "schedules": ["-a,-b"], "minimalActions": ["-a,-b"], "minimalClocks": ["a,b"] },
-+      "inapplicable": [], "unknown": []
-+    }
-+  },
-+  "prefixes": [
-+    {"queried":[],"inferred":[],"open":["-a","-a,-b","-b","ok"],"failures":[],"status":"incomplete"},
-+    {"queried":["ok"],"inferred":["-b"],"open":["-a","-a,-b"],"failures":[],"status":"incomplete"},
-+    {"queried":["-a","ok"],"inferred":["-b"],"open":["-a,-b"],"failures":[],"status":"incomplete"},
-+    {"queried":["-a","-a,-b","ok"],"inferred":["-b"],"open":[],"failures":["-a,-b"],"status":"counterexample"}
-+  ]
-+}
-diff --git a/scripts/qa/chaos-claw/molly-schedule-oracle.test.ts b/scripts/qa/chaos-claw/molly-schedule-oracle.test.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..a82d49e1628017d43c7db612c649c61eb387e3bc
---- /dev/null
-+++ b/scripts/qa/chaos-claw/molly-schedule-oracle.test.ts
-@@ -0,0 +1,144 @@
-+import { describe, expect, it } from "vitest";
-+import gold from "./molly-schedule-expected.json" with { type: "json" };
-+import {
-+  assessClockSets,
-+  budgetReference,
-+  type CaseId,
-+  confirmsBudgetReplay,
-+  confirmsSuffixRow,
-+  overlapWitnesses,
-+  rowFor,
-+  schedules,
-+  suffixWitness,
-+  tableFor,
-+} from "./molly-schedule-oracle.js";
-+
-+const caseIds = ["overlap", "suffix", "pre-loss", "guard", "unknown", "budget"] as const satisfies readonly CaseId[];
-+const input = { firstProof: "a", seed: "finite-prefix-1", steps: 3 } as const;
-+
-+function present<T>(value: T | undefined): T {
-+  if (value === undefined) {
-+    throw new Error("Missing reference step");
-+  }
-+  return value;
-+}
-+
-+describe("finite proof-graph oracle", () => {
-+  it("matches every legal schedule, deleted clock, truth value and minimum in the literal tables", () => {
-+    for (const id of caseIds) {
-+      const { id: actualId, window, ...actual } = tableFor(id);
-+      expect(actualId).toBe(id);
-+      expect(window).toStrictEqual(gold.window);
-+      expect(actual).toStrictEqual(gold.cases[id]);
-+      expect(schedules(id)).toHaveLength(Object.keys(gold.cases[id].rows).length);
-+    }
-+  });
-+
-+  it("separates breaking a witnessed derivation from losing the goal", () => {
-+    expect(overlapWitnesses([], ["ab"])).toStrictEqual(["a,b"]);
-+    expect(overlapWitnesses([], ["ab", "ab-alias", "ac"])).toStrictEqual(["a,b", "a,c"]);
-+    expect(overlapWitnesses(["b"], ["ab"])).toStrictEqual([]);
-+    expect(overlapWitnesses(["b"])).toStrictEqual(["a,c"]);
-+    expect(rowFor("overlap", { omit: ["b"], crash: null }).goal).toBe(true);
-+    expect(tableFor("overlap").falsifiers.minimalClocks).toStrictEqual(["a", "b,c"]);
-+  });
-+
-+  it("distinguishes exact minima from coverage by a larger genuine falsifier", () => {
-+    expect(assessClockSets("overlap", "goal", [["a"], ["b", "c"]])).toStrictEqual({
-+      allReportedAreFalsifiers: true, coversEveryMinimum: true, exactlyMinimal: true,
-+    });
-+    expect(assessClockSets("overlap", "goal", [["a", "b", "c"]])).toStrictEqual({
-+      allReportedAreFalsifiers: true, coversEveryMinimum: true, exactlyMinimal: false,
-+    });
-+    expect(assessClockSets("overlap", "goal", [["a"]]).coversEveryMinimum).toBe(false);
-+    expect(assessClockSets("overlap", "goal", [["b"], ["a", "b", "c"]]).coversEveryMinimum).toBe(false);
-+  });
-+
-+  it("separates a suffix crash from one omitted send at the EFF and EOT boundaries", () => {
-+    expect(rowFor("suffix", { omit: ["a"], crash: null }).available).toStrictEqual(["b", "p"]);
-+    expect(rowFor("suffix", { omit: [], crash: 2 }).available).toStrictEqual(["a", "p"]);
-+    expect(rowFor("suffix", { omit: [], crash: 1 }).available).toStrictEqual(["p"]);
-+    expect(() => rowFor("suffix", { omit: ["b"], crash: null })).toThrow("Illegal omission");
-+    expect(() => rowFor("suffix", { omit: ["p"], crash: null })).toThrow("Illegal omission");
-+    expect(() => rowFor("suffix", { omit: ["a", "a"], crash: null })).toThrow("Illegal omission");
-+    expect(() => rowFor("suffix", { omit: [], crash: 3 })).toThrow("Illegal omission");
-+    expect(() => schedules("suffix", { eff: 2, eot: 2 })).toThrow("EFF < EOT");
-+    expect(schedules("suffix", { eff: 0, eot: 3 })).toHaveLength(3);
-+    expect(rowFor("suffix", { omit: [], crash: null }, { eff: 1, eot: 2 }).deleted).toStrictEqual([]);
-+    expect(rowFor("suffix", { omit: [], crash: null }, { eff: 1, eot: 2 }).available).toStrictEqual([]);
-+    expect(tableFor("suffix").violations.minimalActions).toStrictEqual(["-a,S@2", "S@1"]);
-+    expect(tableFor("suffix").violations.minimalClocks).toStrictEqual(["a,b"]);
-+  });
-+
-+  it("refuses to substitute a different crash schedule with identical deleted clocks", () => {
-+    const one = { omit: ["a"], crash: 1 };
-+    const two = { omit: ["a"], crash: 2 };
-+    const encoded = JSON.stringify(suffixWitness(one));
-+    const recorded: unknown = JSON.parse(encoded);
-+    expect(rowFor("suffix", one).deleted).toStrictEqual(rowFor("suffix", two).deleted);
-+    expect(confirmsSuffixRow(one, recorded)).toBe(true);
-+    expect(confirmsSuffixRow(two, recorded)).toBe(false);
-+    expect(confirmsSuffixRow(one, recorded, { eff: 2, eot: 4 })).toBe(false);
-+  });
-+
-+  it("keeps lost preconditions apart from goal loss and refuses an unsuccessful control", () => {
-+    const table = tableFor("pre-loss");
-+    expect(table.falsifiers.schedules).toStrictEqual(["-p,-q", "-q"]);
-+    expect(table.violations.schedules).toStrictEqual(["-q"]);
-+    expect(table.inapplicable).toStrictEqual(["-p", "-p,-q"]);
-+    expect(assessClockSets("pre-loss", "goal", [["p", "q"]]).allReportedAreFalsifiers).toBe(true);
-+    expect(assessClockSets("pre-loss", "property", [["p", "q"]]).allReportedAreFalsifiers).toBe(false);
-+    const late = tableFor("budget", { eff: 0, eot: 1 });
-+    expect(late.coverage).toBe("no-baseline");
-+    expect(late.falsifiers.schedules).toStrictEqual([]);
-+    expect(late.violations.minimalClocks).toBeNull();
-+    const noPre = tableFor("pre-loss", { eff: 1, eot: 2 });
-+    expect(noPre.rows.ok).toStrictEqual(["0", "q", false, true, "inapplicable"]);
-+    expect(noPre.coverage).toBe("no-baseline");
-+    expect(noPre.violations.minimalActions).toBeNull();
-+  });
-+
-+  it("rejects failure closure across negation and never fills an unknown guard with false", () => {
-+    expect(rowFor("guard", { omit: ["a"], crash: null }).goal).toBe(false);
-+    expect(rowFor("guard", { omit: ["a", "s"], crash: null }).goal).toBe(true);
-+    expect(assessClockSets("guard", "goal", [["a", "s"]]).coversEveryMinimum).toBe(false);
-+    expect(rowFor("unknown", { omit: ["a"], crash: null }).verdict).toBe("unknown");
-+    expect(tableFor("unknown").coverage).toBe("partial");
-+    expect(assessClockSets("unknown", "goal", []).coversEveryMinimum).toBeNull();
-+  });
-+
-+  it("accounts for queried, inferred and open assignments at every prefix budget", () => {
-+    for (const [steps, expected] of gold.prefixes.entries()) {
-+      const { trace, input: echoed, ...actual } = budgetReference({ ...input, steps });
-+      expect(echoed.steps).toBe(steps);
-+      expect(trace).toHaveLength(steps);
-+      expect(actual).toStrictEqual(expected);
-+    }
-+    const whole = budgetReference(input);
-+    expect(whole.trace.map((s) => s.menu)).toStrictEqual([["ok"], ["-a", "-a,-b"], ["-a,-b"]]);
-+    expect(whole.trace.map((s) => [s.winner, s.witness])).toStrictEqual([
-+      ["ok", "a"], ["-a", "b"], ["-a,-b", null],
-+    ]);
-+    const partial = { ...input, steps: 2 };
-+    expect(confirmsBudgetReplay(partial, budgetReference(partial))).toBe(false);
-+  });
-+
-+  it("recomputes a complete JSON trace and rejects false winners, proofs, order and termination", () => {
-+    const trace = budgetReference(input);
-+    const encoded = JSON.stringify(trace);
-+    const roundTrip: unknown = JSON.parse(encoded);
-+    expect(confirmsBudgetReplay(input, roundTrip)).toBe(true);
-+    const baseline = present(trace.trace[0]);
-+    const trial = present(trace.trace[1]);
-+    const last = present(trace.trace[2]);
-+    expect(trial.menu).toContain(last.winner);
-+    expect(confirmsBudgetReplay(input, { ...trace, trace: [baseline, { ...trial, winner: last.winner, row: last.row, witness: null }, last] })).toBe(false);
-+    expect(confirmsBudgetReplay(input, { ...trace, trace: [{ ...baseline, witness: "b" }, trial, last] })).toBe(false);
-+    expect(confirmsBudgetReplay(input, { ...trace, trace: [baseline, last, trial] })).toBe(false);
-+    expect(confirmsBudgetReplay(input, { ...trace, trace: [baseline, trial] })).toBe(false);
-+    expect(confirmsBudgetReplay(input, { ...trace, trace: [baseline, trial, last, last] })).toBe(false);
-+    const changed = { ...input, firstProof: "b" } as const;
-+    expect(confirmsBudgetReplay(changed, roundTrip)).toBe(false);
-+    expect(confirmsBudgetReplay(changed, { ...trace, input: changed })).toBe(false);
-+  });
-+});
-diff --git a/scripts/qa/chaos-claw/molly-schedule-oracle.ts b/scripts/qa/chaos-claw/molly-schedule-oracle.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..9e362bf61d1ec745796086a9a89ee5138cacba41
---- /dev/null
-+++ b/scripts/qa/chaos-claw/molly-schedule-oracle.ts
-@@ -0,0 +1,223 @@
-+import { isDeepStrictEqual } from "node:util";
-+
-+export type CaseId = "overlap" | "suffix" | "pre-loss" | "guard" | "unknown" | "budget";
-+export type Truth = boolean | "unknown";
-+type Verdict = "holds" | "violated" | "inapplicable" | "unknown";
-+type Clock = Readonly<{ id: string; from: string; to: string; sent: number; arrives: number }>;
-+export type Schedule = Readonly<{ omit: readonly string[]; crash: number | null }>;
-+export type Window = Readonly<{ eff: number; eot: number }>;
-+const normal: Window = { eff: 2, eot: 3 };
-+const ids = (id: CaseId): readonly string[] => {
-+  switch (id) {
-+    case "overlap": return ["a", "b", "c"];
-+    case "suffix": return ["a", "b", "p"];
-+    case "pre-loss": return ["p", "q"];
-+    case "guard": return ["a", "s"];
-+    case "unknown": return ["a"];
-+    case "budget": return ["a", "b"];
-+  }
-+};
-+
-+function clocks(id: CaseId): Clock[] {
-+  if (id === "suffix") {
-+    return [
-+      { id: "a", from: "S", to: "R", sent: 1, arrives: 3 },
-+      { id: "b", from: "S", to: "T", sent: 2, arrives: 3 },
-+      { id: "p", from: "P", to: "U", sent: 2, arrives: 3 },
-+    ];
-+  }
-+  return ids(id).map((key) => ({
-+    id: key, from: key, to: "R", sent: 1, arrives: id === "pre-loss" && key === "p" ? 3 : 2,
-+  }));
-+}
-+
-+function eligible(id: CaseId, w: Window): Clock[] {
-+  if (!Number.isSafeInteger(w.eff) || !Number.isSafeInteger(w.eot) ||
-+      w.eff < 0 || w.eff >= w.eot) {
-+    throw new RangeError("Require 0 <= EFF < EOT");
-+  }
-+  return clocks(id).filter((c) => c.sent < w.eff && !(id === "suffix" && c.id === "p"));
-+}
-+
-+function onsets(id: CaseId, w: Window): (number | null)[] {
-+  return id === "suffix" ? [null, ...[1, 2].filter((n) => n < w.eot)] : [null];
-+}
-+
-+export function schedules(id: CaseId, w: Window = normal): Schedule[] {
-+  let subsets: string[][] = [[]];
-+  for (const c of eligible(id, w)) {
-+    subsets = subsets.concat(subsets.map((s) => [...s, c.id]));
-+  }
-+  return subsets.flatMap((omit) => onsets(id, w).map((crash) => ({ omit, crash })));
-+}
-+
-+const code = (atoms: readonly string[], empty: string) => atoms.toSorted().join(",") || empty;
-+function actions(s: Schedule): string[] {
-+  return [...s.omit.map((atom) => "-" + atom), ...(s.crash === null ? [] : ["S@" + s.crash])];
-+}
-+
-+function predicates(id: CaseId, present: ReadonlySet<string>): readonly [Truth, Truth] {
-+  const has = (v: string) => present.has(v);
-+  switch (id) {
-+    case "overlap": return [true, has("a") && (has("b") || has("c"))];
-+    case "suffix": return [has("p"), has("a") || has("b")];
-+    case "pre-loss": return [has("p"), has("q")];
-+    case "guard": return [true, has("a") || !has("s")];
-+    case "unknown": return [true, has("a") ? true : "unknown"];
-+    case "budget": return [true, has("a") || has("b")];
-+  }
-+}
-+
-+function disposition(pre: Truth, goal: Truth): Verdict {
-+  if (pre === false) {
-+    return "inapplicable";
-+  }
-+  if (pre === "unknown" || goal === "unknown") {
-+    return "unknown";
-+  }
-+  return goal ? "holds" : "violated";
-+}
-+
-+export function rowFor(id: CaseId, s: Schedule, w: Window = normal) {
-+  const allowed = eligible(id, w).map((c) => c.id);
-+  if (new Set(s.omit).size !== s.omit.length || !s.omit.every((key) => allowed.includes(key)) ||
-+      !onsets(id, w).includes(s.crash)) {
-+    throw new RangeError("Illegal omission or crash choice");
-+  }
-+  const facts = clocks(id);
-+  const deleted = facts.filter((c) => s.omit.includes(c.id) ||
-+    (s.crash !== null && c.from === "S" && c.sent >= s.crash)).map((c) => c.id);
-+  const available = facts.filter((c) => !deleted.includes(c.id) && c.arrives <= w.eot).map((c) => c.id);
-+  const [pre, goal] = predicates(id, new Set(available));
-+  return { key: code(actions(s), "ok"), actions: actions(s).toSorted(), deleted, available,
-+    pre, goal, verdict: disposition(pre, goal) };
-+}
-+
-+type Row = ReturnType<typeof rowFor>;
-+const keys = (rows: readonly Row[]) => rows.map((r) => r.key).toSorted();
-+
-+function minimal(sets: readonly (readonly string[])[], empty: string): string[] {
-+  const minimalCodes = sets.filter((s) => !sets.some((other) =>
-+    other.length < s.length && other.every((v) => s.includes(v)))).map((s) => code(s, empty));
-+  return [...new Set(minimalCodes)].toSorted();
-+}
-+
-+export function tableFor(id: CaseId, w: Window = normal) {
-+  const rows = schedules(id, w).map((s) => rowFor(id, s, w));
-+  const base = rowFor(id, { omit: [], crash: null }, w);
-+  const qualified = base.pre === true && base.goal === true;
-+  const coverage = !qualified ? "no-baseline" :
-+    rows.some((r) => r.goal === "unknown" || r.pre === "unknown") ? "partial" : "complete";
-+  const falsifiers = rows.filter((r) => qualified && r.goal === false);
-+  const violations = rows.filter((r) => qualified && r.verdict === "violated");
-+  const summarize = (hits: Row[]) => ({
-+    schedules: keys(hits),
-+    minimalActions: coverage === "complete" ? minimal(hits.map((r) => r.actions), "ok") : null,
-+    minimalClocks: coverage === "complete" ? minimal(hits.map((r) => r.deleted), "0") : null,
-+  });
-+  return {
-+    id, window: { ...w }, coverage,
-+    rows: Object.fromEntries(rows.map((r) => [r.key, [
-+      code(r.deleted, "0"), code(r.available, "0"), r.pre, r.goal, r.verdict,
-+    ]])),
-+    falsifiers: summarize(falsifiers), violations: summarize(violations),
-+    inapplicable: keys(rows.filter((r) => r.verdict === "inapplicable")),
-+    unknown: keys(rows.filter((r) => r.verdict === "unknown")),
-+  };
-+}
-+
-+type OverlapFiring = "ab" | "ab-alias" | "ac";
-+export function overlapWitnesses(omit: readonly string[], seen: readonly OverlapFiring[] = ["ab", "ac"]): string[] {
-+  const { available } = rowFor("overlap", { omit, crash: null });
-+  const routes = seen.map((name) => {
-+    switch (name) {
-+      case "ab":
-+      case "ab-alias":
-+        return "b";
-+      case "ac":
-+        return "c";
-+      default:
-+        throw new RangeError("Unknown proof label");
-+    }
-+  })
-+    .filter((v) => available.includes("a") && available.includes(v)).map((v) => "a," + v);
-+  return [...new Set(routes)].toSorted();
-+}
-+
-+type BudgetInput = Readonly<{ seed: string; steps: number; firstProof: "a" | "b" }>;
-+const budgetDomain = ["ok", "-a", "-b", "-a,-b"] as const;
-+type BudgetKey = (typeof budgetDomain)[number];
-+const budgetOmissions: Readonly<Record<BudgetKey, readonly string[]>> = {
-+  ok: [], "-a": ["a"], "-b": ["b"], "-a,-b": ["a", "b"],
-+};
-+
-+export function budgetReference(input: BudgetInput) {
-+  if (!Number.isSafeInteger(input.steps) || input.steps < 0 || input.steps > 3 ||
-+      input.seed !== "finite-prefix-1" || !["a", "b"].includes(input.firstProof)) {
-+    throw new RangeError("Unsupported reference policy or budget");
-+  }
-+  const trace: { menu: string[]; winner: string; row: Row; witness: string | null }[] = [];
-+  const known = new Set<string>();
-+  const queried = new Set<string>();
-+  const knownFailure = new Set<string>();
-+  const inferSurvival = (k: BudgetKey) => [...known].some((v) => !budgetOmissions[k].includes(v));
-+  const openKeys = () => budgetDomain.filter((k) => !queried.has(k) && !inferSurvival(k));
-+  for (let step = 0; step < input.steps; step++) {
-+    const menu: BudgetKey[] = step === 0 ? ["ok"] : openKeys();
-+    if (!menu.length) {
-+      break;
-+    }
-+    const winner = menu[0];
-+    if (winner === undefined) {
-+      throw new Error("Unbound reference choice");
-+    }
-+    const row = rowFor("budget", { omit: budgetOmissions[winner], crash: null });
-+    const preferred = input.firstProof === "a" ? ["a", "b"] : ["b", "a"];
-+    const witness = preferred.find((v) => row.available.includes(v)) ?? null;
-+    trace.push({ menu: [...menu], winner, row, witness });
-+    queried.add(winner);
-+    if (witness !== null) {
-+      known.add(witness);
-+    } else if (row.goal === false) {
-+      knownFailure.add(winner);
-+    }
-+  }
-+  const open = openKeys();
-+  return {
-+    input: { ...input }, trace, queried: [...queried].toSorted(),
-+    inferred: budgetDomain.filter((k) => !queried.has(k) && inferSurvival(k)).toSorted(),
-+    failures: [...knownFailure].toSorted(), open: open.toSorted(),
-+    status: open.length ? "incomplete" : "counterexample",
-+  };
-+}
-+
-+export function confirmsBudgetReplay(input: BudgetInput, recorded: unknown): boolean {
-+  const fresh = budgetReference(input);
-+  return fresh.status !== "incomplete" && isDeepStrictEqual(recorded, fresh);
-+}
-+
-+export function suffixWitness(schedule: Schedule, w: Window = normal) {
-+  return { caseId: "suffix", window: { ...w }, clocks: clocks("suffix"), row: rowFor("suffix", schedule, w) };
-+}
-+
-+export function confirmsSuffixRow(expected: Schedule, recorded: unknown, w: Window = normal): boolean {
-+  return isDeepStrictEqual(recorded, suffixWitness(expected, w));
-+}
-+
-+export function assessClockSets(id: CaseId, target: "goal" | "property", reported: readonly (readonly string[])[]) {
-+  const table = tableFor(id);
-+  const summary = target === "goal" ? table.falsifiers : table.violations;
-+  const actual = new Set(schedules(id).map((s) => rowFor(id, s))
-+    .filter((row) => summary.schedules.includes(row.key)).map((row) => code(row.deleted, "0")));
-+  const values = reported.map((set) => code(set, "0"));
-+  const valid = reported.every((set) => new Set(set).size === set.length) &&
-+    new Set(values).size === values.length && values.every((v) => actual.has(v)) &&
-+    reported.every((set) => set.every((v) => ids(id).includes(v)));
-+  const minima = summary.minimalClocks;
-+  return {
-+    allReportedAreFalsifiers: table.coverage === "no-baseline" ? null : valid,
-+    coversEveryMinimum: minima === null ? null : valid && minima.every((m) =>
-+      reported.some((set) => m.split(",").every((v) => set.includes(v)))),
-+    exactlyMinimal: minima === null ? null : valid && isDeepStrictEqual(values.toSorted(), minima),
-+  };
-+}
-diff --git a/scripts/qa/chaos-claw/observed-lineage.test.ts b/scripts/qa/chaos-claw/observed-lineage.test.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..caa5e759ccfd745cfbe00c071392d0d0c4e16cdc
---- /dev/null
-+++ b/scripts/qa/chaos-claw/observed-lineage.test.ts
-@@ -0,0 +1,53 @@
-+import { describe, expect, it } from "vitest";
-+import { extractObserved, verifyFreshTrace, type ProofTrace } from "./observed-lineage.js";
-+
-+function episode(epoch: string): ProofTrace {
-+  const id = (name: string) => epoch + ":" + name;
-+  const goal = id("delivered");
-+  return {
-+    epoch,
-+    goal,
-+    roots: ["ledger", "inline", "point", "decoy"].map(id),
-+    firings: [
-+      { rule: "read", inputs: [id("ledger"), id("inline")], output: id("a"), source: id("page") },
-+      { rule: "select", inputs: [id("a")], output: goal, source: id("callback1") },
-+      { rule: "read", inputs: [id("ledger"), id("point")], output: id("a"), source: id("get") },
-+      { rule: "select", inputs: [id("a")], output: goal, source: id("callback2") },
-+      { rule: "read", inputs: [id("decoy")], output: id("b"), source: id("other") },
-+    ],
-+  };
-+}
-+
-+describe("observed proof derivations", () => {
-+  it("attributes only routes consumed by the selected occurrence at its firing tick", () => {
-+    const trace = episode("run");
-+    const prefix = extractObserved({ ...trace, firings: trace.firings.slice(0, 3) });
-+    expect(prefix.supports.map((s) => s.members)).toEqual([["run:inline", "run:ledger"]]);
-+    const full = extractObserved(trace);
-+    expect(full.structure).toEqual({
-+      scope: "known-only",
-+      cuts: [["run:ledger"], ["run:inline", "run:point"]],
-+    });
-+    expect(full.supports.map((s) => s.members)).toEqual([
-+      ["run:inline", "run:ledger"],
-+      ["run:ledger", "run:point"],
-+    ]);
-+  });
-+  it("deduplicates rereads without treating them as new independent causes", () => {
-+    const trace = episode("run");
-+    const first = trace.firings.slice(0, 2);
-+    const repeat = { rule: "select", inputs: ["run:a"], output: trace.goal, source: "run:again" };
-+    expect(extractObserved({ ...trace, firings: [...first, repeat] }).supports).toHaveLength(1);
-+    expect(() => extractObserved({ ...trace, firings: [...first, ...first] })).toThrow();
-+  });
-+  it("cannot replace missing premises with a future firing, a replay or an unobserved goal", () => {
-+    const a = episode("first");
-+    const b = episode("other");
-+    expect(verifyFreshTrace(a, b)).toBe(true);
-+    expect(verifyFreshTrace(a, a)).toBe(false);
-+    expect(verifyFreshTrace(a, { ...b, firings: b.firings.slice(0, 2) })).toBe(false);
-+    expect(() => extractObserved({ ...b, firings: b.firings.toReversed() })).toThrow();
-+    expect(() => extractObserved({ ...a, goal: "first:absent" })).toThrow();
-+    expect(() => extractObserved({ ...a, firings: [...a.firings, ...b.firings] })).toThrow();
-+  });
-+});
 diff --git a/scripts/qa/chaos-claw/observed-lineage.ts b/scripts/qa/chaos-claw/observed-lineage.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351a274ce04
@@ -1795,804 +757,3 @@ index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351
 +    throw error;
 +  }
 +}
-diff --git a/src/agents/subagents/announce/subagent-announce.requester-settle-firings.test-support.ts b/src/agents/subagents/announce/subagent-announce.requester-settle-firings.test-support.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..abff4aa05ca891e3a15ec814b6f9ed02755af748
---- /dev/null
-+++ b/src/agents/subagents/announce/subagent-announce.requester-settle-firings.test-support.ts
-@@ -0,0 +1,202 @@
-+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import type { AgentTurnStartRequest } from "../../../gateway/agent-turn/agent-turn-start-request.types.js";
-+import { getExistingSessionControllerMailbox } from "../../../sessions/session-controller.mailbox.js";
-+import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
-+import type { SubagentAnnounceDirectParams } from "./subagent-announce-dispatch.js";
-+import type { maybeWakeRequesterAfterAllChildrenSettled } from "./subagent-announce.requester-settle-wake.js";
-+
-+type Wake = Parameters<typeof maybeWakeRequesterAfterAllChildrenSettled>[0];
-+type Firing = { rule: string; output: string; inputs: string[]; source: string };
-+type ProofTrace = { epoch: string; goal: string; roots: string[]; firings: Firing[] };
-+type Endpoint = { child: string; parent: string; continuation: string; batch: string; input: string };
-+type Fact = { kind: "accepted" | "stock-consumed"; continuation: string };
-+type Certificate = {
-+  trace: ProofTrace;
-+  target: { child: string; parent: string; generation: number; continuation: string; batch: string };
-+  decoy: string;
-+  envelope: Endpoint;
-+  transition: { child: string; generation: number; continuation: string };
-+  requester: Endpoint;
-+  deliveryFacts: Fact[];
-+  boundary: "wake-selection-only";
-+  submission: "not-observed";
-+  persistence: "not-observed";
-+};
-+
-+function need(condition: unknown, tag: string): asserts condition {
-+  if (!condition) {
-+    throw new Error(tag);
-+  }
-+}
-+
-+const receiptInputs = new WeakMap<Fact, string>();
-+
-+export function requireConsumption(c: Certificate) {
-+  need(c.deliveryFacts.some((f) =>
-+    f.kind === "stock-consumed" && f.continuation === c.requester.continuation &&
-+    receiptInputs.get(f) === c.requester.input,
-+  ), "missing-stock-consumption");
-+}
-+
-+export function auditSelection(c: Certificate) {
-+  const { trace, target, envelope, transition, requester } = c;
-+  const id = (role: string) => trace.epoch + ":" + role;
-+  const opaque = (role: string, value: string) => {
-+    const prefix = id(role + "-");
-+    return value.startsWith(prefix) && /^[0-9a-f]{64}$/.test(value.slice(prefix.length));
-+  };
-+  need(/^[a-z0-9-]{1,64}$/.test(trace.epoch) && opaque("child", target.child) &&
-+    opaque("child", c.decoy) && opaque("parent", target.parent) && opaque("batch", target.batch) &&
-+    opaque("continuation", target.continuation) && opaque("input", envelope.input), "opaque-source");
-+  need(c.boundary === "wake-selection-only" && c.submission === "not-observed" &&
-+    c.persistence === "not-observed", "unsupported-boundary");
-+  need(target.child !== c.decoy && [envelope.child, transition.child, requester.child]
-+    .every((token) => token === target.child), "child-binding");
-+  need(Number.isSafeInteger(target.generation) && transition.generation === target.generation,
-+    "wrong-generation");
-+  need([envelope.continuation, transition.continuation, requester.continuation]
-+    .every((token) => token === target.continuation), "continuation-binding");
-+  need(envelope.parent === target.parent && requester.parent === target.parent &&
-+    envelope.batch === target.batch && requester.batch === target.batch &&
-+    envelope.input === requester.input, "reserved-input-binding");
-+  need(c.deliveryFacts.length === 1 && c.deliveryFacts[0]?.kind === "accepted" &&
-+    c.deliveryFacts[0].continuation === requester.continuation, "fixture-disposition");
-+  need(trace.roots.length === 1 && trace.roots[0] === id("child-a") &&
-+    trace.goal === id("wake-selected-a"), "wrong-goal");
-+  const steps = [
-+    ["observe-wake", "wake", ["child-a"]],
-+    ["observe-batch", "batch", ["wake"]],
-+    ["receive-input", "received", ["wake"]],
-+    ["verify-selection", "wake-selected-a", ["batch", "received"]],
-+  ] as const;
-+  need(trace.firings.length === steps.length, "incomplete-trace");
-+  for (const [i, [rule, output, inputs]] of steps.entries()) {
-+    const f = trace.firings[i];
-+    need(f && f.rule === rule && f.output === id(output) && f.source === id("source-" + output) &&
-+      f.inputs.length === inputs.length && inputs.every((v, j) => f.inputs[j] === id(v)), "broken-trace");
-+  }
-+  const strip = (value: string) => value.slice(trace.epoch.length + 1);
-+  return { goal: strip(trace.goal), roots: trace.roots.map(strip), firings: trace.firings.map((f) => ({
-+    rule: f.rule, output: strip(f.output), inputs: f.inputs.map(strip), source: strip(f.source),
-+  })) };
-+}
-+
-+export function observeChildWake(
-+  epoch: string, child: SubagentRunRecord, sibling: SubagentRunRecord, parentId: string,
-+) {
-+  const id = (role: string) => epoch + ":" + role;
-+  const tag = (kind: string, ...parts: string[]) =>
-+    epoch + ":" + kind + "-" + sha256Hex(JSON.stringify([epoch, kind, ...parts]));
-+  const childToken = (r: { runId: string; sessionKey: string }) => tag("child", r.runId, r.sessionKey);
-+  const fromRegistry = (r: SubagentRunRecord) => childToken({ runId: r.runId, sessionKey: r.childSessionKey });
-+  const generation = child.requesterSettleWake?.rearmGeneration;
-+  need(generation !== undefined && child.requesterAgentId &&
-+    child.requesterSessionKey === sibling.requesterSessionKey &&
-+    child.runId !== sibling.runId && child.childSessionKey !== sibling.childSessionKey &&
-+    child.completion?.resultText && child.completion.resultText === sibling.completion?.resultText &&
-+    child.execution.outcome?.status === "ok" && sibling.execution.outcome?.status === "ok" &&
-+    sibling.execution.endedAt !== undefined && sibling.execution.endedAt < child.createdAt &&
-+    sibling.requesterSettleWake?.rearmGeneration === generation, "decoy-premise");
-+  const sharedText = child.completion.resultText;
-+  const parent = child.requesterSessionKey;
-+  const batchKey = ["requester-settle", child.requesterAgentId, parent, child.runId, "yield-" + generation].join(":");
-+  const continuation = "announce:" + batchKey;
-+  need(continuation.length <= 256 && child.requesterSettleWake?.attemptCount === 0 &&
-+    child.requesterSettleWake.batchRunIds === undefined, "first-wave-premise");
-+  const target = { child: fromRegistry(child), parent: tag("parent", parent, parentId), generation,
-+    continuation: tag("continuation", continuation), batch: tag("batch", batchKey) };
-+  const decoy = fromRegistry(sibling);
-+  const trace: ProofTrace = { epoch, goal: id("wake-selected-a"), roots: [id("child-a")], firings: [] };
-+  const fire = (rule: string, role: string, inputs: string[]) => {
-+    const output = id(role);
-+    trace.firings.push({ rule, output, inputs, source: id("source-" + role) });
-+    return output;
-+  };
-+  const reserved = new WeakMap<NonNullable<AgentTurnStartRequest["controllerInput"]>, string>();
-+  let offer: { value: Endpoint; node: string } | undefined;
-+  let batch: { value: Certificate["transition"]; node: string } | undefined;
-+  let receiver: { value: Endpoint; node: string } | undefined;
-+  const deliveryFacts: Fact[] = [];
-+
-+  function atEnvelope(p: SubagentAnnounceDirectParams) {
-+    const completions = p.subagentCompletions;
-+    const selected = completions?.[0];
-+    const input = p.controllerInput;
-+    need(!offer && completions?.length === 1 && selected && !selected.outcome &&
-+      childToken(selected) === target.child && p.sourceSessionKey === selected.sessionKey &&
-+      p.settleWakeSourceSessionKeys?.length === 1 && p.settleWakeSourceSessionKeys[0] === selected.sessionKey &&
-+      p.sourceTool === "subagent_settle" && p.targetRequesterSessionKey === parent &&
-+      p.triggerMessage.includes(sharedText), "wake-selection");
-+    need(input?.target?.sessionKey === parent && input.target.incarnation === parentId &&
-+      input.sourceTurnId === batchKey && input.protocolRunId === continuation &&
-+      p.directIdempotencyKey === continuation && input.instance.id &&
-+      typeof input.onTranscriptCommitted === "function", "reserved-input");
-+    const mailbox = getExistingSessionControllerMailbox(parent, input.target);
-+    need(mailbox && mailbox === input.mailbox && mailbox.entries.includes(input), "missing-reservation");
-+    const node = fire("observe-wake", "wake", [id("child-a")]);
-+    reserved.set(input, node);
-+    offer = { node, value: { child: childToken(selected), parent: tag("parent", p.targetRequesterSessionKey, input.target.incarnation),
-+      batch: tag("batch", input.sourceTurnId), continuation: tag("continuation", p.directIdempotencyKey),
-+      input: tag("input", input.instance.id) } };
-+  }
-+
-+  const atBatch: Wake["transitionBatch"] = (rows, state, _publish, waiting) => {
-+    const [entry] = rows;
-+    need(offer && !batch && rows.length === 1 && entry && state.status === "dispatching" &&
-+      state.rearmGeneration !== undefined && state.batchRunIds?.length === 1 &&
-+      state.batchRunIds[0] === entry.runId && waiting?.state === "waiting" &&
-+      waiting.runId === state.privateInput?.runId && typeof waiting.runId === "string", "dispatch-batch");
-+    batch = { node: fire("observe-batch", "batch", [offer.node]), value: {
-+      child: fromRegistry(entry), generation: state.rearmGeneration, continuation: tag("continuation", waiting.runId),
-+    } };
-+  };
-+
-+  function atRequester(turn: AgentTurnStartRequest) {
-+    const { controllerInput: input, preflight: { request } } = turn;
-+    const node = input && reserved.get(input);
-+    const selected = turn.subagentCompletions?.[0];
-+    need(offer && batch && !receiver && input && node === offer.node &&
-+      turn.subagentCompletions?.length === 1 && selected && !selected.outcome &&
-+      turn.settleWakeReplay?.sourceSessionKeys.length === 1 &&
-+      turn.settleWakeReplay.sourceSessionKeys[0] === selected.sessionKey &&
-+      request.inputProvenance?.sourceSessionKey === selected.sessionKey &&
-+      request.inputProvenance.sourceTool === "subagent_settle" && request.sessionKey === parent &&
-+      request.message.includes(sharedText) &&
-+      input.target?.incarnation === parentId && input.sourceTurnId === batchKey &&
-+      request.idempotencyKey === input.protocolRunId && typeof request.idempotencyKey === "string",
-+      "requester-handoff");
-+    receiver = { node: fire("receive-input", "received", [node]), value: {
-+      child: childToken(selected), parent: tag("parent", request.sessionKey, input.target.incarnation),
-+      continuation: tag("continuation", request.idempotencyKey), batch: tag("batch", input.sourceTurnId),
-+      input: tag("input", input.instance.id),
-+    } };
-+  }
-+
-+  function accepted(payload: unknown) {
-+    const ack = asRecord(payload);
-+    need(receiver && ack.status === "accepted" && ack.runId === continuation, "unbound-ack");
-+    deliveryFacts.push({ kind: "accepted", continuation: tag("continuation", continuation) });
-+  }
-+
-+  const recordRequesterDelivery: NonNullable<Wake["recordRequesterDelivery"]> = async (rows, fact) => {
-+    const [entry] = rows;
-+    need(receiver && rows.length === 1 && entry && fromRegistry(entry) === target.child &&
-+      fact.state === "consumed" && fact.runId === continuation, "unexpected-receipt");
-+    need(entry.requesterSettleWake?.rearmGeneration === generation, "receipt-generation");
-+    const seen: Fact = { kind: "stock-consumed", continuation: tag("continuation", fact.runId) };
-+    receiptInputs.set(seen, receiver.value.input);
-+    deliveryFacts.push(seen);
-+  };
-+
-+  function finish(): Certificate {
-+    need(offer && batch && receiver, "incomplete-wake");
-+    fire("verify-selection", "wake-selected-a", [batch.node, receiver.node]);
-+    const c: Certificate = { trace, target, decoy, envelope: offer.value, transition: batch.value,
-+      requester: receiver.value, deliveryFacts, boundary: "wake-selection-only",
-+      submission: "not-observed", persistence: "not-observed" };
-+    auditSelection(c);
-+    return c;
-+  }
-+  return { atEnvelope, atBatch, atRequester, accepted, recordRequesterDelivery, finish };
-+}
-diff --git a/src/agents/subagents/announce/subagent-announce.requester-settle-firings.test.ts b/src/agents/subagents/announce/subagent-announce.requester-settle-firings.test.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..c671cbfaed7788fd734888eb5634750ec017ec4c
---- /dev/null
-+++ b/src/agents/subagents/announce/subagent-announce.requester-settle-firings.test.ts
-@@ -0,0 +1,150 @@
-+import "./subagent-announce.requester-settle-dispatch-mocks.test-support.js";
-+import { extractObserved, verifyFreshTrace } from "../../../../scripts/qa/chaos-claw/observed-lineage.js";
-+import { randomUUID } from "node:crypto";
-+import { afterEach, beforeEach, expect, it, vi } from "vitest";
-+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
-+import type { AgentTurnStartRequest } from "../../../gateway/agent-turn/agent-turn-start-request.types.js";
-+import { getExistingSessionControllerMailbox } from "../../../sessions/session-controller.mailbox.js";
-+import { subagentRuns } from "../registry/subagent-registry-memory.js";
-+import { captureRequesterSessionEntryCurrent } from "./subagent-announce-delivery.runtime.js";
-+import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
-+import {
-+  createRequesterSettleContext, deliver, loadRequester, registryRead, requesterSnapshot,
-+  settledChild, startTurn, useDirectDelivery, useRequesterSettleDispatchFixture, wakeParams, withGateway,
-+} from "./subagent-announce.requester-settle-dispatch.test-support.js";
-+import { auditSelection, observeChildWake, requireConsumption } from "./subagent-announce.requester-settle-firings.test-support.js";
-+import { maybeWakeRequesterAfterAllChildrenSettled } from "./subagent-announce.requester-settle-wake.js";
-+
-+useRequesterSettleDispatchFixture();
-+beforeEach(() => setRuntimeConfigSnapshot({}));
-+afterEach(() => clearRuntimeConfigSnapshot());
-+
-+it("binds the selected child wake to the reserved requester input without crediting its acknowledgement as consumption", async ({ task }) => {
-+  async function trial() {
-+    const epoch = randomUUID();
-+    const parent = "agent:main:fixture-" + randomUUID();
-+    const parentId = randomUUID();
-+    const requester = requesterSnapshot({}, { sessionId: parentId, updatedAt: 1 }, { sessionKey: parent });
-+    loadRequester.mockImplementation(async (key, agent) => {
-+      if (key !== parent || agent !== requester.agentId) {
-+        throw new Error("unknown-requester");
-+      }
-+      return requester;
-+    });
-+    vi.mocked(captureRequesterSessionEntryCurrent).mockImplementation(async (key, agent) => {
-+      if (key !== parent || agent !== requester.agentId) {
-+        throw new Error("unknown-requester");
-+      }
-+      return { readCurrent: () => requester.entry, release() {} };
-+    });
-+    useDirectDelivery(requester);
-+    startTurn.mockClear();
-+    deliver.mockClear();
-+    const makeChild = () => {
-+      const entry = settledChild();
-+      entry.runId = randomUUID();
-+      entry.childSessionKey = "agent:main:subagent:" + randomUUID();
-+      entry.requesterSessionKey = parent;
-+      entry.delivery = { status: "pending" };
-+      return entry;
-+    };
-+    const child = makeChild();
-+    const decoy = makeChild();
-+    decoy.createdAt = 10;
-+    decoy.execution.startedAt = 20;
-+    decoy.execution.endedAt = 30;
-+    if (!decoy.completion) {
-+      throw new Error("missing-decoy");
-+    }
-+    decoy.completion.capturedAt = 30;
-+    const observation = observeChildWake(epoch, child, decoy, parentId);
-+    const offered = [decoy, child];
-+    const context = createRequesterSettleContext();
-+    const ids = new Set<string>([epoch, parent, parentId, ...offered.flatMap((r) => [r.runId, r.childSessionKey])]);
-+    try {
-+      for (const row of offered) {
-+        subagentRuns.set(row.runId, row);
-+      }
-+      registryRead.listSubagentRunsForRequester.mockReturnValue(offered);
-+      deliver.mockImplementation((p: Parameters<typeof sendSubagentAnnounceDirectly>[0]) => {
-+        observation.atEnvelope(p);
-+        return sendSubagentAnnounceDirectly({ ...p, onAccepted: (payload) => {
-+          observation.accepted(payload);
-+          p.onAccepted?.(payload);
-+        } });
-+      });
-+      let received: AgentTurnStartRequest["controllerInput"];
-+      startTurn.mockImplementation(async (turn: AgentTurnStartRequest) => {
-+        observation.atRequester(turn);
-+        received = turn.controllerInput;
-+        const runId = turn.preflight.request.idempotencyKey;
-+        turn.io.emitAcceptance([true, { runId, status: "accepted" }, undefined], { runId });
-+        turn.io.emitFinal([true, { status: "ok", result: { payloads: [{ text: "Fixture response." }] } }, undefined]);
-+      });
-+      const complete = vi.fn<Parameters<typeof wakeParams>[1]>();
-+      const params = wakeParams(child, complete, { recordRequesterDelivery: observation.recordRequesterDelivery });
-+      const woke = await withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled({
-+        ...params,
-+        transitionBatch: async (...args) => {
-+          await params.transitionBatch(...args);
-+          await observation.atBatch(...args);
-+        },
-+      }));
-+      expect(woke).toBe(true);
-+      expect(startTurn).toHaveBeenCalledOnce();
-+      expect(deliver).toHaveBeenCalledOnce();
-+      expect(complete).toHaveBeenCalledOnce();
-+      expect(complete.mock.calls[0]?.[2]?.delivered).toBe(true);
-+      const certificate = observation.finish();
-+      if (!received?.target || !received.protocolRunId) {
-+        throw new Error("missing-received-input");
-+      }
-+      ids.add(received.instance.id);
-+      ids.add(received.protocolRunId);
-+      const mailbox = getExistingSessionControllerMailbox(parent, received.target);
-+      expect(mailbox?.entries.includes(received) ?? false).toBe(false);
-+
-+      const swapped = structuredClone(certificate);
-+      swapped.requester.child = swapped.decoy;
-+      expect(() => auditSelection(swapped)).toThrow("child-binding");
-+      const stale = structuredClone(certificate);
-+      stale.transition.generation++;
-+      expect(() => auditSelection(stale)).toThrow("wrong-generation");
-+      const ackOnly = structuredClone(certificate);
-+      expect(() => requireConsumption(ackOnly)).toThrow("missing-stock-consumption");
-+      const [ack] = ackOnly.deliveryFacts;
-+      if (!ack) {
-+        throw new Error("missing-control-ack");
-+      }
-+      ack.kind = "stock-consumed";
-+      expect(() => requireConsumption(ackOnly)).toThrow("missing-stock-consumption");
-+      return { certificate, ids };
-+    } finally {
-+      for (const row of offered) {
-+        subagentRuns.delete(row.runId);
-+      }
-+      registryRead.listSubagentRunsForRequester.mockReturnValue([]);
-+    }
-+  }
-+
-+  const first = await trial();
-+  const replay = await trial();
-+  expect([...first.ids].every((id) => !replay.ids.has(id))).toBe(true);
-+  expect(auditSelection(replay.certificate)).toEqual(auditSelection(first.certificate));
-+  const { trace: observed } = first.certificate;
-+  const { trace: repeated } = replay.certificate;
-+  expect(verifyFreshTrace(observed, repeated)).toBe(true);
-+  for (const trace of [observed, repeated]) {
-+    const proof = extractObserved(trace);
-+    expect(proof.supports.map(({ fact, members }) => [fact, members])).toEqual([[trace.goal, trace.roots]]);
-+    expect(proof.structure).toEqual({ scope: "known-only", cuts: [trace.roots] });
-+  }
-+  const spliced = structuredClone(repeated);
-+  const firstWake = observed.firings.at(0);
-+  if (!firstWake) {
-+    throw new Error("missing-wake");
-+  }
-+  spliced.firings[0] = firstWake;
-+  expect(verifyFreshTrace(observed, spliced)).toBe(false);
-+  Object.assign(task.meta, { childFiringsV1: { version: 1, first: first.certificate, replay: replay.certificate } });
-+});
-diff --git a/src/gateway/queued-chat-inputs.firings.test-support.ts b/src/gateway/queued-chat-inputs.firings.test-support.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..de39a65c7259e9a156e2657f5d0da199a1fc5c20
---- /dev/null
-+++ b/src/gateway/queued-chat-inputs.firings.test-support.ts
-@@ -0,0 +1,282 @@
-+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
-+import { loadTranscriptEventsFromDatabase, readTranscriptEventAtSeqInTransaction } from "../config/sessions/session-accessor.sqlite-read.js";
-+import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
-+import { readMessageIdempotencyKey } from "../config/sessions/transcript-message-identity.js";
-+import { withFreshOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-open.js";
-+import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
-+import { readQueuedChatInputAdmission } from "./queued-chat-input-admission.js";
-+
-+type Scope = { agentId: string; storePath: string; sessionId: string; sessionKey: string };
-+type Send = { alias: "a" | "b"; run: string; bytes: string };
-+type Firing = { rule: string; output: string; inputs: string[]; source: string };
-+type Trace = { epoch: string; goal: string; roots: string[]; firings: Firing[] };
-+type Dispatch = Parameters<typeof dispatchInboundMessage>[0];
-+
-+function need(value: unknown, label: string): asserts value {
-+  if (!value) {
-+    throw new Error(label);
-+  }
-+}
-+
-+function contentBytes(message: unknown) {
-+  const { role, content } = asRecord(message);
-+  const block = Array.isArray(content) && content.length === 1 ? asRecord(content[0]) : undefined;
-+  const text = typeof content === "string" ? content : block?.type === "text" ? block.text : undefined;
-+  need(role === "user" && typeof text === "string" && text.length > 0, "approved-text");
-+  return sha256Hex(Buffer.from(text, "utf8"));
-+}
-+
-+function sameScope(left: Scope, right: Scope) {
-+  return left.agentId === right.agentId && left.sessionKey === right.sessionKey &&
-+    left.sessionId === right.sessionId && isSameOpenClawAgentDatabasePath(left.storePath, right.storePath);
-+}
-+
-+type Custody = { input: string; run: string; seq: number; hash: string; key: string; bytes: string };
-+function custody(row: SessionPendingInputRow, target: Scope, send: Send): Custody {
-+  const message: unknown = JSON.parse(row.message_json);
-+  const key = readMessageIdempotencyKey(message);
-+  need(row.session_id === target.sessionId && row.session_key === target.sessionKey &&
-+    row.run_id === send.run && key === send.run + ":user" && row.idempotency_key === key &&
-+    row.state === "queued" && row.consumed_event_id === null && row.input_id &&
-+    Number.isSafeInteger(row.seq) && /^request:[0-9a-f]{64}$/.test(row.request_hash),
-+    "pending-identity");
-+  const bytes = contentBytes(message);
-+  need(bytes === send.bytes, "pending-bytes");
-+  return { input: row.input_id, run: send.run, seq: row.seq, hash: row.request_hash, key, bytes };
-+}
-+
-+export function checkedQueueBinding(row: Custody, seen: Custody) {
-+  need(row.input === seen.input && row.run === seen.run && row.seq === seen.seq &&
-+    row.hash === seen.hash && row.key === seen.key && row.bytes === seen.bytes, "dispatch-binding");
-+}
-+
-+const queueChain = [
-+  ["retain-input", "queued"],
-+  ["restore-input", "admission"],
-+  ["receive-recorder", "dispatch"],
-+  ["promote-fresh", "commit"],
-+  ["verify-stored-event", "verified-event"],
-+] as const;
-+
-+export function auditQueueTrace(trace: Trace, expectedAlias?: Send["alias"]) {
-+  const prefix = trace.epoch + ":";
-+  const local = (id: string) => {
-+    need(id.startsWith(prefix) && /^[a-z][a-z0-9-]*$/.test(id.slice(prefix.length)), "foreign-epoch");
-+    return id.slice(prefix.length);
-+  };
-+  need(trace.roots.length === 1, "request-root");
-+  const known = new Map<string, string>(trace.roots.map((root) => [local(root), "request"] as const));
-+  const [request] = trace.roots;
-+  need(request !== undefined, "request-root");
-+  const rootRole = local(request);
-+  need(rootRole === "request-a" || rootRole === "request-b", "request-root");
-+  const alias = rootRole === "request-a" ? "a" : "b";
-+  need(expectedAlias === undefined || expectedAlias === alias, "wrong-input-goal");
-+  need(trace.goal === prefix + "verified-event-" + alias, "wrong-input-goal");
-+  need(trace.firings.length === queueChain.length, "wrong-chain-length");
-+  let previous = request;
-+  const sources = new Set<string>();
-+  for (const [tick, firing] of trace.firings.entries()) {
-+    const source = local(firing.source);
-+    const output = local(firing.output);
-+    need(!sources.has(source) && !known.has(output), "duplicate-occurrence");
-+    const [input] = firing.inputs;
-+    need(firing.inputs.length === 1 && input !== undefined && known.has(local(input)), "missing-edge");
-+    if (firing.rule === "verify-stored-event") {
-+      need(known.get(local(input)) === "promote-fresh", "missing-commit-edge");
-+    }
-+    const step = queueChain[tick];
-+    need(step && firing.rule === step[0] && output === step[1] + "-" + alias &&
-+      source === "source-" + output, "wrong-chain-step");
-+    need(input === previous, firing.rule === "promote-fresh" ? "missing-recorder-edge" : "wrong-predecessor");
-+    previous = firing.output;
-+    known.set(output, firing.rule);
-+    sources.add(source);
-+  }
-+  need(trace.firings.at(-1)?.output === trace.goal && known.has(local(trace.goal)), "missing-goal");
-+  return {
-+    goal: local(trace.goal), roots: trace.roots.map(local),
-+    firings: trace.firings.map((f) => ({ ...f, output: local(f.output), inputs: f.inputs.map(local), source: local(f.source) })),
-+  };
-+}
-+
-+export type QueueCertificate = {
-+  trace: Trace;
-+  commit: { at: string; row: string };
-+  readback: { at: string; row: string };
-+};
-+
-+function rowOccurrence(
-+  epoch: string, agent: string, session: string, entry: string, seq: number,
-+  parent: string | null, message: unknown,
-+) {
-+  const key = readMessageIdempotencyKey(message);
-+  need(key !== null, "missing-occurrence-key");
-+  const tuple = ["queue-row-v2", epoch, agent, session, entry, seq, parent, key, contentBytes(message)];
-+  return epoch + ":row-" + sha256Hex(JSON.stringify(tuple));
-+}
-+
-+export function auditQueueCertificate(c: QueueCertificate, alias: Send["alias"]) {
-+  auditQueueTrace(c.trace, alias);
-+  const commit = c.trace.firings.find((f) => f.rule === "promote-fresh");
-+  const readback = c.trace.firings.at(-1);
-+  need(commit && readback && c.commit.at === commit.output && c.readback.at === readback.output,
-+    "certificate-location");
-+  const prefix = c.trace.epoch + ":row-";
-+  need(c.commit.row.startsWith(prefix) && /^[0-9a-f]{64}$/.test(c.commit.row.slice(prefix.length)) &&
-+    c.readback.row === c.commit.row, "row-join");
-+}
-+
-+type Witness = { trace: Trace; pending: Custody; dispatch: Custody; event: string; certificate: QueueCertificate };
-+export async function observeQueueFirings(params: {
-+  epoch: string;
-+  target: Scope;
-+  goalRun: string;
-+  sends: readonly Send[];
-+  rows: readonly SessionPendingInputRow[];
-+  restore: (receive: (input: Dispatch) => Promise<unknown>) => Promise<void>;
-+  inspect?: (a: Witness, b: Witness) => void;
-+}): Promise<Trace> {
-+  const { epoch, target, sends, rows } = params;
-+  need(/^[a-z0-9-]{1,64}$/.test(epoch) && sends.length === 2 && rows.length === 2, "queue-prefix");
-+  const records = sends.map((send) => {
-+    const matches = rows.filter((row) => row.run_id === send.run);
-+    const [row] = matches;
-+    need(matches.length === 1 && row, "pending-cardinality");
-+    const pending = custody(row, target, send);
-+    const id = (role: string) => epoch + ":" + role + "-" + send.alias;
-+    const request = id("request");
-+    const trace: Trace = { epoch, goal: id("verified-event"), roots: [request], firings: [] };
-+    const fire = (rule: string, role: string, input: string) => {
-+      const output = id(role);
-+      trace.firings.push({ rule, output, inputs: [input], source: id("source-" + role) });
-+      return output;
-+    };
-+    const accepted = fire("retain-input", "queued", request);
-+    return { send, pending, trace, fire, accepted };
-+  });
-+  const [a, b] = records;
-+  need(a && b && a.send.alias === "a" && b.send.alias === "b" && a.pending.seq < b.pending.seq &&
-+    a.pending.input !== b.pending.input && a.pending.run !== b.pending.run &&
-+    a.pending.bytes === b.pending.bytes, "distinct-equal-inputs");
-+  const database = { agentId: target.agentId, path: target.storePath };
-+  type Recorder = NonNullable<NonNullable<Dispatch["replyOptions"]>["userTurnTranscriptRecorder"]>;
-+  const recorderSources = new WeakMap<Recorder, string>();
-+  type Write = { dispatch: Custody; event: string; rawSeq: number; parent: string | null; node: string; occurrence: string };
-+  const writes = new Map<string, Write>();
-+
-+  async function receive({ replyOptions }: Dispatch) {
-+    const run = replyOptions?.runId;
-+    need(typeof run === "string", "dispatch-run");
-+    const admitted = readQueuedChatInputAdmission(run);
-+    const record = records.find((entry) => entry.send.run === run);
-+    const recorder = replyOptions?.userTurnTranscriptRecorder;
-+    need(record && admitted && recorder && !recorderSources.has(recorder) && !writes.has(run),
-+      "restored-dispatch");
-+    const { pending, fire } = record;
-+    const selected = admitted.target;
-+    need(sameScope(selected, target) && selected.runId === run && selected.requestHash === pending.hash &&
-+      "request:" + admitted.requestFingerprint === selected.requestHash, "restored-scope");
-+    const keyed = withFreshOpenClawAgentDatabaseReadOnly((db) => {
-+      const row = db.db.prepare(
-+        "SELECT seq, request_hash, consumed_event_id FROM session_pending_inputs WHERE session_key = ? AND session_id = ? AND input_id = ? AND run_id = ?",
-+      ).get(selected.sessionKey, selected.sessionId, selected.inputId, run);
-+      const prior = loadTranscriptEventsFromDatabase(db, target.sessionId).some((item) => {
-+        const event = asRecord(item);
-+        return event.id === selected.inputId || readMessageIdempotencyKey(event.message) === pending.key;
-+      });
-+      need(row && row.consumed_event_id === null && row.request_hash === selected.requestHash &&
-+        typeof row.seq === "number" && !prior, "not-unconsumed");
-+      return row.seq;
-+    }, database, { snapshot: true });
-+    need(keyed.found, "pending-read");
-+    const key = readMessageIdempotencyKey(selected.message);
-+    need(key !== null, "approved-key");
-+    const dispatch = { input: selected.inputId, run: selected.runId, seq: keyed.value,
-+      hash: selected.requestHash, key, bytes: contentBytes(selected.message) };
-+    checkedQueueBinding(pending, dispatch);
-+    const staged = recorder.getPendingInputMessage?.();
-+    need(!recorder.hasPersisted() && !recorder.hasRuntimePersistencePending() &&
-+      !recorder.getAdmissionReceipt() && recorder.isPendingInputConsumed?.() === false &&
-+      readMessageIdempotencyKey(staged) === key && contentBytes(staged) === dispatch.bytes,
-+      "recorder-not-fresh");
-+    const admission = fire("restore-input", "admission", record.accepted);
-+    recorderSources.set(recorder, fire("receive-recorder", "dispatch", admission));
-+    const committed = await recorder.persistApproved();
-+    need(committed, "missing-commit-return");
-+    need(committed.appended !== false, "reused-event");
-+    need(committed.appended === true, "unknown-append");
-+    const anchor = committed.admission;
-+    const actual = recorder.getAdmissionReceipt();
-+    need(actual && actual.entryId === anchor.entryId && actual.logicalTurnId === anchor.logicalTurnId &&
-+      actual.generation === anchor.generation && actual.rawSeq === anchor.rawSeq, "recorder-anchor");
-+    need(sameScope(target, anchor) && anchor.role === "user" && anchor.entryId === committed.messageId &&
-+      anchor.entryId === selected.inputId && anchor.idempotencyKey === key &&
-+      readMessageIdempotencyKey(committed.message) === key && contentBytes(committed.message) === dispatch.bytes,
-+      "returned-commit-binding");
-+    const source = recorderSources.get(recorder);
-+    need(source && !writes.has(run), "unbound-recorder-return");
-+    writes.set(run, { dispatch, event: anchor.entryId, rawSeq: anchor.rawSeq,
-+      parent: anchor.effectiveParentId, node: fire("promote-fresh", "commit", source),
-+      occurrence: rowOccurrence(epoch, anchor.agentId, anchor.sessionId, committed.messageId,
-+        anchor.rawSeq, anchor.effectiveParentId, committed.message) });
-+    return {};
-+  }
-+
-+  function finish() {
-+    need(writes.size === 2, "missing-commit-return");
-+    const read = withFreshOpenClawAgentDatabaseReadOnly((db) => {
-+      const events = loadTranscriptEventsFromDatabase(db, target.sessionId).map(asRecord);
-+      return records.map((r) => {
-+        const w = writes.get(r.send.run);
-+        need(w, "missing-commit-return");
-+        const at = readTranscriptEventAtSeqInTransaction(db, target.sessionId, w.rawSeq);
-+        const event = asRecord(at?.event);
-+        const positions = events.flatMap((e, i) =>
-+          readMessageIdempotencyKey(e.message) === r.pending.key ? [i] : []);
-+        const [position] = positions;
-+        need(at?.seq === w.rawSeq && positions.length === 1 && position !== undefined &&
-+          events[position]?.id === w.event && event.type === "message" && event.id === w.event &&
-+          event.parentId === w.parent && readMessageIdempotencyKey(event.message) === r.pending.key &&
-+          contentBytes(event.message) === r.pending.bytes, "sqlite-commit-binding");
-+        need(w.parent !== null && events.slice(0, position).some((e) => e.id === w.parent),
-+          "missing-committed-parent");
-+        need(at && typeof event.id === "string" && typeof event.parentId === "string", "sqlite-occurrence");
-+        return { w, position, occurrence: rowOccurrence(epoch, db.agentId, target.sessionId, event.id,
-+          at.seq, event.parentId, event.message) };
-+      });
-+    }, database, { snapshot: true });
-+    need(read.found, "event-read");
-+    const [first, second] = read.value;
-+    need(first && second && first.position < second.position && first.w.rawSeq < second.w.rawSeq,
-+      "commit-order");
-+    return records.map((r) => {
-+      const w = writes.get(r.send.run);
-+      need(w, "missing-commit-return");
-+      const observed = read.value.find((v) => v.w === w);
-+      need(observed, "missing-readback");
-+      const verified = r.fire("verify-stored-event", "verified-event", w.node);
-+      const certificate = {
-+        trace: r.trace,
-+        commit: { at: w.node, row: w.occurrence },
-+        readback: { at: verified, row: observed.occurrence },
-+      };
-+      auditQueueCertificate(certificate, r.send.alias);
-+      return { trace: r.trace, pending: r.pending, dispatch: w.dispatch, event: w.event, certificate };
-+    });
-+  }
-+
-+  await params.restore(receive);
-+  const [one, two] = finish();
-+  need(one && two, "missing-witness");
-+  const selected = [one, two].find((w) => w.pending.run === params.goalRun);
-+  need(selected, "unknown-goal");
-+  auditQueueTrace(one.trace, "a");
-+  auditQueueTrace(two.trace, "b");
-+  const request = sends.find((send) => send.run === params.goalRun);
-+  need(request && selected.trace.goal === epoch + ":verified-event-" + request.alias, "wrong-input-goal");
-+  params.inspect?.(one, two);
-+  return selected.trace;
-+}
-diff --git a/src/gateway/queued-chat-inputs.metadata.test.ts b/src/gateway/queued-chat-inputs.metadata.test.ts
-index 951d01ffb7d3ce9b38778a674e107eae0ee41939..63577de647d928befd1832ed05f4063cbf45e87b 100644
---- a/src/gateway/queued-chat-inputs.metadata.test.ts
-+++ b/src/gateway/queued-chat-inputs.metadata.test.ts
-@@ -0,0 +1,4 @@
-+import { extractObserved, verifyFreshTrace } from "../../scripts/qa/chaos-claw/observed-lineage.js";
-+import { randomUUID } from "node:crypto";
-+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-@@ -40,0 +45,7 @@ import {
-+import {
-+  auditQueueCertificate,
-+  auditQueueTrace,
-+  checkedQueueBinding,
-+  observeQueueFirings,
-+  type QueueCertificate,
-+} from "./queued-chat-inputs.firings.test-support.js";
-@@ -70 +81 @@ function expectStarted(response: Awaited<ReturnType<Fixture["send"]>>) {
--async function createFixture(sessionKey?: string) {
-+async function createFixture(sessionKey?: string, sessionId?: string) {
-@@ -75,0 +87 @@ async function createFixture(sessionKey?: string) {
-+    sessionId,
-@@ -589,0 +602,117 @@ it("publishes a retained human mention once as its freshly admitted queued princ
-+
-+it("joins each restored queued dispatch to its own fresh user event", async ({ task }) => {
-+  async function trial() {
-+    const epoch = randomUUID();
-+    const sessionId = randomUUID();
-+    const { fixture: owned } = await createFixture("agent:main:dashboard:" + epoch, sessionId);
-+    await using fixture = owned;
-+    const lifetime = new GatewayRequestEntryLifetime();
-+    fixture.context.requestEntryLifetime = lifetime;
-+    const sends = [];
-+    for (const alias of ["a", "b"] as const) {
-+      const run = randomUUID();
-+      const params = { ...fixture.params, idempotencyKey: run, queueMode: "followup" as const, deliver: false };
-+      const response = await fixture.send(undefined, {}, params);
-+      const [ack] = response.mock.calls;
-+      if (response.mock.calls.length !== 1 || !ack || !ack[0] ||
-+          asRecord(ack[1]).status !== "started" || asRecord(ack[1]).runId !== run) {
-+        throw new Error("missing-keyed-ack");
-+      }
-+      sends.push({ alias, run, bytes: sha256Hex(params.message) });
-+    }
-+    lifetime.beginClose();
-+    const retained = await retireOriginalInputs(fixture);
-+    fixture.context.requestEntryLifetime = new GatewayRequestEntryLifetime();
-+    const { rows } = await readSessionQueuedInputPage(retained.target);
-+    if (retained.queuedInputIds.length !== 2 || rows.length !== 2 ||
-+        !rows.every((r) => retained.queuedInputIds.includes(r.input_id))) {
-+      throw new Error("unwitnessed-prefix");
-+    }
-+    const [target] = sends;
-+    if (!target || target.alias !== "a") {
-+      throw new Error("missing-request");
-+    }
-+    const identities = new Set<string>([epoch, sessionId, sha256Hex(retained.target.storePath)]);
-+    const graphs: ReturnType<typeof auditQueueTrace>[] = [];
-+    const certificates: QueueCertificate[] = [];
-+    const trace = await observeQueueFirings({
-+      epoch, target: retained.target, rows, sends, goalRun: target.run,
-+      restore: async (receive) => {
-+        dispatchInboundMessageMock.mockImplementation(receive);
-+        const deferred = await continueSessionQueuedInputs(fixture.context, retained.target, retained);
-+        await fixture.finishDispatch();
-+        if (deferred || dispatchInboundMessageMock.mock.calls.length !== 2) {
-+          throw new Error("incomplete-recovery");
-+        }
-+        await Promise.all(dispatchInboundMessageMock.mock.results.map((call) => call.value));
-+      },
-+      inspect: (a, b) => {
-+        for (const w of [a, b]) {
-+          identities.add(w.pending.run);
-+          identities.add(w.pending.input);
-+          identities.add(w.event);
-+          graphs.push(auditQueueTrace(w.trace));
-+          certificates.push(structuredClone(w.certificate));
-+        }
-+        expect(a.pending.bytes === b.dispatch.bytes).toBe(true);
-+        expect(() => checkedQueueBinding(a.pending, { ...b.dispatch })).toThrow("dispatch-binding");
-+        expect(() => checkedQueueBinding(b.pending, { ...a.dispatch })).toThrow("dispatch-binding");
-+        const bypass = structuredClone(a.trace);
-+        const goal = bypass.firings.at(-1);
-+        const receiver = bypass.firings.find((f) => f.rule === "receive-recorder");
-+        if (!goal || !receiver) {
-+          throw new Error("missing-control-witness");
-+        }
-+        goal.inputs = [receiver.output];
-+        expect(() => auditQueueTrace(bypass)).toThrow("missing-commit-edge");
-+        const shortcut = structuredClone(a.trace);
-+        const promotion = shortcut.firings.find((f) => f.rule === "promote-fresh");
-+        const [root] = shortcut.roots;
-+        if (!promotion || root === undefined) {
-+          throw new Error("missing-control-witness");
-+        }
-+        promotion.inputs = [root];
-+        expect(() => auditQueueTrace(shortcut, "a")).toThrow("missing-recorder-edge");
-+        expect(() => auditQueueTrace(b.trace, "a")).toThrow("wrong-input-goal");
-+        expect(a.certificate.commit.row === b.certificate.commit.row).toBe(false);
-+        const mixed = structuredClone(a.certificate);
-+        mixed.readback.row = b.certificate.readback.row;
-+        expect(() => auditQueueCertificate(mixed, "a")).toThrow("row-join");
-+      },
-+    });
-+    const requestedGoal = epoch + ":verified-event-a";
-+    expect(trace.goal).toBe(requestedGoal);
-+    expect(auditQueueTrace(trace, "a")).toEqual(graphs[0]);
-+    return { trace, identities, graphs, evidence: { requestedGoal, returnedGoal: trace.goal, certificates } };
-+  }
-+
-+  const first = await trial();
-+  const replay = await trial();
-+  expect([...first.identities].every((id) => !replay.identities.has(id))).toBe(true);
-+  expect(first.graphs).toHaveLength(2);
-+  expect(replay.graphs).toEqual(first.graphs);
-+  for (const index of [0, 1] as const) {
-+    const firstGraph = first.evidence.certificates[index]?.trace;
-+    const replayGraph = replay.evidence.certificates[index]?.trace;
-+    if (!firstGraph || !replayGraph) {
-+      throw new Error("missing-graph");
-+    }
-+    expect(verifyFreshTrace(firstGraph, replayGraph)).toBe(true);
-+    for (const graph of [firstGraph, replayGraph]) {
-+      const proof = extractObserved(graph);
-+      expect(proof.supports.map((s) => [s.fact, s.members])).toEqual([[graph.goal, graph.roots]]);
-+      expect(proof.structure).toEqual({ scope: "known-only", cuts: [graph.roots] });
-+    }
-+  }
-+  expect(verifyFreshTrace(first.trace, replay.trace)).toBe(true);
-+  expect(auditQueueTrace(replay.trace)).toEqual(auditQueueTrace(first.trace));
-+  const foreign = structuredClone(first.trace);
-+  const commit = replay.trace.firings.find((f) => f.rule === "promote-fresh");
-+  const index = foreign.firings.findIndex((f) => f.rule === "promote-fresh");
-+  if (!commit || index < 0) {
-+    throw new Error("missing-control-witness");
-+  }
-+  foreign.firings[index] = structuredClone(commit);
-+  expect(() => auditQueueTrace(foreign)).toThrow("foreign-epoch");
-+  Object.assign(task.meta, { queueFiringsV2: { version: 2, first: first.evidence, replay: replay.evidence } });
-+}, 120_000);
-diff --git a/src/gateway/server-methods/chat-send-pending-inputs.test-support.ts b/src/gateway/server-methods/chat-send-pending-inputs.test-support.ts
-index 1515a29a0146f4ffacae75f11a32449e98a08dc0..a489669f36f3aabffa1b503b8706f9ee393cd364 100644
---- a/src/gateway/server-methods/chat-send-pending-inputs.test-support.ts
-+++ b/src/gateway/server-methods/chat-send-pending-inputs.test-support.ts
-@@ -72,0 +73 @@ export function useBrowserFollowupFixture() {
-+      sessionId?: string;
-@@ -94 +95 @@ export function useBrowserFollowupFixture() {
--      sessionId: "cloud-session",
-+      sessionId: options.sessionId ?? "cloud-session",
