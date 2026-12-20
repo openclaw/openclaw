@@ -249,6 +249,20 @@ export async function consumeAcpTurnStream(params: {
     }
     const { eventGate, onEvent } = params;
     if (eventGate.open) {
+      if (result.status === "completed" && result.completionNotice) {
+        const notice = {
+          type: "text_delta",
+          stream: "output",
+          text: result.completionNotice,
+        } as const;
+        await params.onOutputEvent?.(notice);
+        if (eventGate.open) {
+          await onEvent?.(notice);
+          eventOutcome.sawOutput = true;
+        }
+      }
+    }
+    if (eventGate.open) {
       if (result.status === "completed" || result.status === "cancelled") {
         await onEvent?.({
           type: "done",

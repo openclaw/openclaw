@@ -76,6 +76,7 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "subagents",
     "ask_user",
   ],
+  throng: LOCAL_TOOL_REQUIREMENTS,
   kilocode: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "apply_patch",

@@ -1,4 +1,5 @@
 import { createAgentRegistry } from "acpx/agent-registry";
+import { resolveBundledThrongLaunch } from "./throng-verification.js";
 
 type NativeCliLaunch = {
   argv: readonly string[];
@@ -43,6 +44,12 @@ export function withNativeCliLaunches(
     const launch = Object.hasOwn(configured, agentId) ? undefined : resolveNativeCliLaunch(agentId);
     if (launch) {
       overrides[agentId] = launch.argv;
+    }
+  }
+  if (!Object.hasOwn(configured, "throng")) {
+    const throng = resolveBundledThrongLaunch();
+    if (throng) {
+      overrides.throng = throng;
     }
   }
   return { ...overrides, ...configured };

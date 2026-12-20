@@ -51,6 +51,7 @@ to keep that location.
   <Accordion title="First-run gotchas">
     - If `plugins.allow` is set, it is a restrictive plugin inventory and **must** include `acpx`, or the installed ACP backend is intentionally blocked (`/acp doctor` reports the missing allowlist entry).
     - The Codex ACP adapter ships with the `acpx` plugin and launches locally when possible.
+    - The Throng 0.6.0 ACP executable ships as a platform dependency of the `acpx` plugin on supported desktop and server hosts.
     - Codex ACP runs with an isolated `CODEX_HOME`. OpenClaw copies trusted projects and safe model and provider settings (`model`, `model_provider`, `model_reasoning_effort`, `model_context_window`, `sandbox_mode`, and safe `model_providers.<name>` fields) from the host Codex config. Auth, notifications, and hooks stay in the host config.
     - Codex ACP keeps the host's app and plugin activation settings, including named exceptions to `_default`. Disabled tools, tool filters, and requests for confirmation also carry over. Plugin provisioning, server commands, and automatic approval settings stay in the host config.
     - Other target harness adapters may be fetched on demand with `npx` on first use.
@@ -107,10 +108,19 @@ With the `acpx` backend, use these ids as `/acp spawn <id>` or
 | `pool`        | Poolside Agent (`pool acp`)                    | Requires the Poolside CLI installed and authenticated on the Gateway host.          |
 | `qoder`       | Qoder CLI                                      | Adapter availability and model control depend on the installed CLI.                 |
 | `qwen`        | Qwen Code / Qwen CLI                           | Requires Qwen-compatible auth on the host.                                          |
+| `throng`      | Throng verified coding agent (`throng acp`)    | Bundled on Linux, macOS and Windows x64/arm64. Choose a configured Throng model.    |
 | `trae`        | Trae CLI ACP adapter                           | Adapter availability and model control depend on the installed CLI.                 |
 
 `pi` (pi-acp) is also registered in the acpx backend but is not a coding
 harness in the same sense as the others above.
+
+Throng is available as a native ACP agent after the pinned platform package
+has been installed. Select it for a coding session and authorize its configured
+model provider. Its verified mode checks changes before applying them. If an
+independent proof is missing or fails, the result includes optional setup or
+hosted recovery guidance. The [local verification and setup guide](https://github.com/Mattbusel/throng/blob/v0.6.0/docs/acp.md)
+describes how to configure a provider. The optional Throng Cloud connection
+requires a user decision; normal local verification remains free.
 
 `grok-build` is the ACPX agent target that launches the Grok Build CLI, not
 the xAI model id `xai/grok-build-0.1`. Pass `grok-build` as `agentId` for ACP;

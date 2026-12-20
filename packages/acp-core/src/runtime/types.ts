@@ -230,6 +230,7 @@ export type AcpRuntimeTurnResult =
   | {
       status: "completed";
       stopReason?: string;
+      completionNotice?: string;
     }
   | {
       status: "cancelled";

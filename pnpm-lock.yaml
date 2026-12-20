@@ -692,6 +692,9 @@ importers:
       '@agentclientprotocol/codex-acp':
         specifier: 2.3.0
         version: 2.3.0
+      '@mattbusel/throng-acp-host':
+        specifier: https://codeload.github.com/Mattbusel/throng/tar.gz/f6e939f14db770e93f3656ba97d15137328aa25c
+        version: https://codeload.github.com/Mattbusel/throng/tar.gz/f6e939f14db770e93f3656ba97d15137328aa25c
       '@openclaw/fs-safe':
         specifier: 0.28.2
         version: 0.28.2
@@ -708,6 +711,25 @@ importers:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+    optionalDependencies:
+      '@mattbusel/throng-acp-darwin-arm64':
+        specifier: https://codeload.github.com/Mattbusel/throng/tar.gz/e033cdeca6e01865cf80c88b38f4f857c2d39a33
+        version: https://codeload.github.com/Mattbusel/throng/tar.gz/e033cdeca6e01865cf80c88b38f4f857c2d39a33
+      '@mattbusel/throng-acp-darwin-x64':
+        specifier: https://codeload.github.com/Mattbusel/throng/tar.gz/a9e208960669acf47e46198356d8e2e0e910646b
+        version: https://codeload.github.com/Mattbusel/throng/tar.gz/a9e208960669acf47e46198356d8e2e0e910646b
+      '@mattbusel/throng-acp-linux-arm64':
+        specifier: https://codeload.github.com/Mattbusel/throng/tar.gz/6eeab95a05381583315453a1d1d97627938cfbd2
+        version: https://codeload.github.com/Mattbusel/throng/tar.gz/6eeab95a05381583315453a1d1d97627938cfbd2
+      '@mattbusel/throng-acp-linux-x64':
+        specifier: https://codeload.github.com/Mattbusel/throng/tar.gz/abfb132b803802543631aa571665ae582cff9ffa
+        version: https://codeload.github.com/Mattbusel/throng/tar.gz/abfb132b803802543631aa571665ae582cff9ffa
+      '@mattbusel/throng-acp-win32-arm64':
+        specifier: https://codeload.github.com/Mattbusel/throng/tar.gz/4f8303ef7f09700b4f2b901229931ce18f8af789
+        version: https://codeload.github.com/Mattbusel/throng/tar.gz/4f8303ef7f09700b4f2b901229931ce18f8af789
+      '@mattbusel/throng-acp-win32-x64':
+        specifier: https://codeload.github.com/Mattbusel/throng/tar.gz/47a52dcd940947168df6d41e31559d17966bdff1
+        version: https://codeload.github.com/Mattbusel/throng/tar.gz/47a52dcd940947168df6d41e31559d17966bdff1
 
   extensions/admin-http-rpc:
     devDependencies:
@@ -4868,6 +4890,47 @@ packages:
   '@matrix-org/matrix-sdk-crypto-wasm@18.9.2':
     resolution: {integrity: sha512-GHeuSeb5Fj6Wg2+NE/WoLJJs9U3nOzttO+2sj7lOaS5gNBpGIksc48N/Q/kK/Z+Lxh7YMhopB7M8b6HyASXnGQ==}
     engines: {node: '>= 18'}
+
+  '@mattbusel/throng-acp-darwin-arm64@https://codeload.github.com/Mattbusel/throng/tar.gz/e033cdeca6e01865cf80c88b38f4f857c2d39a33':
+    resolution: {gitHosted: true, integrity: sha512-tn2/jIRqP5ziCLiLQnhWi9XL8cW380lajsn2+M5DA74trFhvZ5HD2ZPlbK5x44tYF2sbilFW7OM2gDJSg5YLUA==, tarball: https://codeload.github.com/Mattbusel/throng/tar.gz/e033cdeca6e01865cf80c88b38f4f857c2d39a33}
+    version: 0.6.0
+    cpu: [arm64]
+    os: [darwin]
+
+  '@mattbusel/throng-acp-darwin-x64@https://codeload.github.com/Mattbusel/throng/tar.gz/a9e208960669acf47e46198356d8e2e0e910646b':
+    resolution: {gitHosted: true, integrity: sha512-Y0VXP+uAkWUnSAEAhsyKezRgBE2mNigI/+V8pyPIApskSMideznGyc1J//BPM1ILghH/mOCiRAOIcZMfOo5i9A==, tarball: https://codeload.github.com/Mattbusel/throng/tar.gz/a9e208960669acf47e46198356d8e2e0e910646b}
+    version: 0.6.0
+    cpu: [x64]
+    os: [darwin]
+
+  '@mattbusel/throng-acp-host@https://codeload.github.com/Mattbusel/throng/tar.gz/f6e939f14db770e93f3656ba97d15137328aa25c':
+    resolution: {gitHosted: true, integrity: sha512-gsh68HqrSewKfvZaQl+HEUCVzthYj0EKcVi27TZTFEWE+8ol11zEIuAiCYtZetfRPHe3W6eFJfePfRObmmXMvQ==, tarball: https://codeload.github.com/Mattbusel/throng/tar.gz/f6e939f14db770e93f3656ba97d15137328aa25c}
+    version: 0.6.0
+    engines: {node: '>=20'}
+
+  '@mattbusel/throng-acp-linux-arm64@https://codeload.github.com/Mattbusel/throng/tar.gz/6eeab95a05381583315453a1d1d97627938cfbd2':
+    resolution: {gitHosted: true, integrity: sha512-w57WeTKjA/mUW66G2Lby9midCW3O+KlJXkHRNUBlNr4TK1K1P/bUcdvlnuoOA+F2otCywETGs0fB1hhpUgN6tA==, tarball: https://codeload.github.com/Mattbusel/throng/tar.gz/6eeab95a05381583315453a1d1d97627938cfbd2}
+    version: 0.6.0
+    cpu: [arm64]
+    os: [linux]
+
+  '@mattbusel/throng-acp-linux-x64@https://codeload.github.com/Mattbusel/throng/tar.gz/abfb132b803802543631aa571665ae582cff9ffa':
+    resolution: {gitHosted: true, integrity: sha512-kon4sBjbJXdsUi46649fxIOh3Jdy7WBfn84a2z0nXdNS95L5NIUWDdhWdgv0WXM0AR6OqPVLBmvPkLHJCWjQgg==, tarball: https://codeload.github.com/Mattbusel/throng/tar.gz/abfb132b803802543631aa571665ae582cff9ffa}
+    version: 0.6.0
+    cpu: [x64]
+    os: [linux]
+
+  '@mattbusel/throng-acp-win32-arm64@https://codeload.github.com/Mattbusel/throng/tar.gz/4f8303ef7f09700b4f2b901229931ce18f8af789':
+    resolution: {gitHosted: true, integrity: sha512-0Qq6hFBALFQ1p38Gk1W2DeLnKfc0GXGyZaiWas0T26c5RuDZ2eq0vO03wiD4bLtunQQ167wWhZjcbvkxvAzEgA==, tarball: https://codeload.github.com/Mattbusel/throng/tar.gz/4f8303ef7f09700b4f2b901229931ce18f8af789}
+    version: 0.6.0
+    cpu: [arm64]
+    os: [win32]
+
+  '@mattbusel/throng-acp-win32-x64@https://codeload.github.com/Mattbusel/throng/tar.gz/47a52dcd940947168df6d41e31559d17966bdff1':
+    resolution: {gitHosted: true, integrity: sha512-DUwg8PM8IRNutVvFEnuQBI8CttNz5lGfR6EPe54rCxCJfysaWFjXBoojhxfyskiLmbqdDFhfU0YoAENdqGxNCw==, tarball: https://codeload.github.com/Mattbusel/throng/tar.gz/47a52dcd940947168df6d41e31559d17966bdff1}
+    version: 0.6.0
+    cpu: [x64]
+    os: [win32]
 
   '@mdx-js/mdx@3.1.1':
     resolution: {integrity: sha512-f6ZO2ifpwAQIpzGWaBQT2TXxPv6z3RBzQKpVftEWN78Vl/YweF1uwussDx8ECAXVtr3Rs89fKyG9YlzUs9DyGQ==}
@@ -12975,6 +13038,26 @@ snapshots:
       - supports-color
 
   '@matrix-org/matrix-sdk-crypto-wasm@18.9.2': {}
+
+  '@mattbusel/throng-acp-darwin-arm64@https://codeload.github.com/Mattbusel/throng/tar.gz/e033cdeca6e01865cf80c88b38f4f857c2d39a33':
+    optional: true
+
+  '@mattbusel/throng-acp-darwin-x64@https://codeload.github.com/Mattbusel/throng/tar.gz/a9e208960669acf47e46198356d8e2e0e910646b':
+    optional: true
+
+  '@mattbusel/throng-acp-host@https://codeload.github.com/Mattbusel/throng/tar.gz/f6e939f14db770e93f3656ba97d15137328aa25c': {}
+
+  '@mattbusel/throng-acp-linux-arm64@https://codeload.github.com/Mattbusel/throng/tar.gz/6eeab95a05381583315453a1d1d97627938cfbd2':
+    optional: true
+
+  '@mattbusel/throng-acp-linux-x64@https://codeload.github.com/Mattbusel/throng/tar.gz/abfb132b803802543631aa571665ae582cff9ffa':
+    optional: true
+
+  '@mattbusel/throng-acp-win32-arm64@https://codeload.github.com/Mattbusel/throng/tar.gz/4f8303ef7f09700b4f2b901229931ce18f8af789':
+    optional: true
+
+  '@mattbusel/throng-acp-win32-x64@https://codeload.github.com/Mattbusel/throng/tar.gz/47a52dcd940947168df6d41e31559d17966bdff1':
+    optional: true
 
   '@mdx-js/mdx@3.1.1(supports-color@10.2.2)':
     dependencies:
