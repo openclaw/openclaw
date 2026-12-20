@@ -73,6 +73,28 @@ describe("command queue", () => {
     resetCommandQueueStateForTest();
   });
 
+  it("admits a prepared continuation when a cancelled event frees the queue head", async () => {
+    const lane = "internal-event";
+    queue.setCommandLaneConcurrency(lane, 4);
+    const preparationDone = createDeferred().promise;
+    const active = [park(lane, 1, { preparationDone }), park(lane, 2, { preparationDone })];
+    const controller = new AbortController();
+    const head = park(lane, 3, { preparationDone, abortSignal: controller.signal });
+    const resumed = park(lane, 4);
+    try {
+      expectCounts(lane, 2, 2);
+      controller.abort();
+      await expect(head.task).rejects.toThrow();
+      expectCounts(lane, 3, 0);
+    } finally {
+      const all = [...active, head, resumed];
+      for (const hold of all) {
+        hold.release();
+      }
+      await Promise.allSettled(all.map((hold) => hold.task));
+    }
+  });
+
   it.each([CommandLane.Main, "cli:fixture"])(
     "keeps %s queued tasks and callbacks in their enqueue-time context",
     async (lane) => {

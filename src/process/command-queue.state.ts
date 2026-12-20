@@ -16,6 +16,7 @@ export type QueuePriority = -1 | 0 | 1;
 const PRIORITY_HEAD_START_MS = 15_000;
 
 export type QueueEntry = CommandQueueWait & {
+  preparationDone?: Promise<void>;
   startedAt?: number;
   previous?: QueueEntry;
   next?: QueueEntry;

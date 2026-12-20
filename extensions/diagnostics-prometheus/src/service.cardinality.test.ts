@@ -17,13 +17,21 @@ it("keeps queue labels closed across distinct sessions, jobs and custom lanes", 
   const body = metrics.render();
   const sizes = body.split("\n").filter((line) => line.startsWith("openclaw_queue_lane_size{"));
   expect(new Set(sizes.map((line) => line.match(/lane="([^"]+)"/)?.[1]))).toEqual(
-    new Set(["active-memory", "background", "cron", "session", "subagent", "unknown"]),
+    new Set([
+      "active-memory",
+      "background",
+      "cron",
+      "internal-event",
+      "session",
+      "subagent",
+      "unknown",
+    ]),
   );
   expect(sizes.every((line) => line.endsWith(" 0"))).toBe(true);
   const waits = body
     .split("\n")
     .filter((line) => line.startsWith("openclaw_queue_lane_wait_seconds_count{"));
-  expect(waits).toHaveLength(6);
+  expect(waits).toHaveLength(sizes.length);
   expect(waits.every((line) => line.endsWith(" 1000"))).toBe(true);
   expect(body).not.toContain("openclaw_prometheus_series_dropped_total");
 });

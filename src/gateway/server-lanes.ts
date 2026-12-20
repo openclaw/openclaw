@@ -10,7 +10,7 @@ import {
   publishLaneConfiguration,
   setCommandLaneConcurrency,
 } from "../process/command-queue.js";
-import { CommandLane } from "../process/lanes.js";
+import { CommandLane, INTERNAL_EVENT_LANE } from "../process/lanes.js";
 
 type GatewayLaneConcurrency = {
   cron: number;
@@ -46,6 +46,7 @@ export function applyGatewayLaneConcurrency(
   publishLaneConfiguration({
     lanes: {
       [CommandLane.CronNested]: concurrency.cron,
+      [INTERNAL_EVENT_LANE.lane]: INTERNAL_EVENT_LANE.maxConcurrent,
       [CommandLane.HookDispatch]: concurrency.hookDispatch,
     },
     groups:

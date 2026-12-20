@@ -152,12 +152,13 @@ since exporter start, not a current session count. Use `rate()` on it.
 `openclaw_session_queue_depth` is the latest observed queue depth of one
 session, not total queued work.
 
-Queue metrics use a closed `lane` vocabulary: `main`, `system-agent`,
-`system-agent-inference`, `cron`, `cron-nested`, `hook-dispatch`, `background`,
+Queue metrics limit `lane` to `main`, `system-agent`, `system-agent-inference`,
+`cron`, `cron-nested`, `internal-event`, `hook-dispatch`, `background`,
 `restart-recovery`, `subagent`, `active-memory`, `nested`, `session`, `cli`,
-`context-engine-turn-maintenance`, `voice`, `talk`,
-`workboard`, `facetime`, and `unknown`. `openclaw_queue_lane_size` is the last
-observed depth of one lane in a class, not the sum of all lanes.
+`context-engine-turn-maintenance`, `voice`, `talk`, `workboard`, `facetime`, and
+`unknown`. `openclaw_queue_lane_size` shows the latest depth of a single lane
+in a class. To distinguish ordinary internal events from scheduled agent runs,
+compare `internal-event` with `cron-nested`.
 
 ### Model calls
 

@@ -146,6 +146,42 @@ async function tickAt(time: number, ...states: ReturnType<typeof create>[]) {
 }
 
 describe("controller-owned execution guard", () => {
+  it("keeps event starts queued until context is ready while model calls overlap", async () => {
+    const lane = "internal-event";
+    setCommandLaneConcurrency(lane, 32);
+    const start = (id: string) => {
+      const state = create(
+        id,
+        { sessionKey: `agent:main:${id}`, sessionId: id, trigger: "event" },
+        lane,
+      );
+      const hold = pauseGlobal(state);
+      return { state, ...hold, run: state.controller.enqueueSession(hold.task) };
+    };
+    const holds = [start("one"), start("two"), start("three"), start("four")] as const;
+    const [first, second, third, fourth] = holds;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCommandLaneSnapshot(lane)).toMatchObject({
+        activeCount: 2,
+        queuedCount: 2,
+        blockedBy: "lane",
+      });
+      first.state.getParams().onExecutionPhase?.({ phase: "context_assembled" });
+      first.state.getParams().onExecutionPhase?.({ phase: "model_call_started" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCommandLaneSnapshot(lane)).toMatchObject({ activeCount: 3, queuedCount: 1 });
+      second.state.getParams().onExecutionPhase?.({ phase: "turn_accepted" });
+      await Promise.all([third.entered, fourth.entered]);
+      expect(getCommandLaneSnapshot(lane)).toMatchObject({ activeCount: 4, queuedCount: 0 });
+    } finally {
+      for (const h of holds) {
+        h.raw.resolve();
+      }
+      await Promise.all(holds.map((h) => h.run));
+    }
+  });
+
   it("attributes a saturated lane in stuck diagnostics and the completed slow send", async () => {
     let clock = 0;
     vi.spyOn(performance, "now").mockImplementation(() => clock);

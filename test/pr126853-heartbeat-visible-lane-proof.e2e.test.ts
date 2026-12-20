@@ -12,6 +12,7 @@ import {
 } from "../src/gateway/test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { captureEnv, setTestEnvValue } from "../src/test-utils/env.js";
+import { createDeferred } from "./helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const envKeys = [
@@ -89,7 +90,7 @@ function writeAssistantResponse(response: ServerResponse, text: string): void {
 
 describe("PR #126853 real Gateway lane proof", () => {
   it(
-    "starts a visible turn while an independent heartbeat is held",
+    "keeps visible turns, scheduled jobs and internal events in separate lanes",
     { timeout: 90_000 },
     async () => {
       const envSnapshot = captureEnv([...envKeys]);
@@ -109,6 +110,8 @@ describe("PR #126853 real Gateway lane proof", () => {
       });
       const heartbeatMarker = "PR126853_HEARTBEAT_HELD";
       const visibleMarker = "PR126853_VISIBLE_TURN";
+      const eventMarker = "PR126853_INTERNAL_EVENT";
+      const eventRequest = createDeferred();
       const providerOrder: string[] = [];
 
       try {
@@ -155,7 +158,9 @@ describe("PR #126853 real Gateway lane proof", () => {
               ? "heartbeat"
               : body.includes(visibleMarker)
                 ? "visible"
-                : undefined;
+                : body.includes(eventMarker)
+                  ? "event"
+                  : undefined;
             if (!kind) {
               writeAssistantResponse(response, "NO_REPLY");
               return;
@@ -166,9 +171,11 @@ describe("PR #126853 real Gateway lane proof", () => {
               heartbeatRequestStarted();
             } else if (kind === "visible") {
               visibleRequestStarted();
+            } else {
+              eventRequest.resolve();
             }
             await providerResponsesReleased;
-            writeAssistantResponse(response, kind === "heartbeat" ? "NO_REPLY" : "VISIBLE_OK");
+            writeAssistantResponse(response, kind === "visible" ? "VISIBLE_OK" : "NO_REPLY");
           })().catch((error: unknown) => {
             response.writeHead(500).end(error instanceof Error ? error.message : String(error));
           });
@@ -266,6 +273,15 @@ describe("PR #126853 real Gateway lane proof", () => {
         expect(started).toMatchObject({ runId: visibleRunId, status: "started" });
         await within(visibleRequest, "waiting for the visible provider request");
 
+        const eventKey = "agent:main:dashboard:pr126853-event";
+        await gateway.client.request("sessions.create", { key: eventKey, agentId: "main" });
+        await gateway.client.request("system-event", {
+          sessionKey: eventKey,
+          text: eventMarker,
+          wake: true,
+        });
+        await within(eventRequest.promise, "waiting for the internal event provider request");
+
         const diagnostics = await gateway.client.request<{ lanes: LaneSnapshot[] }>(
           "diagnostics.lanes",
           {},
@@ -279,6 +295,9 @@ describe("PR #126853 real Gateway lane proof", () => {
           activeCount: 1,
           queuedCount: 0,
         });
+        expect(diagnostics.lanes).toContainEqual(
+          expect.objectContaining({ lane: "internal-event", activeCount: 1, queuedCount: 0 }),
+        );
         console.log(
           `PR126853_RUNTIME_TRACE ${JSON.stringify({
             providerOrder: providerOrder.slice(0, 2),

@@ -32,6 +32,7 @@ import {
   getQueueState,
   type LaneState,
   normalizeLane,
+  peekLaneQueue,
   removeLaneQueueEntry,
   type QueueEntry,
   type QueuePriority,
@@ -44,7 +45,12 @@ import {
   resetGatewayWorkAdmission,
   runWithGatewayRootWorkReadmission,
 } from "./gateway-work-admission.js";
-import { CommandLane, SUBAGENT_LANE_PREFIX, SWARM_LANE_PREFIX } from "./lanes.js";
+import {
+  CommandLane,
+  INTERNAL_EVENT_LANE,
+  SUBAGENT_LANE_PREFIX,
+  SWARM_LANE_PREFIX,
+} from "./lanes.js";
 export {
   GatewayDrainingError,
   isGatewayWorkAdmissionClosed as isGatewayDraining,
@@ -146,6 +152,19 @@ function resolveQueuePriority(priority: CommandQueueAdmissionOptions["priority"]
   }
 }
 
+function eventPreparationFull(state: LaneState): boolean {
+  if (state.lane !== INTERNAL_EVENT_LANE.lane || !peekLaneQueue(state.queue)?.preparationDone) {
+    return false;
+  }
+  let preparing = 0;
+  for (const entry of state.activeTasks.values()) {
+    if (entry.preparationDone && ++preparing >= INTERNAL_EVENT_LANE.maxPreparing) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function drainLane(
   lane: string,
   maxStarts = Number.POSITIVE_INFINITY,
@@ -166,6 +185,7 @@ function drainLane(
       started < maxStarts &&
       state.activeTasks.size < state.maxConcurrent &&
       state.queue.length > 0 &&
+      !eventPreparationFull(state) &&
       canAdmitInGroup(lane)
     ) {
       const entry = dequeueLaneQueue(state.queue) as QueueEntry;
@@ -176,6 +196,15 @@ function drainLane(
       const startTime = Date.now();
       entry.startedAt = startTime;
       state.activeTasks.set(taskId, entry);
+      if (entry.preparationDone) {
+        const onPrepared = () => {
+          entry.preparationDone = undefined;
+          if (state.activeTasks.has(taskId) && state.queue.length > 0) {
+            drainReadyCommandLane(lane, state);
+          }
+        };
+        void entry.preparationDone.then(onPrepared, onPrepared);
+      }
       started += 1;
       void (async () => {
         try {
@@ -372,6 +401,7 @@ export function enqueueCommandInLane<T>(
       warnAfterMs,
       queuedAheadAtEnqueue: 0,
       activeAheadAtEnqueue: 0,
+      preparationDone: opts?.preparationDone,
       taskIdentity: opts?.taskIdentity ? { ...opts.taskIdentity } : undefined,
       abortSignal: opts?.abortSignal,
       sessionTarget: opts?.sessionTarget ? { ...opts.sessionTarget } : undefined,
@@ -385,6 +415,9 @@ export function enqueueCommandInLane<T>(
         entry.releaseQueuedAbort = undefined;
         if (removeLaneQueueEntry(state.queue, entry)) {
           entry.reject(toErrorObject(signal.reason, "Queued command aborted"));
+          if (entry.preparationDone && state.queue.length > 0) {
+            drainReadyCommandLane(cleaned, state);
+          }
           retireIdleScopedCommandLane(state);
         }
       };
@@ -430,6 +463,9 @@ export function getCommandLaneSnapshot(lane: string = CommandLane.Main): Command
       : {}),
   };
   applyCommandLaneCapacity(snapshot);
+  if (state && eventPreparationFull(state)) {
+    snapshot.blockedBy = "lane";
+  }
   return snapshot;
 }
 

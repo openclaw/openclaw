@@ -29,6 +29,7 @@ import type {
   CommandQueueEnqueueOptions,
   CommandQueueTaskDeadline,
 } from "../../../process/command-queue.types.js";
+import { INTERNAL_EVENT_LANE } from "../../../process/lanes.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import {
   assertSessionControllerOperation,
@@ -41,6 +42,7 @@ import {
   type SessionControllerWatchdogAttempt,
   type SessionWatchdogWait,
 } from "../../../sessions/session-controller.watchdog.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import { getAdmittedRunDelegatedAuthority } from "../../admitted-run-context.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
@@ -50,6 +52,7 @@ import {
   resolveSessionPlacementForcedTerminalSettlement,
   resolveSessionPlacementTurnSettlementAssertion,
 } from "../../session-placement-forced-terminal-settlement.js";
+import { resolveRunStartupPhase } from "../execution-phase.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import { withReleasableExecutionCapacity } from "./execution-capacity.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
@@ -342,6 +345,8 @@ export function createEmbeddedRunLaneController<
         ownedGlobalCapacityWaits -= 1;
       }
     };
+    const eventPrepared =
+      options.globalLane === INTERNAL_EVENT_LANE.lane ? createDeferredCore() : undefined;
     const taskWithCurrentLifecycle = async () => {
       endCapacityWait();
       beginCapacityWait();
@@ -371,6 +376,24 @@ export function createEmbeddedRunLaneController<
       waitingWatchdog?.progress("transport", "session_writer:admission");
       transitionAdmissionPhase(queueOptions, "writerMs");
       const writerClaim = await claimAgentSessionWriter(params);
+      if (eventPrepared) {
+        const forward = params.onExecutionPhase;
+        params = {
+          ...params,
+          onExecutionPhase(info) {
+            const stage = resolveRunStartupPhase(info.phase);
+            if (
+              queueOptions.preparationDone &&
+              (info.phase === "context_assembled" || stage === "starting_model" || !stage)
+            ) {
+              // A suspended turn can rejoin the same lane after startup.
+              queueOptions.preparationDone = undefined;
+              eventPrepared.resolve();
+            }
+            forward?.(info);
+          },
+        };
+      }
       params = {
         ...params,
         ...(writerClaim
@@ -457,6 +480,7 @@ export function createEmbeddedRunLaneController<
       return await laneExecution.finally(() => releaseTerminalProducerFence?.());
     };
     const queueOptions: CommandQueueAdmissionOptions & AdmissionDiagnostics = {
+      preparationDone: eventPrepared?.promise,
       taskIdentity,
       abortSignal,
       maxConcurrent: options.getParams().swarmExecutionLane?.maxConcurrent,
@@ -521,6 +545,7 @@ export function createEmbeddedRunLaneController<
     } catch (error) {
       throw (abortSignal.aborted && resolveLaneTimeoutError()) || error;
     } finally {
+      eventPrepared?.resolve();
       finishGlobalLaneAdmission();
     }
   };

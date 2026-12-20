@@ -86,13 +86,15 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
-  const runLane = turn.followupRun.run.scheduledAutomation
-    ? CommandLane.CronNested
-    : turn.followupRun.run.internalEventExecution
-      ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
-        ? CommandLane.RestartRecovery
-        : CommandLane.CronNested
-      : CommandLane.Main;
+  const trigger = resolveReplyRunTrigger(turn);
+  const runLane =
+    trigger === "cron"
+      ? CommandLane.CronNested
+      : trigger === "event"
+        ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
+          ? CommandLane.RestartRecovery
+          : CommandLane.InternalEvent
+        : CommandLane.Main;
   let queuedUserMessagePersistedAcrossFallback = false;
   const messageToolDeliveryState: MessageToolDeliveryState = {
     toolCallIds: new Set(),
@@ -105,9 +107,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     offAnnounced: false,
     resetAnnounced: false,
   };
-  const bootstrapContextRunKind = turn.followupRun.run.scheduledAutomation
-    ? ("cron" as const)
-    : ("default" as const);
+  const bootstrapContextRunKind = trigger === "cron" ? ("cron" as const) : ("default" as const);
 
   params.timing.logMilestoneIfSlow({
     runId: params.runId,
@@ -132,7 +132,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   const { effectiveRun, runtimeConfig } = params;
-  const trigger = resolveReplyRunTrigger(turn);
   const pinnedHarnessId = resolveSessionPinnedHarnessId(runtimeSessionEntry);
   const resolveRuntimeOverride = (provider: string) =>
     resolveSessionRuntimeOverrideForProvider({

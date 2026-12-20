@@ -29,6 +29,7 @@ export type CommandQueueWait = {
 };
 
 export type CommandQueueAdmissionOptions = {
+  preparationDone?: Promise<void>;
   sessionTarget?: Readonly<{ agentId?: string; sessionKey?: string; sessionId: string }>;
   taskIdentity?: Readonly<{
     taskKind: string;
