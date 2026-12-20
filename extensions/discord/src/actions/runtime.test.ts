@@ -36,12 +36,14 @@ const {
     ..._args: Parameters<typeof import("../send.components.js").sendDiscordComponentMessage>
   ) => ({});
 
+  const canViewListedThread = vi.fn(async () => false);
   const sendMocks = {
     addRoleDiscord: vi.fn(async () => ({ ok: true })),
     banMemberDiscord: vi.fn(async () => ({})),
     canManageGuildRoleDiscord: vi.fn(async () => true),
     canManageGuildMemberRoleDiscord: vi.fn(async () => true),
-    canViewDiscordGuildChannel: vi.fn(async () => false),
+    canViewListedThread,
+    createDiscordPrivateThreadVisibility: vi.fn(() => canViewListedThread),
     createChannelDiscord: vi.fn(async () => ({ id: "new-channel", name: "test", type: 0 })),
     createScheduledEventDiscord: vi.fn(async () => ({ id: "event-1" })),
     createThreadDiscord: vi.fn(async () => ({})),
@@ -109,7 +111,8 @@ const {
   addRoleDiscord,
   canManageGuildRoleDiscord,
   canManageGuildMemberRoleDiscord,
-  canViewDiscordGuildChannel,
+  canViewListedThread,
+  createDiscordPrivateThreadVisibility,
   createChannelDiscord,
   createScheduledEventDiscord,
   createThreadDiscord,
@@ -377,7 +380,7 @@ describe("handleDiscordAction messaging", () => {
       returnedCount: 1,
     });
     expect(fetchChannelInfoDiscord).toHaveBeenCalledTimes(1);
-    expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
+    expect(canViewListedThread).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -395,7 +398,7 @@ describe("handleDiscordAction messaging", () => {
         { id: "33", type: ChannelType.AnnouncementThread },
       ].map(({ id, type }) => ({ id, type, guild_id: "111", parent_id: "222" }));
       const value = { threads, members: threads.map(({ id }) => ({ id })) };
-      canViewDiscordGuildChannel.mockResolvedValue(member);
+      canViewListedThread.mockResolvedValue(member);
       const page = (before?: string) => {
         listThreadsDiscord.mockResolvedValueOnce(value);
         return handleMessagingAction("threadList", { guildId: "111", limit: 1, before }, {}, cfg, {
@@ -416,12 +419,14 @@ describe("handleDiscordAction messaging", () => {
         returnedCount: 1,
       });
       if (conversationReadOrigin === "delegated" && requesterAccountId === "default") {
-        expect(canViewDiscordGuildChannel).toHaveBeenCalledWith("111", "55", "sender-1", {
-          cfg,
-          listedPrivateThreadParentId: "222",
-        });
+        expect(createDiscordPrivateThreadVisibility).toHaveBeenCalledExactlyOnceWith(
+          "111",
+          "sender-1",
+          { cfg },
+        );
+        expect(canViewListedThread).toHaveBeenCalledExactlyOnceWith("55", "222");
       } else {
-        expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
+        expect(canViewListedThread).not.toHaveBeenCalled();
       }
       expect((await page(first)).details).toMatchObject({
         threads: { threads: [{ id: visible ? "44" : "33" }] },
@@ -468,7 +473,7 @@ describe("handleDiscordAction messaging", () => {
       if (count === threads.length) {
         expect(result.details).not.toHaveProperty("nextBefore");
       }
-      expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
+      expect(canViewListedThread).not.toHaveBeenCalled();
     },
   );
 
@@ -518,7 +523,7 @@ describe("handleDiscordAction messaging", () => {
         },
       }),
     ).rejects.toThrow("incomplete thread page");
-    expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
+    expect(canViewListedThread).not.toHaveBeenCalled();
     expect(fetchChannelInfoDiscord).not.toHaveBeenCalled();
   });
 

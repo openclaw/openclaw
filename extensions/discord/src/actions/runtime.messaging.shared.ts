@@ -533,17 +533,14 @@ export function createDiscordMessagingActionContext(params: {
         limit: directOperator
           ? (page.limit ?? (page.before ? 100 : undefined))
           : Math.min(page.limit ?? 100, 100),
-        canViewPrivate: async (threadId, parentId) =>
-          directOperator ||
-          Boolean(
-            sender &&
-            (await discordMessagingActionRuntime.canViewDiscordGuildChannel(
-              page.guildId,
-              threadId,
-              sender,
-              { ...withOpts(), listedPrivateThreadParentId: parentId },
-            )),
-          ),
+        canViewPrivate:
+          !directOperator && sender
+            ? discordMessagingActionRuntime.createDiscordPrivateThreadVisibility(
+                page.guildId,
+                sender,
+                withOpts(),
+              )
+            : async () => directOperator,
         isAllowed: (target) =>
           (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
           (isCurrentReadTarget(target.channelId) &&

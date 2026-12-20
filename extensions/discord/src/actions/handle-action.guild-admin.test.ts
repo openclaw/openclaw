@@ -10,6 +10,7 @@ const { ViewChannel, SendMessages, SendMessagesInThreads, ManageThreads } = Perm
 
 const defaultScenario = {
   denyView: false,
+  privatePage: false,
   guildPermissions: ViewChannel | SendMessagesInThreads,
   locked: false,
   memberStatus: 200,
@@ -21,6 +22,13 @@ const defaultScenario = {
   type: ChannelType.GuildPublicThread as ChannelType,
 };
 const scenario = { ...defaultScenario };
+
+const privatePage = ["1705", "1704", "1703", "1702", "1701"].map((id) => ({
+  id,
+  type: ChannelType.PrivateThread,
+  guild_id: "G1",
+  parent_id: id === "1703" ? "P2" : "P1",
+}));
 
 let loopback: Awaited<ReturnType<typeof createDiscordLoopbackRest>>;
 
@@ -58,11 +66,23 @@ beforeAll(async () => {
     respond: (request) => {
       const isGet = request.method === "GET";
       if (isGet && request.path?.endsWith(Routes.guildActiveThreads("G1"))) {
-        const threads = [
-          { id: "1701", type: ChannelType.PrivateThread },
-          { id: "1700", type: ChannelType.PublicThread },
-        ].map(({ id, type }) => ({ id, type, guild_id: "G1", parent_id: "P1" }));
+        const threads = scenario.privatePage
+          ? privatePage
+          : [
+              { id: "1701", type: ChannelType.PrivateThread },
+              { id: "1700", type: ChannelType.PublicThread },
+            ].map(({ id, type }) => ({ id, type, guild_id: "G1", parent_id: "P1" }));
         return { threads, members: threads.map(({ id }) => ({ id })) };
+      }
+      if (isGet && scenario.privatePage) {
+        for (const thread of privatePage) {
+          if (request.path?.endsWith(Routes.channel(thread.id))) return thread;
+          if (request.path?.endsWith(Routes.threadMembers(thread.id, "sender-1"))) {
+            return thread.id === "1704"
+              ? { code: 10007, message: "Unknown Member" }
+              : { id: thread.id, user_id: "sender-1" };
+          }
+        }
       }
       if (isGet && request.path?.endsWith(Routes.threadMembers("1701", "sender-1"))) {
         if (scenario.memberStatus === 404) {
@@ -70,14 +90,16 @@ beforeAll(async () => {
         }
         return scenario.memberStatus === 200 ? scenario.membership : { message: "Lookup failed" };
       }
-      if (isGet && request.path?.endsWith(Routes.channel("P1"))) {
+      const sibling = request.path?.endsWith(Routes.channel("P2"));
+      if (isGet && (sibling || request.path?.endsWith(Routes.channel("P1")))) {
         return {
-          id: scenario.parentId,
+          id: sibling ? "P2" : scenario.parentId,
           type: ChannelType.GuildText,
           guild_id: scenario.parentGuild,
-          permission_overwrites: scenario.denyView
-            ? [{ id: "sender-1", type: 1, deny: ViewChannel.toString() }]
-            : [],
+          permission_overwrites:
+            sibling || scenario.denyView
+              ? [{ id: "sender-1", type: 1, deny: ViewChannel.toString() }]
+              : [],
         };
       }
       if (isGet && request.path?.endsWith(Routes.guild("G1"))) {
@@ -102,10 +124,14 @@ beforeAll(async () => {
       };
     },
     status: (request) =>
-      request.method === "GET" &&
-      ["T1", "1701"].some((id) => request.path?.endsWith(Routes.threadMembers(id, "sender-1")))
-        ? scenario.memberStatus
-        : 200,
+      scenario.privatePage && request.path?.endsWith(Routes.threadMembers("1704", "sender-1"))
+        ? 404
+        : request.method === "GET" &&
+            ["T1", "1701"].some((id) =>
+              request.path?.endsWith(Routes.threadMembers(id, "sender-1")),
+            )
+          ? scenario.memberStatus
+          : 200,
   });
   vi.spyOn(discordRest, "RequestClient").mockImplementation(function () {
     return loopback.rest;
@@ -123,17 +149,65 @@ beforeEach(() => {
 });
 
 describe("registered Discord thread-list visibility", () => {
-  function listThreads() {
+  function listThreads(page: { limit?: number; before?: string } = {}) {
     return handleDiscordMessageAction({
       action: "thread-list",
-      params: { guildId: "G1" },
-      cfg,
+      params: { guildId: "G1", ...page },
+      cfg: scenario.privatePage
+        ? {
+            channels: {
+              discord: {
+                token: "token",
+                groupPolicy: "open",
+                guilds: { G1: { channels: { "*": { enabled: true } } } },
+              },
+            },
+          }
+        : cfg,
       conversationReadOrigin: "delegated",
       requesterAccountId: "default",
       requesterSenderId: "sender-1",
       toolContext: { currentChannelProvider: "discord", currentChannelId: "P1" },
     });
   }
+
+  it("reuses requester permissions only within the active page", async () => {
+    scenario.privatePage = true;
+    const requests = () => loopback.requests.map(({ method, path }) => `${method} ${path}`);
+    const shared = [
+      Routes.guildActiveThreads("G1"),
+      Routes.guild("G1"),
+      Routes.guildMember("G1", "sender-1"),
+      Routes.channel("P1"),
+    ];
+    const page = await listThreads({ limit: 2 });
+    const rows = [{ id: "1705" }, { id: "1702" }];
+    expect(page.details).toMatchObject({
+      returnedCount: 2,
+      hasMore: true,
+      nextBefore: "1702",
+      threads: { threads: rows, members: rows },
+    });
+    const expected = [
+      ...shared,
+      Routes.channel("P2"),
+      ...privatePage.map(({ id }) => Routes.channel(id)),
+      ...["1705", "1704", "1702", "1701"].map((id) => Routes.threadMembers(id, "sender-1")),
+    ];
+    const firstRequests = requests();
+    loopback.requests.length = 0;
+    scenario.denyView = true;
+    const nextPage = await listThreads({ limit: 2, before: "1702" });
+    expect(nextPage.details).toMatchObject({
+      complete: true,
+      returnedCount: 0,
+      threads: { threads: [], members: [] },
+    });
+    expect(requests().toSorted()).toEqual(
+      [...shared, Routes.channel("1701")].map((path) => `GET /v10${path}`).toSorted(),
+    );
+    expect(firstRequests.toSorted()).toEqual(expected.map((path) => `GET /v10${path}`).toSorted());
+  });
 
   function membershipLookups() {
     return loopback.requests.filter(({ path }) =>

@@ -47,6 +47,7 @@ export { sendTypingDiscord } from "./send.typing.js";
 export { resolveDiscordTargetChannelId } from "./send.shared.js";
 export {
   canViewDiscordGuildChannel,
+  createDiscordPrivateThreadVisibility,
   canManageGuildRoleDiscord,
   canManageGuildMemberRoleDiscord,
   fetchChannelPermissionsDiscord,
