@@ -1,3 +1,7 @@
+import {
+  resolveNodeRuntimeExecutableAsync,
+  runCommandWithTimeout,
+} from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it } from "vitest";
 import { BLOCKQUOTE_MARKERS_ONLY_LINE } from "./text-styles-shared.js";
 import { parseZalouserTextStyles } from "./text-styles.js";
@@ -73,13 +77,77 @@ describe("parseZalouserTextStyles", () => {
     });
   });
 
-  it("parses a long line of nested blockquote markers quickly", () => {
-    const line = `${"   >".repeat(28)}x`;
-    const started = performance.now();
-    const result = parseZalouserTextStyles(`quote:\n${line}\n\ndone`);
-    expect(performance.now() - started).toBeLessThan(1000);
-    expect(result.text.endsWith("done")).toBe(true);
+  it.each(["> \t", ">    >", ">\t   >"])(
+    "preserves marker-only lines and UTF-16 style offsets for %j",
+    (marker) => {
+      expect(parseZalouserTextStyles(`${marker}\r\n**🦊x**\r\n${marker}`)).toEqual({
+        text: "\n🦊x\n",
+        styles: [{ start: 1, len: 3, st: TextStyle.Bold }],
+      });
+    },
+  );
+
+  it("preserves a marker-only line between styled and plain text", () => {
+    expect(parseZalouserTextStyles("**🦊x**\r\n> \t\r\nend")).toEqual({
+      text: "🦊x\n\nend",
+      styles: [{ start: 0, len: 3, st: TextStyle.Bold }],
+    });
   });
+
+  it("bounds a long failing marker-line check in a Node child", async ({ signal }) => {
+    const node = await resolveNodeRuntimeExecutableAsync({ deadline: Date.now() + 5_000 });
+    if (!node) {
+      throw new Error("A supported Node runtime is required for the regexp regression");
+    }
+    const script = [
+      'await new Promise((resolve) => process.stdout.write(JSON.stringify({ phase: "ready", node: process.versions.node, v8: process.versions.v8, bun: Boolean(process.versions.bun) }) + "\\n", resolve));',
+      'if (process.versions.bun || !process.versions.v8) throw new Error("Expected Node/V8");',
+      "const pattern = new RegExp(process.argv[1], process.argv[2]);",
+      "const started = performance.now();",
+      'const matched = pattern.test("   >".repeat(28) + "x");',
+      'process.stdout.write(JSON.stringify({ matched, elapsedMs: performance.now() - started }) + "\\n");',
+    ].join("\n");
+    const result = await runCommandWithTimeout(
+      [
+        node,
+        "--input-type=module",
+        "-e",
+        script,
+        BLOCKQUOTE_MARKERS_ONLY_LINE.source,
+        BLOCKQUOTE_MARKERS_ONLY_LINE.flags,
+      ],
+      {
+        timeoutMs: 2_000,
+        signal,
+        killProcessTree: true,
+        requireProcessTreeExtinction: true,
+        joinBrokerCleanup: true,
+        maxOutputBytes: { stdout: 4096, stderr: 4096 },
+        maxCombinedOutputBytes: 8192,
+      },
+    );
+    const lines = result.stdout.trim().split("\n");
+    expect(JSON.parse(lines[0]!)).toEqual({
+      phase: "ready",
+      node: expect.stringMatching(/^\d+\.\d+\.\d+/),
+      v8: expect.stringMatching(/^\d+\./),
+      bun: false,
+    });
+    expect(result).toMatchObject({
+      code: 0,
+      termination: "exit",
+      signal: null,
+      killed: false,
+      cleanup: "normal",
+      stderr: "",
+    });
+    expect(result.stdoutTruncatedBytes ?? 0).toBe(0);
+    expect(result.stderrTruncatedBytes ?? 0).toBe(0);
+    expect(result.outputLimitExceeded).toBeFalsy();
+    expect(lines).toHaveLength(2);
+    const outcome = JSON.parse(lines[1]!);
+    expect(outcome).toEqual({ matched: false, elapsedMs: expect.any(Number) });
+  }, 30_000);
 });
 
 describe("BLOCKQUOTE_MARKERS_ONLY_LINE", () => {
