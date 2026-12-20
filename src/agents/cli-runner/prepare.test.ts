@@ -2084,6 +2084,66 @@ describe("prepareCliRunContext", () => {
     );
   });
 
+  it("keeps the full static binding for a backend that cannot receive a resumed system prompt", async () => {
+    const { dir } = fixture.session;
+    const staticPrompt = "direct:automatic\n\nPersistent policy.";
+    const context = await fixture.prepare({
+      extraSystemPrompt: staticPrompt,
+      extraSystemPromptStatic: staticPrompt,
+      cliSessionBindingFacts: {
+        extraSystemPromptStatic: staticPrompt,
+        persistentExtraSystemPrompt: "Persistent policy.",
+      },
+      // Saved before persistentExtraSystemPrompt existed: hashed with the full static prompt.
+      cliSessionBinding: {
+        sessionId: "cli-session",
+        extraSystemPromptHash: hashCliSessionText(staticPrompt),
+        cwdHash: hashCliSessionText(dir),
+      },
+      config: createCliBackendConfig({ systemPromptWhen: "never" }),
+    });
+
+    expect(context.extraSystemPromptHash).toBe(hashCliSessionText(staticPrompt));
+    expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
+  });
+
+  it("binds a system-prompt-capable backend only to the persistent extra prompt", async () => {
+    const { dir } = fixture.session;
+    const userFacts = {
+      extraSystemPromptStatic: "direct:automatic\n\nPersistent policy.",
+      persistentExtraSystemPrompt: "Persistent policy.",
+    };
+    const wakeFacts = {
+      extraSystemPromptStatic: "Persistent policy.",
+      persistentExtraSystemPrompt: "Persistent policy.",
+    };
+    const binding = (extraSystemPromptHash: string) => ({
+      sessionId: "cli-session",
+      extraSystemPromptHash,
+      cwdHash: hashCliSessionText(dir),
+    });
+
+    const user = await fixture.prepare({ cliSessionBindingFacts: userFacts });
+    const wake = await fixture.prepare({
+      trigger: "event",
+      cliSessionBindingFacts: wakeFacts,
+      cliSessionBinding: binding(user.extraSystemPromptHash!),
+    });
+    // A binding saved by an earlier version still resumes the same native session.
+    const upgraded = await fixture.prepare({
+      cliSessionBindingFacts: userFacts,
+      cliSessionBinding: binding(hashCliSessionText(userFacts.extraSystemPromptStatic)),
+    });
+
+    expect(user.extraSystemPromptHash).toBe(hashCliSessionText("Persistent policy."));
+    expect(wake.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
+    expect(upgraded.reusableCliSession).toEqual({
+      mode: "reuse-with-drift",
+      sessionId: "cli-session",
+      drift: { reasons: ["system-prompt"] },
+    });
+  });
+
   it("invalidates CLI session bindings when owner policy changes prompt tool scope", async () => {
     const { dir } = fixture.session;
     const getActiveMcpLoopbackRuntime = vi.fn(createLoopbackRuntime);

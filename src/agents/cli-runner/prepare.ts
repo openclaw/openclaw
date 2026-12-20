@@ -519,8 +519,15 @@ async function prepareCliRunContextWithinReadFence(
       })
     )?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
+  // Only a backend that can resend a changed system prompt resumes through prompt drift,
+  // so only it may drop turn-only context from the binding. Others keep the full static
+  // input: a different hash would invalidate their saved native sessions.
+  const persistentBindingPrompt = canTransportSystemPrompt(backendResolved.config)
+    ? bindingFacts?.persistentExtraSystemPrompt
+    : undefined;
   const baseExtraSystemPromptHash = hashCliSessionText(
-    bindingFacts?.extraSystemPromptStatic ??
+    persistentBindingPrompt ??
+      bindingFacts?.extraSystemPromptStatic ??
       params.extraSystemPromptStatic ??
       persistentExtraSystemPrompt,
   );
