@@ -129,7 +129,7 @@ type ModelRequestBodyState = {
     payload: unknown,
     finalizePayload?: FinalizeModelRequestPayload,
   ) => Promise<EncodedModelRequestBody>;
-  runPolicyValidation?: (validate: () => void) => void;
+  runPolicyValidation?: <T>(validate: () => T) => T;
   // A transport can change a request field on retry without rebuilding the payload.
   onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;

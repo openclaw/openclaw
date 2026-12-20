@@ -70,6 +70,7 @@ import {
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 import {
   coerceTransportToolCallArguments,
   sanitizeTransportPayloadText,
@@ -673,14 +674,18 @@ export async function prepareAnthropicRequest(
   let params = initialParams;
   applyAnthropicContextManagementToRequest(params, model, options, directApiKeyBetaHeader);
   const hooked = await applyAnthropicPayloadHook(params, model, options);
-  params = hooked.params;
-  if (model.compat?.supportsTemperature === false) {
-    delete params.temperature;
-  }
-  applyClaudeRequestContract(params, model);
-  const betaHeader = resolveAnthropicRequestBetaHeader(params, directApiKeyBetaHeader);
-  const headers =
-    applyAnthropicThinkingBindingControls(params, betaHeader) ??
-    (betaHeader ? { "anthropic-beta": betaHeader } : undefined);
-  return { params, headers, messageSources: hooked.messageSources };
+  const prepare = () => {
+    params = hooked.params;
+    if (model.compat?.supportsTemperature === false) {
+      delete params.temperature;
+    }
+    applyClaudeRequestContract(params, model);
+    const betaHeader = resolveAnthropicRequestBetaHeader(params, directApiKeyBetaHeader);
+    const headers =
+      applyAnthropicThinkingBindingControls(params, betaHeader) ??
+      (betaHeader ? { "anthropic-beta": betaHeader } : undefined);
+    return { params, headers, messageSources: hooked.messageSources };
+  };
+  const runPolicyValidation = options && modelRequestBodyState(options).runPolicyValidation;
+  return runPolicyValidation ? runPolicyValidation(prepare) : prepare();
 }

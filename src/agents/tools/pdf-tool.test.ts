@@ -354,6 +354,9 @@ it.each([
   ["openai-completions", "unserializable replacement"],
   ["mistral-conversations", "denial"],
   ["mistral-conversations", "unserializable replacement"],
+  ["anthropic-messages", "denial"],
+  ["anthropic-messages", "unserializable replacement"],
+  ["anthropic-messages", "invalid messages"],
 ] as const)("stops %s PDF fallback after a model-request policy %s", async (api, failure) => {
   let requests = 0;
   await using server = await startCompletionServer((_request, response) => {
@@ -373,14 +376,24 @@ it.each([
     if (typeof event.payload !== "object" || event.payload === null) {
       throw new Error("expected object request payload");
     }
-    Reflect.set(event.payload, "metadata", { child: event.payload });
+    if (failure === "invalid messages") {
+      Reflect.set(event.payload, "messages", null);
+    } else {
+      Reflect.set(event.payload, "metadata", { child: event.payload });
+    }
     return { payload: event.payload };
   });
   usePdfScreeningPolicy(policy);
   try {
     await expect(
       pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
-    ).rejects.toThrow(failure === "denial" ? "Blocked by screening policy" : /circular/i);
+    ).rejects.toThrow(
+      failure === "denial"
+        ? "Blocked by screening policy"
+        : failure === "invalid messages"
+          ? /null/i
+          : /circular/i,
+    );
     expect(policy).toHaveBeenCalledOnce();
     expect(completeMock).toHaveBeenCalledOnce();
     expect(analyze).not.toHaveBeenCalled();

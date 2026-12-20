@@ -11,6 +11,7 @@ import {
   supportsClaudeAdaptiveThinking,
 } from "../providers/anthropic-model-contract.js";
 import { adjustMaxTokensForThinking } from "../providers/simple-options.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 import { copyProviderAcceptanceObserver } from "./transport-stream-shared.js";
 
 const ANTHROPIC_MESSAGES_DEFAULT_MAX_TOKENS = 4_096;
@@ -100,6 +101,7 @@ export function resolveAnthropicTransportOptions(
     onFastModeUnsupported: options?.onFastModeUnsupported,
     ...(options?.authProfileId ? { authProfileId: options.authProfileId } : {}),
   } satisfies AnthropicTransportOptions);
+  modelRequestBodyState(resolved, options);
   resolved.reasoning = applyAnthropicThinkingOptions(model, resolved, options, "transport");
   return resolved;
 }

@@ -4,6 +4,7 @@ import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import type { AnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 import {
   createAnthropicTransportTestHostFixture,
   makeAnthropicTransportModel,
@@ -84,12 +85,27 @@ it("prewarms the cache with the unchanged request, no output and no checkpoint o
 });
 
 it("refuses a prewarm that budget thinking would turn into a different request", async () => {
+  const options: AnthropicStreamOptions = {
+    apiKey: "sk-ant-api",
+    cachePrewarm: true,
+    reasoning: "medium",
+  };
+  const policyFailures: unknown[] = [];
+  modelRequestBodyState(options).runPolicyValidation = <T>(prepare: () => T): T => {
+    try {
+      return prepare();
+    } catch (error) {
+      policyFailures.push(error);
+      throw error;
+    }
+  };
   const result = await run(
     makeAnthropicTransportModel({ id: "claude-sonnet-4-5", reasoning: true }),
     { messages: [makeUserMessage("hello", 0)] },
-    { apiKey: "sk-ant-api", cachePrewarm: true, reasoning: "medium" },
+    options,
   );
   expect(result.stopReason).toBe("error");
   expect(result.errorMessage).toContain("budget thinking");
+  expect(policyFailures).toHaveLength(0);
   expect(guardedFetchMock).not.toHaveBeenCalled();
 });
