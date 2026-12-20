@@ -305,7 +305,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const recovering = waitForDownloadViaPlaywright({ ...target, signal: controller.signal });
     const cancelled = expect(recovering).rejects.toThrow("Recovery wait cancelled");
     await expect
-      .poll(() => ensurePageState(controlled).unreportedDownloads?.[0]?.claimed ?? true)
+      .poll(() => ensurePageState(controlled).unreportedDownloads?.[0]?.claimed === true)
       .toBe(true);
     controller.abort(new Error("Recovery wait cancelled"));
     await cancelled;
