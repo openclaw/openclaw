@@ -156,6 +156,7 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 export class SidebarSessionProjection {
   #mainRows: readonly GatewaySessionRow[] | undefined;
   #mainRowsByKey = new Map<string, GatewaySessionRow | null>();
+  #mainRowKeys: string[] = [];
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
   readonly #pluginPresentation = new SidebarProjectionMemo<string>();
@@ -430,19 +431,32 @@ export class SidebarSessionProjection {
     // hits and misses so a routed lineage change can still supply a new row.
     if (this.#mainRows !== rows) {
       this.#mainRows = rows;
+      this.#mainRowKeys = [];
       this.#mainRowsByKey = new Map();
     }
     let row = this.#mainRowsByKey.get(mainKey);
     if (row === undefined) {
       let normalized: string | undefined;
-      row =
-        rows.find(({ key }) => {
-          if (key === mainKey) {
-            return Boolean(key.trim());
+      row = null;
+      let index = 0;
+      for (const candidate of rows) {
+        let key = this.#mainRowKeys[index];
+        if (key === undefined) {
+          const raw = candidate.key;
+          if (raw === mainKey && raw.trim()) {
+            row = candidate;
+            break;
           }
-          normalized ??= normalizeDefaultMainSessionAliasForUi(mainKey);
-          return Boolean(normalized) && normalizeDefaultMainSessionAliasForUi(key) === normalized;
-        }) ?? null;
+          key = normalizeDefaultMainSessionAliasForUi(raw);
+          this.#mainRowKeys[index] = key;
+        }
+        normalized ??= normalizeDefaultMainSessionAliasForUi(mainKey);
+        if (normalized && key === normalized) {
+          row = candidate;
+          break;
+        }
+        index++;
+      }
       this.#mainRowsByKey.set(mainKey, row);
     }
     return row ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null);

@@ -60,10 +60,13 @@ it("reuses one roster across interleaved Home keys without holding lineage", () 
   expect(key).not.toHaveBeenCalled();
   expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
   expect(projection.mainSessionRow(missing.key, rows, missing)).toBe(missing);
+  expect(key).toHaveBeenCalledTimes(1);
   key.mockClear();
   expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
   expect(projection.mainSessionRow(missing.key, rows, null)).toBeNull();
   expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [missing, chat, work, main], null)).toBe(missing);
   expect(key).not.toHaveBeenCalled();
   expect(projection.mainSessionRow(missing.key, [...rows, missing], null)).toBe(missing);
 });
