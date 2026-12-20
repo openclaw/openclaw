@@ -1,6 +1,5 @@
 import childProcess from "node:child_process";
 import { channel } from "node:diagnostics_channel";
-// Task-local timing receipts from the real computation workers and Node children.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import sqlite, { DatabaseSync as NativeDatabaseSync } from "node:sqlite";

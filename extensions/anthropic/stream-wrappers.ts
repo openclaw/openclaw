@@ -2,10 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import { getEnvApiKey, streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  resolveProviderEndpoint,
-  supportsClaude1MContext,
-} from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicPayloadPolicyToParams,
   composeProviderStreamWrappers,
@@ -45,11 +42,6 @@ const OPENCLAW_OAUTH_ANTHROPIC_BETAS = [
 
 type DynamicFastMode = boolean | (() => boolean | undefined);
 
-/**
- * Publish the newest known Claude Code version (installed CLI or the version
- * Anthropic last required) and collect new requirements; the transport owns
- * the floor, the retry, and the billing snapshot.
- */
 export function createAnthropicClaudeCodeIdentityWrapper(
   baseStreamFn: StreamFn | undefined,
   identity: {
@@ -148,8 +140,6 @@ export function resolveAnthropicBetas(
     typeof configured === "string" ? [configured] : Array.isArray(configured) ? configured : [];
   const betas = new Set(values.flatMap(parseHeaderList));
 
-  // Newer Claude 4.x 1M context is GA. Keep context1m as a context-sizing
-  // opt-in, but do not send the retired beta even if it remains in older config.
   betas.delete(ANTHROPIC_CONTEXT_1M_BETA_LEGACY);
 
   return betas.size > 0 ? [...betas] : undefined;
@@ -290,9 +280,7 @@ export function resolveAnthropicServiceTier(
 export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const anthropicBetas = resolveAnthropicBetas(ctx.extraParams, ctx.modelId);
   const needsAnthropicBetaWrapper =
-    anthropicBetas !== undefined ||
-    hasConfiguredAnthropicBeta(ctx.extraParams) ||
-    (ctx.extraParams?.context1m === true && supportsClaude1MContext({ id: ctx.modelId }));
+    anthropicBetas !== undefined || hasConfiguredAnthropicBeta(ctx.extraParams);
   const serviceTier = resolveAnthropicServiceTier(ctx.extraParams);
   const hasFastModeParam =
     ctx.extraParams !== undefined &&

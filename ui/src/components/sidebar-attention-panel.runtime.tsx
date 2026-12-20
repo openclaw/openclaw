@@ -9,6 +9,7 @@ import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
 import { projectGateway, projectMentions, projectOverlays } from "../lib/reactive/application.ts";
@@ -90,6 +91,9 @@ export async function openSidebarAttentionItem(
     onNavigate?.(item.action.routeId);
     return;
   }
+  if (item.action.kind === "openClawIdStandby") {
+    return;
+  }
   if (
     item.action.kind === "openClawIdBrowserApproval" ||
     item.action.kind === "openClawIdRecovery"
@@ -113,6 +117,7 @@ export async function openSidebarAttentionItem(
     }
     return;
   }
+  const hello = context.gateway.snapshot.hello;
   try {
     const { custodianAlertStore } = await retryControlUiImport(
       () => import("../pages/custodian/custodian-alert-store.ts"),
@@ -120,7 +125,40 @@ export async function openSidebarAttentionItem(
     if (!isCurrent()) {
       return;
     }
-    custodianAlertStore.present(item.action.alert);
+    if (item.action.kind === "gatewayHealth") {
+      const current = () =>
+        context.gateway.snapshot.hello === hello &&
+        isGatewayAvailable(context.gateway.snapshot) &&
+        canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin") &&
+        context.sidebarAttention.entries.some(
+          (entry) =>
+            entry.type === "attention" &&
+            entry.kind === item.kind &&
+            entry.signature === item.signature,
+        );
+      if (!current()) {
+        return;
+      }
+      const { facts, repair } = item.action;
+      custodianAlertStore.present(
+        {
+          id: JSON.stringify([item.kind, item.signature, repair]),
+          title:
+            t(repair ? "attention.gatewayHealth.repair" : "attention.gatewayHealth.investigate") +
+            `: ${item.label}`,
+          facts,
+          question: t(
+            repair
+              ? "attention.gatewayHealth.repairQuestion"
+              : "attention.gatewayHealth.investigateQuestion",
+            { facts: facts.join("\n") },
+          ),
+        },
+        { isCurrent: current, admit: current },
+      );
+    } else {
+      custodianAlertStore.present(item.action.alert);
+    }
     if (isCustodianPanelAvailable(context.gateway)) {
       window.dispatchEvent(
         new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: true } }),
@@ -146,7 +184,6 @@ export type SidebarAttentionPanelParams = {
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
 };
 
-/** The mounted Inbox owns its controls; DOM order can change when keyed rows move. */
 function createSidebarAttentionFocus(root: () => HTMLElement): SidebarAttentionFocus {
   const targets = new Map<HTMLElement, SidebarAttentionFocusKind>();
   const ordered = (row: boolean) =>
@@ -268,7 +305,6 @@ function SidebarInboxItem(props: {
             )}
             onDismiss={() => props.dismissMentions([entry().mention.id])}
             onNavigate={(route, options) => {
-              // Navigation closes the Inbox, so no row exit animation or focus transfer is needed.
               void props.dismissOpenedMention([entry().mention.id]);
               props.panel.onNavigate(route, options);
             }}
@@ -340,7 +376,6 @@ export function SidebarAttentionPanel(
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
-      // An open menu handles Escape before the panel.
       if (!headerMenuOpen) {
         event.preventDefault();
         props.onClose();
@@ -361,8 +396,6 @@ export function SidebarAttentionPanel(
       first?.focus();
     }
   };
-  // On phones the panel is a bottom sheet: tapping outside or swiping the grabber
-  // slides it away before it closes.
   const slideOutAndClose = () => {
     if (closing) {
       return;
@@ -463,11 +496,9 @@ export function SidebarAttentionPanel(
     () =>
       gateway.read().snapshot.phase === "connected" && (mentionsTab() || selectedTab() === "all"),
   );
-  // Loading stands in only for an empty list; loaded rows stay put while mentions refresh.
   const mentionsLoading = createMemo(
     () => mentionsShown() && mentions.read().phase === "loading" && visibleEntries().length === 0,
   );
-  // Fast loads settle before the indicator appears, so it never flashes; each load re-arms it.
   const [loadingDue, setLoadingDue] = createSignal(() => {
     mentionsLoading();
     return false;
@@ -574,7 +605,7 @@ export function SidebarAttentionPanel(
               </button>
             </div>
           </header>
-          {/* Header controls and the list bound the tablist, so its tabs are never wrap endpoints. */}
+          {}
           <HubTabs
             id="sidebar-issues"
             active={selectedTab()}

@@ -19,7 +19,7 @@ import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import {
   parseNodeHostOpenClawIdTarget,
   parseNodeRelayUrl,
-  type NodeHostOpenClawIdTarget,
+  type NodeV1Target,
 } from "./openclaw-id-target.js";
 
 export class OpenClawIdNodeRemovedError extends Error {
@@ -28,7 +28,6 @@ export class OpenClawIdNodeRemovedError extends Error {
   }
 }
 
-/** Only stable codes are surfaced; untrusted response messages may contain secrets or controls. */
 export class NodeDiscoveryError extends Error {
   constructor(
     readonly code: string,
@@ -96,21 +95,18 @@ export async function nodeDiscoveryCall(params: {
   }
 }
 
-/** Retain verified facts even on refusal: they must survive a later Discovery replay. */
 export async function assessNodeDescriptor(
   raw: unknown,
   context: {
     hostname: string;
     pin: ClawPin;
     discoveryUrl: string;
-    /** Saved routing for this claw; keeps signed trust when Discovery's unsigned routing is bad. */
     relayUrl?: string;
     stored?: FreshnessState;
     peerKey: IrohEndpointKey;
-    /** Joining refuses with fresh-link advice; a saved node reconnects or rejoins. */
     joining?: boolean;
   },
-): Promise<{ target: NodeHostOpenClawIdTarget; error?: Error }> {
+): Promise<{ target: NodeV1Target; error?: Error }> {
   const invalid = new Error(
     "Discovery returned an invalid node descriptor. Check --discovery-url with the claw owner, then join with a new link.",
   );
@@ -121,8 +117,6 @@ export async function assessNodeDescriptor(
   let parsed = parseClawDescriptor(descriptor);
   let routingError: Error | undefined;
   if (!parsed.ok || !parseNodeRelayUrl(parsed.descriptor.relay_url)) {
-    // relay_url is unsigned routing. A bad hint must not discard signed authority that would
-    // refuse a later replay, but this response is never dialed.
     parsed = context.relayUrl
       ? parseClawDescriptor({ ...descriptor, relay_url: context.relayUrl })
       : parsed;
@@ -160,6 +154,9 @@ export async function assessNodeDescriptor(
     discoveryUrl: context.discoveryUrl,
     freshness: freshness.state,
   });
+  if (target.v === 2) {
+    throw invalid;
+  }
   if (!freshness.verdict.ok) {
     return {
       target,

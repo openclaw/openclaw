@@ -2,7 +2,6 @@ export type ScriptCoverageFunctions = readonly {
   ranges: readonly { startOffset: number; endOffset: number; count: number }[];
 }[];
 
-/** V8 offsets are UTF-16; nested block counts override their containing function. */
 export function scriptExecutionMask(length: number, functions: ScriptCoverageFunctions) {
   const executed = new Uint8Array(length);
   const ranges = functions

@@ -12,6 +12,7 @@ import {
   copyPackagePathEntry,
   discardPackageUpdateBackup,
   removePackagePath,
+  renameStagedNpmPackageRoot,
   restoreNpmPackageRoot,
 } from "./package-update-filesystem.js";
 import { interceptStagedFileSync } from "./package-update-sync.test-support.js";
@@ -548,7 +549,7 @@ it("does not compensate a root rename after its original owner refused once", as
 });
 
 function restoreRenameRetryHarness() {
-  const wait = vi.fn(async () => {});
+  const wait = vi.fn<(ms: number) => Promise<void>>(async () => {});
   vi.spyOn(retry, "retryAsync").mockImplementation((fn, options) =>
     runRetry(fn, { ...(typeof options === "object" ? options : {}), sleep: wait }),
   );
@@ -631,7 +632,6 @@ it.each([
   ).rejects.toThrow(refusal);
 
   expect(attempts).toBe(1);
-  // Nothing moves after the refusal; a changed backup still gets its candidate back.
   const retained = change === "retained backup" ? `${backupRoot}.retained` : denied;
   await expectFile(path.join(retained, "marker.txt"), activation ? "staged" : "original");
   if (activation) {
@@ -642,6 +642,55 @@ it.each([
     await expectFile(path.join(liveRoot, "marker.txt"), "candidate");
     await expectMissing(path.join(root, "displaced"));
   }
+});
+
+it("stops Windows staging rename retries at the update deadline", async () => {
+  await writeFiles({ "source/marker.txt": "staged" });
+  const wait = restoreRenameRetryHarness();
+  let now = 1_000_000;
+  const start = now;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  wait.mockImplementation(async (ms) => {
+    now += ms;
+  });
+  let attempts = 0;
+  vi.spyOn(fs, "rename").mockImplementation(async () => {
+    attempts++;
+    throw errno("EPERM: package is in use", "EPERM");
+  });
+
+  await expect(
+    renameStagedNpmPackageRoot(source, destination, "win32", start + 1_000),
+  ).rejects.toThrow(/staging rename failed after 3 attempts/u);
+
+  expect(attempts).toBe(3);
+  expect(now - start).toBeLessThanOrEqual(1_000);
+  await expectFile(path.join(source, "marker.txt"), "staged");
+  await expectMissing(destination);
+});
+
+it("publishes the Windows staging rename when the lock clears before the deadline", async () => {
+  await writeFiles({ "source/marker.txt": "staged" });
+  const wait = restoreRenameRetryHarness();
+  let now = 1_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  wait.mockImplementation(async (ms) => {
+    now += ms;
+  });
+  const rename = fs.rename.bind(fs);
+  let attempts = 0;
+  vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    if (++attempts === 1) {
+      throw errno("EPERM: package is in use", "EPERM");
+    }
+    return rename(from, to);
+  });
+
+  await renameStagedNpmPackageRoot(source, destination, "win32", now + 1_000);
+
+  expect(attempts).toBe(2);
+  await expectFile(path.join(destination, "marker.txt"), "staged");
+  await expectMissing(source);
 });
 
 it.each(["copy", "cleanup"] as const)(

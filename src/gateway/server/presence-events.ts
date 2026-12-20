@@ -6,7 +6,6 @@ import type { GatewayBroadcastFn } from "../server-broadcast-types.js";
 
 const log = createSubsystemLogger("gateway/presence");
 
-/** One Gateway owns fixed publication windows; authoritative reads never wait for them. */
 export function createPresencePublisher(params: {
   scheduler: GatewayScheduler;
   broadcast: GatewayBroadcastFn;

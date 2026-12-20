@@ -4,9 +4,6 @@ const ED25519_RAW_KEY_LENGTH = 32;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const ED25519_PKCS8_PRIVATE_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
-// Ed25519 public keys and signatures are fixed-size (<= ~86 base64url chars),
-// so a caller passing far larger input is almost certainly malformed or abusive.
-// Bound the decoded buffer to keep a single request from allocating arbitrary memory.
 const MAX_BASE64URL_DECODE_INPUT_LENGTH = 4096;
 
 function assertBoundedBase64Input(input: string): void {
@@ -18,7 +15,6 @@ function assertBoundedBase64Input(input: string): void {
   }
 }
 
-/** Decode the existing permissive base64url wire shape. */
 function base64UrlDecode(input: string): Buffer {
   if (input.length > MAX_BASE64URL_DECODE_INPUT_LENGTH) {
     throw new Error("base64url input exceeds the maximum allowed length");
@@ -28,7 +24,6 @@ function base64UrlDecode(input: string): Buffer {
   return Buffer.from(padded, "base64");
 }
 
-/** Decode a canonical standard-base64 or unpadded-base64url value. */
 export function decodeCanonicalBase64OrBase64Url(input: string): Buffer {
   assertBoundedBase64Input(input);
   const encoding = /^[A-Za-z0-9_-]+$/.test(input) ? "base64url" : "base64";
@@ -112,7 +107,6 @@ export function deriveCanonicalEd25519PrivateKeyRaw(privateKeyPem: string): Buff
   return deriveRawKeyFromDer(pkcs8, "private key", ED25519_PKCS8_PRIVATE_PREFIX);
 }
 
-/** Parse any Node-compatible Ed25519 PEM and return its canonical raw public key. */
 export function deriveEd25519PublicKeyRaw(publicKeyPem: string): Buffer {
   const key = crypto.createPublicKey(publicKeyPem);
   assertEd25519KeyType(key, "public key");
@@ -120,7 +114,6 @@ export function deriveEd25519PublicKeyRaw(publicKeyPem: string): Buffer {
   return deriveRawKeyFromDer(spki, "public key", ED25519_SPKI_PREFIX);
 }
 
-/** Parse any Node-compatible Ed25519 PEM and return its canonical raw private key. */
 export function deriveEd25519PrivateKeyRaw(privateKeyPem: string): Buffer {
   const key = crypto.createPrivateKey(privateKeyPem);
   assertEd25519KeyType(key, "private key");

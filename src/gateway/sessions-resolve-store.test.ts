@@ -20,7 +20,7 @@ import {
 type ResolveParams = Parameters<typeof resolveSessionKeyFromResolveParamsWithClient>[0];
 const mainWork = (): OpenClawConfig => ({ agents: { entries: { main: {}, work: {} } } });
 const opsOnly = (): OpenClawConfig => ({ agents: { entries: { ops: {} } } });
-const resolved = (key: string, agentId = "main") => ({ ok: true, key, agentId });
+const resolved = (key: string, agentId: string) => ({ ok: true, key, agentId });
 
 const projections = new Map<OpenClawConfig, Promise<SessionRowProjection>>();
 const resolve = async (cfg: OpenClawConfig, p: ResolveParams["p"]) => {

@@ -1,4 +1,3 @@
-// Stores durable delivery queue entries through their connection-bound owner.
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -41,7 +40,6 @@ function openStateDatabase(stateDir?: string, context?: DeliveryQueueStateContex
   });
 }
 
-/** Select receipt and pending custody together, preserving bounded receipt expiry. */
 export async function inspectDeliveryQueueReceipt(
   queueName: string,
   id: string,
@@ -56,7 +54,6 @@ export async function inspectDeliveryQueueReceipt(
   return result;
 }
 
-/** Load all pending entries for a queue namespace in database order. */
 export function loadDeliveryQueueEntries(
   queueName: string,
   stateDir?: string,
@@ -64,7 +61,6 @@ export function loadDeliveryQueueEntries(
   return loadDeliveryQueueEntriesInDatabase(openStateDatabase(stateDir), queueName);
 }
 
-/** Count dead-lettered entries per queue namespace for coarse health reporting. */
 export async function countFailedDeliveryQueueEntries(
   stateDir?: string,
   context?: DeliveryQueueStateContext,
@@ -83,7 +79,6 @@ export async function countFailedDeliveryQueueEntries(
   });
 }
 
-/** Count pending entries across an exact set of queue namespaces. */
 export async function countPendingDeliveryQueueEntries(
   queueNames: readonly string[],
   stateDir?: string,
@@ -101,7 +96,6 @@ export async function countPendingDeliveryQueueEntries(
   return count;
 }
 
-/** Doctor's offline migration retains its admitted native database owner. */
 export function countPendingDeliveryQueueEntriesForMaintenance(
   queueNames: readonly string[],
   stateDir?: string,
@@ -116,7 +110,6 @@ export function countPendingDeliveryQueueEntriesForMaintenance(
   );
 }
 
-/** Inventory retired custody without opening a writer or creating state. */
 export async function countPendingDeliveryQueueEntriesReadOnly(
   queueNames: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
@@ -129,7 +122,6 @@ export async function countPendingDeliveryQueueEntriesReadOnly(
   );
 }
 
-/** Physically expire age-bounded delivery queue tombstones. */
 export async function pruneExpiredDeliveryQueueTombstones(
   stateDir?: string,
   context?: DeliveryQueueStateContext,
@@ -148,7 +140,6 @@ export async function pruneExpiredDeliveryQueueTombstones(
   });
 }
 
-/** Atomically delete or tombstone a pending row only while its value is unchanged. */
 export function terminalizePendingDeliveryQueueEntry(
   params: TerminalizePendingDeliveryQueueEntryParams & { stateDir?: string },
   context?: DeliveryQueueStateContext,

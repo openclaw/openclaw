@@ -16,15 +16,12 @@ import {
 import type { CodexPluginCommandContext } from "./command-plugins-runtime.js";
 import { buildCodexPresentationReply } from "./command-presentation.js";
 
-/** Refreshes hosted app inventory for the current account/runtime. */
 export async function refreshCodexHostedApps(
   context: CodexPluginCommandContext,
 ): Promise<PluginCommandResult> {
   let account: CodexAppServerRequestResult<"account/read">;
   try {
     account = await context.request("account/read", { refreshToken: false });
-    // The refresh has no threadId. Check the same runtime-wide feature state,
-    // without using a selected plugin's policy as permission to refresh apps.
     const support = await readCodexHostedAppsSupport(
       { request: context.request },
       { status: "known", value: account },
@@ -40,7 +37,6 @@ export async function refreshCodexHostedApps(
       appCacheKey: context.appCacheKey,
     });
   } catch (error) {
-    // Scope changes take precedence over a transport failure from the old account.
     await context.validateCurrent();
     const reason =
       error instanceof CodexAppServerRpcError && error.code === -32601

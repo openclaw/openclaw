@@ -41,7 +41,6 @@ const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DECIMAL = /^[1-9][0-9]*$/u;
 const GH_READ_RETRY_DELAYS_MS = [500, 1000];
-// Match FRV's workflow-local server/network classifier, not its dispatch recovery policy.
 const GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN =
   /HTTP 5[0-9]{2}\b|Server Error|invalid character .* looking for beginning of value|error connecting to|context deadline exceeded|connection reset by peer|connection refused|TLS handshake timeout|i\/o timeout|network is unreachable|\bEOF\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu;
 const GH_NON_RETRYABLE_READ_PATTERN =
@@ -66,7 +65,6 @@ function api(repository, path, runGh = runReleaseToolingGh) {
       const stderr = trimString(
         Buffer.isBuffer(error.stderr) ? error.stderr.toString("utf8") : error.stderr,
       );
-      // Preserve the one immediate replay for a truncated gh response.
       if (attempt === 0 && stderr === "unexpected end of JSON input") {
         continue;
       }
@@ -84,7 +82,6 @@ function api(repository, path, runGh = runReleaseToolingGh) {
       );
       continue;
     }
-    // Successful command output and all producer checks are outside the retry boundary.
     return JSON.parse(response);
   }
 }
@@ -148,9 +145,6 @@ function validateArtifactParent(request, parent, env) {
       parent.head_repository?.full_name === request.repository &&
       parent.head_sha === request.toolingSha &&
       parent.head_branch === request.workflowRef &&
-      // GitHub reports a parent as "queued" whenever any of its jobs is still
-      // waiting for a runner, even while this producer runs from it; both mean
-      // the parent is live and unfinished. A completed parent stays rejected.
       (parent.status === "in_progress" || parent.status === "queued") &&
       parent.conclusion === null &&
       env.GITHUB_SHA === request.toolingSha &&
@@ -382,6 +376,7 @@ function verifyRetainedArtifact({
   workflowRef,
   workflowPath,
   job,
+  dockerUpload,
   runGh = retainedArtifactGh,
 }) {
   const metadata = JSON.parse(
@@ -415,12 +410,35 @@ function verifyRetainedArtifact({
     artifactMetadata: metadata,
     workflowRun: { ...run, path: String(run.path).split("@", 1)[0] },
   });
+  if (dockerUpload) {
+    const uploadJob = api(repository, `actions/jobs/${dockerUpload.jobId}`, runGh);
+    const steps = uploadJob.steps?.filter((step) => step.name === "Upload immutable OCI payload");
+    const upload = steps?.[0];
+    const created = Date.parse(metadata.created_at);
+    requireValue(
+      dockerUpload.workflowRef === producer.workflowRef &&
+        dockerUpload.preparationWorkflowRef === producer.preparationWorkflowRef &&
+        String(uploadJob.id) === dockerUpload.jobId &&
+        String(uploadJob.run_id) === dockerUpload.runId &&
+        String(uploadJob.run_attempt) === dockerUpload.runAttempt &&
+        uploadJob.name === dockerUpload.jobName &&
+        uploadJob.head_sha === expected.workflowSha &&
+        uploadJob.status === "completed" &&
+        uploadJob.conclusion === "success" &&
+        steps?.length === 1 &&
+        upload.status === "completed" &&
+        upload.conclusion === "success" &&
+        created >= Date.parse(upload.started_at) &&
+        created <= Date.parse(upload.completed_at) &&
+        Number.isSafeInteger(artifact.sizeBytes) &&
+        artifact.sizeBytes > 0 &&
+        Date.parse(metadata.expires_at) > Date.now(),
+      `Retained Docker artifact does not match its sealed upload: ${artifact.name}.`,
+    );
+  }
   return expected;
 }
 
-// Selecting bytes is independent of selecting a successful aggregate verdict.
-// The original admission/plan and artifact owners authenticate every producer;
-// the new parent still has to qualify every selected workload and pass normally.
 export async function selectPublicationArtifactSource(selectionInput, env, providedClient) {
   const { validatePublicationArtifactSelection } =
     await import("./lib/full-release-publication-inputs.mjs");
@@ -509,7 +527,6 @@ export async function selectPublicationArtifactSource(selectionInput, env, provi
     workflowFullRef: source.workflow.ref,
     publicationArtifacts: descriptors.publicationArtifacts,
   };
-  // Final verification has no dispatch environment; the sealed candidate owns the tag.
   const releaseTag = `v${candidate.package.version}`;
   requireValue(
     env.RELEASE_TAG === undefined || env.RELEASE_TAG === releaseTag,
@@ -604,7 +621,6 @@ async function reusePublicationArtifacts(env) {
   const qualified = artifacts?.npmPreflight;
   const raw = qualified?.preparedBundle;
   const docker = artifacts?.docker;
-  // Historical embedded producers retain their fresh preparation route.
   if (
     !raw ||
     !docker ||
@@ -618,12 +634,6 @@ async function reusePublicationArtifacts(env) {
   output((await verifyRetainedPublicationArtifacts(root, env)).outputs);
 }
 
-// The caller authenticates the root. This verifies its original producers, never
-// dispatches replacements, and deliberately lets unavailable artifacts fail closed.
-// Payload SHA-256 values hash the complete Actions ZIP; npm entries additionally
-// report the verified package digest, and Docker reports its manifest digest.
-// authenticatedPayloads must come from a caller-authenticated successful recovery.
-// Reuse checks each reconstructed record; the caller checks the complete inventory.
 export async function verifyRetainedPublicationArtifacts(root, env, options = {}) {
   requireValue(
     root?.workflowName === "Full Release Validation" &&
@@ -643,8 +653,6 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     if (!immutableReads) {
       return retainedArtifactGh(args);
     }
-    // Capture unprojected job pages so every consumer of the same route sees
-    // the same raw response. Current runs and artifact metadata never replay.
     const query = args.indexOf("--jq");
     const request = query < 0 ? args : [...args.slice(0, query), ...args.slice(query + 2)];
     const route = request[1].replace("repos/" + env.GITHUB_REPOSITORY + "/", "");
@@ -690,18 +698,15 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     }
     payloads.push(payload);
   };
-  const retainPayload = async (kind, expected, packageIdentity, digestOnly = false) => {
+  const retainPayload = async (kind, expected, packageIdentity, mode = "archive") => {
     if (!options.verifyPayloads) {
       return undefined;
     }
     const params = { expected, token: env.GH_TOKEN ?? process.env.GH_TOKEN };
     let archiveBytes;
-    // Live metadata and producer checks precede this call. An exact authenticated
-    // record lets us retain the full ZIP digest without downloading its body again.
-    // Returning no bytes also avoids repeating already-authenticated npm semantics.
     let archiveSha256 = expected.artifactDigest.slice("sha256:".length);
-    if (authenticatedPayloads === undefined) {
-      if (digestOnly) {
+    if (authenticatedPayloads === undefined && mode !== "metadata") {
+      if (mode === "digest") {
         const verified = await verifyExactActionsArtifactDigest({
           ...params,
           archiveTimeoutMs: options.dockerArchiveTimeoutMs,
@@ -825,8 +830,6 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     const files = inspectActionsArtifactZipWithPolicy(qualifiedBytes, {
       minEntries: 1,
       maxEntries: 1024,
-      // The exact archive digest already authenticates the full inventory. Only
-      // the package and manifest need semantic inspection here, not extraction.
       allowPath: () => true,
       maxEntryBytes: (name) => (name.endsWith(".tgz") ? 192 : 32) * 1024 * 1024,
     });
@@ -960,6 +963,10 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     });
   }
   for (const entry of dockerManifest.architectures) {
+    const dockerUpload =
+      options.verifyPayloads && options.recoverDockerFromUploadProof && !authenticatedPayloads
+        ? entry.producer
+        : undefined;
     await retainPayload(
       `docker-${entry.architecture}`,
       verifyRetainedArtifact({
@@ -969,9 +976,10 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
         producer: { ...dockerManifest.producer, workflowSha: dockerManifest.toolingSha },
         workflowRef: root.workflowRef,
         workflowPath: WORKFLOW,
+        dockerUpload,
       }),
       undefined,
-      true,
+      dockerUpload ? "metadata" : "digest",
     );
   }
   if (artifacts.pluginNpm) {
@@ -1095,8 +1103,6 @@ function attemptJobs(repository, toolingSha, runId, attempt, run) {
     if (jobs.length === response.total_count) {
       break;
     }
-    // Live workflow expansion can race the count and rows in either direction.
-    // Discard inconsistent live observations; never admit a partial inventory.
     if (
       run &&
       run.status !== "completed" &&
@@ -1139,8 +1145,6 @@ function schedulingJobSucceeded(run, jobs, name) {
 }
 
 function verifyInitialNpmPreparation(env) {
-  // An all-jobs retry can rerun preparation after a red preflight. Only attempt
-  // one's actual scheduling decision authorizes recovery of its dispatched children.
   const { GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: runId, GITHUB_SHA: toolingSha } = env;
   const run = api(repository, `actions/runs/${runId}/attempts/1`);
   requireValue(
@@ -1161,8 +1165,6 @@ function verifyInitialNpmPreparation(env) {
   );
 }
 
-// GitHub reruns carry successful jobs forward. The prepared descriptor artifact
-// is the durable producer identity; display names are presentation only.
 async function effectiveNpmPreparationAttempt(request, runId, runAttempt) {
   readArtifactRun(request, runId, runAttempt);
   requireValue(BigInt(runAttempt) <= 100n, "Artifact producer attempt history exceeds its limit.");
@@ -1256,8 +1258,6 @@ async function waitForArtifact(request, env) {
   let receipt;
   while (Date.now() < deadline) {
     const run = readArtifactRun(request, runId, runAttempt);
-    // The original dispatch binds C to this one Q-owned child. Its source aggregate
-    // completes only after the full source matrix; raw bytes retain their own verifier.
     const preflightJobs = preflight
       ? artifactAttemptJobs(request, runId, runAttempt, run)
       : undefined;
@@ -1276,8 +1276,6 @@ async function waitForArtifact(request, env) {
         "Prepare npm artifacts / Check npm release source",
       );
     if (preflight && run.status === "completed") {
-      // The producer is terminal. Give Actions a short indexing window for its
-      // uploaded descriptor, then surface missing evidence while it can be diagnosed.
       terminalGraceMs ??= Date.now() + 60_000;
       requireValue(
         Date.now() < terminalGraceMs,
@@ -1354,8 +1352,6 @@ async function waitForArtifact(request, env) {
         }
       }
       if (values) {
-        // Downloads can outlive a producer rerun; historical job success does
-        // not authorize handing off evidence from a replaced attempt.
         readArtifactRun(request, runId, runAttempt);
         output(values);
         return;
@@ -1425,8 +1421,6 @@ async function main() {
       );
       output({ request_sha256: candidateRequestSha256(candidate) });
     }
-    // The producer owns its discovery record too: a parent rerun must not need
-    // a cache or an artifact attached to the attempt it is replacing.
     const directory = join(env.RUNNER_TEMP, "full-release-artifact-dispatch");
     mkdirSync(directory, { recursive: true });
     writeFileSync(
@@ -1466,7 +1460,6 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // Finish module evaluation before the selector imports the summary, which imports this module.
   void main().catch(
     /** @param {unknown} error */ (error) => {
       console.error(error);

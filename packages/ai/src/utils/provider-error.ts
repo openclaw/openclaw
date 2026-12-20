@@ -6,10 +6,8 @@ import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redac
 
 const MAX_ERROR_BODY_LENGTH = 4000;
 
-/** Host-owned local process failure, not a retryable connection to a remote provider. */
 export const LOCAL_SERVICE_ERROR_CODE = "local_service_failed";
 
-/** Diagnostics accept provider classification labels, not arbitrary error prose or objects. */
 export function readTransportDiagnosticLabel(value: unknown): string | number | undefined {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : undefined;
@@ -89,7 +87,6 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   );
   const bodyValue =
     error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
-  // Redact complete structured data before clipping its message/body projections.
   const body = stringifyField(bodyValue);
   const originalMessage =
     (typeof snapshot === "string" ? snapshot : undefined) ??
@@ -130,19 +127,13 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   };
 }
 
-/** Projects one hostile provider throw into final, bounded assistant terminal fields. */
 export function projectProviderError(
   error: unknown,
   signal?: AbortSignal,
 ): ProviderErrorProjection {
   try {
-    // Diagnostic projection intentionally discards non-display response headers.
-    // Capture only the safe timing scalar before that lossy boundary, including
-    // RetryInfo that body truncation would cut off.
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
     let localSnapshot = projectDiagnosticValue(error);
-    // SDKs can wrap a host fetch in a generic connection error. The bounded
-    // snapshot has no cycles or getters; JSON from a provider cannot carry a Symbol.
     let localServiceFailure = false;
     for (
       let cause = asOptionalRecord(localSnapshot);
@@ -158,9 +149,7 @@ export function projectProviderError(
     let snapshot = localSnapshot;
     try {
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
-    } catch {
-      // Package projection is independently safe when embedding-host strengthening fails.
-    }
+    } catch {}
     const projection = buildProjection(snapshot, signal);
     if (localServiceFailure) {
       projection.errorCode = LOCAL_SERVICE_ERROR_CODE;
@@ -172,7 +161,6 @@ export function projectProviderError(
       if (Number.isSafeInteger(retryAfterMs)) {
         projection.retryAfterMs = retryAfterMs;
       } else {
-        // JSON cannot carry Infinity; null preserves the non-retryable timing floor.
         projection.retryAfterMs = null;
       }
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;

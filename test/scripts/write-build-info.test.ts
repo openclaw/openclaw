@@ -38,7 +38,6 @@ it.each([false, true])("writes normalized provenance (release=%s)", (release) =>
       ...(release ? { OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1" } : {}),
     },
   });
-  // An explicit commit skips `git rev-parse`; without Git the catalog stamp is the build time.
   expect(execFileSync.mock.calls.map((call) => call[1][0])).not.toContain("rev-parse");
   expect(path.relative(rootDir, output)).toBe("dist/build-info.json");
   expect(JSON.parse(fs.readFileSync(output, "utf8"))).toEqual({
@@ -104,7 +103,6 @@ it("stamps the model catalog with its last manifest change, not the build time",
   const build = () => resolveBuildInfo({ rootDir, env: {}, now: () => new Date(timestamp) });
   expect(build().modelCatalogUpdatedAt).toBe("2026-07-08T00:00:00.000Z");
 
-  // Uncommitted manifest edits are as new as the build.
   fs.writeFileSync(path.join(rootDir, "extensions/anthropic/openclaw.plugin.json"), "{}\n");
   expect(build().modelCatalogUpdatedAt).toBe(timestamp);
 });

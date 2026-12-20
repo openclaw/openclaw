@@ -22,7 +22,7 @@ maintenance, and [removing ClawHub skills](/cli/skills#remove-a-clawhub-skill).
 Related:
 
 - Skills system: [Skills](/tools/skills)
-- Skill authoring: [Creating skills](/tools/creating-skills)
+- Skill authoring: [Creating skills](/tools/skills#create-a-skill)
 - Skill Workshop: [Skill Workshop](/tools/skill-workshop)
 - Skills config: [Skills config](/tools/skills-config)
 
@@ -116,6 +116,11 @@ and build names. JSON output keeps the registry's original version values.
 
 An unreadable or malformed saved ClawHub sign-in configuration is reported as a
 warning. Requests can continue anonymously; fix that configuration or sign in again.
+
+The saved ClawHub sign-in is sent only to the configured registry origin. `update`
+and `verify` still contact the registry recorded for an installed skill. Requests
+to another registry are anonymous unless you explicitly configure that registry
+for the operation or supply a credential bound to it.
 
 The skills table renders horizontal tabs as single spaces so descriptions
 stay aligned with the neighboring columns.
@@ -406,6 +411,13 @@ existing session. Removal preserves already selected revisions. See
 of the selected agent. Agents create and update these skills themselves; every
 change applies immediately and saves the previous version first. See
 [Skill Workshop](/tools/skill-workshop).
+
+Ordinary `skills list` and `skills info` include all valid direct skills in Skill
+Workshop’s own, unshared folder without a count cutoff. Grouped skills and other
+plugins’ per-agent folders keep their existing discovery limits, including folders
+shared with a disabled installed plugin. Per-file validation and eligibility
+requirements still apply. Deep security audit also includes these direct Workshop
+skills.
 
 ```bash
 openclaw skills workshop list

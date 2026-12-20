@@ -1,4 +1,3 @@
-/** Bounded JSON value shape accepted from plugin hooks. */
 export type PluginJsonValue =
   | string
   | number
@@ -60,7 +59,6 @@ function isPluginJsonValueWithinLimits(
   return ok;
 }
 
-/** Validates that a plugin hook payload is finite, plain JSON under size limits. */
 export function isPluginJsonValue(value: unknown): value is PluginJsonValue {
   if (!isPluginJsonValueWithinLimits(value, { depth: 0, nodes: 0 })) {
     return false;

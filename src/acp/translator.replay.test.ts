@@ -1,4 +1,3 @@
-/** Tests transcript replay conversion into ACP session update chunks. */
 import { expect, it, vi } from "vitest";
 import { readSessionReplayChunks } from "./translator.replay.js";
 import { createAcpGateway } from "./translator.test-helpers.js";

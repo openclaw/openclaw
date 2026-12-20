@@ -12,6 +12,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import * as toasts from "../lib/toast.ts";
 import { NotificationsSection } from "../pages/config/notifications-section.tsx";
 import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
@@ -126,11 +127,6 @@ function preferenceResult(user: WebPushNotificationPreferences) {
   };
 }
 
-/**
- * Settles with the preferences published by the next completed read. The lazy runtime import
- * crosses the Vitest worker's module-fetch boundary, so its latency follows runner load; await
- * the publication instead of polling against a wall-clock budget.
- */
 function nextPreferencesPublication(
   capability: ReturnType<typeof createWebPushCapability>,
   signal: AbortSignal,
@@ -305,11 +301,7 @@ describe("web push Gateway reconciliation", () => {
       await expect(capability.snapshot.read).rejects.toThrow("not owned");
       expect(capability.snapshot.preferences).toBeNull();
       rejectPreferences = false;
-      harness.emit({
-        type: "event",
-        event: "users.prefs.changed",
-        payload: { keys: ["notifications.web.v1"] },
-      });
+      harness.emit(gatewayEventFrame("users.prefs.changed", { keys: ["notifications.web.v1"] }));
       await withinTest(settled.promise, signal);
       expect(capability.snapshot).toMatchObject({
         canManage: false,
@@ -471,21 +463,26 @@ describe("web push Gateway reconciliation", () => {
     capability.dispose();
   });
 
-  it("makes actions unavailable when the lazy runtime fails to load", async () => {
+  it("makes actions unavailable when the lazy runtime fails to load", async ({ signal }) => {
     // mock-isolation: Reject the lazy import before any real Web Push runtime can execute.
     vi.doMock("./web-push.runtime.ts", () => {
       throw new Error("Web Push runtime unavailable");
     });
 
     const capability = createWebPushCapability(gatewayHarness().gateway);
+    const unavailable = createDeferred();
+    const stop = capability.subscribe(() => {
+      if (capability.snapshot.read) {
+        unavailable.resolve();
+      }
+    });
     try {
-      await vi.waitFor(() =>
-        expect(capability.snapshot).toMatchObject({
-          supported: false,
-          permission: "unsupported",
-          subscription: "unknown",
-        }),
-      );
+      await withinTest(unavailable.promise, signal).finally(stop);
+      expect(capability.snapshot).toMatchObject({
+        supported: false,
+        permission: "unsupported",
+        subscription: "unknown",
+      });
       await expect(capability.snapshot.read).rejects.toMatchObject({
         cause: { message: "Web Push runtime unavailable" },
       });
@@ -518,7 +515,6 @@ describe("web push Gateway reconciliation", () => {
       connectionBootstrap: coordinator,
     });
 
-    // The read receipt publishes synchronously before the coordinator admits the task.
     const scheduled = createDeferred();
     capability.subscribe(() => {
       if (capability.snapshot.read) {
@@ -729,18 +725,18 @@ describe("web push Gateway reconciliation", () => {
       harness.connect({ request } as unknown as GatewayBrowserClient, "profile-owner");
       expect(await initialPublication).toEqual(initial);
 
-      harness.emit({
-        type: "event",
-        event: "users.prefs.changed",
-        payload: { profileId: "canonical-profile", keys: ["ui.theme"] },
-      });
+      harness.emit(
+        gatewayEventFrame("users.prefs.changed", {
+          profileId: "canonical-profile",
+          keys: ["ui.theme"],
+        }),
+      );
       expect(preferenceRead).toBe(1);
 
-      const invalidation = {
-        type: "event" as const,
-        event: "users.prefs.changed",
-        payload: { profileId: "canonical-profile", keys: ["notifications.web.v1"] },
-      };
+      const invalidation = gatewayEventFrame("users.prefs.changed", {
+        profileId: "canonical-profile",
+        keys: ["notifications.web.v1"],
+      });
       const latestPublication = nextPreferencesPublication(capability, signal);
       harness.emit(invalidation);
       await withinTest(
@@ -828,11 +824,12 @@ describe("web push Gateway reconciliation", () => {
     expect(vapidRead).toBe(1);
 
     const rerunPublication = nextPreferencesPublication(capability, signal);
-    harness.emit({
-      type: "event",
-      event: "users.prefs.changed",
-      payload: { profileId: "profile-owner", keys: ["notifications.web.v1"] },
-    });
+    harness.emit(
+      gatewayEventFrame("users.prefs.changed", {
+        profileId: "profile-owner",
+        keys: ["notifications.web.v1"],
+      }),
+    );
 
     expect(await rerunPublication).toEqual(notificationPreferences(false));
     expect(vapidRead).toBe(2);

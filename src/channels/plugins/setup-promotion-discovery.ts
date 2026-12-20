@@ -1,8 +1,3 @@
-/**
- * Doctor-only setup promotion lookup through plugin-owned manifests and setup entries.
- *
- * Kept separate so hot Plugin SDK setup helpers never import plugin discovery.
- */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   getOfficialExternalPluginCatalogEntry,
@@ -20,8 +15,6 @@ export function resolveDiscoveredChannelSetupPromotionSurface(
     config: cfg,
     includeDisabled: true,
   });
-  // Disabled owners still own their saved layout. Static declarations must not
-  // require executing an installed plugin just to preserve its configuration.
   if (
     registry.plugins.some(
       (plugin) =>

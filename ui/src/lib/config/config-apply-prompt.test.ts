@@ -25,7 +25,6 @@ it("holds the Apply prompt until a read after the grace period still reports it 
   markConfigAwaitingApply(state);
   expect(state).toMatchObject({ configNeedsApply: true, configApplyPromptHeld: true });
 
-  // An immediate read races the Gateway's own apply and proves nothing.
   applyConfigSnapshot(state, snapshot("older"));
   expect(state.configApplyPromptHeld).toBe(true);
 

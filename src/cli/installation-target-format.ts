@@ -2,7 +2,6 @@ import type { InstallationTarget } from "../infra/installation-target-context.js
 import { formatCliCommand } from "./command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "./quote-cli-arg.js";
 
-/** Bind diagnostic handoffs to their installation in POSIX shells or Windows PowerShell. */
 export function formatInstallationTargetCommand(
   argv: readonly string[],
   target: InstallationTarget,
@@ -33,8 +32,6 @@ export function formatInstallationTargetCommand(
   const restore = selectors
     .map(([key], index) => `$env:${key}=$previousTarget[${index}];`)
     .join(" ");
-  // Scriptblock variables are local; environment changes need explicit restoration.
-  // UTF-8 stdin avoids PowerShell 5.1's ASCII default and native argv quote loss.
   const invoke = options.stdinPath
     ? `$prompt=Get-Content -Raw -Encoding UTF8 -LiteralPath ${quote(options.stdinPath)} -ErrorAction Stop; $OutputEncoding=[System.Text.UTF8Encoding]::new(); $prompt | & ${command}`
     : `& ${command}`;

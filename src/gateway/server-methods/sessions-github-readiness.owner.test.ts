@@ -26,6 +26,7 @@ import {
   prepareSessionSharing,
 } from "../session-sharing-read.js";
 import { listProjectedSessions } from "../session-utils-list.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionKey, type ReadFixture } from "./sessions-github-read.test-support.js";
 import { bind, fixture, tool } from "./sessions-github-readiness.test-support.js";
 import type { GatewayClient } from "./types.js";
@@ -185,7 +186,6 @@ it("separates retained owner authority across interleaved list and presence audi
         }
         expect(await list(equivalent)).toBe(rows);
         expect(project(equivalent)).toBe(watches);
-        // Reprepare the same client: its fast facts comparison must also retire the old key.
         broad.internal!.operatorRunAuthority = narrow.internal!.operatorRunAuthority;
         expect(audience(broad)).toBe(deniedKey);
         expect(await list(broad)).toEqual([]);
@@ -203,7 +203,6 @@ it("separates retained owner authority across interleaved list and presence audi
           acceptsSerializedJson: true,
           onResult: delivered,
         });
-        // Real selection preparation yields before consulting the populated page cache.
         expect(preparing).toHaveBeenCalledOnce();
         source.lifetime.abort(new Error("owner authority revoked"));
         expect((await pending).sessions).toBe(rows);
@@ -325,14 +324,10 @@ it("keeps sharing role, list and event authority aligned without widening sessio
           isWebchatConnect: () => false,
           respond,
         });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "FORBIDDEN",
-            message: "Session-scoped writes require your own session.",
-          }),
-        );
+        expectRpcError(respond, {
+          code: "FORBIDDEN",
+          message: "Session-scoped writes require your own session.",
+        });
         expect(
           (await resolveSessionSharingTargetAsync({ cfg, sessionKey }))?.entry.label,
         ).toBeUndefined();

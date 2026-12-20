@@ -87,7 +87,6 @@ export function createSessionBootSnapshot(
   let routingDefaults = bootRecord
     ? { mainKey: bootRecord.agents.mainKey, scope: bootRecord.agents.scope }
     : undefined;
-  // Hello releases routing even if the shared IndexedDB read never finishes.
   const settled = new Promise<void>((resolve) => {
     if (!bootRecord || gateway.snapshot.phase === "connected") {
       resolve();
@@ -109,8 +108,6 @@ export function createSessionBootSnapshot(
           host.readState().result === null
         ) {
           host.publish({ ...host.readState(), ...roster, resultCached: true });
-          // A new task alone can precede paint. Cross a frame before mounting the pane;
-          // the timeout releases routing in background tabs where rAF is suspended.
           await new Promise<void>((release) => {
             const timeout = setTimeout(() => {
               if (frame !== undefined) {

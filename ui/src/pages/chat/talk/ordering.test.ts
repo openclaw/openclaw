@@ -8,34 +8,14 @@ import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from ".
 import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { RealtimeTalkTranscript } from "./shared.ts";
-
-class Peer extends EventTarget {
-  static instances: Peer[] = [];
-  static setupBlock: (() => Promise<void>) | undefined;
-  connectionState = "new";
-  channel = Object.assign(new EventTarget(), {
-    readyState: "open",
-    send: vi.fn(),
-    close: vi.fn(),
-  });
-  addTrack = vi.fn();
-  createDataChannel = () => this.channel;
-  createOffer = async () => ({ type: "offer", sdp: "offer-sdp" });
-  setLocalDescription = vi.fn(async () => undefined);
-  setRemoteDescription = vi.fn(async () => await Peer.setupBlock?.());
-  close = vi.fn();
-
-  constructor() {
-    super();
-    Peer.instances.push(this);
-  }
-}
+import {
+  dispatchCompletedToolCall,
+  dispatchRealtimeEvent as emit,
+  FakePeerConnection as Peer,
+  requirePeer,
+} from "./webrtc.test-support.ts";
 
 useRealtimeTalkMicrophoneFixture();
-
-function emit(peer: Peer, event: unknown): void {
-  peer.channel.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
-}
 
 function added(peer: Peer, previous: string | null, entry: Record<string, unknown>) {
   emit(peer, { type: "conversation.item.added", previous_item_id: previous, item: entry });
@@ -118,15 +98,15 @@ function createCall(
 }
 
 async function start(expectedCloseError?: Error) {
+  const close = vi.spyOn(Peer.prototype, "close");
   const call = createCall(undefined, expectedCloseError);
   await call.session.start();
-  return { ...call, peer: Peer.instances.at(-1)! };
+  return { ...call, peer: requirePeer(), close };
 }
 
 describe("browser Talk provider item ordering", () => {
   beforeEach(() => {
     Peer.instances = [];
-    Peer.setupBlock = undefined;
     vi.stubGlobal("RTCPeerConnection", Peer);
     vi.stubGlobal(
       "fetch",
@@ -160,7 +140,7 @@ describe("browser Talk provider item ordering", () => {
       const transcripts: RealtimeTalkTranscript[] = [];
       const call = createCall((entry) => transcripts.push(entry));
       await call.session.start();
-      const peer = Peer.instances.at(-1)!;
+      const peer = requirePeer();
       for (let index = 0; index < user.length; index += 1) {
         emit(peer, {
           type: "session.input_transcript.delta",
@@ -255,12 +235,14 @@ describe("browser Talk provider item ordering", () => {
     "owns early provider items during SDP setup through %s",
     async (outcome) => {
       const setup = createDeferred();
-      Peer.setupBlock = () => setup.promise;
+      const setRemoteDescription = vi
+        .spyOn(Peer.prototype, "setRemoteDescription")
+        .mockImplementationOnce(() => setup.promise);
       const call = createCall();
       const starting = call.session.start();
       const settled = starting.catch((error: unknown) => error);
-      await waitForFast(() => expect(Peer.instances[0]?.setRemoteDescription).toHaveBeenCalled());
-      const peer = Peer.instances[0]!;
+      await waitForFast(() => expect(setRemoteDescription).toHaveBeenCalled());
+      const peer = requirePeer();
       item(peer, "early-answer", "assistant", "early-user");
       final(peer, "early-answer", "assistant", "answer during setup");
       item(peer, "early-user", "user", null);
@@ -277,7 +259,6 @@ describe("browser Talk provider item ordering", () => {
           expect(await settled).toEqual(new Error("SDP rejected"));
         } else {
           if (outcome === "replacement") {
-            Peer.setupBlock = undefined;
             await call.session.start();
           } else {
             void call.session.stop();
@@ -351,7 +332,7 @@ describe("browser Talk provider item ordering", () => {
       const call = await start();
       item(call.peer, "a2", "assistant", "middle");
       delta(call.peer, "a2", "second answer");
-      expect(call.peer.close).not.toHaveBeenCalled();
+      expect(call.close).not.toHaveBeenCalled();
       expect(call.entries()).toEqual([{ role: "assistant", text: "second answer" }]);
       final(call.peer, "a2", "assistant", "second answer");
       item(call.peer, "u1", "user", null);
@@ -366,7 +347,6 @@ describe("browser Talk provider item ordering", () => {
           ? { id: "middle", type: "message", role: "user", content: [{ type: "input_audio" }] }
           : { id: "middle", type: "function_call_output" },
       );
-      // Metadata alone must move a previously streamed row into its known order.
       expect(call.texts()).toEqual(["first question", "first answer", "second answer"]);
       if (predecessor === "speech") {
         expect(call.writes()).toHaveLength(2);
@@ -380,7 +360,7 @@ describe("browser Talk provider item ordering", () => {
       ];
       await waitForFast(() => expect(call.saved()).toEqual(expected));
       expect(call.texts()).toEqual(expected);
-      expect(call.peer.close).not.toHaveBeenCalled();
+      expect(call.close).not.toHaveBeenCalled();
     },
   );
 
@@ -390,7 +370,7 @@ describe("browser Talk provider item ordering", () => {
     final(call.peer, "a2", "assistant", "next answer");
     item(call.peer, "a1", "assistant", "missing-user");
     final(call.peer, "a1", "assistant", "known answer");
-    expect(call.peer.close).not.toHaveBeenCalled();
+    expect(call.close).not.toHaveBeenCalled();
     expect(call.writes()).toEqual([]);
     void call.session.stop();
     await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
@@ -418,7 +398,7 @@ describe("browser Talk provider item ordering", () => {
       "error",
       "Voice transcript could not be saved: transcript store unavailable",
     );
-    expect(call.peer.close).not.toHaveBeenCalled();
+    expect(call.close).not.toHaveBeenCalled();
     vi.useRealTimers();
     final(call.peer, "u2", "user", "second question");
     void call.session.stop();
@@ -431,19 +411,13 @@ describe("browser Talk provider item ordering", () => {
     const call = await start();
     item(call.peer, "a1", "assistant", "u1");
     final(call.peer, "a1", "assistant", "answer");
-    emit(call.peer, {
-      type: "response.done",
-      response: {
-        status: "completed",
-        output: [
-          {
-            type: "function_call",
-            call_id: "consult-1",
-            name: "openclaw_agent_consult",
-            arguments: JSON.stringify({ question: "check status" }),
-          },
-        ],
-      },
+    dispatchCompletedToolCall(call.peer, {
+      responseId: null,
+      itemId: null,
+      itemStatus: null,
+      callId: "consult-1",
+      name: "openclaw_agent_consult",
+      arguments: JSON.stringify({ question: "check status" }),
     });
     item(call.peer, "u1", "user", null);
     final(call.peer, "u1", "user", "question");
@@ -477,7 +451,7 @@ describe("browser Talk provider item ordering", () => {
       }
       await waitForFast(() => expect(call.writes()).toHaveLength(1));
       expect(call.writes()[0]?.params.text).toBe("heard you");
-      expect(call.peer.close).not.toHaveBeenCalled();
+      expect(call.close).not.toHaveBeenCalled();
       item(call.peer, "u2", "user", "a1");
       final(call.peer, "u2", "user", "next question");
       await waitForFast(() => expect(call.writes()).toHaveLength(2));
@@ -565,7 +539,7 @@ describe("browser Talk provider item ordering", () => {
       }
     });
     await call.session.start();
-    const peer = Peer.instances[0]!;
+    const peer = requirePeer();
     item(peer, "u1", "user", null);
     item(peer, "a1", "assistant", "u1");
     final(peer, "a1", "assistant", "known before callback");

@@ -143,7 +143,6 @@ async function inspectChild(
     receipt,
     custodyScope,
     status: value.State.Status,
-    // Docker retains StartedAt after exit, including commands that finish before inspection.
     hasStarted:
       typeof value.State.StartedAt === "string" &&
       value.State.StartedAt !== "0001-01-01T00:00:00Z" &&
@@ -170,7 +169,6 @@ function assertChildIdentity(
   }
 }
 
-/** A stopped container remains startable. Only confirmed removal fences every late START. */
 export async function stopDockerPersistentExec(
   input: DockerPersistentExecCleanupTarget,
   assertCurrent: () => void = () => {},
@@ -186,7 +184,6 @@ export async function stopDockerPersistentExec(
     assertCurrent();
     if (child) {
       assertChildIdentity(child, identity);
-      // Docker owns namespace termination, including detached descendants and private volumes.
       await execContainer(engine, ["rm", "--force", "--volumes", child.receipt.containerId], {
         allowFailure: true,
         signal,
@@ -207,7 +204,6 @@ export async function stopDockerPersistentExec(
   });
 }
 
-/** Reconciliation candidates remain scoped to this physical store and its original daemon. */
 export async function listDockerPersistentExecContainers(
   target: DockerPersistentExecTarget,
   custodyScope: string,
@@ -389,8 +385,6 @@ export function createDockerPersistentExecCapability(params: {
               transport?.nodeChildProcess.stderr?.destroy();
               throw error;
             }
-            // A consumer timeout cannot cancel its pending write. Actual settlement is
-            // required even after Docker has proved every guest process extinct.
             await withTimeout(
               Promise.allSettled(pendingOutput),
               CONTROL_TIMEOUT_MS,
@@ -415,7 +409,6 @@ export function createDockerPersistentExecCapability(params: {
         };
         const consume = async (stream: "stdout" | "stderr", output: Readable) => {
           try {
-            // One awaited consumer per pipe preserves bounded Node/Docker backpressure.
             for await (const raw of output) {
               const chunk: Buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
               if (chunk.byteLength > MAX_OUTPUT_CHUNK_BYTES) {
@@ -461,14 +454,10 @@ export function createDockerPersistentExecCapability(params: {
               }
               assertChildIdentity(current, receipt);
               await admit();
-              // Admission can await durable state while the physical parent ends or restarts.
               const startEngine = await assertParentCurrent();
               if (phase !== "starting") {
                 throw new Error("Persistent sandbox execution was stopped during START admission.");
               }
-              // Docker attaches both output pipes before START; no guest response grants
-              // authority or proves cleanup. This local process outlives the creating turn.
-              // Keep the final authority check and native launch together, without broker queueing.
               const started = runOutsideCommandProcessScope(() =>
                 runWithSpawnBroker(undefined, () => {
                   const baseEnv = { ...(startEngine.baseEnv ?? process.env) };
@@ -531,8 +520,6 @@ export function createDockerPersistentExecCapability(params: {
                 CONTROL_TIMEOUT_MS,
               );
               try {
-                // Spawning `docker start --attach` only starts the local transport. Keep
-                // START pending until the original daemon records actual guest execution.
                 for (;;) {
                   signal.throwIfAborted();
                   assertCurrent();

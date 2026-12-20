@@ -19,9 +19,6 @@ const listed = async (client: MatrixClient, id: string) =>
 const resolve = (client: MatrixClient, id: string) =>
   client.request("approval.resolve", { id, decision: "deny" });
 
-// Expectations are pinned to origin/main e72860564bdf, not to the new ownership helper.
-// Legacy lists use requester-device binding; generic get/resolve accept an unbound reviewer.
-// Only invited-role members lose others' approvals and permission loosening/reset-to-default.
 it("limits the new restrictions to invited members across real Gateway RPC roles", async ({
   signal,
 }) => {
@@ -72,7 +69,6 @@ it("limits the new restrictions to invited members across real Gateway RPC roles
             () => client.request("sessions.patch", { key, permissionMode }),
           );
         }
-        // A fresh approval per resolver prevents another row's verdict changing this row's truth.
         const other = await requestMatrixApproval(admin, key);
         await matrix.check(
           actor.name,
@@ -88,7 +84,6 @@ it("limits the new restrictions to invited members across real Gateway RPC roles
           approves && !restricted,
           () => client.request("approval.get", { id: other.id }),
         );
-        // Boundary: real pairing/token owners plus production offline iOS authority; no APNs delivery.
         using otherPush = await prepareIosApprovalPushAuthority(other);
         await matrix.check(
           actor.name,
@@ -125,7 +120,6 @@ it("limits the new restrictions to invited members across real Gateway RPC roles
             await resolve(admin, own.id);
           }
         } else {
-          // Missing approval scope is still authoritative, including for the actor's own ID.
           await matrix.check(actor.name, "own.request (scope control)", false, false, () =>
             requestMatrixApproval(client, key),
           );
@@ -137,7 +131,6 @@ it("limits the new restrictions to invited members across real Gateway RPC roles
           );
         }
       }
-      // Role alone is not membership: an uninvited actor still cannot address the session.
       const outsider = clients.get("invited-both")!.client;
       await admin.request("session.members.remove", {
         sessionKey: key,
@@ -167,7 +160,6 @@ it("preserves non-ID owner, unprofiled-device, iOS, sessionless-node and deleted
       expect(
         (await owner.client.request<{ profile: { id: string } }>("users.self", {})).profile.id,
       ).toBe("gateway-owner");
-      // Fault only the optional attribution acquisition; handshake, device pairing, scopes and RPCs stay real.
       let unprofiled: Awaited<ReturnType<typeof connect>>;
       {
         using acquisitionFailure = vi
@@ -228,7 +220,6 @@ it("preserves non-ID owner, unprofiled-device, iOS, sessionless-node and deleted
         await matrix.check(name, "own.push eligibility (offline device, no APNs)", true, true, () =>
           push.canSend(actor.deviceId),
         );
-        // Exact reviewer binding remains required even outside the invited-member rule.
         using excludedPush = await prepareIosApprovalPushAuthority({
           ...own,
           requestedByDeviceId: "different-device",

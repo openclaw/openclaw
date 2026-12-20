@@ -1,4 +1,3 @@
-// First open loads menu bodies; reopening retains their ready items.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -7,11 +6,8 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Control UI chat menu lazy loading" });
 const sessionKey = "agent:main:main";
-// Lazy-body fallbacks only; owner and people rows load their own data on open.
 const fallbacks = '[data-value="header-session-loading"], [data-value="plus-menu-loading"]';
 
-// Counts loading rows still attached when the next frame starts, so they would paint.
-// Rows a menu replaces within the opening task never reach the screen.
 async function countLoadingRows(page: Page) {
   await page.evaluate((selector) => {
     let count = 0;

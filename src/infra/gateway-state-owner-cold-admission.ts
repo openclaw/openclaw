@@ -31,7 +31,6 @@ export function createColdAdmissionBudget(params: ColdAdmissionOptions) {
   return { remainingBusyTimeoutMs, retryDelay };
 }
 
-/** Host-side admission supplies its own authority check and has not dispatched domain work. */
 export async function withStateDatabaseColdAdmissionAsync<T>(
   params: ColdAdmissionOptions & { signal: AbortSignal },
   admit: () => Promise<T>,

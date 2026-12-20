@@ -32,7 +32,6 @@ function migrationRequired(source: string): never {
   );
 }
 
-/** Initial boot defers isolated stores; live readmission checks only its physical store. */
 export async function assertAcpSessionKeysMigratedForStartup(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -52,8 +51,6 @@ export async function assertAcpSessionKeysMigratedForStartup(
   const admittedPath = admittedDatabase
     ? resolveOpenClawAgentSqlitePath(admittedDatabase)
     : undefined;
-  // Historical ACP rows do not admit retired stores. Keep physical shared stores
-  // in scope, and let the admission owner's refusals defer configured stores.
   const configuredPaths = resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env });
   const refusedPaths = admittedDatabase
     ? []
@@ -83,7 +80,6 @@ export async function assertAcpSessionKeysMigratedForStartup(
       local: boolean;
     }> = [];
     for (const identity of identities) {
-      // Historical explicit ACP owners can outlive their roster entry and schema.
       if (
         excludeTarget({
           agentId: identity.agentId,
@@ -133,8 +129,6 @@ export async function assertAcpSessionKeysMigratedForStartup(
       ) {
         continue;
       }
-      // Doctor retains unbound historical rows. Only a current binding needs
-      // migration; runtime never consumes these noncanonical rows directly.
       const { owner } = candidate;
       await withSessionEntryReadOnlyInWorker(
         {
@@ -161,7 +155,6 @@ export async function assertAcpSessionKeysMigratedForStartup(
   }
 }
 
-/** Refuse the startup scan's finding after legacy repair and canonical admission. */
 export function assertEmbeddedAcpMetadataMigratedForStartup(
   options: OpenClawAgentDatabaseOptions,
   sessionKey: string | undefined,

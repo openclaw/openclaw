@@ -1,22 +1,3 @@
-/**
- * Isolate real V2 client lifecycle CPU from a fixed covered-tail backfill command.
- * Use only an isolated synthetic agent DB under this checkout's .local directory.
- * A fresh test-state owner supplies and removes all config/state; real configs are
- * never selected. Finally closes only this process's fixture-root DB resources.
- * The cursor must leave exactly one already-covered active row. The unmeasured
- * warm-up may derive that last fact through the production worker helper.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-facts-backfill-client.ts \
- *   --fixture .local/facts-backfill/ten-million.sqlite --session synthetic-2 \
- *   --after-position 48998 --output .local/facts-backfill --label client-cost
- *
- * Records one A/A pair, AB/BA timing pairs (1,000 calls/arm), and separate sampled
- * host-allocation AB/BA pairs. Process CPU includes Worker threads; thread CPU and
- * heap sampling cover the host. --control-pairs 4 --iterations 10000 lengthens
- * untraced qualification when the initial short A/A controls show noise.
- * This isolates open/close overhead, not payload
- * batch cost, pacing, Gateway scheduling, or a claim of SQLite reopening.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

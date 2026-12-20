@@ -2,6 +2,7 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import {
   deliveredMessageTextKey,
+  progressSendMark,
   projectMessagingToolText,
   type MessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
@@ -41,12 +42,10 @@ export function recordAgentHarnessToolResultTelemetry(params: {
   if (!params.isError && params.toolName === "cron" && isCronAddAction(params.args)) {
     params.telemetry.successfulCronAdds = (params.telemetry.successfulCronAdds ?? 0) + 1;
   }
-  // The reply's sign-in button; the address never enters model text.
   const connectAction = readMcpConnectAction(params.result);
   if (connectAction) {
     params.telemetry.latestMcpConnectAction = connectAction;
   }
-  // Only a live invocation may accept new media; committed effects remain evidence.
   if (!params.isError && params.result && !params.signal.aborted) {
     const media = recordAgentHarnessToolResultMedia({
       facts: params.telemetry,
@@ -115,6 +114,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       to: readFirstString(params.args, ["to", "target", "recipient"]),
       threadId: readFirstString(params.args, ["threadId", "thread_id", "messageThreadId"]),
       ...projectMessagingToolText(undefined, readDeliveredMessageText(params.mediaTrustResult)),
+      ...progressSendMark(params.toolName, params.args),
     },
     sourceReplyFinal: params.sourceReplyFinal,
   });
@@ -128,7 +128,6 @@ export function recordAgentHarnessToolResultTelemetry(params: {
   return record;
 }
 
-/** Presentation can add a failure, but cannot erase a failure from execution. */
 export function resolveAgentHarnessToolResultPresentation(params: {
   result: AgentToolResult<unknown>;
   executionIsError: boolean;
@@ -153,7 +152,6 @@ export function resolveAgentHarnessToolResultPresentation(params: {
   };
 }
 
-/** Records a delivery already established by the caller's messaging receipt. */
 export function recordAgentHarnessMessagingDelivery(
   params: AgentHarnessMessagingDeliveryParams & {
     target: MessagingToolSend;
@@ -178,8 +176,6 @@ export function recordAgentHarnessMessagingDelivery(
     facts.messagingToolSourceReplyPayloads.push(record);
     return record;
   }
-  // An edit or deletion changes an existing post. Its receipt updates that post;
-  // the mutation's arguments never prove a separate message or attachment was sent.
   if (params.messageAction === "edit" || params.messageAction === "delete") {
     return undefined;
   }
@@ -187,7 +183,7 @@ export function recordAgentHarnessMessagingDelivery(
     text ?? target?.text,
     target?.[deliveredMessageTextKey],
   );
-  if (sentText.text) {
+  if (sentText.text && !params.progress) {
     facts.messagingToolSentTexts.push(sentText.text);
   }
   facts.messagingToolSentMediaUrls.push(...mediaUrls);
@@ -205,7 +201,6 @@ export function recordAgentHarnessMessagingDelivery(
   return record;
 }
 
-/** Result presentation supplies artifacts; the concrete tool supplies path trust. */
 export function recordAgentHarnessToolResultMedia(params: {
   facts: AgentHarnessToolMediaFacts;
   toolName?: string;
@@ -244,6 +239,7 @@ type AgentHarnessMessagingDeliveryParams = {
   text?: string;
   mediaUrls?: string[];
   sourceReplyFinal?: boolean;
+  progress?: boolean;
 };
 
 export type AgentHarnessMessagingDeliveryFacts = {
@@ -274,7 +270,10 @@ export type AgentHarnessToolResultTelemetry = AgentHarnessMessagingDeliveryFacts
     latestMcpConnectAction?: McpConnectAction;
   };
 
-function readFirstString(record: Record<string, unknown>, keys: string[]): string | undefined {
+export function readFirstString(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {

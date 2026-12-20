@@ -66,7 +66,6 @@ type ParityFixture = {
 
 const openAiModel = makeProviderModel("openai-completions", "openai", "gpt-5.5", {
   name: "GPT-5.5",
-  // Managed official OpenAI reasoning tool turns use Responses; this covers the Chat wire.
   baseUrl: "https://chat-proxy.example/v1",
   maxTokens: 4096,
 });

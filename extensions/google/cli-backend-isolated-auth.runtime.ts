@@ -44,9 +44,9 @@ export const GEMINI_CLI_EXACT_TOOL_ENV_BARRIERS: Record<string, string> = {
   CLOUD_SHELL: "false",
   GEMINI_CLI_USE_COMPUTE_ADC: "false",
   GEMINI_TELEMETRY_LOG_PROMPTS: "false",
-  // Gemini CLI otherwise treats an inherited path as authority to write its
-  // built-in system prompt, including outside the isolated workspace.
   GEMINI_WRITE_SYSTEM_MD: "false",
+  // Trust from the environment loads workspace settings, which override user settings.
+  GEMINI_CLI_TRUST_WORKSPACE: "",
 };
 
 export type GeminiCliRestrictedAuthContext = {
@@ -59,9 +59,6 @@ export type GeminiCliRestrictedAuthContext = {
 
 type GeminiCliAmbientEnv = NonNullable<Awaited<ReturnType<typeof readGeminiCliAmbientAuthEnv>>>;
 
-// Gemini CLI 0.39.1 runs this commandUtils grammar before pasted-text unescape;
-// any immediate backslash suppresses inclusion. Parity logic would reject
-// prompts the pinned CLI keeps literal.
 const GEMINI_CLI_AT_INCLUDE_PATTERN =
   /(?<!\\)@(?:(?:"(?:[^"]*)")|(?:\\.|[^ \t\n\r,;!?()[\]{}.]|\.(?!$|[ \t\n\r])))+/u;
 
@@ -98,8 +95,6 @@ export function assertGeminiCliLiteralIsolatedPrompt(ctx: GeminiCliRestrictedAut
   if (prompt === undefined) {
     return false;
   }
-  // Gemini CLI preprocesses these forms before inference and has no raw-input
-  // flag. Reject them rather than read a resource or alter the user's bytes.
   if (GEMINI_CLI_AT_INCLUDE_PATTERN.test(prompt)) {
     throw isolatedCompletionInputError(
       "Gemini CLI isolated completion cannot safely pass native @-include syntax.",
@@ -237,8 +232,6 @@ export async function resolveGeminiCliAmbientAuth(ctx: GeminiCliRestrictedAuthCo
   });
   const systemSelectedType = normalizeOptionalString(systemAuth?.selectedType);
   const userSelectedType = normalizeOptionalString(userAuth?.selectedType);
-  // A request-prepared selector is the credential owner for this turn. It may
-  // override ambient user preference, but never system-enforced selection.
   const selectedType =
     systemSelectedType ?? (preparedSelectorOwnsAuth ? undefined : userSelectedType);
   const enforcedType = normalizeOptionalString(systemAuth?.enforcedType);
@@ -262,17 +255,13 @@ export async function resolveGeminiCliAmbientAuth(ctx: GeminiCliRestrictedAuthCo
       normalizeOptionalString(ambientEnv.unsafeAuth[name])
     );
   };
-  // Gemini CLI selects auth from selectedType or its auth env, then compares
-  // enforcedType. Do not turn the policy constraint into credential selection.
   const effectiveAuthType =
     selectedType ??
     (envValue("GOOGLE_GENAI_USE_GCA") === "true"
       ? "oauth-personal"
       : envValue("GOOGLE_GENAI_USE_VERTEXAI") === "true"
         ? "vertex-ai"
-        : // Gemini CLI consumes GOOGLE_API_KEY only after Vertex auth is selected;
-          // unlike GEMINI_API_KEY, it is not itself an auth-type selector.
-          envValue("GEMINI_API_KEY")
+        : envValue("GEMINI_API_KEY")
           ? "gemini-api-key"
           : envValue("CLOUD_SHELL") === "true" || envValue("GEMINI_CLI_USE_COMPUTE_ADC") === "true"
             ? "compute-default-credentials"

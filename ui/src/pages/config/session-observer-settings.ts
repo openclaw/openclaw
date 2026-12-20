@@ -10,7 +10,6 @@ export function buildSessionObserverTogglePatch(enabled: boolean) {
   return {
     gateway: {
       controlUi: {
-        // The server default is enabled. null restores that default; false is an explicit opt-out.
         sessionObserver: enabled ? null : false,
       },
     },

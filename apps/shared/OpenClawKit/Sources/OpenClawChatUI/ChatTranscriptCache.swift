@@ -5,24 +5,40 @@ import OSLog
 
 private let cacheLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatTranscriptCache")
 
-/// Canonical gateway evidence must beat a user cancellation synchronously;
-/// actor hops would leave a window where an already-delivered row is hidden.
-private final class CanonicalMessageProofHub: @unchecked Sendable {
+struct CanonicalMessageKeys {
     private static let maxKeys = 512
-    private let lock = NSLock()
     private var keys: [String] = []
 
-    func observe(_ observed: Set<String>) {
+    mutating func observe(_ observed: Set<String>) {
         guard !observed.isEmpty else { return }
-        self.lock.lock()
-        for key in observed.sorted() {
-            self.keys.removeAll(where: { $0 == key })
-            self.keys.append(key)
+        let ordered = observed.sorted()
+        if observed.count <= 8 {
+            for key in ordered {
+                if let index = self.keys.lastIndex(of: key) { self.keys.remove(at: index) }
+            }
+        } else {
+            self.keys.removeAll(where: observed.contains)
         }
+        self.keys.append(contentsOf: ordered)
         if self.keys.count > Self.maxKeys {
             self.keys.removeFirst(self.keys.count - Self.maxKeys)
         }
-        self.lock.unlock()
+    }
+
+    func contains(_ key: String) -> Bool {
+        self.keys.contains(key)
+    }
+}
+
+/// Canonical gateway evidence must beat a user cancellation synchronously;
+/// actor hops would leave a window where an already-delivered row is hidden.
+private final class CanonicalMessageProofHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys = CanonicalMessageKeys()
+
+    func observe(_ observed: Set<String>) {
+        guard !observed.isEmpty else { return }
+        self.lock.withLock { self.keys.observe(observed) }
     }
 
     func lockProofDecision(for key: String) -> Bool {
@@ -134,15 +150,13 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         return await self.loadCachedRows(
             OpenClawChatSessionEntry.self,
             select: """
-            SELECT sessions.payload_json FROM cached_agent_sessions AS sessions
+            SELECT sessions.rowid, CAST(sessions.payload_json AS BLOB) AS payload_json
+            FROM cached_agent_sessions AS sessions
             JOIN cached_session_rosters AS roster USING (gateway_id, agent_id)
             WHERE sessions.gateway_id = ? AND sessions.agent_id = ? AND roster.sidebar_json IS NULL
             ORDER BY sessions.position
             """,
-            discard: """
-            DELETE FROM cached_session_rosters
-            WHERE gateway_id = ? AND agent_id = ?
-            """,
+            discard: "DELETE FROM cached_agent_sessions WHERE rowid = ?",
             arguments: [self.gatewayID, Self.normalizedAgentID(agentID)],
             context: "gateway session cache")
     }
@@ -153,19 +167,22 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
 
     public func loadTranscript(sessionKey: String, agentID: String?) async -> [OpenClawChatMessage] {
         guard !self.isRetired else { return [] }
+        let scope = [self.gatewayID, sessionKey, Self.normalizedAgentID(agentID)]
+        let partition = scope.map { Data($0.utf8) }
         return await self.loadCachedRows(
             OpenClawChatMessage.self,
             select: """
-            SELECT payload_json FROM cached_messages
+            SELECT rowid, CAST(payload_json AS BLOB) AS payload_json FROM cached_messages
             WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
             ORDER BY position
             """,
-            discard: """
-            DELETE FROM cached_transcripts
-            WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-            """,
-            arguments: [self.gatewayID, sessionKey, Self.normalizedAgentID(agentID)],
+            discard: "DELETE FROM cached_messages WHERE rowid = ?",
+            arguments: scope,
             context: "gateway transcript cache")
+        { [databases] decoder, payload, rowID in
+            try databases.decodedTranscriptMessages.message(
+                rowID: rowID, partition: partition, json: payload, decoder: decoder)
+        }
     }
 
     private func loadCachedRows<Value: Decodable & Sendable>(
@@ -173,24 +190,20 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         select: String,
         discard: String,
         arguments: [String],
-        context: String) async -> [Value]
+        context: String,
+        decode: (@Sendable (JSONDecoder, Data, Int64) throws -> Value)? = nil) async -> [Value]
     {
         do {
             return try await self.databases.cacheQueue.write { db in
-                let arguments = StatementArguments(arguments)
-                let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
-                do {
-                    return try rows.map { row in
-                        let payload: String = row["payload_json"]
-                        return try JSONDecoder().decode(type, from: Data(payload.utf8))
-                    }
-                } catch {
-                    cacheLogger.error(
-                        "\(context, privacy: .public) decode failed: \(error.localizedDescription, privacy: .public)")
-                    // Failed decoding and exact-partition cleanup share the read's transaction.
-                    try db.execute(sql: discard, arguments: arguments)
-                    return []
-                }
+                try Self.readCachedRows(
+                    type,
+                    in: db,
+                    select: select,
+                    discard: discard,
+                    arguments: StatementArguments(arguments),
+                    context: context,
+                    decoder: self.databases.cacheDecoder,
+                    decode: decode)
             }
         } catch is CancellationError {
             return []
@@ -199,6 +212,35 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                 .error("\(context, privacy: .public) read failed: \(error.localizedDescription, privacy: .public)")
             return []
         }
+    }
+
+    static func readCachedRows<Value: Decodable>(
+        _ type: Value.Type,
+        in db: Database,
+        select: String,
+        discard: String,
+        arguments: StatementArguments,
+        context: String,
+        decoder: JSONDecoder = JSONDecoder(),
+        decode: ((JSONDecoder, Data, Int64) throws -> Value)? = nil) throws -> [Value]
+    {
+        let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
+        var discarded = 0
+        let decoded: [Value] = try rows.compactMap { row in
+            try Task.checkCancellation()
+            let payload: Data = row["payload_json"]
+            let rowID: Int64 = row["rowid"]
+            if let value = try? decode?(decoder, payload, rowID) ?? decoder.decode(type, from: payload) {
+                return value
+            }
+            try db.execute(sql: discard, arguments: [rowID])
+            discarded += 1
+            return nil
+        }
+        if discarded > 0 {
+            cacheLogger.error("\(context, privacy: .public) discarded \(discarded, privacy: .public) malformed rows")
+        }
+        return decoded
     }
 
     public func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
@@ -274,12 +316,20 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     VALUES (?, ?, ?)
                     ON CONFLICT(gateway_id, agent_id)
                     DO UPDATE SET last_used_at = excluded.last_used_at
+                    WHERE EXISTS (
+                        SELECT 1 FROM cached_session_rosters AS other
+                        WHERE other.gateway_id = excluded.gateway_id AND other.agent_id != excluded.agent_id
+                            AND other.last_used_at >= cached_session_rosters.last_used_at
+                    )
                     """,
                     arguments: [gatewayID, normalizedAgentID, Date().timeIntervalSince1970])
                 try Self.writeSessionRows(rows, gatewayID: gatewayID, agentID: normalizedAgentID, in: db)
                 if let sidebarJSON {
                     try db.execute(
-                        sql: "UPDATE cached_session_rosters SET sidebar_json = ? WHERE gateway_id = ? AND agent_id = ?",
+                        sql: """
+                        UPDATE cached_session_rosters SET sidebar_json = ?1
+                        WHERE gateway_id = ?2 AND agent_id = ?3 AND sidebar_json IS NOT ?1
+                        """,
                         arguments: [sidebarJSON, gatewayID, normalizedAgentID])
                 }
                 try db.execute(
@@ -414,6 +464,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
 
     public func retire() async {
         self.isRetired = true
+        self.databases.decodedTranscriptMessages.entries.removeAllObjects()
         self.storeChangeRelay.cancel()
         self.storeChangeHub.finish()
     }
@@ -522,11 +573,11 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.lastError ?? "",
                         attachmentByteCount,
                     ])
-                try OpenClawClientDatabases.insertOutboxAttachments(
-                    command.attachments, in: db, gatewayID: gatewayID, commandID: command.id)
                 if let consumption {
                     try Self.consumeComposerDraft(consumption, in: db, gatewayID: gatewayID)
                 }
+                try OpenClawClientDatabases.insertOutboxAttachments(
+                    command.attachments, in: db, gatewayID: gatewayID, commandID: command.id)
                 return true
             }
         } catch {

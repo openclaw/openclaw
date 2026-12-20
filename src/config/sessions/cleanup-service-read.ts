@@ -18,11 +18,10 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 type SessionCleanupStoreOwner = {
   resolved: ResolvedSqliteScope & { env: NodeJS.ProcessEnv; path: string };
   assertCurrent: () => void;
-  read: (fixMissing?: boolean) => Promise<SessionCleanupReadResult>;
+  read: (fixMissing?: boolean, purpose?: "removal") => Promise<SessionCleanupReadResult>;
 };
 type SessionCleanupStoreOptions = { assertCurrent?: () => void };
 
-/** Retain one physical owner through classification and lifecycle settlement. */
 export function withSessionCleanupStore<T>(
   target: SessionStoreTarget,
   consume: (owner: SessionCleanupStoreOwner) => Promise<T>,
@@ -63,14 +62,15 @@ export function withSessionCleanupStore<T>(
           ownerStorePath: target.storePath,
         },
         assertCurrent,
-        read: async (fixMissing = false) => {
+        read: async (fixMissing, purpose) => {
           assertCurrent();
           const snapshot = await reader.readCleanup({
             target,
             env: database.env,
             expectedIdentity: identity && { ...identity, canonicalPath: database.path },
             continuation,
-            fixMissing,
+            fixMissing: fixMissing ?? false,
+            forRemoval: purpose === "removal",
           });
           if (!identity && snapshot.source) {
             identity = {
@@ -98,7 +98,6 @@ export function withSessionCleanupStore<T>(
           ) {
             throw new Error("Session cleanup changed its physical owner during discovery");
           }
-          // An absent path binds its first file when the read is admitted.
           assertExistingDatabaseIdentity(database.path, captured.key, captured.birthtime);
           identity = captured;
         }
@@ -107,7 +106,6 @@ export function withSessionCleanupStore<T>(
   );
 }
 
-/** A memory preview retains the same actor namespace through classification and consumption. */
 async function withMemorySessionCleanupStore<T>(
   target: SessionStoreTarget,
   database: { agentId: string; path: string; env: NodeJS.ProcessEnv },
@@ -137,7 +135,6 @@ async function withMemorySessionCleanupStore<T>(
       const store = Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
       const missing: SessionCleanupReadResult["missing"] = [];
       if (fixMissing && memory) {
-        // Synchronous reads share the captured owner's state without interleaved mutations.
         for (const { sessionKey, entry } of entries) {
           if (shouldPreserveSessionCleanupEntry(sessionKey, entry)) {
             continue;

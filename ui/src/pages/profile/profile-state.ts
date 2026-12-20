@@ -1,5 +1,6 @@
 import type {
   UserProfile,
+  UsersSelfProfile,
   UsersSetAvatarResult,
   UsersSetDisplayNameResult,
 } from "../../../../packages/gateway-protocol/src/index.ts";
@@ -41,6 +42,9 @@ export class ProfileState {
       gateway: this.context.gateway.snapshot,
       identityId: this.selfUser?.id ?? null,
       profileId: this.ownProfile?.id ?? null,
+      reconnect: new URLSearchParams(this.context.router.getState().location.search).get(
+        "reconnect",
+      ),
     }),
     subscribe: (listener) => {
       this.publishTarget = listener;
@@ -56,7 +60,7 @@ export class ProfileState {
     },
   };
   selfUser: AuthenticatedUser | null = null;
-  ownProfile: UserProfile | null = null;
+  ownProfile: UsersSelfProfile | null = null;
   displayName = "";
   gitCoauthorEnabled = true;
   gitCoauthorOrganization: GitCoauthorOrganizationIdentity | undefined;
@@ -104,10 +108,8 @@ export class ProfileState {
   applyGatewaySnapshot(snapshot: ApplicationGatewaySnapshot) {
     const clientChanged = snapshot.client !== this.client;
     const nextConnected = snapshot.phase === "connected";
-    // Hello can precede users.self; unresolved identity is not a sign-out.
     const identityReady = nextConnected && snapshot.selfUser !== undefined;
     const nextCanRead = hasOperatorSelfReadAccess(snapshot.hello?.auth ?? null);
-    // Personal identity edits do not grant general server or session write access.
     const nextCanWrite = nextConnected && nextCanRead;
     const connectionChanged =
       nextConnected !== this.connected ||
@@ -130,7 +132,6 @@ export class ProfileState {
     this.connecting = snapshot.phase === "connecting" || snapshot.phase === "reconnecting";
     this.canRead = nextConnected ? nextCanRead : clientChanged ? false : this.canRead;
     this.canWrite = nextCanWrite && identityReady;
-    // Hello records this connection's negotiated grants, not the profile's role ceiling.
     this.connectionScopes =
       nextConnected || clientChanged
         ? (snapshot.hello?.auth?.scopes ?? null)
@@ -153,6 +154,8 @@ export class ProfileState {
       this.gitCoauthorEnabled = true;
       this.gitCoauthorOrganization = undefined;
       this.prAttributionEnabled = false;
+    } else if (connectionChanged && this.ownProfile?.ssoEmail) {
+      this.ownProfile = { ...this.ownProfile, ssoEmail: undefined };
     }
     this.publish();
     if (!identityReady || !snapshot.client) {
@@ -221,7 +224,6 @@ export class ProfileState {
       this.gitCoauthorEnabled = true;
       this.prAttributionEnabled = false;
       this.publish();
-      // Consent belongs to the person, not to a display-primary GitHub account.
       const { loadUserPreferences } = await import("../../app/user-prefs-request.ts");
       if (requestId !== this.identityRequestId) {
         return;
@@ -254,7 +256,6 @@ export class ProfileState {
     } catch (error) {
       if (requestId === this.identityRequestId) {
         const message = formatUiError(error, t("profilePage.identity.profileUnavailable"));
-        // What failed after the profile arrived is its preferences, shown beside their switches.
         if (profileLoaded) {
           this.attributionError = message;
         } else {
@@ -277,14 +278,14 @@ export class ProfileState {
     return Boolean(this.gitCoauthorOrganization || this.ownProfile?.gitCoauthorAvailable !== false);
   }
 
-  private retainCreditAvailability(profile: UserProfile): UserProfile {
-    // Ordinary profile mutations omit users.self-only credit projections.
+  private retainSelfProfileDetails(profile: UserProfile): UsersSelfProfile {
     return this.ownProfile?.id === profile.id
       ? {
           ...profile,
           gitCoauthorAvailable:
             profile.gitCoauthorAvailable ?? this.ownProfile.gitCoauthorAvailable,
           gitCoauthorIdentity: profile.gitCoauthorIdentity ?? this.ownProfile.gitCoauthorIdentity,
+          ssoEmail: this.ownProfile.ssoEmail,
         }
       : profile;
   }
@@ -319,7 +320,7 @@ export class ProfileState {
           if (!isCurrent()) {
             return;
           }
-          this.ownProfile = this.retainCreditAvailability(result.profile);
+          this.ownProfile = this.retainSelfProfileDetails(result.profile);
           this.displayName = result.profile.displayName ?? "";
           this.context.gateway.updateSelfUser?.({
             name: userProfileDisplayName(
@@ -341,7 +342,6 @@ export class ProfileState {
             return;
           }
           assertUploadsEnabled(this.context.config);
-          // Preview the exact processed pixels in the editor, never in shared identity.
           this.avatarPreview = `data:${avatar.mime};base64,${avatar.avatarBase64}`;
           this.publish();
           const result = await client.request<UsersSetAvatarResult>("users.setAvatar", {
@@ -352,7 +352,7 @@ export class ProfileState {
           if (!isCurrent()) {
             return;
           }
-          this.ownProfile = this.retainCreditAvailability(result.profile);
+          this.ownProfile = this.retainSelfProfileDetails(result.profile);
           this.displayName = hasUnsavedDisplayName
             ? displayNameDraft
             : (result.profile.displayName ?? "");

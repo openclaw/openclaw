@@ -37,8 +37,6 @@ export function createFeishuVcMeetingInvitedHandler(params: {
     if (params.abortSignal?.aborted || params.isAccountActive?.() === false) {
       return;
     }
-    // Meeting invitations represent remote intent, but joining changes the bot's live presence.
-    // Keep the event inert unless this account explicitly opts into unattended joins.
     if (!autoJoin) {
       log(`feishu[${accountId}]: ignoring vc meeting invite (vcAutoJoin=false)`);
       return;
@@ -132,7 +130,6 @@ export function createFeishuVcMeetingInvitedHandler(params: {
         abortSignal?.removeEventListener("abort", abandon);
         const abandonReason =
           abortSignal?.reason ?? new Error("Feishu VC invitation abandoned before adoption");
-        // Cancel queued ownership before making this logical identity available again.
         cancellation.abort(abandonReason);
         processingClaim.release({ error: abandonReason });
         settled.resolve();
@@ -153,7 +150,6 @@ export function createFeishuVcMeetingInvitedHandler(params: {
           }
           cancellation.signal.throwIfAborted();
           handedOff = true;
-          // Adoption retires source cancellation; a started commit owns its completion.
           abortSignal?.removeEventListener("abort", abandon);
           adoption = Promise.resolve()
             .then(async () => {

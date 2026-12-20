@@ -23,14 +23,14 @@ available for user-installed browser code.
 
 ## Currently documented flags
 
-| Surface                 | Key                                                                     | Use it when                                                                                                                       | More                                                                                   |
-| ----------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Codex harness           | `plugins.entries.codex.config.appServer.experimental.sandboxExecServer` | You want native Codex app-server 0.143.0 or newer to target an OpenClaw sandbox-backed exec-server instead of disabling Code Mode | [Codex harness reference](/plugins/codex-harness-reference#sandboxed-native-execution) |
-| Cloud workers           | `cloudWorkers.desktop`                                                  | You want to watch or control desktop-capable cloud worker environments from the Control UI                                        | [Cloud device desktop](/gateway/cloud-workers#desktop-interactive)                     |
-| This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                    |
-| OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                |
-| Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                           |
-| Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                    |
+| Surface                 | Key                                                                     | Use it when                                                                                                                       | More                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Codex harness           | `plugins.entries.codex.config.appServer.experimental.sandboxExecServer` | You want native Codex app-server 0.143.0 or newer to target an OpenClaw sandbox-backed exec-server instead of disabling Code Mode | [Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox#sandboxed-native-execution) |
+| Cloud workers           | `cloudWorkers.desktop`                                                  | You want to watch or control desktop-capable cloud worker environments from the Control UI                                        | [Cloud device desktop](/gateway/cloud-workers#desktop-interactive)                                         |
+| This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
+| OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
+| Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
+| Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
 
 ## Control UI Labs
 
@@ -632,6 +632,32 @@ shows one device code as before.
 - **Unlink** returns owner devices to the shared owner on their next connection.
   Sessions they already created are not rewritten. While signed in, **Turn on remote access**
   gets its link code from your account instead of asking you to paste one.
+
+### Join a v2 claw
+
+Open the invitation link in the browser you want to use. Sign in with the invited
+OpenClaw ID and compare both groups of four characters with the owner. The owner
+reviews the account and role in **People → Remote access** before approving.
+An invitation or a successful sign-in alone does not give you access.
+
+Under **Your devices**, save an optional recovery kit or remove another browser.
+To add a browser, choose **Use another of my devices** or **Ask the claw owner**.
+Only the person you choose can approve the matching code. You can cancel a
+pending request. If cancellation isn't confirmed, check **Your devices** before
+starting again. You can also use your kit to restore your current access. It
+stops working if you replace or clear it, the owner removes you, or the claw's
+remote access is reset.
+
+If the owner invites you again while you're still a member, approval adds the
+new device to your existing membership and applies the invitation's role.
+Removing a device also removes the devices it approved. Removing an owner
+device disconnects its linked tool node, not separately invited nodes. Use a
+different owner device to remove it. Signing out closes the remote dashboard
+without removing the device's approval.
+
+After a role change, sign in again to reconnect with the new permissions. After
+removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation.
+Rejoining does not automatically restart work that depended on your old access.
 
 ### Invite someone who already has a profile
 

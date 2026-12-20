@@ -42,8 +42,6 @@ function taggedVariants(schema: CronTaggedSchema, instancePath: string) {
   };
 }
 
-// Only these two authored unions need branch-aware diagnostics. The original
-// protocol schema still owns admission; no schema traversal or repair runs here.
 function cronDiagnostics(update: boolean) {
   const fields = update
     ? CronUpdateParamsSchema.anyOf[0].properties.patch.properties

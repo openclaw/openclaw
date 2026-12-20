@@ -29,7 +29,6 @@ export function buildLmstudioAuthHeaders(
   params: LmstudioAuthHeadersParams,
 ): Record<string, string> | undefined {
   const headers: Record<string, string> = { ...params.headers };
-  // Runtime auth resolution is strict, but guard known non-secret markers here.
   const apiKey = params.apiKey?.trim();
   const isSyntheticLocalKey = apiKey === LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER;
   if (apiKey && !isSyntheticLocalKey && !isNonSecretApiKeyMarker(apiKey)) {
@@ -148,10 +147,6 @@ export async function resolveLmstudioProviderHeaders(params: {
   return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
-/**
- * Resolves LM Studio API key and provider headers in parallel.
- * Use this as the standard auth setup step before discovery or model load calls.
- */
 export async function resolveLmstudioRequestContext(params: {
   config?: OpenClawConfig;
   agentDir?: string;

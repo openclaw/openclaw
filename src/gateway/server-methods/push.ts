@@ -237,8 +237,6 @@ export const pushHandlers = {
             overrideEnvironment,
           })
         ) {
-          // Clear only the exact registration we tested; a reconnect may have
-          // written a newer token while the push request was in flight.
           await clearApnsRegistrationIfCurrent({
             nodeId,
             registration,

@@ -1128,9 +1128,7 @@ describe("QA Gateway child preparation", () => {
       write(_chunk, _encoding, callback) {
         callback();
       },
-      final() {
-        // Simulate the stalled filesystem flush observed in the release profile.
-      },
+      final() {},
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
