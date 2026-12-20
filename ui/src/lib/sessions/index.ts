@@ -116,7 +116,7 @@ export function createSessionCapability(
       }
     };
     if (cacheOptions.connectionBootstrap) {
-      await cacheOptions.connectionBootstrap.run(key, run, { background: true });
+      await cacheOptions.connectionBootstrap.run(key, run, { background: "startup" });
       return;
     }
     if (!scope) {
@@ -230,11 +230,13 @@ export function createSessionCapability(
     scope: SessionConnectionScope,
     task: () => Promise<void>,
   ) =>
-    background(scope, async () => {
-      if (connection.isCurrent(scope)) {
-        await task();
-      }
-    });
+    pendingReconnectReply(scope.client)
+      ? background(scope, async () => {
+          if (connection.isCurrent(scope)) {
+            await task();
+          }
+        })
+      : task();
   const sessionEventSubscription = createSessionEventSubscriptionOwner({
     isCurrent: connection.isCurrent,
     schedule: scheduleSessionEventSubscription,

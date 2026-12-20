@@ -1,7 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   ownsPendingReconnectReply,
-  pendingReconnectReply,
+  pendingForegroundReply,
   pendingReconnectReplyHold,
   pendingReconnectRunId,
   reconcileReconnectIdentity,
@@ -185,7 +185,7 @@ export function pendingReconnectPaint(host: ChatState, runId: string) {
   return reply?.paintScheduled &&
     reply.runId === runId &&
     ownsPendingReconnectReply(reply.client, host, runId)
-    ? pendingReconnectReply(reply.client)
+    ? pendingForegroundReply(reply.client)
     : undefined;
 }
 

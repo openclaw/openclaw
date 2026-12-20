@@ -19,6 +19,7 @@ const replies = new WeakMap<
   object,
   {
     promise: Promise<boolean>;
+    recovering: boolean;
     runId: string;
     host?: object;
     hold?: { until: number; scope?: ReplyScope };
@@ -28,13 +29,18 @@ const replies = new WeakMap<
 >();
 const turnKey = (sessionKey: string, runId: string) => JSON.stringify([sessionKey, runId]);
 
-export function pendingReconnectReply(client: object) {
+export function pendingForegroundReply(client: object) {
   return replies.get(client)?.promise;
+}
+
+export function pendingReconnectReply(client: object) {
+  const reply = replies.get(client);
+  return reply?.recovering ? reply.promise : undefined;
 }
 
 export function pendingReconnectReplyScope(client: object) {
   const reply = replies.get(client);
-  return reply?.hold?.scope ?? reply?.promise;
+  return reply?.recovering ? (reply.hold?.scope ?? reply.promise) : undefined;
 }
 
 export function pendingReconnectRunId(client: object, host: object) {
@@ -95,7 +101,7 @@ type ForegroundPane = {
 
 type QueuedBootstrapTask = {
   promise: Promise<void>;
-  background: boolean;
+  background: boolean | "startup";
   started: boolean;
   resolve: () => void;
   run: () => Promise<unknown>;
@@ -114,7 +120,7 @@ export function createConnectionBootstrapCoordinator() {
         sessionKey: string;
         replyScope?: ReplyScope;
         turn: string;
-        finish: (resume: boolean) => void;
+        finish: (resume: boolean, handoff: boolean) => void;
       }
     | undefined;
   const foregroundRun = (source: object) => {
@@ -147,14 +153,12 @@ export function createConnectionBootstrapCoordinator() {
     }
     replies.delete(previous.client);
     priority = undefined;
-    if (handoff) {
-      startPriority(previous.client, undefined, previous.replyScope);
-    }
-    previous.finish(resume);
+    previous.finish(resume, handoff);
   };
   const tasks = new Map<string | object, QueuedBootstrapTask>();
-  const foregroundPending = () =>
-    priority !== undefined ||
+  const foregroundPending = (background: QueuedBootstrapTask["background"] = true) =>
+    (priority !== undefined &&
+      (background !== "startup" || pendingReconnectReply(priority.client) !== undefined)) ||
     (foregroundRoute !== null &&
       (!foregroundPane?.ready ||
         foregroundPane.client !== client ||
@@ -195,7 +199,7 @@ export function createConnectionBootstrapCoordinator() {
       if (!client || active >= MAX_CONNECTION_BOOTSTRAP_CONCURRENCY) {
         return;
       }
-      if (task.started || (foregroundPending() && task.background)) {
+      if (task.started || (task.background && foregroundPending(task.background))) {
         continue;
       }
       task.started = true;
@@ -216,29 +220,20 @@ export function createConnectionBootstrapCoordinator() {
     }
   };
 
-  function startPriority(
-    source: object,
-    sent?: { host: object; runId: string },
-    inheritedScope?: ReplyScope,
-  ) {
+  function startPriority(source: object, recovering: boolean, inheritedScope?: ReplyScope) {
     const window = priorityWindow(source);
     const runId = foregroundRun(source);
-    if (
-      priority ||
-      !foregroundPane ||
-      !window ||
-      !runId ||
-      (sent &&
-        (client !== source || foregroundPane.replyHost !== sent.host || sent.runId !== runId))
-    ) {
+    if (priority || !foregroundPane || !window || !runId) {
       return;
     }
-    if (!sent) {
+    if (recovering) {
       deadlines.set(window.turn, window.until);
     }
     const reply = createDeferredCore<boolean>();
     const firstSend =
-      !sent && foregroundPane.unattemptedSend?.(runId) ? createDeferredCore<boolean>() : undefined;
+      recovering && foregroundPane.unattemptedSend?.(runId)
+        ? createDeferredCore<boolean>()
+        : undefined;
     let firstSendReleased = false;
     let firstSendHandoff: ReconnectDispatch | undefined;
     const releaseFirstSend = () => {
@@ -269,18 +264,22 @@ export function createConnectionBootstrapCoordinator() {
       sessionKey: foregroundPane.sessionKey,
       replyScope,
       owner: foregroundPane.owner,
-      finish: (resume) => {
+      finish: (resume, handoff) => {
         clearTimeout(timer);
+        if (handoff) {
+          startPriority(source, recovering, replyScope);
+        }
         if (firstSend && !firstSendReleased) {
           firstSendHandoff = pendingReconnectDispatch(source);
           firstSendReleased = true;
           firstSend.resolve(firstSendHandoff?.ready ?? resume);
         }
-        reply.resolve(pendingReconnectReply(source) ?? resume);
+        reply.resolve(pendingForegroundReply(source) ?? resume);
       },
     };
     replies.set(source, {
       promise: reply.promise,
+      recovering,
       runId,
       host: foregroundPane.replyHost,
       hold: { until: window.until, scope: replyScope },
@@ -328,15 +327,19 @@ export function createConnectionBootstrapCoordinator() {
     reset,
     waitingForReply: (source: object) => priorityWindow(source) !== undefined,
     prioritizeReconnect(this: void, source: object, sent?: { host: object; runId: string }) {
-      if (
-        priority &&
-        sent &&
-        foregroundPane?.replyHost === sent.host &&
-        foregroundRun(source) === sent.runId
-      ) {
-        drain();
+      if (sent) {
+        if (
+          client !== source ||
+          foregroundPane?.replyHost !== sent.host ||
+          foregroundRun(source) !== sent.runId
+        ) {
+          return;
+        }
+        if (priority) {
+          drain();
+        }
       }
-      startPriority(source, sent);
+      startPriority(source, !sent);
     },
     completeReply(this: void, sessionKeys: readonly string[], runId: string) {
       if (!deadlines.size) {
@@ -393,7 +396,7 @@ export function createConnectionBootstrapCoordinator() {
       this: void,
       key: string | object,
       task: () => Promise<unknown>,
-      options?: { background?: boolean },
+      options?: { background?: QueuedBootstrapTask["background"] },
     ) {
       const current = tasks.get(key);
       if (current) {
@@ -404,7 +407,7 @@ export function createConnectionBootstrapCoordinator() {
         ...completion,
         run: task,
         started: false,
-        background: options?.background === true,
+        background: options?.background ?? false,
       });
       drain();
       return completion.promise;

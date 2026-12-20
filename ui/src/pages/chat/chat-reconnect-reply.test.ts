@@ -62,15 +62,16 @@ function paintFrames() {
   };
 }
 
-function harness() {
+function harness(origin: "reconnect" | "connected" = "reconnect") {
+  const connected = origin === "connected";
   const sessionKey = "agent:main:main";
   const runId = "foreground-run";
   const host = makeChatHost({
     sessionKey,
     currentSessionId: "physical-session",
-    connected: false,
+    connected,
     chatQueue: [
-      queued("foreground", "Question", 1, "waiting-reconnect", {
+      queued("foreground", "Question", 1, connected ? "sending" : "waiting-reconnect", {
         sendRunId: runId,
         sendAttempts: 1,
         sessionId: "physical-session",
@@ -95,10 +96,15 @@ function harness() {
   };
   coordinator.setForegroundRoute(sessionKey);
   coordinator.setForegroundPane(host, pane);
-  coordinator.prioritizeReconnect(client);
-  host.connected = true;
-  host.connectionEpoch += 1;
+  if (!connected) {
+    coordinator.prioritizeReconnect(client);
+    host.connected = true;
+    host.connectionEpoch += 1;
+  }
   coordinator.synchronize({ client, connected: true });
+  if (connected) {
+    coordinator.prioritizeReconnect(client, { host, runId });
+  }
   const reconcile = () => {
     reconcileRetainedReconnectReply(host);
     coordinator.reconcileReply(host);
@@ -1203,11 +1209,21 @@ it.each(["automatic", "explicit", "reset"] as const)(
   },
 );
 
-it.each(["current", "connection", "account", "physical session", "navigation", "reset"] as const)(
+const retryValidationScopes = [
+  "current",
+  "connected",
+  "connection",
+  "account",
+  "physical session",
+  "navigation",
+  "reset",
+] as const;
+
+it.each(retryValidationScopes)(
   "waits for committed reply paint before retry validation: %s",
   async (change) => {
     const paint = paintFrames();
-    const h = harness();
+    const h = harness(change === "connected" ? "connected" : "reconnect");
     const sessionId = "physical-session";
     h.host.request.mockImplementation(async () => ({ messages: [], sessionId }));
     acceptHistory(h.host);
@@ -1236,11 +1252,12 @@ it.each(["current", "connection", "account", "physical session", "navigation", "
       resetChatHistoryProjection(h.host);
     }
     paint.step();
-    if (change !== "current") {
+    const current = change === "current" || change === "connected";
+    if (!current) {
       h.coordinator.setForegroundRoute(null);
     }
     await validation;
-    expect(requestCalls(h.host.request, "chat.history")).toHaveLength(change === "current" ? 1 : 0);
+    expect(requestCalls(h.host.request, "chat.history")).toHaveLength(current ? 1 : 0);
   },
 );
 
@@ -1398,8 +1415,8 @@ it("hands priority to a newer sending turn but not an unattempted queued turn", 
   expect(h.read).toHaveBeenCalledOnce();
 });
 
-it("hands priority to the newer send from the socket dispatch callback", async () => {
-  const h = harness();
+it.each(["connected", "reconnect"] as const)("hands off priority at send: %s", async (origin) => {
+  const h = harness(origin);
   h.host.chatQueue = [
     queued("later", "Next question", 2, "sending", {
       sendRunId: "later-run",
@@ -1420,9 +1437,13 @@ it("hands priority to the newer send from the socket dispatch callback", async (
   const ack = await requestChatSend(h.host, { runId: "later-run", message: "Next question" });
   expect(ack).toMatchObject({ status: "started", runId: "later-run" });
   expect(ownsPendingReconnectReply(h.client, h.host, "later-run")).toBe(true);
+  const roster = vi.fn(async () => {});
+  const refresh = h.coordinator.run("sessions.list", roster, { background: "startup" });
+  expect(roster).toHaveBeenCalledTimes(origin === "connected" ? 1 : 0);
   expect(h.read).not.toHaveBeenCalled();
   h.coordinator.setForegroundRoute(null);
-  await h.background;
+  await Promise.all([h.background, refresh]);
+  expect(roster).toHaveBeenCalledOnce();
   expect(h.read).toHaveBeenCalledOnce();
 });
 

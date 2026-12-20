@@ -1,6 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
-import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import { pendingForegroundReply, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type {
   ChatMetadataResult,
   ChatMetadataRefresh,
@@ -290,7 +290,7 @@ export async function refreshChatMetadata(
   if (host.chatMetadataIsPresented?.() === false) {
     return;
   }
-  const reply = pendingReconnectReply(binding.client);
+  const reply = pendingForegroundReply(binding.client);
   if (
     reply &&
     (!(await reply) || !binding.isCurrent() || host.chatMetadataIsPresented?.() === false)
@@ -582,13 +582,14 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     void refreshChatMetadata(host, { startup: true });
   }
   const refreshOptions = { ...opts };
+  const commandsDeferred = binding && pendingReconnectReply(binding.client);
   const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
     if (!binding || !publication?.isCurrent()) {
       return;
     }
     if (metadata?.commands !== undefined) {
       publication.publish(metadata);
-    } else {
+    } else if (!metadata || commandsDeferred) {
       const reply = pendingReconnectReply(binding.client);
       if (reply && (!(await reply) || !publication.isCurrent())) {
         return;

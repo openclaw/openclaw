@@ -305,7 +305,12 @@ export function bootstrapApplication(
         : null;
     },
     subscribe: config.subscribe,
-    scheduleBackground: (task) => connectionBootstrap.run(task, task, { background: true }),
+    scheduleBackground: (task) => {
+      const client = gateway.snapshot.client;
+      return client && pendingReconnectReply(client)
+        ? connectionBootstrap.run(task, task, { background: true })
+        : task();
+    },
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
