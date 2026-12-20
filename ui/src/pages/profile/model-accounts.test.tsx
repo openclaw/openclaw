@@ -686,6 +686,7 @@ it("waits for cancellation and ignores a late completion from the cancelled atte
   await waitForSolid(() =>
     expect(h.request).toHaveBeenCalledWith("users.authConnect.answer", expect.anything()),
   );
+  h.button(auth("connect-cancel")).focus();
   h.button(auth("connect-cancel")).click();
   flush();
   h.expectCall("users.authConnect.cancel", { connectId: "connect-1" });
@@ -696,6 +697,7 @@ it("waits for cancellation and ignores a late completion from the cancelled atte
   await advance(0);
   expect(h.text()).toContain(copy("notices.cancelled"));
   expect(h.button(auth("add-account")).disabled).toBe(false);
+  expect(document.activeElement).toBe(h.button(auth("add-account")));
 });
 
 it("retains drafts through a blip, then retires the old client and its held poll", async () => {

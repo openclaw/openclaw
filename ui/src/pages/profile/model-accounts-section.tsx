@@ -226,7 +226,7 @@ function SignInContext(props: { readState: () => ModelAccountsState }) {
 }
 
 function SignIn(
-  props: StateProps & { onClose: () => void; groupRef: (el: HTMLDivElement) => void },
+  props: StateProps & { onCancel: () => void; groupRef: (el: HTMLDivElement) => void },
 ) {
   const state = () => props.readState();
   const choice = () => state().signIn;
@@ -261,13 +261,7 @@ function SignIn(
       type="button"
       class="btn btn--sm profile-auth-connect-cancel"
       disabled={state().cancelBusy}
-      onClick={() => {
-        if (flow()) {
-          void props.actions.cancel();
-        } else {
-          props.onClose();
-        }
-      }}
+      onClick={() => props.onCancel()}
     >
       {t("profilePage.modelAccounts.cancelAction")}
     </button>
@@ -514,6 +508,17 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
   let addAccount: HTMLButtonElement | undefined;
   let signIn: HTMLDivElement | undefined;
   const state = () => props.readState();
+  async function cancelSignIn() {
+    if (props.actions.flow()) {
+      await props.actions.cancel();
+      if (state().notice !== "cancelled" || document.activeElement !== document.body) {
+        return;
+      }
+    } else {
+      state().closeSignIn();
+    }
+    onSettled(() => addAccount?.focus());
+  }
   const snapshot = () => state().props.target.read().gateway;
   const person = () =>
     snapshot().selfUser?.id === state().props.target.read().identityId ? snapshot().selfUser : null;
@@ -593,10 +598,7 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
             readState={props.readState}
             actions={props.actions}
             groupRef={(el) => (signIn = el)}
-            onClose={() => {
-              state().closeSignIn();
-              onSettled(() => addAccount?.focus());
-            }}
+            onCancel={() => void cancelSignIn()}
           />
         </Show>
         <ModelAccountActions readState={props.readState} actions={props.actions} />
