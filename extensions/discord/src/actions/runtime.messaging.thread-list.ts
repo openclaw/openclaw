@@ -1,9 +1,10 @@
-import { ChannelType } from "discord-api-types/v10";
+import { type APIChannel, ChannelType } from "discord-api-types/v10";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isDiscordThreadChannelType } from "../channel-type.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 
 export type DiscordReadTargetContext = {
+  channel?: APIChannel;
   channelId: string;
   metadataKnown: boolean;
   ancestryComplete: boolean;

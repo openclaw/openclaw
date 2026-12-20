@@ -1,4 +1,4 @@
-import { ChannelType } from "discord-api-types/v10";
+import { type APIChannel, ChannelType } from "discord-api-types/v10";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { ActionGate } from "openclaw/plugin-sdk/channel-actions";
 import { readStringParam, withNormalizedTimestamp } from "openclaw/plugin-sdk/channel-actions";
@@ -372,7 +372,7 @@ export function createDiscordMessagingActionContext(params: {
       ancestryComplete: false,
       ancestors: [],
     };
-    let channelInfo: unknown;
+    let channelInfo: APIChannel;
     try {
       channelInfo = await discordMessagingActionRuntime.fetchChannelInfoDiscord(
         channelId,
@@ -381,7 +381,7 @@ export function createDiscordMessagingActionContext(params: {
     } catch {
       return fallback;
     }
-    return buildDiscordReadTarget({
+    const target = await buildDiscordReadTarget({
       channelId,
       channelInfo,
       guildId: readDiscordChannelStringField(channelInfo, "guild_id", "guildId"),
@@ -394,6 +394,8 @@ export function createDiscordMessagingActionContext(params: {
         }
       },
     });
+    target.channel = channelInfo;
+    return target;
   };
   const isExpandedReadTargetEnabled = (
     guildInfo: DiscordGuildEntryResolved | null,
@@ -538,7 +540,7 @@ export function createDiscordMessagingActionContext(params: {
             ? discordMessagingActionRuntime.createDiscordPrivateThreadVisibility(
                 page.guildId,
                 sender,
-                withOpts(),
+                page.parent ? { ...withOpts(), parent: page.parent.channel } : withOpts(),
               )
             : async () => directOperator,
         isAllowed: (target) =>

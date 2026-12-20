@@ -22,6 +22,7 @@ const defaultScenario = {
   parentId: "P1",
   listedParent: "P1",
   listedType: ChannelType.PrivateThread as ChannelType,
+  missingLookup: "",
   missingCode: 10007,
   type: ChannelType.GuildPublicThread as ChannelType,
 };
@@ -69,6 +70,9 @@ beforeAll(async () => {
     queueRequests: true,
     respond: (request) => {
       const isGet = request.method === "GET";
+      if (isGet && scenario.missingLookup && request.path?.endsWith(scenario.missingLookup)) {
+        return { code: scenario.missingCode, message: "Lookup failed" };
+      }
       if (isGet && request.path?.endsWith(Routes.guildActiveThreads("G1"))) {
         const threads = scenario.privatePage
           ? privatePage
@@ -137,15 +141,20 @@ beforeAll(async () => {
         },
       };
     },
-    status: (request) =>
-      scenario.privatePage && request.path?.endsWith(Routes.threadMembers("1704", "sender-1"))
+    status: (request) => {
+      if (scenario.missingLookup && request.path?.endsWith(scenario.missingLookup)) {
+        return 404;
+      }
+      return scenario.privatePage &&
+        request.path?.endsWith(Routes.threadMembers("1704", "sender-1"))
         ? 404
         : request.method === "GET" &&
             ["T1", "1701"].some((id) =>
               request.path?.endsWith(Routes.threadMembers(id, "sender-1")),
             )
           ? scenario.memberStatus
-          : 200,
+          : 200;
+    },
   });
   vi.spyOn(discordRest, "RequestClient").mockImplementation(function () {
     return loopback.rest;
@@ -163,7 +172,7 @@ beforeEach(() => {
 });
 
 describe("registered Discord thread-list visibility", () => {
-  function listThreads(page: { limit?: number; before?: string } = {}) {
+  function listThreads(page: { limit?: number; before?: string; channelId?: string } = {}) {
     return handleDiscordMessageAction({
       action: "thread-list",
       params: { guildId: "G1", ...page },
@@ -185,40 +194,101 @@ describe("registered Discord thread-list visibility", () => {
     });
   }
 
-  it("uses active thread identities and reuses requester permissions only within the page", async () => {
+  it("checks an absent guild member once and refreshes on the next list", async () => {
     scenario.privatePage = true;
-    const requests = () => loopback.requests.map(({ method, path }) => `${method} ${path}`);
-    const shared = [
-      Routes.guildActiveThreads("G1"),
-      Routes.guild("G1"),
-      Routes.guildMember("G1", "sender-1"),
-      Routes.channel("P1"),
-    ];
-    const page = await listThreads({ limit: 2 });
-    const rows = [{ id: "1705" }, { id: "1702" }];
-    expect(page.details).toMatchObject({
-      returnedCount: 2,
-      hasMore: true,
-      nextBefore: "1702",
-      threads: { threads: rows, members: rows },
-    });
-    const expected = [
-      ...shared,
-      Routes.channel("P2"),
-      ...["1705", "1704", "1702", "1701"].map((id) => Routes.threadMembers(id, "sender-1")),
-    ];
-    const firstRequests = requests();
-    loopback.requests.length = 0;
-    scenario.denyView = true;
-    const nextPage = await listThreads({ limit: 2, before: "1702" });
-    expect(nextPage.details).toMatchObject({
+    scenario.missingLookup = Routes.guildMember("G1", "sender-1");
+    const hidden = await listThreads({ limit: 1 });
+    expect(hidden.details).toMatchObject({
       complete: true,
       returnedCount: 0,
       threads: { threads: [], members: [] },
     });
-    expect(requests().toSorted()).toEqual(shared.map((path) => `GET /v10${path}`).toSorted());
-    expect(firstRequests.toSorted()).toEqual(expected.map((path) => `GET /v10${path}`).toSorted());
+    expect(loopback.requests.map(({ method, path }) => `${method} ${path}`).toSorted()).toEqual(
+      [
+        Routes.guildActiveThreads("G1"),
+        Routes.channel("P1"),
+        Routes.guild("G1"),
+        Routes.guildMember("G1", "sender-1"),
+      ]
+        .map((path) => `GET /v10${path}`)
+        .toSorted(),
+    );
+    scenario.missingLookup = "";
+    const visible = await listThreads({ limit: 1 });
+    expect(visible.details).toMatchObject({
+      returnedCount: 1,
+      hasMore: true,
+      threads: { threads: [{ id: "1705" }], members: [{ id: "1705" }] },
+    });
   });
+
+  it.each([
+    ["parent", Routes.channel("P1"), 10007],
+    ["guild", Routes.guild("G1"), 10007],
+    ["member", Routes.guildMember("G1", "sender-1"), 10013],
+  ] as const)(
+    "reports unexpected %s absence while verifying private threads",
+    async (_name, lookup, code) => {
+      scenario.privatePage = true;
+      scenario.missingLookup = lookup;
+      scenario.missingCode = code;
+      await expect(listThreads()).rejects.toThrow("retry this listing");
+    },
+  );
+
+  it.each([{ omitOverwrites: true }, { partialOverwrite: true }, { parentId: "P2" }])(
+    "rejects an inconsistent scoped parent without fetching again for %o",
+    async (overrides) => {
+      Object.assign(scenario, { privatePage: true }, overrides);
+      await expect(listThreads({ channelId: "P1" })).rejects.toThrow("retry this listing");
+      expect(
+        loopback.requests.filter(({ path }) => path?.endsWith(Routes.channel("P1"))),
+      ).toHaveLength(1);
+      expect(
+        loopback.requests.filter(({ path }) => path?.includes("/thread-members/")),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.each([undefined, "P1"])(
+    "uses active thread identities and reuses requester permissions only within the page for %s",
+    async (channelId) => {
+      scenario.privatePage = true;
+      const requests = () => loopback.requests.map(({ method, path }) => `${method} ${path}`);
+      const shared = [
+        Routes.guildActiveThreads("G1"),
+        Routes.guild("G1"),
+        Routes.guildMember("G1", "sender-1"),
+        Routes.channel("P1"),
+      ];
+      const page = await listThreads({ limit: 2, channelId });
+      const rows = [{ id: "1705" }, { id: "1702" }];
+      expect(page.details).toMatchObject({
+        returnedCount: 2,
+        hasMore: true,
+        nextBefore: "1702",
+        threads: { threads: rows, members: rows },
+      });
+      const expected = [
+        ...shared,
+        ...(channelId ? [] : [Routes.channel("P2")]),
+        ...["1705", "1704", "1702", "1701"].map((id) => Routes.threadMembers(id, "sender-1")),
+      ];
+      const firstRequests = requests();
+      loopback.requests.length = 0;
+      scenario.denyView = true;
+      const nextPage = await listThreads({ limit: 2, before: "1702", channelId });
+      expect(nextPage.details).toMatchObject({
+        complete: true,
+        returnedCount: 0,
+        threads: { threads: [], members: [] },
+      });
+      expect(requests().toSorted()).toEqual(shared.map((path) => `GET /v10${path}`).toSorted());
+      expect(firstRequests.toSorted()).toEqual(
+        expected.map((path) => `GET /v10${path}`).toSorted(),
+      );
+    },
+  );
 
   function membershipLookups() {
     return loopback.requests.filter(({ path }) =>
@@ -254,12 +324,13 @@ describe("registered Discord thread-list visibility", () => {
   );
 
   it.each([{ listedParent: "" }, { listedType: ChannelType.GuildText }])(
-    "rejects incomplete private inventory before any permission reads for %o",
+    "rejects incomplete inventory after guild policy lookup without checking members for %o",
     async (overrides) => {
       Object.assign(scenario, overrides);
       await expect(listThreads()).rejects.toThrow("incomplete thread page");
-      expect(loopback.requests.map(({ path }) => path)).toEqual([
-        `/v10${Routes.guildActiveThreads("G1")}`,
+      expect(loopback.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        `GET /v10${Routes.guild("G1")}`,
+        `GET /v10${Routes.guildActiveThreads("G1")}`,
       ]);
     },
   );

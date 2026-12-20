@@ -142,8 +142,25 @@ async function resolveChannelPermissionSubject(rest: RequestClient, channel: API
   return channel;
 }
 
-function readGuildMembership(rest: RequestClient, guildId: string, userId: string) {
-  return Promise.all([getGuild(rest, guildId), getGuildMember(rest, guildId, userId)]);
+const MISSING_MEMBER = Symbol("missingMember");
+
+function missingMember(error: unknown): typeof MISSING_MEMBER {
+  if (
+    error instanceof DiscordError &&
+    error.status === 404 &&
+    error.discordCode === RESTJSONErrorCodes.UnknownMember
+  ) {
+    return MISSING_MEMBER;
+  }
+  throw error;
+}
+
+async function readGuildMembership(rest: RequestClient, guildId: string, userId: string) {
+  const [guild, member] = await Promise.all([
+    getGuild(rest, guildId),
+    getGuildMember(rest, guildId, userId).catch(missingMember),
+  ]);
+  return member === MISSING_MEMBER ? null : { guild, member };
 }
 
 export async function fetchMemberGuildPermissionsDiscord(
@@ -153,7 +170,11 @@ export async function fetchMemberGuildPermissionsDiscord(
 ): Promise<bigint | null> {
   const rest = resolveDiscordRest(opts);
   try {
-    const [guild, member] = await readGuildMembership(rest, guildId, userId);
+    const membership = await readGuildMembership(rest, guildId, userId);
+    if (!membership) {
+      return null;
+    }
+    const { guild, member } = membership;
     if (guild.owner_id === userId) {
       return ALL_PERMISSIONS;
     }
@@ -181,7 +202,11 @@ async function checkMemberChannelPermissions(
     if (!("guild_id" in permissionChannel) || permissionChannel.guild_id !== guildId) {
       return false;
     }
-    const [guild, member] = await readGuildMembership(rest, guildId, userId);
+    const membership = await readGuildMembership(rest, guildId, userId);
+    if (!membership) {
+      return false;
+    }
+    const { guild, member } = membership;
     if (guild.owner_id === userId) {
       return true;
     }
@@ -215,7 +240,10 @@ async function canViewChannel(
     channel.type === ChannelType.PrivateThread &&
     !hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)
   ) {
-    const member = await getThreadMember(rest, channel.id, userId);
+    const member = await getThreadMember(rest, channel.id, userId).catch(missingMember);
+    if (member === MISSING_MEMBER) {
+      return false;
+    }
     if (verifyMembership && (member.id !== channel.id || member.user_id !== userId)) {
       throw new Error("Discord returned inconsistent private thread membership.");
     }
@@ -241,7 +269,7 @@ export async function canViewDiscordGuildChannel(
 export function createDiscordPrivateThreadVisibility(
   guildId: string,
   userId: string,
-  opts: DiscordReactOpts,
+  opts: DiscordReactOpts & { parent?: APIChannel },
 ) {
   const byParent = new Map<string, bigint>();
   let membership: Awaited<ReturnType<typeof readGuildMembership>> | undefined;
@@ -250,10 +278,13 @@ export function createDiscordPrivateThreadVisibility(
     try {
       opts.callerSignal?.throwIfAborted();
       opts.signal?.throwIfAborted();
+      if (membership === null) {
+        return false;
+      }
       rest ??= resolveDiscordRest(opts);
       let permissions = byParent.get(parentId);
       if (permissions === undefined) {
-        const parent = await getChannel(rest, parentId);
+        const parent = opts.parent ?? (await getChannel(rest, parentId));
         if (
           parent.id !== parentId ||
           parent.type !== ChannelType.GuildText ||
@@ -261,8 +292,11 @@ export function createDiscordPrivateThreadVisibility(
         ) {
           throw new Error("Discord returned inconsistent private thread parent metadata.");
         }
-        const pair = membership ?? (await readGuildMembership(rest, guildId, userId));
-        const [guild, member] = pair;
+        membership ??= await readGuildMembership(rest, guildId, userId);
+        if (!membership) {
+          return false;
+        }
+        const { guild, member } = membership;
         if (
           guild.id !== guildId ||
           member.user?.id !== userId ||
@@ -282,7 +316,6 @@ export function createDiscordPrivateThreadVisibility(
                 channel: parent,
                 requireOverwrites: true,
               });
-        membership = pair;
         byParent.set(parentId, permissions);
       }
       return await canViewChannel(
@@ -295,13 +328,6 @@ export function createDiscordPrivateThreadVisibility(
     } catch (error) {
       opts.callerSignal?.throwIfAborted();
       opts.signal?.throwIfAborted();
-      if (
-        error instanceof DiscordError &&
-        error.status === 404 &&
-        error.discordCode === RESTJSONErrorCodes.UnknownMember
-      ) {
-        return false;
-      }
       throw new Error(
         "Discord could not verify thread visibility. Check the bot's access and retry this listing.",
         { cause: error },
