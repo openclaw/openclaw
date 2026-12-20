@@ -33,6 +33,7 @@ import {
 } from "./workspace-file-read-policy.js";
 import {
   activeWorkspaceHashContext,
+  withWorkspaceHashMemo,
   workspaceCtimeIsReusable,
   workspaceStatIdentity,
   type WorkspaceHashMetrics,
@@ -564,17 +565,12 @@ export async function scanActualWorkspaceManifest(
         await addFile(relative);
       } else if (
         identity !== undefined &&
-        hashContext?.memo !== undefined &&
         workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs) &&
         seenPendingIdentities.has(identity)
       ) {
         duplicateIdentityPaths.push(relative);
       } else {
-        if (
-          identity !== undefined &&
-          hashContext?.memo !== undefined &&
-          workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs)
-        ) {
+        if (identity !== undefined && workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs)) {
           seenPendingIdentities.add(identity);
         }
         filePaths.push(relative);
@@ -726,56 +722,65 @@ export async function scanActualWorkspaceManifest(
   // Directory entries, links and memoized files are already counted. Each
   // pending file can contribute at most one more entry to the final manifest.
   params.checkDiscoveredCount?.(entryCount + filePaths.length + duplicateIdentityPaths.length);
-  if (
-    !params.disableParallelHash &&
-    process.platform !== "win32" &&
-    filePaths.length >= PARALLEL_HASH_MIN_FILES &&
-    os.availableParallelism() >= 2
-  ) {
-    const shards = await hashWorkspaceFilesInParallel({
-      root,
-      rootPrefix,
-      filePaths,
-      owner: hashContext?.owner ?? "gateway",
-      initialTotalBytes: totalBytes,
-      signal: scanSignal,
-    });
-    scanSignal.throwIfAborted();
-    if (shards === undefined) {
-      await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
-    } else {
-      for (const shard of shards) {
-        for (const item of shard) {
-          if (item.kind === "byteLimit") {
-            throw new WorkspaceInventoryByteLimitError();
+  const scanMemo = hashContext?.memo ?? new Map<string, string>();
+  await withWorkspaceHashMemo(scanMemo, async () => {
+    if (
+      !params.disableParallelHash &&
+      process.platform !== "win32" &&
+      filePaths.length >= PARALLEL_HASH_MIN_FILES &&
+      os.availableParallelism() >= 2
+    ) {
+      const shards = await hashWorkspaceFilesInParallel({
+        root,
+        rootPrefix,
+        filePaths,
+        owner: hashContext?.owner ?? "gateway",
+        initialTotalBytes: totalBytes,
+        signal: scanSignal,
+      });
+      scanSignal.throwIfAborted();
+      if (shards === undefined) {
+        await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
+      } else {
+        for (const shard of shards) {
+          for (const item of shard) {
+            if (item.kind === "byteLimit") {
+              throw new WorkspaceInventoryByteLimitError();
+            }
+            if (item.reusable) {
+              scanMemo.set(item.identity, item.sha256);
+            }
+            if (item.memoHit) {
+              if (hashContext?.metrics) {
+                hashContext.metrics.memoHitCount += 1;
+              }
+            } else {
+              recordContentHash(hashContext?.metrics, item.size);
+            }
+            addEntry(
+              {
+                path: item.path,
+                type: "file",
+                mode: item.mode,
+                size: item.size,
+                sha256: item.sha256,
+              },
+              item.size,
+              item.identity,
+              item.reusable,
+            );
           }
-          if (item.reusable) {
-            hashContext?.memo.set(item.identity, item.sha256);
-          }
-          recordContentHash(hashContext?.metrics, item.size);
-          addEntry(
-            {
-              path: item.path,
-              type: "file",
-              mode: item.mode,
-              size: item.size,
-              sha256: item.sha256,
-            },
-            item.size,
-            item.identity,
-            item.reusable,
-          );
         }
       }
+    } else {
+      await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
     }
-  } else {
-    await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
-  }
-  if (duplicateIdentityPaths.length > 0) {
-    await runScans(0, duplicateIdentityPaths.length, (index) =>
-      addFile(duplicateIdentityPaths[index]!),
-    );
-  }
+    if (duplicateIdentityPaths.length > 0) {
+      await runScans(0, duplicateIdentityPaths.length, (index) =>
+        addFile(duplicateIdentityPaths[index]!),
+      );
+    }
+  });
   scanSignal.throwIfAborted();
 }
 

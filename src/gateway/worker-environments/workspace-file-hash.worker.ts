@@ -76,6 +76,7 @@ async function run(): Promise<void> {
     let identity = "";
     let reusable = false;
     let exceededLimit = false;
+    let memoHit = false;
     const snapshot = await readWorkspaceFileSnapshotInHashWorker({
       expectedPath: input.rootPrefix + relative,
       maxBytes: (openedSize) => {
@@ -98,6 +99,9 @@ async function run(): Promise<void> {
         identity = value;
         reusable = canReuse;
       },
+      onMemoHit: () => {
+        memoHit = true;
+      },
     });
     if (snapshot.type === "aborted") {
       break;
@@ -117,6 +121,7 @@ async function run(): Promise<void> {
       sha256: snapshot.sha256,
       identity,
       reusable,
+      memoHit,
     });
   }
   parentPort?.postMessage(results, []);
