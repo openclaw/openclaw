@@ -66,16 +66,23 @@ export function resolveCliThreadAction(
         id: readStringOrNumberParam(options, key),
         aliased: aliases?.aliases.includes(key),
       }));
-    // Only an explicit delivery list distinguishes resource aliases from
-    // roots. Without it, different spellings must agree on one message.
     const [first, second] = ids;
-    const distinctRoles = aliases?.deliveryTargetAliases && first?.aliased !== second?.aliased;
-    if (
-      first &&
-      second &&
-      (!first.id || !second.id || (!distinctRoles && first.id !== second.id))
-    ) {
-      throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
+    if (first && second) {
+      const different = first.id !== second.id;
+      // Without a delivery list a native alias has no declared role. Keep both
+      // values for the hook's handler, but never guess a root from a mixed pair.
+      const unspecified =
+        !operations?.reply && !aliases?.deliveryTargetAliases && (first.aliased || second.aliased);
+      if (
+        !first.id ||
+        !second.id ||
+        (different && !unspecified && first.aliased === second.aliased)
+      ) {
+        throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
+      }
+      if (different && unspecified) {
+        return { action: request.action, args: options };
+      }
     }
     const root =
       typedRoot ?? (!operations?.reply ? ids.find((field) => !field.aliased)?.id : undefined);

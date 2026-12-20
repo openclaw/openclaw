@@ -243,14 +243,16 @@ it.each([
 );
 
 it.each(["messageId", "message_id"] as const)(
-  "rejects conflicting native thread IDs when %s names the quote",
+  "rejects duplicate or invalid native thread IDs with %s first",
   (quote) => {
     const root = quote === "messageId" ? "message_id" : "messageId";
     for (const [value, rootId, spec] of [
-      ["005", "007", "unspecified"],
+      ["005", "007", "neither"],
       ["005", "007", "both"],
       [" ", "007", "resource"],
-      [5, "007", "unspecified"],
+      [5, "007", "neither"],
+      [" ", "007", "unspecified"],
+      [Number.NaN, "007", "unspecified"],
       [7, "007", "both"],
       [7.5, "7", "both"],
       [Number.POSITIVE_INFINITY, "Infinity", "resource"],
@@ -260,7 +262,7 @@ it.each(["messageId", "message_id"] as const)(
           describeMessageTool: () => ({ actions: [] }),
           messageActionTargetAliases: {
             "thread-reply": {
-              aliases: spec === "both" ? [quote, root] : [quote],
+              aliases: spec === "neither" ? [] : spec === "both" ? [quote, root] : [quote],
               deliveryTargetAliases: spec === "unspecified" ? undefined : [],
             },
           },
@@ -280,6 +282,15 @@ it.each(["messageId", "message_id"] as const)(
 );
 
 it.each([
+  ["unspecified roles", "messageId", "005", " 007 ", false],
+  ["unspecified roles", "message_id", " 007 ", "005", false],
+  ["unspecified roles", "messageId", 5, "007", false],
+  ["unspecified roles", "message_id", "007", 5, false],
+  ["unspecified roles", "both", "005", "007", false],
+  ["unspecified roles", "both", 0, "007", false],
+  ["unspecified matching", "messageId", 7, " 7 ", true],
+  ["unspecified matching", "message_id", " 7 ", 7, true],
+  ["unspecified matching", "both", " 007 ", "007", false],
   ["distinct roles", "messageId", "005", " 007 ", true],
   ["distinct roles", "message_id", " 007 ", "005", true],
   ["distinct roles", "messageId", 5, "007", true],
@@ -306,7 +317,7 @@ it.each([
   ["unset fields", "message_id", null, "007", false],
   ["unset fields", "neither", undefined, null, false],
 ] as const)(
-  "checks the SDK root with %s and %s declared as a resource (%s, %s)",
+  "checks the SDK root with %s and alias %s (%s, %s)",
   async (_case, resource, camel, snake, expectRoot) => {
     pinConfig({ profile: "full" });
     const aliases = resource === "both" ? ["messageId", "message_id"] : [resource];
@@ -317,7 +328,10 @@ it.each([
           resource === "neither"
             ? undefined
             : {
-                "thread-reply": { aliases, deliveryTargetAliases: [] },
+                "thread-reply": {
+                  aliases,
+                  ...(_case.startsWith("unspecified") ? {} : { deliveryTargetAliases: [] }),
+                },
               },
         resolveCliActionRequest: () => ({
           action: "thread-reply" as const,
@@ -351,6 +365,9 @@ it.each([
       expect(params.messageId).toBe(camel ?? undefined);
       expect(params.message_id).toBe(snake ?? undefined);
       expect(readStringOrNumberParam(params, "messageId")).toBe(expectedId);
+      if (_case.startsWith("unspecified")) {
+        expect(readStringOrNumberParam(params, "message_id")).toBe(String(snake).trim());
+      }
       if (_case === "distinct roles") {
         const key = resource === "messageId" ? "message_id" : "messageId";
         expect(readStringOrNumberParam(params, key)).toBe(threadPreview.rootMessageId);

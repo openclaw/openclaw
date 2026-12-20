@@ -153,8 +153,12 @@ and set `deliveryTargetAliases: []` if neither field is a destination.
 Read each value by its exact key. If a field is optional, check that it
 exists first because a missing `messageId` can fall back to `message_id`.
 
-Two spellings of the same role must agree. The same rule applies to aliases
-without an explicit list or resolver. OpenClaw compares IDs using the SDK's
+If a native hook declares an alias without a delivery list or resolver,
+OpenClaw cannot tell what the alias means. When both message IDs are
+present and differ, OpenClaw passes them to the handler unchanged and
+omits the preview root. Set the delivery list to make the roles explicit.
+
+Two roots or two declared resources must agree. OpenClaw compares IDs using the SDK's
 `readStringOrNumberParam`, which trims strings and converts finite numbers
 to strings. For example, `7` matches `" 7 "` but conflicts with `"007"`.
 Conflicts stop preview and delivery. Only the thread anchor appears
@@ -163,7 +167,7 @@ thread selection without calling the action handler.
 
 Without a reply declaration, the hook also selects the action. For a
 native `thread-reply`, an unaliased `messageId` or `message_id` from the
-hook names the root. When both
+hook names the root unless the pair is ambiguous. When both spellings
 carry the same ID, preview shows it as the root if either spelling is
 unaliased. Use `replyTo` for a separate quote. Keep leading zeros in IDs.
 OpenClaw trims whitespace around the root from `resolveTarget` for both
