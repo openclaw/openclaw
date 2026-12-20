@@ -15,6 +15,7 @@ import { showToast } from "../../lib/toast.ts";
 import type { TemplatePluginPresentation } from "./template-plugin-icon.tsx";
 import {
   addTemplateAgent,
+  dismissTemplateAddConsent,
   receiveTemplateAddFailures,
   type TemplateAddFailure,
 } from "./templates-add-agent.ts";
@@ -89,7 +90,7 @@ class TemplatesCatalogModel {
   pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
   addFailure: TemplatesCatalogViewProps["addFailure"] = null;
   applying = false;
-  consentWarning: string | null = null;
+  private consent: TemplateAddFailure | null = null;
   private riskAcknowledged = false;
   gateway!: ReturnType<typeof useGatewayPage>;
   disposed = false;
@@ -119,7 +120,7 @@ class TemplatesCatalogModel {
       [...this.pluginPresentations].filter(([, presentation]) => presentation !== null),
     );
     this.applying = false;
-    this.consentWarning = null;
+    this.consent = null;
     this.riskAcknowledged = false;
   }
 
@@ -237,7 +238,7 @@ class TemplatesCatalogModel {
     this.presentDetailRequest(undefined);
     this.pluginPresentations = new Map();
     this.addFailure = null;
-    this.consentWarning = null;
+    this.consent = null;
     this.riskAcknowledged = false;
   }
 
@@ -262,7 +263,7 @@ class TemplatesCatalogModel {
       this.resetSelection(failure.entry);
     }
     if (failure.trustWarning) {
-      this.consentWarning = failure.trustWarning;
+      this.consent = failure;
       if (!viewing) {
         this.loadDetail();
       }
@@ -420,7 +421,7 @@ class TemplatesCatalogModel {
       addFailure: this.addFailure,
       applying: this.applying,
       canAdd: this.canAdd(),
-      consentWarning: this.consentWarning,
+      consentWarning: this.consent?.trustWarning ?? null,
       onOpenPreview: (kind, name) => void this.openPreview(kind, name),
       readInstruction: (name) => this.readInstruction(name),
       onBack: () => this.back(),
@@ -431,11 +432,14 @@ class TemplatesCatalogModel {
       },
       onConfirmConsent: () => {
         this.riskAcknowledged = true;
-        this.consentWarning = null;
+        this.consent = null;
         return this.add();
       },
       onCancelConsent: () => {
-        this.consentWarning = null;
+        if (this.consent) {
+          dismissTemplateAddConsent(this.context, this.consent);
+        }
+        this.consent = null;
         this.riskAcknowledged = false;
       },
     };

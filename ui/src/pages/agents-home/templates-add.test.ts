@@ -547,6 +547,34 @@ describe("Template Add", () => {
     );
   });
 
+  it("keeps dismissed consent closed when the catalog remounts on the same visit", async () => {
+    const { find, request, setTemplatesEnabled, addSelector } = createAddSurface("card", {
+      templatesEnabled: true,
+      riskConsentRequired: true,
+    });
+    await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
+    find(addSelector)!.click();
+    await waitForSolid(() => expect(find(".templates-trust-warning")).not.toBeNull());
+    find(".templates-add-consent__actions .btn")!.click();
+    await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
+    setTemplatesEnabled(false);
+    flush();
+    expect(find(addSelector)).toBeNull();
+    setTemplatesEnabled(true);
+    await waitForSolid(() =>
+      expect(find(addSelector) ?? find(".templates-trust-warning")).not.toBeNull(),
+    );
+    expect(find(".templates-trust-warning")).toBeNull();
+    expect(find(addSelector)).toHaveProperty("disabled", false);
+    expect(calls(request, "templates.add.apply")).toHaveLength(1);
+    find(addSelector)!.click();
+    await waitForSolid(() => expect(find(".templates-trust-warning")).not.toBeNull());
+    expect(calls(request, "templates.add.apply").map(([, params]) => params)).toEqual([
+      chatAdd,
+      chatAdd,
+    ]);
+  });
+
   it("asks again after a cancelled ClawHub trust warning", async () => {
     const { detail, request, navigate } = createDetail({
       templatesEnabled: true,

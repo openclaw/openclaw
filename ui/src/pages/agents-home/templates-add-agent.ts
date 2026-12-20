@@ -56,6 +56,26 @@ function failureMailbox(context: ApplicationContext): FailureMailbox {
   return mailbox;
 }
 
+function isReturnVisit(
+  context: ApplicationContext,
+  waiting: NonNullable<FailureMailbox["waiting"]>,
+) {
+  return (
+    waiting.location === context.router.getState().location &&
+    waiting.scopeKey === gatewayPresentationScope(context.gateway).key
+  );
+}
+
+export function dismissTemplateAddConsent(
+  context: ApplicationContext,
+  failure: TemplateAddFailure,
+) {
+  const mailbox = failureMailboxes.get(context);
+  if (mailbox?.waiting?.failure === failure && isReturnVisit(context, mailbox.waiting)) {
+    mailbox.waiting = undefined;
+  }
+}
+
 export function receiveTemplateAddFailures(
   context: ApplicationContext,
   receive: FailureReceiver,
@@ -63,12 +83,7 @@ export function receiveTemplateAddFailures(
   const mailbox = failureMailbox(context);
   mailbox.receivers.add(receive);
   const waiting = mailbox.waiting;
-  if (
-    waiting &&
-    (waiting.location !== context.router.getState().location ||
-      waiting.scopeKey !== gatewayPresentationScope(context.gateway).key ||
-      receive(waiting.failure))
-  ) {
+  if (waiting && (!isReturnVisit(context, waiting) || receive(waiting.failure))) {
     mailbox.waiting = undefined;
   }
   return () => mailbox.receivers.delete(receive);
