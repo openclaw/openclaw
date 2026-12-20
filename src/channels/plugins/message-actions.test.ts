@@ -583,6 +583,44 @@ it("combines only visible help for the same plain string field within one plugin
   ).toEqual(other);
 });
 
+it.each([false, true])(
+  "keeps visible field hints with one action owner (hint first=%s)",
+  async (hintFirst) => {
+    const field = (description: string) => Type.Optional(Type.String({ description }));
+    const hint = discoveryPlugin("hints", () => ({
+      actions: ["read"],
+      schema: {
+        actions: [],
+        properties: { cursor: field("Page token."), filter: field("Filter.") },
+      },
+    }));
+    const scoped = (id: string, description: string) =>
+      discoveryPlugin(id, () => ({
+        actions: ["read"],
+        schema: {
+          actions: ["read"],
+          visibility: "all-configured",
+          properties: { cursor: field(description), filter: Type.String({ pattern: "^abc" }) },
+        },
+      }));
+    const first = scoped("first", "First cursor.");
+    const channels = hintFirst ? [hint, first] : [first, hint];
+    const fields = await schemaProperties({
+      channels: [...channels, scoped("last", "Other cursor.")],
+      channel: "hints",
+      advertisedActions: ["read"],
+    });
+    expect(fields.cursor).toHaveProperty(
+      "description",
+      hintFirst ? "Page token. First cursor." : "First cursor. Page token.",
+    );
+    expect(Type.IsOptional(fields.cursor)).toBe(true);
+    expect(fields.filter).toMatchObject(
+      hintFirst ? { description: "Filter." } : { pattern: "^abc" },
+    );
+  },
+);
+
 it("preserves custom string validation when action help overlaps", async () => {
   const cursor = Type.Optional(
     Type.Refine(Type.String({ description: "Read cursor." }), (value) => value.startsWith("msg-")),

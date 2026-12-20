@@ -391,28 +391,40 @@ function plainStringHelp(schema: TSchema) {
 
 function mergeToolSchemaProperties(
   target: Record<string, TSchema>,
-  source: Record<string, TSchema> | undefined,
-  scoped: Set<string> | undefined,
+  owners: Map<string, string | null>,
+  pluginId: string,
+  { actions, properties }: ChannelMessageToolSchemaContribution,
 ) {
-  for (const [name, schema] of Object.entries(source ?? {})) {
+  for (const [name, schema] of Object.entries(properties ?? {})) {
     const existing = target[name];
-    if (existing) {
-      if (scoped?.has(name)) {
-        const first = plainStringHelp(existing);
-        const next = plainStringHelp(schema);
-        if (
-          first &&
-          next &&
-          first !== next &&
-          first.length + next.length < MAX_COMBINED_FIELD_HELP_LENGTH
-        ) {
-          target[name] = Type.With(existing, { description: first + " " + next });
-        }
+    if (!existing) {
+      target[name] = Type.IsOptional(schema) ? schema : Type.Optional(schema);
+      if (actions) {
+        owners.set(name, actions.length ? pluginId : null);
       }
       continue;
     }
-    scoped?.add(name);
-    target[name] = Type.IsOptional(schema) ? schema : Type.Optional(schema);
+    const owner = owners.get(name);
+    if (
+      !actions ||
+      owner === undefined ||
+      (actions.length > 0 && owner !== null && owner !== pluginId)
+    ) {
+      continue;
+    }
+    if (owner === null && actions.length > 0) {
+      owners.set(name, pluginId);
+    }
+    const first = plainStringHelp(existing);
+    const next = plainStringHelp(schema);
+    if (
+      first &&
+      next &&
+      first !== next &&
+      first.length + next.length < MAX_COMBINED_FIELD_HELP_LENGTH
+    ) {
+      target[name] = Type.With(existing, { description: first + " " + next });
+    }
   }
 }
 
@@ -445,6 +457,7 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
   };
   const advertisedActions = params.advertisedActions && new Set(params.advertisedActions);
   const seenPluginIds = new Set<string>();
+  const actionOwners = new Map<string, string | null>();
   function* mergePluginSchema(
     pluginId: string,
     actions: ChannelMessageToolDiscoveryAdapter,
@@ -455,7 +468,6 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
       context: contextForPlugin(pluginId),
       includeSchema: true,
     };
-    const scopedFields = new Set<string>();
     for (const contribution of discovered.schemaContributions) {
       const visibility = contribution.visibility ?? "current-channel";
       const declaredActions = contribution.actions;
@@ -467,11 +479,7 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
         continue;
       }
       if (!currentChannel || visibility === "all-configured" || pluginId === currentChannel) {
-        mergeToolSchemaProperties(
-          properties,
-          contribution.properties,
-          declaredActions?.length ? scopedFields : undefined,
-        );
+        mergeToolSchemaProperties(properties, actionOwners, pluginId, contribution);
       }
     }
   }

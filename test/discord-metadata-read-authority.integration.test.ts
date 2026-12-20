@@ -2,6 +2,10 @@ import { createServer } from "node:http";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discordPlugin } from "../extensions/discord/api.js";
+import {
+  resolveMessageToolDiscovery,
+  resolveMessageToolDiscoveryAsync,
+} from "../src/agents/tools/message-tool-discovery.js";
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
 import {
   dispatchChannelMessageAction,
@@ -454,6 +458,61 @@ describe("registered Discord metadata reads", () => {
           toolContext: fixture.dmContext.toolContext,
         }),
       ).toBe(true);
+    },
+  );
+
+  it.each(["matrix", "discord", undefined])(
+    "preserves each visible cursor guide with Matrix and Discord bound (current=%s)",
+    async (currentChannelProvider) => {
+      const { matrixPlugin } = await import("../extensions/matrix/api.js");
+      const channels = [matrixPlugin, discordPlugin].map(({ id, actions }) => ({
+        id,
+        actions,
+        reconcilesUnknownSend: false,
+      }));
+      for (const discover of [resolveMessageToolDiscovery, resolveMessageToolDiscoveryAsync]) {
+        const { actions, schema } = await discover({
+          cfg: {
+            channels: {
+              discord: fixture.discord,
+              matrix: {
+                enabled: true,
+                homeserver: "https://matrix.example.org",
+                userId: "@bot:example.org",
+                accessToken: "synthetic-provider-fixture",
+              },
+            },
+            bindings: channels.map(({ id }) => ({ agentId: "main", match: { channel: id } })),
+          },
+          agentId: "main",
+          currentChannelProvider,
+          isScheduledRun: currentChannelProvider === undefined,
+          preparedMessageToolCatalog: {
+            version: 1,
+            channels,
+            getChannel: (id) => channels.find((c) => c.id === id),
+          },
+        });
+        expect(actions).toEqual(expect.arrayContaining(["read", "thread-list"]));
+        expect(schema).toHaveProperty(
+          "properties.before.description",
+          expect.stringMatching(/Discord read.*Discord thread-list.*nextBefore/),
+        );
+        const matrix = expect.stringContaining("nextBatch/prevBatch");
+        for (const key of ["before", "after"]) {
+          const path = "properties." + key + ".description";
+          if (currentChannelProvider === "discord") {
+            expect(schema).not.toHaveProperty(path, matrix);
+          } else {
+            expect(schema).toHaveProperty(path, matrix);
+          }
+        }
+        expect(schema).not.toHaveProperty(
+          "properties.after.description",
+          expect.stringContaining("Discord"),
+        );
+      }
+      expect(fixture.requests).toEqual([]);
     },
   );
 
