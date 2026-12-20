@@ -36,8 +36,11 @@ function content(state: DecisionBatchV2["state"]): SageContent | undefined {
         kind: "list",
         value: state.items.map((item) => ({ id: item.id, content: render(item.content) })),
       };
+    case "audio":
+    case "video":
+    case "document":
+      return undefined;
   }
-  return undefined;
 }
 function question(id: string, q: DecisionQuestionV2): SageQuestion {
   const instructions = q.instructions == null ? id : render(q.instructions);

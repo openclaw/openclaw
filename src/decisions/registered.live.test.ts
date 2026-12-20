@@ -2,8 +2,6 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderSolidColorPngBase64 } from "../../test/helpers/live-image-probe.js";
-import { RED_H264_VIDEO_BASE64 } from "../../test/helpers/native-video-fixture.js";
-import { createPdfFixture } from "../../test/helpers/pdf-fixture.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { acquireAgentRunPreparedModelRuntime } from "../agents/prepared-model-runtime.js";
@@ -228,20 +226,11 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               logUsage(image.mimeType, model, usage);
             }
             if (modelId === "gemini-decision-2") {
-              const audio = await readFile(
-                new URL(
-                  "../../test/fixtures/media/batch-transcription.mp3",
-                  import.meta.url,
-                ),
-              );
-              const pdf = createPdfFixture([
-                "BT /F1 24 Tf 50 700 Td (Warehouse color: indigo) Tj ET",
-              ]);
-              for (const [type, mime, data, instructions, expected, other] of [
+              for (const [type, mime, fixture, instructions, expected, other] of [
                 [
                   "audio",
                   "audio/mpeg",
-                  audio.toString("base64"),
+                  "batch-transcription.mp3",
                   "What is audible in the recording?",
                   "Speech",
                   "Doorbell",
@@ -249,7 +238,7 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
                 [
                   "video",
                   "video/mp4",
-                  RED_H264_VIDEO_BASE64,
+                  "red-h264.mp4",
                   "What is the dominant color in the video?",
                   "Red",
                   "Blue",
@@ -257,12 +246,16 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
                 [
                   "document",
                   "application/pdf",
-                  pdf.toString("base64"),
+                  "warehouse-color.pdf",
                   "What warehouse color is printed in the document?",
                   "Indigo",
                   "Orange",
                 ],
               ] as const) {
+                const data = await readFile(
+                  new URL(`../../test/fixtures/media/${fixture}`, import.meta.url),
+                  "base64",
+                );
                 const reply = await tool.execute("live-decision-" + type, {
                   contractVersion: 2,
                   state: { type, dataUri: `data:${mime};base64,${data}` },
