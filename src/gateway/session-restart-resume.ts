@@ -58,6 +58,7 @@ import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import {
   waitForAgentInputAdmission,
@@ -1026,6 +1027,41 @@ async function resumeRestartStore(
           }
         };
         deferred.set(session.sessionKey, retry);
+        const owner = context.agentDatabaseStartup;
+        if (remaining.retryScriptWake) {
+          void runInDetachedAsyncContext(async () => {
+            let delayMs = 250;
+            for (;;) {
+              await sleepWithAbort(delayMs, signal, { ref: false });
+              if (!remaining.retryScriptWake || deferred.get(session.sessionKey) !== retry) {
+                return;
+              }
+              try {
+                if (owner) {
+                  await owner.waitForAgentPreparation(target.physicalAgentId, {
+                    signal,
+                    forInput: true,
+                    sessionKey: session.sessionKey,
+                  });
+                } else {
+                  await retry();
+                }
+                return;
+              } catch (error) {
+                if (!remaining.shouldRetry(error)) {
+                  throw error;
+                }
+              }
+              delayMs = Math.min(delayMs * 2, 8_000);
+            }
+          }).catch((error: unknown) => {
+            if (!signal.aborted && remaining.retryScriptWake) {
+              log.warn(
+                `Script follow-up remains pending for ${session.sessionKey}: ${String(error)}`,
+              );
+            }
+          });
+        }
       };
       try {
         defer(

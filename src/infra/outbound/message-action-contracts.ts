@@ -210,6 +210,19 @@ export type MessageActionResult =
       dryRun: boolean;
     };
 
+export function isQueuedMessageActionPayload(payload: unknown): payload is {
+  status: "delivery_queued";
+  delivered: false;
+  message: string;
+} {
+  return (
+    isRecord(payload) &&
+    payload.status === "delivery_queued" &&
+    payload.delivered === false &&
+    typeof payload.message === "string"
+  );
+}
+
 function resolveMessageSendOutcome(
   sendResult: MessageSendResult | undefined,
   action: "Message" | "Broadcast" = "Message",
