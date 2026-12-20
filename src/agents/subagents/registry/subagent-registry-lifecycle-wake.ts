@@ -140,7 +140,7 @@ export async function retireSubagentObligationsInContext(
     return false;
   }
   const workerContext = captureOpenClawStateWorkerContext();
-  const resumeRetiredDeliveryCleanup = () => {
+  const resumeRetiredDeliveryCleanup = (stateContext = workerContext) => {
     const current = getCurrentSubagentRunOwner(context.options.runs, entry);
     if (
       current &&
@@ -149,7 +149,7 @@ export async function retireSubagentObligationsInContext(
       !current.cleanupCompletedAt &&
       !current.cleanupHandled
     ) {
-      context.scheduleResume(current, 0, workerContext, { waitForRegistryOutcome: true });
+      context.scheduleResume(current, 0, stateContext, { waitForRegistryOutcome: true });
     }
   };
   let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
@@ -211,6 +211,7 @@ export async function retireSubagentObligationsInContext(
           next.delivery?.disposition !== "delivered" &&
           Boolean(wake || pendingDelivery));
       if (pendingDelivery) {
+        // Stop cancels remaining delivery; history already appended stays recorded.
         retiredPendingDelivery = true;
         next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
       }
@@ -262,7 +263,7 @@ export async function retireSubagentObligationsInContext(
       onUncertain: () => {
         uncertain = true;
       },
-      onReconciled: (rows) => {
+      onReconciled: (rows, stateContext) => {
         const current = rows.get(entry.runId);
         try {
           if (
@@ -283,7 +284,7 @@ export async function retireSubagentObligationsInContext(
           withdrawal = undefined;
         }
         if (retiredPendingDelivery) {
-          resumeRetiredDeliveryCleanup();
+          resumeRetiredDeliveryCleanup(stateContext);
         }
       },
       onPublished: (postimages, retired) => {

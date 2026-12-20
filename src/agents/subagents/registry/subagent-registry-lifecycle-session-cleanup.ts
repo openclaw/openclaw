@@ -1,4 +1,3 @@
-import { isGatewayTransportError } from "../../../gateway/transport-error.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -170,6 +169,7 @@ export function createSubagentChildSessionCleanup(
             }
           });
           let cleanupError: unknown;
+          let cleanupDispatched = false;
           const sessionCleanup = await deleteSubagentSessionForCleanup({
             callGateway: params.callGateway,
             gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
@@ -180,8 +180,9 @@ export function createSubagentChildSessionCleanup(
             spawnMode: entry.spawnMode,
             expectedSessionId: childAuthority.sessionIdentity.sessionId,
             expectedLifecycleRevision: childAuthority.sessionIdentity.lifecycleRevision,
-            onError: (error) => {
+            onError: (error, requestDispatched) => {
               cleanupError = error;
+              cleanupDispatched = requestDispatched;
               params.warn("sessions.delete failed during subagent cleanup", {
                 error: buildSafeLifecycleErrorMeta(error),
                 runId,
@@ -193,11 +194,7 @@ export function createSubagentChildSessionCleanup(
             return deferChildDeletion(insertedMarker);
           }
           if (sessionCleanup === "failed") {
-            if (
-              insertedMarker !== undefined &&
-              isGatewayTransportError(cleanupError) &&
-              cleanupError.requestDispatched === false
-            ) {
+            if (insertedMarker !== undefined && !cleanupDispatched) {
               await commit((draft) => {
                 if (draft.deleteCleanupDispatchedAt !== insertedMarker) {
                   return false;

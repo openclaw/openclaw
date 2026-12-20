@@ -55,7 +55,7 @@ export async function deleteSubagentSessionForCleanup(params: {
   expectedSessionId?: string;
   expectedLifecycleRevision?: string;
   timeoutMs?: number;
-  onError?: (error: unknown) => void;
+  onError?: (error: unknown, requestDispatched: boolean) => void;
 }): Promise<SubagentSessionCleanupOutcome> {
   const childAgentId = resolveSubagentChildAgentId(params);
   if (!childAgentId || !params.expectedSessionId || !params.expectedLifecycleRevision) {
@@ -159,7 +159,7 @@ export async function deleteSubagentSessionForCleanup(params: {
     if (isSessionLifecycleChangedGatewayError(error)) {
       return "changed";
     }
-    params.onError?.(error);
+    params.onError?.(error, dispatchStarted);
     return "failed";
   }
 }

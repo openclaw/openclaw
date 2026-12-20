@@ -11,6 +11,7 @@ import {
   loadTranscriptEvents,
   readLatestSessionTranscriptReport,
 } from "../../../config/sessions/session-accessor.js";
+import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import * as lifecycleDispatch from "../../../gateway/server-lifecycle-runtime-context.js";
@@ -1347,13 +1348,78 @@ it.each(["known", "lost"] as const)(
   },
 );
 
+it.each(["subagent-completion", "subagent-completion-notice"])(
+  "preserves committed %s history when Stop withdraws the remaining delivery",
+  async (customType) => {
+    const run = await registerCompletion(`history-stop-after-${customType}`);
+    await updateRun(run.runId, (entry) => {
+      entry.execution = {
+        ...entry.execution,
+        status: "terminal",
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      };
+      entry.delivery = { status: "pending", generation: 1 };
+      entry.completion = { required: true, resultText: "saved result", capturedAt: Date.now() };
+    });
+    const entered = createDeferred();
+    const release = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using writer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    writer.mockImplementation(async (...args) => {
+      const result = await append(...args);
+      if (args[1].kind === "custom" && args[1].customTypes.includes(customType)) {
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    });
+    const settling = settleSubagentCompletionInHistory({ subagent: currentRun(run.runId)! });
+    void settling.catch(() => {});
+    try {
+      await withTestTimeout(entered.promise, 10_000, "history append did not commit");
+      expect(
+        await retireSubagentObligations(currentRun(run.runId)!, () => {}, {
+          requesterNotified: true,
+          retirePendingDelivery: true,
+        }),
+      ).toBe(true);
+      release.resolve();
+      expect(await settling).toBe(false);
+      await fixture.settle();
+      const events = await loadTranscriptEvents({
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        sessionId: "synthetic-requester-session",
+        storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
+      });
+      expect(
+        events.filter((event) => asOptionalRecord(event)?.customType === "subagent-completion"),
+      ).toHaveLength(1);
+      expect(
+        events.filter(
+          (event) => asOptionalRecord(event)?.customType === "subagent-completion-notice",
+        ),
+      ).toHaveLength(customType === "subagent-completion-notice" ? 1 : 0);
+      expect(storedAnnouncement(run.runId)?.completion?.resultText).toBe("saved result");
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(turns.start).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await settling.catch(() => {});
+      await fixture.settle();
+    }
+  },
+);
+
 it.each([
-  { priorMarker: false, requestDispatched: false },
-  { priorMarker: true, requestDispatched: false },
-  { priorMarker: false, requestDispatched: true },
+  { priorMarker: false, requestDispatched: false, failure: "transport" },
+  { priorMarker: true, requestDispatched: false, failure: "transport" },
+  { priorMarker: false, requestDispatched: true, failure: "transport" },
+  { priorMarker: false, requestDispatched: false, failure: "preparation" },
 ])(
-  "keeps deletion intent only after uncertain dispatch (prior=$priorMarker, dispatched=$requestDispatched)",
-  async ({ priorMarker, requestDispatched }) => {
+  "keeps deletion intent only after uncertain dispatch (prior=$priorMarker, dispatched=$requestDispatched, failure=$failure)",
+  async ({ priorMarker, requestDispatched, failure }) => {
     const run = await announcementFixture(fixture, false)("failed-child-delete", {
       cleanup: "delete",
     });
@@ -1368,14 +1434,27 @@ it.each([
       entry.deleteCleanupDispatchedAt = priorMarker ? 123 : undefined;
     });
     const attempted = createDeferred();
+    let preparingDispatch = false;
+    const prepareRead = registryState.prepareSubagentSessionListReadCache;
+    using preparation = vi.spyOn(registryState, "prepareSubagentSessionListReadCache");
+    preparation.mockImplementation(async (...args) => {
+      if (failure === "preparation" && preparingDispatch) {
+        throw new Error("Synthetic descendant refresh failure");
+      }
+      return prepareRead(...args);
+    });
     fixture.gateway.mockImplementation(async (request) => {
       expect(request.method).toBe("sessions.delete");
-      await request.prepareDispatchCurrent?.();
+      preparingDispatch = true;
+      try {
+        await request.prepareDispatchCurrent?.();
+      } finally {
+        attempted.resolve();
+      }
       request.assertDispatchCurrent?.();
       if (requestDispatched) {
         request.onDispatch?.();
       }
-      attempted.resolve();
       throw new GatewayTransportError({
         kind: "closed",
         requestDispatched,

@@ -71,15 +71,21 @@ const sourceQueues = new Set<RegistrySourceQueue>();
 
 function matchesSource(owner: { admission: Admission }, admission: Admission): boolean {
   return (
+    owner.admission.identity.key === admission.identity.key &&
+    owner.admission.identity.birthtime === admission.identity.birthtime
+  );
+}
+
+function sharesSourceQueue(owner: { admission: Admission }, admission: Admission): boolean {
+  return (
     owner.admission.databasePath === admission.databasePath ||
     owner.admission.identity.canonicalPath === admission.identity.canonicalPath ||
-    (owner.admission.identity.key === admission.identity.key &&
-      owner.admission.identity.birthtime === admission.identity.birthtime)
+    matchesSource(owner, admission)
   );
 }
 
 function sourceQueue(admission: Admission): RegistrySourceQueue {
-  const existing = [...sourceQueues].find((queue) => matchesSource(queue, admission));
+  const existing = [...sourceQueues].find((queue) => sharesSourceQueue(queue, admission));
   if (existing) {
     return existing;
   }
@@ -801,7 +807,7 @@ function installRestoredSubagentRegistryRows(
         const onReconciled = write.onReconciled;
         write.onReconciled = undefined;
         if (onReconciled) {
-          callbacks.push(() => onReconciled(restored));
+          callbacks.push(() => onReconciled(restored, context));
         }
       }
       const failures: unknown[] = [];
