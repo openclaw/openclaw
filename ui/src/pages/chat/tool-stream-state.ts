@@ -154,15 +154,26 @@ export function retireToolStreamLiveState(host: ToolStreamState, runId: string) 
 
 export function resetToolStream(
   host: ToolStreamState,
-  options?: { preserveStreamSegments?: boolean },
+  options?: { preserveStreamSegments?: boolean; preserveResults?: boolean },
 ) {
   cancelToolStreamSync(host);
   host.toolStreamPublishedAt = undefined;
   host.toolStreamStructureChanged = undefined;
-  host.toolStreamById.clear();
-  host.toolStreamOrder = [];
+  if (options?.preserveResults && host.toolStreamOrder.length) {
+    host.toolStreamOrder = host.toolStreamOrder.filter((identity) => {
+      if (host.toolStreamById.get(identity)?.resultReceived) {
+        return true;
+      }
+      host.toolStreamById.delete(identity);
+      return false;
+    });
+    syncToolStreamMessages(host);
+  } else {
+    host.toolStreamById.clear();
+    host.toolStreamOrder = [];
+    host.chatToolMessages = [];
+  }
   host.activityEventSeqById?.clear();
-  host.chatToolMessages = [];
   if (!options?.preserveStreamSegments) {
     host.chatStreamSegments = [];
   }
