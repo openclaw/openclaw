@@ -18,22 +18,13 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.admin", "operator.read", "operator.write"],
-          featureMethods: [
-            ...defaultControlUiFeatureMethods,
-            "openclaw.chat",
-            "openclaw.chat.history",
-          ],
+          featureMethods: defaultControlUiFeatureMethods,
           methodResponses: {
-            "openclaw.chat": {
-              sessionId: "test-maintenance",
-              reply: "I will check the Gateway runtime.",
-              action: "none",
-            },
             "system.info": { ...systemInfo, runtime: "node", nodeVersion: "v26.15.0" },
           },
         });
         const messages = async () =>
-          (await gateway.getRequests("openclaw.chat")).filter(
+          (await gateway.getRequests("sessions.create")).filter(
             ({ params }) => params && typeof params === "object" && "message" in params,
           );
         await page.goto(suite.server.baseUrl + "activity");
