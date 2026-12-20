@@ -16,7 +16,10 @@ import {
   TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS,
   TRAJECTORY_RUNTIME_EVENT_MAX_BYTES,
 } from "./paths.js";
-import { fragmentTrajectorySnapshot } from "./runtime-snapshot.js";
+import {
+  encodeTrajectorySnapshotMessages,
+  fragmentTrajectorySnapshot,
+} from "./runtime-snapshot.js";
 import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
 import type { TrajectoryEvent, TrajectoryToolDefinition } from "./types.js";
 
@@ -86,9 +89,25 @@ const OVERSIZE_PRESERVED_DATA_KEYS = [
 function prepareTrajectoryEventJson(event: TrajectoryEvent) {
   const prefix = `${JSON.stringify({ ...event, data: undefined }).slice(0, -1)},"data":{`;
   const prefixBytes = Buffer.byteLength(prefix) + 2;
+  const snapshot = event.type === "model.completed" ? event.data?.messagesSnapshot : undefined;
+  const encodedMessages = Array.isArray(snapshot)
+    ? encodeTrajectorySnapshotMessages(snapshot)
+    : undefined;
   const encodeField = (key: string, value: unknown) => {
-    const json = JSON.stringify(value);
     const keyJson = JSON.stringify(key);
+    if (key === "messagesSnapshot" && value === snapshot && encodedMessages) {
+      return {
+        value,
+        keyJson,
+        bytes:
+          Buffer.byteLength(keyJson) +
+          3 +
+          encodedMessages.reduce((sum, message) => sum + message.bytes, 0) +
+          Math.max(encodedMessages.length - 1, 0),
+        json: () => "[" + encodedMessages.map((message) => message.json).join(",") + "]",
+      };
+    }
+    const json = JSON.stringify(value);
     return {
       value,
       json,
@@ -108,6 +127,7 @@ function prepareTrajectoryEventJson(event: TrajectoryEvent) {
   }
   return {
     bytes,
+    encodedMessages,
     stringify: (next: TrajectoryEvent): string | undefined => {
       const parts: string[] = [];
       let size = prefixBytes;
@@ -119,7 +139,11 @@ function prepareTrajectoryEventJson(event: TrajectoryEvent) {
           if (parts.length) {
             parts.push(",");
           }
-          parts.push(field.keyJson, ":", field.json);
+          parts.push(
+            field.keyJson,
+            ":",
+            typeof field.json === "function" ? field.json() : field.json,
+          );
         }
       }
       return size <= TRAJECTORY_RUNTIME_EVENT_MAX_BYTES
@@ -134,6 +158,7 @@ function serializeBoundedTrajectoryEvent(
   stringify: (event: TrajectoryEvent) => string | null | undefined,
   maxCaptureBytes: number | undefined,
   measuredBytes?: number,
+  encodedMessages?: ReturnType<typeof encodeTrajectorySnapshotMessages>,
 ): Array<{ event: TrajectoryEvent; line: string; lineBytes?: number }> | undefined {
   const line = measuredBytes === undefined ? stringify(event) : undefined;
   if (measuredBytes === undefined && !line) {
@@ -148,7 +173,7 @@ function serializeBoundedTrajectoryEvent(
   const fragments =
     maxCaptureBytes === undefined
       ? undefined
-      : fragmentTrajectorySnapshot(event, bytes, maxCaptureBytes);
+      : fragmentTrajectorySnapshot(event, bytes, maxCaptureBytes, encodedMessages);
   if (fragments) {
     return fragments;
   }
@@ -478,6 +503,7 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
         prepared?.stringify ?? (serialization.needsSafeJson ? safeJsonStringify : JSON.stringify),
         serialization.needsSafeJson ? undefined : maxRuntimeFileBytes,
         prepared?.bytes,
+        prepared?.encodedMessages,
       );
       if (!boundedLine) {
         return;
