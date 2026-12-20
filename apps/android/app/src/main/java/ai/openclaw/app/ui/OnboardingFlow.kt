@@ -11,6 +11,7 @@ import ai.openclaw.app.SensitiveFeatureConfig
 import ai.openclaw.app.gateway.GATEWAY_TLS_FINGERPRINT_MISMATCH
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
+import ai.openclaw.app.gateway.normalizeGatewayApprovalRequestId
 import ai.openclaw.app.gatewayConnectionStatusForDisplay
 import ai.openclaw.app.hasPermission
 import ai.openclaw.app.hasPhotoReadPermission
@@ -2197,7 +2198,17 @@ private fun NodeApprovalScreen(
           modifier = Modifier.fillMaxWidth(),
         )
         ApprovalCommandBlock(command = "openclaw nodes pending", onCopy = { onCopyCommand("openclaw nodes pending") })
-        ApprovalCommandBlock(command = approveCommand, onCopy = { onCopyCommand(approveCommand) })
+        if (approveCommand != null) {
+          ApprovalCommandBlock(command = approveCommand, onCopy = { onCopyCommand(approveCommand) })
+        } else {
+          Text(
+            text = "openclaw nodes approve REQUEST_ID",
+            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+            color = ClawTheme.colors.text,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
         Text(
           text = nativeString("Use the requestId from the pending command in the approve command."),
           style = ClawTheme.type.caption,
@@ -2899,10 +2910,7 @@ private fun recoveryGatewayApprovalCommand(gatewayConnectionProblem: GatewayConn
   }
 }
 
-internal fun recoveryNodeApprovalCommand(pendingRequestId: String?): String {
-  val requestId = pendingRequestId?.trim()?.takeIf { it.isNotEmpty() }
-  return if (requestId != null) "openclaw nodes approve $requestId" else "openclaw nodes approve REQUEST_ID"
-}
+internal fun recoveryNodeApprovalCommand(pendingRequestId: String?): String? = normalizeGatewayApprovalRequestId(pendingRequestId)?.let { "openclaw nodes approve $it" }
 
 internal fun approvalRequestId(approval: GatewayNodeCapabilityApproval): String? =
   when (approval) {
