@@ -15,6 +15,7 @@ import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-s
 import { restoreSessionColdTranscript } from "../config/sessions/session-cold-storage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import {
@@ -162,68 +163,75 @@ export async function planLegacyWorkerPrompts(params: {
     warnings,
     async apply() {
       const changes: string[] = [];
-      for (const { target, affected } of repairs) {
-        scans?.delete(target.sqlitePath);
-        assertAccess();
-        const backup = await withSessionColdBackupCustody(async () => {
-          await using archive = await prepareSessionArchiveSnapshot(
-            target.sqlitePath,
-            nodePath.dirname(target.sqlitePath),
-          );
+      try {
+        for (const { target, affected } of repairs) {
+          scans?.delete(target.sqlitePath);
           assertAccess();
-          return await backupDoctorSqliteRepair(
-            target.sqlitePath,
-            "transcript-directives",
-            archive,
-          );
-        });
-        changes.push(`Saved pre-repair SQLite backup: ${backup}`);
-        for (const { sessionId, cold, snapshot, edits } of affected) {
-          assertAccess();
-          if (cold) {
-            await restoreSessionColdTranscript(
-              { agentId: target.agentId, storePath: target.storePath, sessionId, env },
-              assertAccess,
-              undefined,
-              undefined,
-              signal,
+          const backup = await withSessionColdBackupCustody(async () => {
+            await using archive = await prepareSessionArchiveSnapshot(
+              target.sqlitePath,
+              nodePath.dirname(target.sqlitePath),
             );
             assertAccess();
-          }
-          runOpenClawAgentWriteTransaction(
-            (database) => {
-              assertSqliteTranscriptDigestUnchanged(database, sessionId, snapshot);
-              updateSqliteTranscriptEventJsonInTransaction(
-                database,
-                sessionId,
-                edits.map((edit) => ({
-                  seq: edit.seq,
-                  eventJson: () =>
-                    repairWorkerPromptRow(
-                      readTranscriptEventAtSeqInTransaction(database, sessionId, edit.seq)?.event,
-                      edit,
-                    ),
-                })),
+            return await backupDoctorSqliteRepair(
+              target.sqlitePath,
+              "transcript-directives",
+              archive,
+            );
+          });
+          changes.push(`Saved pre-repair SQLite backup: ${backup}`);
+          for (const { sessionId, cold, snapshot, edits } of affected) {
+            assertAccess();
+            if (cold) {
+              await restoreSessionColdTranscript(
+                { agentId: target.agentId, storePath: target.storePath, sessionId, env },
+                assertAccess,
+                undefined,
+                undefined,
+                signal,
               );
-            },
-            resolveTargetSqliteOptions(target, env),
-            {
-              operationLabel: "doctor.session-legacy-worker-prompts",
-              repairAdmission: {
-                integrityCheck: params.integrityCheck,
-                integrityTables: [
-                  "transcript_events",
-                  "transcript_rewrite_watermarks",
-                  "session_windows",
-                  "session_transcript_index_state",
-                  "session_transcript_active_events",
-                  "session_transcript_fts_rows",
-                  "session_transcript_fts",
-                ],
+              assertAccess();
+            }
+            runOpenClawAgentWriteTransaction(
+              (database) => {
+                assertSqliteTranscriptDigestUnchanged(database, sessionId, snapshot);
+                updateSqliteTranscriptEventJsonInTransaction(
+                  database,
+                  sessionId,
+                  edits.map((edit) => ({
+                    seq: edit.seq,
+                    eventJson: () =>
+                      repairWorkerPromptRow(
+                        readTranscriptEventAtSeqInTransaction(database, sessionId, edit.seq)?.event,
+                        edit,
+                      ),
+                  })),
+                );
               },
-            },
-          );
+              resolveTargetSqliteOptions(target, env),
+              {
+                operationLabel: "doctor.session-legacy-worker-prompts",
+                repairAdmission: {
+                  integrityCheck: params.integrityCheck,
+                  integrityTables: [
+                    "transcript_events",
+                    "transcript_rewrite_watermarks",
+                    "session_windows",
+                    "session_transcript_index_state",
+                    "session_transcript_active_events",
+                    "session_transcript_fts_rows",
+                    "session_transcript_fts",
+                  ],
+                },
+              },
+            );
+          }
         }
+      } catch (cause) {
+        if (!changes.length) {
+          throw cause;
+        }
+        throw new Error([formatErrorMessage(cause), ...changes].join("\n"), { cause });
       }
       if (count) {
         changes.push(

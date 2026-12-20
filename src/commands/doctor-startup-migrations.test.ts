@@ -181,7 +181,7 @@ it("refuses retirement when the selected PostgreSQL store lacks its recovery anc
   });
 });
 
-it("removes only verified worker updates and backs up the original history once", async () => {
+it("removes only verified worker updates and reports backups even on a write conflict", async () => {
   await withOpenClawTestState({ label: "legacy-worker", layout: "state-only" }, async (state) => {
     const cfg = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
     setRuntimeConfigSnapshot(cfg);
@@ -277,7 +277,7 @@ it("removes only verified worker updates and backs up the original history once"
     await waitForSessionTranscriptIndexReconcile(other);
     const original = readTranscriptEventRows(database, scope.sessionId);
     const unchanged = readTranscriptEventRows(database, other.sessionId);
-    await plan();
+    const stale = (await plan()).find((owner) => owner.id === "session-legacy-worker-prompts");
     const repeated = await plan();
     const inspectionsBeforeRepair = inspections.mock.calls.length;
     for (const migration of repeated) {
@@ -303,5 +303,8 @@ it("removes only verified worker updates and backs up the original history once"
       readOnly: true,
     });
     expect(readTranscriptEventRows({ db }, scope.sessionId)).toEqual(original);
+    await expect(stale!.apply()).rejects.toThrow(
+      /Transcript changed[\s\S]*Saved pre-repair SQLite backup: .*database\.sqlite/,
+    );
   });
 });
