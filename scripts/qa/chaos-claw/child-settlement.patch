@@ -1,22 +1,24 @@
 diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
-index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566ff5ab4f8 100644
+index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..2713738d817419a597a472858961436db3649ab6 100644
 --- a/src/gateway/server.subagent-stop-followup.product.test.ts
 +++ b/src/gateway/server.subagent-stop-followup.product.test.ts
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,13 @@
 +import { createHash } from "node:crypto";
 +import { lstat, writeFile, rename } from "node:fs/promises";
 +import { isAbsolute, relative, sep } from "node:path";
 +import { setTimeout as batchDelay } from "node:timers/promises";
 +import { isDeepStrictEqual as equal } from "node:util";
++import { renderAssistantFormatFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
++import { formatProviderRejectionMarkdown } from "../shared/provider-rejection-text.js";
 +import { rankForward, type DecisionInput } from "../../scripts/qa/chaos-claw/lineage-planner.ts";
 +import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 +import { countPendingDescendantRuns } from "../agents/subagents/registry/subagent-registry-read.js";
 +import { owesRequesterCompletion } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 +import { listSessionPendingInputs, loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 +import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
-@@ -17,0 +29 @@ import {
+@@ -17,0 +31 @@ import {
 +  prepareSubagentRunsByRunIds,
-@@ -837,0 +850,633 @@ it("retires a yielded parent's wait without stopping its only interactive child"
+@@ -837,0 +852,740 @@ it("retires a yielded parent's wait without stopping its only interactive child"
 +
 +type BatchArm = "success" | "terminal-error" | "exact-stop";
 +const settleArms = ["terminal-error", "exact-stop"] as const;
@@ -83,6 +85,56 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +    nextProof("exact", different, false) === "bytes_conflict" && nextProof(different, exact, true) === "bytes_conflict" &&
 +    nextProof("exact", sample({ ...r, completion: { ...r.completion!, resultText: null } }), true) === "bytes_conflict",
 +    "child_result_copy_control");
++}
++
++type RejectionForm = "raw_detail" | "raw_transport" | "markdown_detail" | "markdown_transport";
++type RejectionSample = RejectionForm | "missing" | "nonterminal" | "wrong_owner" | "wrong_terminal" |
++  "not_owed" | "success_result" | "no_text" | "other_text";
++type RejectionProof = { matchedAs: RejectionForm | "none"; lastFull: RejectionSample | "unread" | "stale" |
++  "read_error" | "deadline"; copies: boolean; rechecked: boolean; conflict: boolean };
++const exactRejection = (s: RejectionSample): s is RejectionForm =>
++  s === "raw_detail" || s === "raw_transport" || s === "markdown_detail" || s === "markdown_transport";
++function rejectionSample(r: SubagentRunRecord | undefined, kid: ChildReceipt, parent: string,
++  cause: {code:string; message:string}): RejectionSample {
++  if (!r) { return "missing"; }
++  if (r.runId !== kid.runId || r.childSessionKey !== kid.sessionKey || r.requesterSessionKey !== parent) { return "wrong_owner"; }
++  if (r.execution.status !== "terminal" || !r.execution.outcome || !r.endedReason) { return "nonterminal"; }
++  if (r.execution.outcome.status !== "error" || r.endedReason !== "subagent-error") { return "wrong_terminal"; }
++  if (!owesRequesterCompletion(r)) { return "not_owed"; }
++  if (r.completion?.resultText === childAnswers[1]) { return "success_result"; }
++  const text = r.execution.outcome.error;
++  if (text === undefined) { return "no_text"; }
++  const detail = cause.message, transport = cause.code + ": " + detail;
++  if (text === detail) { return "raw_detail"; }
++  if (text === transport) { return "raw_transport"; }
++  if (text === formatProviderRejectionMarkdown(detail)) { return "markdown_detail"; }
++  if (text === formatProviderRejectionMarkdown(transport)) { return "markdown_transport"; }
++  return "other_text"; // No substring, blanket unescape, or generic format-error match.
++}
++function checkRejectionCopies(r: SubagentRunRecord, kid: ChildReceipt, other: ChildReceipt, parent: string,
++  cause: {code:string; message:string}) {
++  const sample = (row: SubagentRunRecord) => rejectionSample(row,kid,parent,cause);
++  const withError = (error: string | undefined) => ({...r,execution:{...r.execution,
++    outcome:{...r.execution.outcome!,error}}});
++  const transport = cause.code + ": " + cause.message;
++  const projected = renderAssistantFormatFailureCopy({
++    errorCode:cause.code, errorType:"invalid_request_error", errorMessage:transport,
++    errorBody:JSON.stringify({code:cause.code,type:"invalid_request_error",message:cause.message}),
++  },"format");
++  fact(projected === formatProviderRejectionMarkdown(cause.message) && sample(withError(projected)) === "markdown_detail" &&
++    exactRejection(sample(r)) && sample({...r,runId:other.runId})==="wrong_owner" &&
++    sample({...r,childSessionKey:other.sessionKey})==="wrong_owner" &&
++    sample({...r,requesterSessionKey:kid.sessionKey})==="wrong_owner" &&
++    sample({...r,endedReason:"subagent-killed"})==="wrong_terminal" &&
++    sample({...r,execution:{...r.execution,outcome:{...r.execution.outcome!,status:"ok"}}})==="wrong_terminal" &&
++    sample({...r,expectsCompletionMessage:false})==="not_owed" &&
++    sample(withError(undefined))==="no_text" && sample(withError("LLM request rejected."))==="other_text" &&
++    sample(withError("not " + cause.message))==="other_text" &&
++    sample(withError("server_error: " + cause.message))==="other_text" &&
++    sample(withError(formatProviderRejectionMarkdown(cause.message + "!")))==="other_text" &&
++    sample(withError(formatProviderRejectionMarkdown(cause.message)))==="markdown_detail" &&
++    sample(withError(formatProviderRejectionMarkdown(cause.code + ": " + cause.message)))==="markdown_transport",
++    "child_error_copy_control");
 +}
 +
 +type CloseState = "not_acquired" | "opening" | "owned" | "released" | "failed";
@@ -244,6 +296,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +      response: { id: "blue_response", status: "failed", error: { code: "invalid_prompt", type: "invalid_request_error", message: "Blue task rejected." } } }];
 +    let sequence = 0, accepted: BatchPair | undefined, parentSawA = false, parentCalls = 0;
 +    let errorWriteReturned = false;
++    const errorProof: RejectionProof = { matchedAs:"none",lastFull:"unread",copies:false,rechecked:false,conflict:false };
 +    type ProviderCause = "parent_limit" | "spawn_pair_unbound" | "no_task_marker" |
 +      "repeat_a_marker" | "repeat_b_marker" | "a_count_not_one" | "b_count_not_one" | "terminal_gate_incomplete" |
 +      "terminal_disposition_mismatch" | "unexpected_result";
@@ -357,7 +410,10 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +          let consumedA = false;
 +          const wantsProof = [true,false];
 +          const proofAt = (i: number) => i === 0 ? proofs.A : proofs.B;
-+          const sound = () => fact(!conflict(proofs.A.state) && !conflict(proofs.B.state), "child_result_conflict");
++          const sound = () => {
++            fact(!conflict(proofs.A.state) && !conflict(proofs.B.state), "child_result_conflict");
++            fact(!errorProof.conflict, "child_disposition");
++          };
 +          const fullResult = async (i: number, deadline: number, refresh = false) => {
 +            sound();
 +            const k = pair[i]!, p = proofAt(i);
@@ -396,9 +452,50 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +            if (sample === "exact") { p.copies = true; }
 +            return p.state === "exact" && p.copies;
 +          };
++          const exactError = async (deadline: number, settled = false) => {
++            const p = errorProof, k = pair[1], cause = preparedError[0]!.response.error;
++            const inTime = () => {
++              signal.throwIfAborted();
++              if (performance.now() >= deadline) { p.lastFull = "deadline"; throw new MissingBatchFact("child_disposition"); }
++            };
++            inTime();
++            const full = await (async () => {
++              try {
++                const view = await prepareSubagentRunsByRunIds([k.runId]);
++                return view.consume((rows) => {
++                  const row = rows.get(k.runId), sample = rejectionSample(row,k,parentKey,cause);
++                  if (row && exactRejection(sample) && !p.copies) { checkRejectionCopies(row,k,pair[0],parentKey,cause); }
++                  return sample;
++                });
++              } catch (err) {
++                if (err instanceof MissingBatchFact) { throw err; }
++                p.lastFull = "read_error"; throw new MissingBatchFact("child_disposition");
++              }
++            })();
++            inTime(); requireProvider("B"); sound();
++            if (!full.ready) { p.lastFull = "stale"; return false; }
++            const sample = full.value;
++            p.lastFull = sample;
++            if (exactRejection(sample)) {
++              if (p.matchedAs !== "none" && p.matchedAs !== sample) { p.conflict = true; }
++              fact(!p.conflict, "child_disposition");
++              p.matchedAs = sample; p.copies = true;
++            } else if (sample === "missing" || sample === "no_text") {
++              if (p.matchedAs === "none") { return false; }
++            } else if (sample === "nonterminal" && p.matchedAs === "none") { return false; }
++            else { p.conflict = true; throw new MissingBatchFact("child_disposition"); }
++            if (settled) { p.rechecked = true; }
++            return true;
++          };
 +          const capture = () => {
 +            for (const i of [0,1]) {
 +              const r = member(i);
++              if (i === 1 && errorWriteReturned && errorProof.matchedAs !== "none") {
++                const sample = rejectionSample(r,pair[1],parentKey,preparedError[0]!.response.error);
++                if (sample !== "missing" && sample !== "no_text" && sample !== errorProof.matchedAs) {
++                  errorProof.conflict = true;
++                }
++              }
 +              if (wantsProof[i]) {
 +                const p = proofAt(i);
 +                p.state = nextProof(p.state, sampleSuccess(r, pair[i]!, parentKey, childAnswers[i]!), false);
@@ -408,7 +505,8 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +              if (r.execution.status === "terminal" && r.endedReason && r.execution.outcome) {
 +                ends[i] = { status: r.execution.outcome.status, reason: r.endedReason,
 +                  owed: owesRequesterCompletion(r),
-+                  errorBound: (r.execution.outcome.error ?? "").includes("Blue task rejected."),
++                  errorBound: i === 1 && errorWriteReturned ? errorProof.matchedAs !== "none" && errorProof.copies && !errorProof.conflict :
++                    (r.execution.outcome.error ?? "").includes("Blue task rejected."),
 +                  confirmed: !r.killReconciliation && !r.killIntent,
 +                  result: wantsProof[i] ? proofAt(i).state === "exact" && proofAt(i).copies :
 +                    ends[i]?.result === true || r.completion?.resultText === childAnswers[i] };
@@ -454,7 +552,10 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +            requireProvider("B");
 +            fact(open(1) && member(1)?.execution.status === "running", "b_changed");
 +            if (arm === "success") { wantsProof[1] = true; success(1); }
-+            else if (arm === "terminal-error") { writeOpenAiResponsesSse(held[1]!, preparedError); errorWriteReturned = true; }
++            else if (arm === "terminal-error") {
++              data.errorProof = errorProof;
++              writeOpenAiResponsesSse(held[1]!, preparedError); errorWriteReturned = true;
++            }
 +            else {
 +              const ack = await gw.client.request<{ok:boolean; status:string; abortedRunId?:string}>("sessions.abort",
 +                { key:pair[1].sessionKey, runId:pair[1].runId },{signal});
@@ -468,6 +569,10 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +              if (arm === "success") {
 +                if (!(await fullResult(1,deadline))) { return undefined; }
 +                ends[1].result = true;
++              } else if (arm === "terminal-error" && ends[1].status === "error" && ends[1].reason === "subagent-error" && ends[1].owed && !ends[1].result) {
++                if (!(await exactError(deadline))) { return undefined; }
++                capture(); sound();
++                ends[1]!.errorBound = errorProof.copies && errorProof.matchedAs !== "none" && !errorProof.conflict;
 +              }
 +              return ends[1];
 +            }, () => arm === "success" && ends[1]?.status === "ok" ? "b_result_not_confirmed" : "child_terminal");
@@ -486,7 +591,8 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +              })) { return undefined; }
 +              // Re-read the accepted owners after settlement, inside this same window.
 +              // An omitted payload cannot erase an earlier full witness; conflicting facts can.
-+              if (!(await fullResult(0,deadline,true)) || (arm === "success" && !(await fullResult(1,deadline,true)))) { return undefined; }
++              if (!(await fullResult(0,deadline,true)) || (arm === "success" && !(await fullResult(1,deadline,true))) ||
++                  (arm === "terminal-error" && !(await exactError(deadline,true)))) { return undefined; }
 +              return true;
 +            }, () => "cohort_settlement");
 +            fact((await waitForGatewayActiveWork(20_000)).drained, "gateway_drain");
@@ -509,6 +615,9 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566
 +            if (arm === "exact-stop") { fact(ends[1]!.confirmed && !open(1), "kill_not_confirmed"); }
 +            if (arm === "success") { fact(proofs.B.state === "exact" && proofs.B.copies && ends[1]!.result, "b_result_not_confirmed"); }
 +            else { fact(!ends[1]!.result, "b_result_incompatible"); }
++            if (arm === "terminal-error") {
++              fact(errorProof.rechecked && errorProof.copies && ends[1]!.owed && ends[1]!.errorBound, "child_disposition");
++            }
 +            if (arm === "exact-stop" && !bName && rows.slice(1).some((r) =>
 +              !r.findings.some((f) => f.run === pair[1].runId && f.session === pair[1].sessionKey))) {
 +              throw new MissingBatchFact("notice_identity_unavailable");
