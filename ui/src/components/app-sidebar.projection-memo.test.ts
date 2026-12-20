@@ -30,6 +30,7 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
+import { readSidebarBrandPresentation } from "./app-sidebar-render.tsx";
 import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
@@ -309,6 +310,22 @@ it("shares one unread snapshot across the open agent menu and chip", async () =>
   check([], false, 0);
   owner.sidebarMenus.closeAgentMenu();
   await settleLitElement(sidebar);
+});
+
+it("skips chip resolution for the workspace brand and resumes it in chip mode", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const workspace = readSidebarBrandPresentation(owner);
+  expect(workspace.agentId).toBeUndefined();
+  expect(workspace.name).toBe("OpenClaw");
+  expect(display).not.toHaveBeenCalled();
+
+  await update(sidebar, { sidebarAgentsMode: "chip" });
+  display.mockClear();
+  expect(readSidebarBrandPresentation(owner).agentId).toBe("main");
+  expect(display).toHaveBeenCalledTimes(1);
 });
 
 it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
