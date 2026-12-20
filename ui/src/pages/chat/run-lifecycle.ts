@@ -706,7 +706,13 @@ export function reconcileChatRunFromSessionRow(
     return false;
   }
   const runId = host.chatRunId;
-  if (runId && row.lastRunId !== runId && (row.lastRunId || options.historyRun !== undefined)) {
+  if (
+    runId &&
+    row.lastRunId !== runId &&
+    (row.lastRunId ||
+      options.historyRun !== undefined ||
+      (row.status === undefined && hasStreamingReply(host)))
+  ) {
     const historyRun = options.historyRun;
     if (
       row.hasActiveRun !== false ||

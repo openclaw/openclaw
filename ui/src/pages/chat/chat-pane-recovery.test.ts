@@ -324,6 +324,35 @@ function queuedSendFixture() {
   };
 }
 
+it("keeps an answer during an inactive placement update until history confirms the run", async () => {
+  const { state, row, runId, messages, prompt, reply, chat, request } = await sendAndObserve();
+  state.chatMessages = [prompt];
+  chat("delta", "Hello!");
+  const idle = { ...row, status: undefined, hasActiveRun: false, activeRunIds: [] };
+  const expected = [
+    { role: "user", text: "Say hello" },
+    { role: "assistant", text: "Hello!" },
+  ];
+  expect(renderedTranscript(state)).toEqual(expected);
+  messages.push(prompt, reply);
+  Object.assign(row, { lastRunId: runId, status: "done" });
+  handlePageGatewayEvent(
+    state,
+    gatewayEventFrame("sessions.changed", { ...idle, reason: "placement" }),
+    () => true,
+    { applied: true, row: idle },
+  );
+  expect(renderedTranscript(state)).toEqual(expected);
+  const history = getChatHistoryLoadState(state);
+  expect(history.phase).toBe("in-flight");
+  if (history.phase === "in-flight") {
+    await history.promise;
+  }
+  expect(state.chatRunId).toBeNull();
+  expect(renderedTranscript(state)).toEqual(expected);
+  expect(request.mock.calls.some(([method]) => method === "chat.history")).toBe(true);
+});
+
 it.each([
   "publication",
   "event",
