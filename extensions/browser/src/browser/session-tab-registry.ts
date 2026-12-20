@@ -35,6 +35,7 @@ import { readDurableTabs, resolveVolatile, type DurableTab } from "./session-tab
 
 export {
   filterTrackedSessionBrowserTabs,
+  latestSessionBrowserTabTargetId,
   trackSessionBrowserTab,
   touchSessionBrowserTab,
   untrackSessionBrowserTab,

@@ -167,6 +167,39 @@ function readTargetUrlParam(params: Record<string, unknown>) {
   return targetUrl;
 }
 
+const SESSION_IMPLICIT_TARGET_ACTIONS = new Set([
+  "snapshot",
+  "screenshot",
+  "navigate",
+  "console",
+  "judge",
+  "requests",
+  "errors",
+  "text",
+  "emulate",
+  "pdf",
+  "download",
+  "waitfordownload",
+  "upload",
+  "dialog",
+  "act",
+]);
+
+async function readSessionImplicitTargetId(context: {
+  action: string;
+  params: Record<string, unknown>;
+  actRequest?: { targetId?: string };
+  boundTargetId?: string;
+  sessionTabs: { latest: () => Promise<string | undefined> };
+}): Promise<string | undefined> {
+  if (!SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) || context.boundTargetId) {
+    return undefined;
+  }
+  const explicit =
+    context.action === "act" ? context.actRequest?.targetId : context.params.targetId;
+  return normalizeOptionalString(explicit) ? undefined : await context.sessionTabs.latest();
+}
+
 export async function executeBrowserTabAction(context: {
   getConfig?: () => OpenClawConfig;
   action: string;
@@ -190,7 +223,6 @@ export async function executeBrowserTabAction(context: {
   const {
     getConfig,
     action,
-    params,
     baseUrl,
     profile,
     proxyRequest,
@@ -203,6 +235,14 @@ export async function executeBrowserTabAction(context: {
     signal,
     opts,
   } = context;
+  const sessionTargetId = await readSessionImplicitTargetId(context);
+  const params = sessionTargetId
+    ? { ...context.params, targetId: sessionTargetId }
+    : context.params;
+  const actRequest =
+    sessionTargetId && context.actRequest
+      ? { ...context.actRequest, targetId: sessionTargetId }
+      : context.actRequest;
   const touchTab = async (targetId: string | undefined) => {
     await sessionTabs.touch(targetId);
     await context.onTabActivity(targetId);
@@ -658,7 +698,7 @@ export async function executeBrowserTabAction(context: {
       );
     }
     case "act": {
-      const request = context.actRequest;
+      const request = actRequest;
       if (!request) {
         throw new Error("request required");
       }

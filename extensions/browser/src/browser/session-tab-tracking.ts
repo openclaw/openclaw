@@ -31,7 +31,7 @@ import {
   volatileSessionTabTargetKey,
   volatileTabsBySession,
 } from "./session-tab-process-state.js";
-import type { BrowserSessionTabRoute } from "./session-tab-route.js";
+import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";
 import {
   compareBrowserSessionTabProfileAliases,
   deleteBrowserSessionTabIf,
@@ -169,6 +169,37 @@ export async function readDurableTabs(
     tabs.push({ ...record, kind: "durable", storageKey: entry.key });
   }
   return tabs;
+}
+
+export async function latestSessionBrowserTabTargetId(
+  params: Pick<SessionTabParams, "sessionKey" | "route" | "profile" | "authority">,
+): Promise<string | undefined> {
+  const sessionKey = resolveBrowserSessionKey(params.sessionKey);
+  if (!sessionKey) {
+    return undefined;
+  }
+  const route = params.route ?? { kind: "browser-control" };
+  const profile = normalizeOptionalLowercaseString(params.profile);
+  const candidates: Array<{ targetId: string; lastUsedAt: number }> = [];
+  for (const tab of volatileTabsBySession().get(sessionKey)?.values() ?? []) {
+    if (
+      browserSessionTabRouteKey(tab.route) === browserSessionTabRouteKey(route) &&
+      tab.profile === profile
+    ) {
+      candidates.push(tab);
+    }
+  }
+  if (!isVolatileRoute(route) && profile) {
+    for (const record of await readDurableTabs(undefined, params.authority, { readOnly: true })) {
+      if (
+        record.sessionKey === sessionKey &&
+        (record.profile === profile || record.profileAliases?.includes(profile))
+      ) {
+        candidates.push({ targetId: record.nativeTargetId, lastUsedAt: record.lastUsedAt });
+      }
+    }
+  }
+  return candidates.toSorted((left, right) => right.lastUsedAt - left.lastUsedAt)[0]?.targetId;
 }
 
 export function resolveVolatile(

@@ -10,7 +10,10 @@ import type { BrowserSessionTabRoute } from "./browser/session-tab-route.js";
 
 type SessionTabRegistry = Pick<
   typeof sessionTabRegistry,
-  "trackSessionBrowserTab" | "touchSessionBrowserTab" | "untrackSessionBrowserTab"
+  | "trackSessionBrowserTab"
+  | "touchSessionBrowserTab"
+  | "untrackSessionBrowserTab"
+  | "latestSessionBrowserTabTargetId"
 >;
 
 function readOpenedTab(result: unknown) {
@@ -73,6 +76,18 @@ export function createBrowserToolSessionTabs(params: {
     };
   };
   return {
+    latest: async (): Promise<string | undefined> => {
+      if (!sessionKey) {
+        return undefined;
+      }
+      const route = trackedRoute();
+      return await params.registry.latestSessionBrowserTabTargetId({
+        sessionKey,
+        route,
+        profile: trackedProfile(route),
+        ...(params.authority ? { authority: params.authority } : {}),
+      });
+    },
     touch: async (targetId: string | undefined): Promise<void> => {
       if (targetId) {
         await params.registry.touchSessionBrowserTab(identity(targetId));
