@@ -133,7 +133,7 @@ import {
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
-  resolveTelegramDeliveryThread,
+  resolveTelegramDeliveryRoute,
   telegramBindingPeer,
 } from "./topic-conversation.js";
 
@@ -428,12 +428,10 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const selection = parseTelegramOutboundThread(params.threadId);
-        const scopedThreadId =
-          selection.expectedThreadChatId && parsed.chatType === "unknown"
-            ? params.threadId
-            : undefined;
-        const thread = resolveTelegramDeliveryThread(parsed, selection.messageThreadId);
+        const { thread, threadId: deliveryThreadId } = resolveTelegramDeliveryRoute(
+          parsed,
+          params.threadId,
+        );
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });
@@ -471,9 +469,7 @@ export const telegramPlugin = createChatChannelPlugin({
             parsed.chatType === "group"
               ? buildTelegramRoutingTarget(chatId, thread)
               : `telegram:${conversationId}`,
-          ...(isGroup && resolvedThreadId !== undefined
-            ? { threadId: scopedThreadId ?? resolvedThreadId }
-            : {}),
+          ...(isGroup && resolvedThreadId !== undefined ? { threadId: deliveryThreadId } : {}),
         });
         if (isGroup) {
           if (thread.scope !== "forum" || resolvedThreadId === undefined) {
@@ -522,7 +518,7 @@ export const telegramPlugin = createChatChannelPlugin({
         return {
           ...route,
           ...(botUserId ? { threadOwnerId: topicOwner(botUserId) } : {}),
-          ...(routeThreadId !== undefined ? { threadId: scopedThreadId ?? routeThreadId } : {}),
+          ...(routeThreadId !== undefined ? { threadId: deliveryThreadId ?? routeThreadId } : {}),
           from:
             routeThreadId !== undefined
               ? buildTelegramRoutingTarget(chatId, {

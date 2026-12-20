@@ -16,6 +16,7 @@ import {
   resolveTelegramTargetChatType,
 } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
+import { resolveTelegramDeliveryRoute } from "./topic-conversation.js";
 
 export const TELEGRAM_FORUM_TOPIC_ICON_COLORS = [
   0x6fb9f0, 0xffd67e, 0xcb86db, 0x8eee98, 0xff93b2, 0xfb6f5f,
@@ -96,14 +97,16 @@ export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
   const resolve = (to: string) => {
-    const chatId = parseTelegramTarget(to).chatId;
-    if (normalizeTelegramLookupTarget(chatId)?.startsWith("@")) {
-      return raw;
-    }
-    if (expectedThreadChatId !== chatId) {
+    const target = parseTelegramTarget(to);
+    const { threadId } = resolveTelegramDeliveryRoute(target, raw);
+    if (
+      threadId === undefined ||
+      (!normalizeTelegramLookupTarget(target.chatId)?.startsWith("@") &&
+        expectedThreadChatId !== target.chatId)
+    ) {
       throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
     }
-    return id;
+    return threadId;
   };
   resolve.scopedThreadId = raw;
   return resolve;
@@ -111,7 +114,12 @@ export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
 
 export function resolveTelegramActionThread(params: Record<string, unknown>, to: string) {
   const select = readTelegramDeliveryThreadId(params);
-  return typeof select === "function" ? select(to) : select;
+  if (typeof select === "function") {
+    return select(to);
+  }
+  return select === undefined
+    ? undefined
+    : resolveTelegramDeliveryRoute(parseTelegramTarget(to), select).threadId;
 }
 
 export function readTelegramThreadControlTarget(

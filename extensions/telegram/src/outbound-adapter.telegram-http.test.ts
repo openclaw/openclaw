@@ -820,6 +820,82 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       return warn;
     }
 
+    const inboxTarget = "@builds_forum:direct-topic:42";
+    const scopedForum = "-100123:topic:77";
+    const scopedInbox = "-100123:42";
+    function selectInbox(chatId = -100123) {
+      const chat = { id: chatId, type: "supergroup", is_direct_messages: true };
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? chat
+          : method === "sendMessage"
+            ? {
+                message_id: 102,
+                date: 1_700_000_000,
+                chat,
+                direct_messages_topic: { topic_id: 42 },
+              }
+            : undefined;
+    }
+    function expectInboxSend(index: number) {
+      expectFields({ chat_id: "-100123", direct_messages_topic_id: 42 }, index);
+      expect(requestFields(index)).not.toHaveProperty("message_thread_id");
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+    }
+
+    it.each([
+      ["qualified", { threadId: scopedForum }, scopedInbox],
+      ["scalar", { threadId: 77 }, 42],
+      ["native", { messageThreadId: 77, threadId: scopedForum }, 42],
+    ] as const)("queues the winning inbox topic before a %s send", async (_, args, threadId) => {
+      selectInbox();
+      let queued: unknown;
+      const result = await action(
+        "send",
+        { to: inboxTarget, message: "Build complete", ...args },
+        {
+          onPlatformSendDispatch: async () => {
+            queued = readQueuedDeliveryEntriesForTest(state.stateDir);
+          },
+        },
+      );
+      expect(queued).toMatchObject([{ channel: "telegram", to: inboxTarget, threadId }]);
+      expectMethods("getChat", "sendMessage");
+      expectFields({ chat_id: "@builds_forum" });
+      expectInboxSend(1);
+      expect(result.details).toMatchObject({ ok: true, receipt: { threadId: "42" } });
+    });
+
+    function selectInboxAddress() {
+      const select = telegramPlugin.threading!.deliveryThreadIds!.send!({ threadId: scopedForum });
+      assert(typeof select === "function");
+      const threadId = select(inboxTarget);
+      expect(threadId).toBe(scopedInbox);
+      return threadId;
+    }
+
+    it("checks the expected chat for the selected inbox topic", async () => {
+      const threadId = selectInboxAddress();
+      selectInbox(-100456);
+      await expect(
+        sendPayload({ text: "Build complete" }, { to: inboxTarget, threadId }),
+      ).rejects.toThrow(/belongs to another chat/);
+      expectMethods("getChat");
+      expectFields({ chat_id: "@builds_forum" });
+    });
+
+    it("replays the selected inbox topic only once", async () => {
+      const threadId = selectInboxAddress();
+      const route = { to: inboxTarget, threadId };
+      expect(await queueForRecovery({ text: "Build complete" }, route)).toMatchObject([route]);
+      selectInbox();
+      await drainRecap();
+      await drainRecap();
+      expectMethods("getChat", "sendMessage");
+      expectFields({ chat_id: "@builds_forum" });
+      expectInboxSend(1);
+    });
+
     async function preparePrivateRecap() {
       using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
         adapterAvailable: true,

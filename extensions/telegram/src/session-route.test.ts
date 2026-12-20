@@ -343,6 +343,24 @@ describe("telegram session route", () => {
     },
   );
 
+  it.each(["group", "user"] as const)(
+    "keeps the selected inbox and expected chat for a %s alias",
+    async (kind) => {
+      const to = "@builds_forum:direct-topic:42";
+      const threadId = "-100123:topic:77";
+      const route = await resolveRoute(to, {
+        threadId,
+        resolvedTarget: { to, kind, source: "normalized" },
+      });
+      expect(route).toMatchObject({
+        threadId: "-100123:42",
+        to: "telegram:" + to,
+        recipientSessionExact: false,
+      });
+      expect(route?.sessionKey).toContain("direct-topic:42");
+    },
+  );
+
   it("keeps an explicit username topic send separate from saved destinations", async () => {
     const route = await resolveRoute("@builds:topic:77", {
       resolvedTarget: { to: "@builds", kind: "group", source: "directory" },
