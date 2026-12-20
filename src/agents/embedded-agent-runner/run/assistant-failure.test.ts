@@ -35,6 +35,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
+import { completeWithPreparedSimpleCompletionModel } from "../../simple-completion-execution.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -1095,29 +1096,30 @@ describe("assistant failure fallback guards", () => {
           baseUrl: await listenLoopback(server),
         });
         const owner = providers.find((candidate) => candidate.id === provider);
-        const base = createOpenClawTransportStreamFnForModel(model);
-        assert(base);
-        const wrapContext = {
-          provider,
-          modelId: model.id,
-          model,
-          sourceApi: model.api,
-          streamFn: base,
+        const context: Context = {
+          messages: [{ role: "user", content: "Hello", timestamp: 0 }],
         };
-        const wrapped = owner?.wrapStreamFn?.(wrapContext);
-        const stream = simple
-          ? (owner?.wrapSimpleCompletionStreamFn?.(wrapContext) ?? base)
-          : (wrapped ?? base);
-        const response = await stream(
-          model,
-          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
-          { apiKey: "synthetic-key" },
-        );
         let assistant: AssistantMessage | undefined;
         if (simple) {
-          assistant = await response.result();
+          assistant = await completeWithPreparedSimpleCompletionModel({
+            model,
+            auth: { apiKey: "synthetic-key", mode: "api-key", source: "test" },
+            cfg: { plugins: { allow: ["nvidia"] } },
+            context,
+          });
           expect(assistant.retryAfterMs).toBe(1_000);
         } else {
+          const base = createOpenClawTransportStreamFnForModel(model);
+          assert(base);
+          const stream =
+            owner?.wrapStreamFn?.({
+              provider,
+              modelId: model.id,
+              model,
+              sourceApi: model.api,
+              streamFn: base,
+            }) ?? base;
+          const response = await stream(model, context, { apiKey: "synthetic-key" });
           for await (const event of response) {
             if (event.type === "error") {
               assistant = event.error;
