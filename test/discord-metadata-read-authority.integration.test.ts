@@ -357,10 +357,14 @@ describe("registered Discord metadata reads", () => {
 
       await expect(dispatch("thread-list", { guildId, channelId: current })).rejects.toThrow(
         metadata === "malformed"
-          ? "Unexpected Discord response for active thread list."
-          : "Discord active thread parent metadata is unavailable.",
+          ? "Discord returned an incomplete thread page. Retry this listing."
+          : "Discord thread parent metadata is unavailable. Check the guild and parent channel IDs.",
       );
-      if (metadata !== "malformed") {
+      if (metadata === "malformed") {
+        expect(fixture.requests.filter(({ path }) => path === activeThreadsPath)).toEqual([
+          getRequest(activeThreadsPath),
+        ]);
+      } else {
         expectNoActiveInventory();
       }
     },
