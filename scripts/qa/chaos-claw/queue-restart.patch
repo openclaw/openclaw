@@ -1,3 +1,153 @@
+diff --git a/scripts/qa/chaos-claw/healthy-views.ts b/scripts/qa/chaos-claw/healthy-views.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..44996c3e15d05922e82e3a378ba19eb41976a951
+--- /dev/null
++++ b/scripts/qa/chaos-claw/healthy-views.ts
+@@ -0,0 +1,144 @@
++import { createHash } from "node:crypto";
++import { isDeepStrictEqual } from "node:util";
++import { extractObserved, type ProofTrace } from "./observed-lineage.js";
++
++// The adapter owns legal *representations*, not an ordered experiment menu.
++// A bit is a healthy input format, never an instruction to an external system.
++export type Space = Readonly<{
++  name: string;
++  axes: readonly string[];
++  legal: (bits: number) => boolean;
++}>;
++export type Reading = Readonly<{
++  bits: number;
++  trace: ProofTrace;
++}>;
++type Term = {mask: number; values: number};
++const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
++const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
++const pop = (n: number) => n.toString(2).replaceAll("0", "").length;
++function need(value: unknown, message: string): asserts value {
++  if (!value) {
++    throw new Error(message);
++  }
++}
++
++function domain(space: Space) {
++  const { axes, name } = space;
++  need(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length &&
++    [name, ...axes].every((s) => /^[a-z][a-z0-9-]{0,31}$/.test(s)), "axis declaration");
++  const rows = Array.from({length: 2 ** axes.length}, (_, i) => i).filter((i) => space.legal(i));
++  need(rows[0] === 0, "control inadmissible");
++  return rows;
++}
++
++// Read the actual proof, not every supplied root. The identity of the queried
++// occurrence stays fixed; callbacks, returned values and call counts are not axes.
++function observe(space: Space, read: Reading, epoch: string, index: number) {
++  const {trace, bits} = read;
++  const prefix = epoch + ":";
++  need(trace.epoch === epoch && trace.goal === prefix + space.name + "-exact", "goal/epoch");
++  need(trace.firings.every((f) => f.source.startsWith(prefix + "q" + index + "-")), "foreign locator");
++  const proof = extractObserved(trace);
++  const terms: Term[] = [];
++  for (const route of proof.supports) {
++    need(route.members.includes(prefix + "binding"), "missing shared binding");
++    let mask = 0;
++    for (const member of route.members) {
++      if (member === prefix + "binding") {
++        continue;
++      }
++      const n = space.axes.findIndex((axis, i) => member === prefix + axis + "-" + ((bits >> i) & 1));
++      need(n >= 0, "unobserved or inconsistent view");
++      mask |= 1 << n;
++    }
++    need(mask !== 0, "unobservable view");
++    terms.push({ mask, values: bits & mask });
++  }
++  return {terms, receipt: proof.receipt};
++}
++
++// A learned term stands for one conditional read, not for every program
++// execution containing these settings. An unseen compatible view stays open.
++function menuFor(rows: number[], seen: Set<number>, terms: Term[] | null) {
++  if (terms && !terms.length) {
++    return [];
++  }
++  const unlocked = terms?.reduce((acc, t) => acc | t.mask, 0) ?? 15;
++  const eligible = rows.filter((bits) => !seen.has(bits) && (bits & ~unlocked) === 0 &&
++    (!terms || terms.every((t) => ((bits ^ t.values) & t.mask) !== 0)));
++  return eligible.filter((x) => !eligible.some((y) => x !== y && (x & y) === y));
++}
++
++function rank(menu: number[], tried: Set<number>, seed: string, gained: number) {
++  const last = [...tried].at(-1) ?? 0;
++  return menu.map((bits) => {
++    const delta = last ^ bits;
++    const fresh = pop(delta) === 1 && (delta & gained) !== 0;
++    return {bits, fresh, cost: pop(bits), tie: hash([seed, tried.size, bits])};
++  }).toSorted((a,b) => Number(b.fresh) - Number(a.fresh) || a.cost - b.cost ||
++    cmp(a.tie,b.tie) || a.bits - b.bits);
++}
++
++export function planViews(space: Space, epoch: string, seed: string, prefix: readonly Reading[]) {
++  const rows = domain(space);
++  const seen = new Set<number>();
++  const terms: Term[] = [];
++  const receipts = new Set<string>();
++  let gained = 0;
++  let observed = 0;
++  const live = () => rank(menuFor(rows, seen, terms), seen, seed, gained);
++  let prior: ReturnType<typeof rank> = [];
++  for (const [index, read] of prefix.entries()) {
++    const wanted = index === 0 ? 0 : live()[0]?.bits;
++    need(read.bits === wanted && rows.includes(read.bits) && !seen.has(read.bits), "unexpected view");
++    const fresh = observe(space, read, epoch, index);
++    need(!receipts.has(fresh.receipt), "reused proof");
++    seen.add(read.bits);
++    receipts.add(fresh.receipt);
++    // Drop only the newest proof. Never undo the cost of its already executed query.
++    prior = rank(menuFor(rows, seen, terms), seen, seed, 0);
++    const previous = observed;
++    observed = fresh.terms.reduce((all, t) => all | t.mask, previous);
++    gained = index === 0 ? 0 : observed & ~previous;
++    terms.push(...fresh.terms);
++  }
++  const menu = live();
++  const open = rows.filter((i) => !seen.has(i));
++  const frozen = rank(menu.map((m) => m.bits), seen, seed, 0);
++  const attempts = seen.size ? rank(menuFor(rows, seen, null), seen, seed, 0) : [];
++  return { menu, withheld: prior, frozen, attempts, open, terms, controlRequired: !seen.size };
++}
++
++export async function runViews(
++  space: Space, epoch: string, seed: string, budget: number,
++  evaluate: (bits: number, index: number) => Promise<ProofTrace>,
++) {
++  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16, "budget");
++  const reads: Reading[] = [];
++  let plan = planViews(space, epoch, seed, reads);
++  while (reads.length < budget) {
++    const bits = plan.controlRequired ? 0 : plan.menu[0]?.bits;
++    if (bits === undefined) {
++      break;
++    }
++    const trace = await evaluate(bits, reads.length);
++    reads.push({bits, trace: structuredClone(trace)});
++    plan = planViews(space, epoch, seed, reads);
++  }
++  const reason = !plan.open.length ? "views-exhausted" :
++    reads.length === budget ? "budget" : "no-known-challenge";
++  return { reads, plan, reason };
++}
++
++export function checkViewRun(
++  space: Space, epoch: string, seed: string, budget: number, report: Awaited<ReturnType<typeof runViews>>,
++) {
++  const plan = planViews(space, epoch, seed, report.reads);
++  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16 && report.reads.length <= budget,
++    "budget");
++  const reason = !plan.open.length ? "views-exhausted" :
++    report.reads.length === budget ? "budget" : "no-known-challenge";
++  need(isDeepStrictEqual(report.plan, plan) && report.reason === reason &&
++    (reason !== "no-known-challenge" || (!plan.controlRequired && !plan.menu.length)), "false stop");
++}
 diff --git a/scripts/qa/chaos-claw/lineage-planner.ts b/scripts/qa/chaos-claw/lineage-planner.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a47967358c
@@ -261,614 +411,326 @@ index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351
 +    throw error;
 +  }
 +}
-diff --git a/src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts b/src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts
+diff --git a/src/config/sessions/session-accessor.budget-stops.test-support.ts b/src/config/sessions/session-accessor.budget-stops.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..dd163f948da8d44b702c5e8f56a231ab54ba08b5
+index 0000000000000000000000000000000000000000..1972e0ad60976e91435e7588fc6b6370fa826da0
 --- /dev/null
-+++ b/src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts
-@@ -0,0 +1,605 @@
++++ b/src/config/sessions/session-accessor.budget-stops.test-support.ts
+@@ -0,0 +1,301 @@
 +import { randomUUID } from "node:crypto";
 +import path from "node:path";
 +import { isDeepStrictEqual } from "node:util";
 +import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 +import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import { it, vi } from "vitest";
-+import { extractObserved, verifyFreshTrace, type Firing, type ProofTrace } from "../../../../scripts/qa/chaos-claw/observed-lineage.js";
-+import { redactDiagnostic } from "../../../../test/vitest/credential-redaction.js";
-+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
-+import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
-+import { loadTranscriptEventsFromDatabase, readTranscriptEventAtSeqInTransaction } from "../../../config/sessions/session-accessor.sqlite-read.js";
-+import { resolveSqliteTranscriptScope } from "../../../config/sessions/session-accessor.sqlite-scope.js";
-+import { readActiveTranscriptEntryAnchorInTransaction } from "../../../config/sessions/session-accessor.sqlite-transcript-anchor.js";
-+import { sameTranscriptEntryAnchor, type TranscriptEntryAnchor } from "../../../config/sessions/transcript-entry-anchor.js";
-+import { readIdempotencyKeyOwner } from "../../../config/sessions/session-accessor.sqlite-transcript-identity.js";
-+import { readMessageIdempotencyKey } from "../../../config/sessions/transcript-message-identity.js";
-+import { prepareAgentRunUserTurn } from "../../../gateway/agent-turn/agent-run-user-turn.js";
-+import * as service from "../../../gateway/agent-turn/agent-turn-service.js";
-+import type { AgentTurnStartRequest } from "../../../gateway/agent-turn/agent-turn-start-request.types.js";
-+import { createInternalAgentTurnFacade } from "../../../gateway/agent-turn/internal-facade.js";
-+import { createRequestGatewayMethodRegistry } from "../../../gateway/server-methods.js";
-+import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
-+import { createGatewayRequestContext } from "../../../gateway/server-request-context.js";
-+import { makeContextParams } from "../../../gateway/server-request-context.test-support.js";
-+import { runSqliteReadSnapshotSync } from "../../../infra/sqlite-transaction.js";
-+import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
-+import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
-+import { getCurrentSessionControllerClaim } from "../../../sessions/session-controller.context.js";
-+import { retireSessionControllerInput, type SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
-+import type { UserTurnTranscriptAdmissionReceipt, UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
-+import { buildRunUserTurnIdempotencyKey } from "../../../sessions/user-turn-transcript.metadata.js";
-+import { withFreshOpenClawAgentDatabaseReadOnly } from "../../../state/openclaw-agent-db-readonly-open.js";
-+import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
-+import { withOpenClawStateReadOnlyLocation } from "../../../state/openclaw-state-db-read-connection.js";
-+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-+import { requesterWakeDriver } from "../completion/subagent-completion-admission.test-helpers.js";
-+import { subagentRuns } from "../registry/subagent-registry-memory.js";
-+import * as queries from "../registry/subagent-registry-queries.js";
-+import { mutateRequesterSettleWakeBatch } from "../registry/subagent-registry-requester-wake-mutation.js";
-+import { createSubagentStoreRunFixture, persistRegistryFixture } from "../registry/subagent-registry-state.fixture.test-support.js";
-+import { rowToSubagentRunRecord } from "../registry/subagent-registry.store.codec.js";
-+import { readSubagentRunRow } from "../registry/subagent-registry.store.sqlite.js";
-+import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
-+import * as observations from "../registry/subagent-requester-delivery.js";
-+import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
-+import * as reservationOwner from "./subagent-announce-controller-source.js";
-+import * as delivery from "./subagent-announce-delivery.js";
-+import { maybeWakeRequesterAfterAllChildrenSettled } from "./subagent-announce.requester-settle-wake.js";
++import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
++import { vi } from "vitest";
++import { checkViewRun, runViews, type Space } from "../../../scripts/qa/chaos-claw/healthy-views.js";
++import { extractObserved, type ProofTrace } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
++import { redactDiagnostic } from "../../../test/vitest/credential-redaction.js";
++import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
++import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
++import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
++import * as transcript from "./session-accessor.sqlite-read.js";
++import { readIdempotencyKeyOwner } from "./session-accessor.sqlite-transcript-identity.js";
++import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 +
-+function need(value: unknown, tag: string): asserts value { if (!value) { throw new Error(tag); } }
-+const H = (s: string) => sha256Hex(JSON.stringify(["selected-consumption-v1", s]));
++const seed = "strict-budget-v1";
++const axes = ["lower", "upper"] as const;
++const space: Space = { name: "strict-window", axes, legal: (bits) => Number.isInteger(bits) && bits >= 0 && bits < 4 };
++const domain = Array.from({ length: 2 ** axes.length }, (_, i) => i);
++const prediction = [0, 1, 2, 3] as const;
 +const eq = isDeepStrictEqual;
-+type Input = SessionControllerInput;
-+type Batch = readonly SubagentRunRecord[];
-+type Envelope = Parameters<typeof delivery.deliverSubagentAnnouncement>[0];
-+type Wake = Parameters<typeof maybeWakeRequesterAfterAllChildrenSettled>[0];
-+type DeliveryFact = Parameters<NonNullable<Wake["recordRequesterDelivery"]>>[1];
-+function factMaterial(fact: DeliveryFact) {
-+  need(fact.state === "consumed" && typeof fact.at === "number" && Number.isSafeInteger(fact.at), "incomplete consumed fact");
-+  return stableStringify(["consumed-fact-v2", JSON.parse(JSON.stringify(fact))]);
++function need(value: unknown, tag: string): asserts value {
++  if (!value) { throw new Error(tag); }
 +}
-+function anchorMaterial(a: TranscriptEntryAnchor) {
-+  return JSON.stringify(["parent-anchor-v2", a.agentId, a.sessionId, a.sessionKey, a.generation,
-+    a.entryId, a.rawSeq, a.effectiveParentId, a.activeMessagePosition, a.idempotencyKey]);
-+}
-+type Step = { op: string; v: string[]; gen: number | null; counts: number[] };
-+const edges: Record<string, string[]> = {
-+  select: ["registry"], reserve: ["select"], install: ["reserve"], envelope: ["install","select"], transition: ["envelope","select"],
-+  start: ["transition","envelope"], claim: ["start"], prepare: ["claim"], waiting: ["transition","prepare"],
-+  ack: ["waiting"], entryCommit: ["prepare","waiting"], entry: ["prepare","install","waiting","entryCommit"], fact: ["entry","select"], append: ["prepare"],
-+  publication: ["fact","transition"], registryRead: ["publication"], parentRead: ["append"],
-+  joined: ["registryRead","parentRead"],
++const hash = (value: unknown) => sha256Hex(JSON.stringify(value));
++const blind = (kind: string, value: string) => hash(["budget-physical-v1", kind, value]);
++type Reader = Parameters<typeof transcript.loadTranscriptEventsFromDatabase>[0];
++type Census = { seq: number; eid: string; image: string }[];
++type Origin = {
++  home: string; ledger: string; logical: string; writes: string[]; addresses: string[]; point: string;
++  q: number; target: string; census: Census; frozen: string;
 +};
-+type Cert = { trace: ProofTrace; journal: Step[]; family: string[][]; seal: string; fresh: string[]; binding: string };
-+function bindJournal(epoch: string, selected: string, generation: number, continuation: string, event: string,
-+  factDigest: string, journal: readonly Step[]) {
-+  return sha256Hex(JSON.stringify(["selected-binding-v3", epoch, selected, generation, continuation, event,
-+    factDigest, journal.map(({ op, v, gen, counts }) => [op, v, gen, counts])]));
++type Entry = { epoch: string; index: number; bits: number; tick: number };
++type Call = Entry & { ledger: string; frozen: string; lo: number; hi: number };
++type Return = Entry & { call: string; rows: string[]; images: string[] };
++type Meter = { entered: number; called: number; returned: number; entries: Entry[]; calls: Call[]; returns: Return[] };
++type Shared = Awaited<ReturnType<typeof runViews>>;
++type Data = { budget: number; epoch: string; origin: Origin; after: string; meter: Meter; shared: Shared };
++type Trial = Data & { result: ReturnType<typeof grade>; binding: string };
++const digestCall = (c: Call) => hash(["budget-call-v1", c.epoch, c.index, c.bits, c.tick, c.ledger, c.frozen, c.lo, c.hi]);
++const digestReturn = (r: Return) => hash(["budget-return-v1", r.epoch, r.index, r.bits, r.tick, r.call, r.rows, r.images]);
++const freeze = (ledger: string, rows: Census) => hash(["budget-census-v1", ledger, rows.map((r) => [r.seq, r.eid, r.image])]);
++const epochOf = (fork: string, b: number, o: Origin) =>
++  hash(["budget-epoch-v1", fork, b, o.home, o.ledger, o.logical, o.target, o.point, o.q, o.frozen]);
++function traceFor(epoch: string, q: number, target: string, c: Call, r: Return): ProofTrace {
++  need(c.epoch === epoch && r.epoch === epoch && c.index === r.index && c.bits === r.bits &&
++    r.call === digestCall(c), "unbound cursor return");
++  const lower = c.lo === q ? 1 : c.lo === q - 2 ? 0 : -1;
++  const upper = c.hi === q ? 1 : c.hi === q + 2 ? 0 : -1;
++  need(lower >= 0 && upper >= 0 && (lower | (upper << 1)) === c.bits, "unbound cursor operands");
++  const roots = [epoch + ":binding", epoch + ":lower-" + lower, epoch + ":upper-" + upper];
++  const goal = epoch + ":" + space.name + "-exact";
++  const read = hash(["budget-query-v1", epoch, target, q, digestCall(c), digestReturn(r)]);
++  return { epoch, goal, roots, firings: [{ rule: "cursor-return", output: goal, inputs: [...roots],
++    source: epoch + ":q" + c.index + "-read-" + read }] };
 +}
-+function audit(c: Cert) {
-+  const s = (name: string) => {
-+    const matching = c.journal.filter((r) => r.op === name);
-+    const [one] = matching;
-+    need(one && matching.length === 1, "missing witness");
-+    return one;
-+  };
-+  need(c.journal.every((j) => j.v.every((v) => /^[0-9a-f]{64}$/u.test(v)) && j.counts.every((v) => Number.isSafeInteger(v) && v >= 0)), "journal type");
-+  const selected = s("select");
-+  const [child, childKey, other, otherKey, answer, otherAnswer, physical, logical] = selected.v;
-+  const g = selected.gen;
-+  need(child && childKey && other && otherKey && answer && answer === otherAnswer && physical && logical &&
-+    child !== other && childKey !== otherKey && g !== null && eq(selected.counts,[2,1,0,0,1]), "offered wave");
-+  const env = s("envelope");
-+  const [ec, ek, ee, el, controller, instance, run, reservation, body] = env.v;
-+  need(ec === child && ek === childKey && ee === physical && el === logical, "selected owner");
-+  need(controller && instance && run && reservation && body && eq(s("install").v,[controller,instance,run,reservation,physical]), "object identity");
-+  const reserved = s("reserve");
-+  need(reserved.gen === g && eq(reserved.counts,[1]) &&
-+    eq(reserved.v,[child,childKey,physical,logical,reservation,run,controller,instance,reservation,run,physical,logical]),
-+    "reservation owner");
-+  for (const op of ["transition","fact","publication","registryRead"]) {
-+    need(s(op).gen === g, "stale generation");
-+    need(eq(s(op).v.slice(0,3), [child,childKey,run]), "selected owner");
++
++function grade(o: Origin, epoch: string, meter: Meter) {
++  const untried: number[] = [], attemptedUnknown: number[] = [];
++  const known: { bits: number; contains: boolean }[] = [];
++  for (const bits of domain) {
++    const entries = meter.entries.filter((e) => e.bits === bits);
++    if (!entries.length) { untried.push(bits); continue; }
++    const [e] = entries, calls = meter.calls.filter((c) => c.bits === bits), returns = meter.returns.filter((r) => r.bits === bits);
++    const [c] = calls, [r] = returns;
++    const lo = bits & 1 ? o.q : o.q - 2, hi = bits & 2 ? o.q : o.q + 2;
++    const wanted = o.census.filter((x) => x.seq > lo && x.seq < hi);
++    if (entries.length !== 1 || calls.length !== 1 || returns.length !== 1 || !e || !c || !r ||
++      e.epoch !== epoch || c.epoch !== epoch || r.epoch !== epoch || c.index !== e.index || r.index !== c.index ||
++      c.ledger !== o.ledger || c.frozen !== o.frozen || c.lo !== lo || c.hi !== hi ||
++      e.tick !== 3 * e.index || c.tick !== e.tick + 1 || r.tick !== c.tick + 1 ||
++      r.call !== digestCall(c) || !Array.isArray(r.rows) || !eq(r.rows,wanted.map((v) => v.eid)) || !eq(r.images,wanted.map((v) => v.image))) {
++      attemptedUnknown.push(bits);
++      continue;
++    }
++    known.push({ bits, contains: r.rows.includes(o.target) });
 +  }
-+  need(eq(s("transition").v,[child,childKey,run,body]) && eq(s("transition").counts,[1,1]), "waiting publication");
-+  need(eq(s("start").v,env.v) && eq(s("claim").v,[controller,instance,run,physical]) &&
-+    eq(s("start").counts,[1,0]) && eq(s("claim").counts,[1]), "object identity");
-+  const [turn, userKey, message] = s("prepare").v;
-+  need(turn === run && userKey && message === body && eq(s("waiting").v,[child,childKey,run,physical,userKey,other]) &&
-+    s("waiting").gen === g && eq(s("waiting").counts,[1,0,0,0]), "pre-persistence");
-+  need(eq(s("ack").v,[run]), "ack identity");
-+  need(eq(s("entry").v,[controller,instance,run]) && eq(s("entry").counts,[1]) &&
-+    eq(s("fact").v.slice(0,3),[child,childKey,run]) && eq(s("fact").counts,[1]) &&
-+    eq(s("publication").counts,[1,1,1]), "observer cardinality");
-+  const [event, key, parent] = s("append").v;
-+  need(event && key === userKey && parent === physical && eq(s("append").counts,[1]), "append identity");
-+  const atEntry = s("entryCommit");
-+  const [logicalTurn, appendAnchor] = s("append").v.slice(3);
-+  const image = s("parentRead").v[6];
-+  const order = (name: string) => c.journal.findIndex((j) => j.op === name);
-+  need(eq(atEntry.counts,[1,1,0]) && order("prepare") < order("entryCommit") && order("waiting") < order("entryCommit") &&
-+    order("entryCommit") < order("entry") && order("entry") < order("fact") && order("fact") < order("append"), "no pre-forward commit");
-+  need(logicalTurn && appendAnchor && image && s("append").v.length === 5 && s("parentRead").v.length === 7 &&
-+    eq(atEntry.v,[run,event,event,userKey,physical,logical,logicalTurn,appendAnchor,appendAnchor,image,child,childKey,body]),
-+    "callback commit mismatch");
-+  const fid = s("fact").v[3];
-+  need(fid && s("fact").v.length === 4 && eq(s("publication").v,[child,childKey,run,fid]) &&
-+    s("registryRead").v.length === 8 && s("registryRead").v[7] === fid, "consumed fact mismatch");
-+  need(eq(s("registryRead").v.slice(0,7),[child,childKey,run,physical,logical,other,otherKey]) &&
-+    eq(s("registryRead").counts,[1,1,0]) && eq(s("parentRead").v.slice(0,6),[event,userKey,physical,child,childKey,body]) &&
-+    eq(s("parentRead").counts,[1]) && eq(s("joined").v,[child,run,event]), "reopened consumption");
-+  const n = (x: string) => c.trace.epoch + ":" + x;
-+  need(eq(c.trace.roots,[n("registry")]) && c.trace.goal === n("joined") &&
-+    eq(c.journal.map((j) => j.op), Object.keys(edges)), "incomplete chain");
-+  const wanted = c.journal.map(({op},i) => ({rule:op, output:n(op), inputs:edges[op]!.map(n), source:n("at-" + i)}));
-+  need(eq(wanted,c.trace.firings), "wrong chain");
-+  need(c.fresh.length === 14 && c.fresh[0] === c.trace.epoch &&
-+    eq(c.fresh.slice(3),[logical,physical,child,childKey,other,otherKey,instance,controller,run,reservation,event]), "physical inventory");
-+  const result = extractObserved(c.trace);
-+  need(result.receipt === c.seal && eq(c.family,result.supports.map((p) => p.members)) &&
-+    eq(c.family,[[n("registry")]]), "extraction");
-+  need(c.binding === bindJournal(c.trace.epoch, child, g, run, event, fid, c.journal), "journal binding mismatch");
-+}
-+function rejects(fn: () => void, tag: string) {
-+  try { fn(); } catch (e) { if (e instanceof Error && e.message === tag) { return; } throw e; }
-+  throw new Error("accepted invalid evidence");
++  const unresolved = [...untried, ...attemptedUnknown].toSorted((a,b) => a-b);
++  const misses = known.filter((k) => !k.contains).map((k) => k.bits);
++  const minima = unresolved.length ? null : misses.filter((x) => !misses.some((y) => y !== x && (y & x) === y));
++  return { known, untried, attemptedUnknown, unresolved, minima };
 +}
 +
-+async function trial() {
-+  return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-+    const parent = { agentId: "main", sessionKey: "agent:main:selected-" + randomUUID(), sessionId: randomUUID(),
-+      storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite") };
-+    const cfg = { session: { store: parent.storePath } };
-+    const entry = { sessionId: parent.sessionId, updatedAt: 1 };
-+    const registryPath = openOpenClawStateDatabase().path;
-+    const epoch = H(state.root), n = (x: string) => epoch + ":" + x;
-+    const journal: Step[] = [], firings: Firing[] = [];
-+    const trace = { epoch, roots:[n("registry")], goal:n("joined"), firings };
-+    function mark(op: string, values: string[], gen: number | null = null, counts: number[] = []) {
-+      const deps = edges[op];
-+      need(deps && !journal.some((j) => j.op === op) && values.every((x) => typeof x === "string" && x.length > 0), "invalid observation");
-+      journal.push({ op, v: values.map(H), gen, counts });
-+      firings.push({ rule:op, output:n(op), inputs:deps.map(n), source:n("at-" + firings.length) });
-+    }
-+    const g = 1;
-+    const success = "Identical child result.";
-+    function child(t: number) {
-+      return createSubagentStoreRunFixture({ runId: randomUUID(), childSessionKey:"agent:main:subagent:" + randomUUID(),
-+        requesterSessionKey:parent.sessionKey, requesterStorePath:parent.storePath, requesterAgentId:"main",
-+        completionRequesterSessionId:parent.sessionId, createdAt:t,
-+        execution:{status:"terminal",startedAt:t+1,endedAt:t+2,outcome:{status:"ok",startedAt:t+1,endedAt:t+2}},
-+        completion:{required:true,resultText:success,capturedAt:t+2,terminalReply:{disposition:"visible",text:success}},
-+        delivery:{status:"pending"}, requesterSettleWake:{status:"pending",attemptCount:0,requesterYieldBatch:true,rearmGeneration:g} });
-+    }
-+    const t0 = Date.now() - 1000;
-+    const mate = child(t0), trigger = child(t0 + 100);
-+    const ids = [trigger.runId,mate.runId];
-+    function owners() {
-+      return withOpenClawStateReadOnlyLocation((reader) => runSqliteReadSnapshotSync(reader.db, () => ids.map((id) => {
-+        const row = readSubagentRunRow(reader, id);
-+        const record = row && rowToSubagentRunRecord(row);
-+        need(record && record.runId === id && record.requesterSessionKey === parent.sessionKey &&
-+          record.completionRequesterSessionId === parent.sessionId && record.requesterStorePath === parent.storePath, "registry scope");
-+        return record;
-+      })), registryPath, registryPath);
-+    }
-+    function parentRead(key: string, admission?: UserTurnTranscriptAdmissionReceipt) {
-+      const res = withFreshOpenClawAgentDatabaseReadOnly((db) => {
-+        const matches = loadTranscriptEventsFromDatabase(db,parent.sessionId).map(asRecord)
-+          .filter((e) => e.type === "message" && readMessageIdempotencyKey(e.message) === key);
-+        const indexed = readIdempotencyKeyOwner(db,parent.sessionId,key);
-+        if (!indexed) { need(!matches.length,"unindexed row"); return undefined; }
-+        const row = readTranscriptEventAtSeqInTransaction(db,parent.sessionId,indexed.seq);
-+        const event = asRecord(row?.event);
-+        need(matches.length === 1 && eq(event,matches[0]) && event.id === indexed.eventId &&
-+          readMessageIdempotencyKey(event.message) === key,"ambiguous parent event");
-+        const active = admission && readActiveTranscriptEntryAnchorInTransaction({
-+          database: db, resolved: resolveSqliteTranscriptScope(parent), entryId: indexed.eventId,
-+        });
-+        if (admission) {
-+          need(active && admission.role === "user" && admission.logicalTurnId && admission.agentId === parent.agentId &&
-+            admission.sessionId === parent.sessionId && admission.sessionKey === parent.sessionKey &&
-+            admission.entryId === indexed.eventId && indexed.seq === admission.rawSeq && row?.seq === indexed.seq &&
-+            admission.idempotencyKey === key && active.idempotencyKey === key &&
-+            sameTranscriptEntryAnchor(admission, active), "callback admission mismatch");
-+        }
-+        return { id:indexed.eventId, m:asRecord(event.message), count:matches.length, active, image:stableStringify(event) };
-+      }, {agentId:parent.agentId,path:parent.storePath},{snapshot:true});
-+      need(res.found,"parent snapshot");
-+      return res.value;
-+    }
-+    const current = (row: SubagentRunRecord) => subagentRuns.get(row.runId);
-+    const ctx = captureOpenClawStateWorkerContext();
-+    const selected = new Set<SubagentRunRecord>();
-+    let envelope: Envelope | undefined;
-+    let saved: Input | undefined;
-+    let reserved: Input | undefined;
-+    const returnedInputs = new Set<Input>();
-+    type Observe = NonNullable<Input["onTranscriptCommitted"]>;
-+    let original: Observe | undefined;
-+    const witnessed = new WeakMap<Input,string>();
-+    const label = (input: Input | undefined) => {
-+      const value = input && witnessed.get(input);
-+      need(value && input === reserved && (!saved || input === saved),"copied controller");
-+      return value;
-+    };
-+    let entries = 0, forwards = 0, facts = 0, writes = 0, published = 0, closed = 0;
-+    let persisting = false, failed = false;
-+    let publication: Promise<void> | undefined;
-+    let committedAtEntry: { event: string; logicalTurn: string; anchor: string; image: string } | undefined;
-+    let originalFactDigest: string | undefined;
-+    let differentAtForCopy: (() => string) | undefined;
-+    const publishedInput: { row: SubagentRunRecord; run: string; gen: number; material: string }[] = [];
-+    let resultId: string | undefined;
-+    let complete = false;
-+    const tally = () => ({entries,forwards,facts,writes,published});
-+    function single(batch: Batch, generation: number | undefined) {
-+      const [row] = batch, [seen] = selected;
-+      need(batch.length === 1 && row && seen && isSameSubagentRunOwner(row, seen) &&
-+        isSameSubagentRunOwner(current(row),row) && row.requesterSettleWake?.rearmGeneration === g &&
-+        generation === g && row.completionRequesterSessionId === parent.sessionId,"foreign batch");
-+      return row;
-+    }
++function bind(t: Data, result: ReturnType<typeof grade>) {
++  const { meter: m, shared: s } = t;
++  return hash(["budget-report-v1", t.epoch, t.budget, t.origin.frozen, t.after, t.origin.writes, t.origin.addresses,
++    m.entered, m.called, m.returned, m.entries.map((e) => [e.epoch,e.index,e.bits,e.tick]),
++    m.calls.map(digestCall), m.returns.map(digestReturn),
++    s.reason, s.reads.map((r) => [r.bits,extractObserved(r.trace).receipt]), result.known.map((k) => [k.bits,k.contains]),
++    result.untried,result.attemptedUnknown,result.unresolved,result.minima]);
++}
 +
-+    setRuntimeConfigSnapshot(cfg);
-+    try {
-+      await upsertSessionEntryCore(parent,entry);
-+      need(!ids.some((id) => subagentRuns.has(id)),"existing child");
-+      const seeds = new Map([[mate.runId,mate],[trigger.runId,trigger]]);
-+      for (const [id,row] of seeds) { subagentRuns.set(id,row); }
-+      persistRegistryFixture(seeds,ids);
-+      const initial = owners();
-+      need(initial.length === 2 && initial.every((r) => r.execution.outcome?.status === "ok" &&
-+        r.completion?.resultText === success && r.requesterSettleWake?.rearmGeneration === g &&
-+        r.requesterSettleWake.batchRunIds === undefined && r.delivery?.requesterDelivery === undefined),"seed state");
-+      const admitted = current(trigger);
-+      need(admitted && current(mate),"missing published seed");
-+      using driver = requesterWakeDriver([]);
-+      const registry = createRequestGatewayMethodRegistry();
-+      const context = createGatewayRequestContext(makeContextParams({getAttachedGatewayMethodRegistry:() => registry}));
-+      context.createAgentTurnFacade = (principal) => createInternalAgentTurnFacade({
-+        ...principal, getContext:() => context,getMethodRegistry:() => registry,
-+      });
-+      const wave = queries.selectConnectedSettledSubagentWave;
-+      using selection = vi.spyOn(queries,"selectConnectedSettledSubagentWave").mockImplementation((offered, origin) => {
-+        const batch = wave(offered,origin);
-+        const [row] = batch, other = offered.find((r) => r.runId !== row?.runId);
-+        need(offered.length === 2 && batch.length === 1 && row && other && row === origin && row === admitted &&
-+          offered.includes(row) && other.runId === mate.runId && other.childSessionKey !== row.childSessionKey &&
-+          offered.every((r) => isSameSubagentRunOwner(r,current(r)) && r.requesterSettleWake?.batchRunIds === undefined &&
-+            r.requesterSettleWake?.rearmGeneration === g && r.execution.outcome?.status === "ok" &&
-+            r.requesterSessionKey === parent.sessionKey && r.completionRequesterSessionId === parent.sessionId) &&
-+          other.execution.endedAt !== undefined && other.execution.endedAt < row.createdAt &&
-+          row.completion?.resultText && other.completion?.resultText === row.completion.resultText, "wave not observed");
-+        selected.add(row);
-+        mark("select",[row.runId,row.childSessionKey,other.runId,other.childSessionKey,row.completion.resultText,
-+          other.completion.resultText,row.completionRequesterSessionId!,row.requesterSessionKey],row.requesterSettleWake!.rearmGeneration!,
-+          [offered.length,batch.length,row.requesterSettleWake!.batchRunIds?.length ?? 0,other.requesterSettleWake!.batchRunIds?.length ?? 0,1]);
-+        return batch;
-+      });
-+      const reserve = reservationOwner.reserveSubagentControllerSource;
-+      using reservationProbe = vi.spyOn(reservationOwner,"reserveSubagentControllerSource").mockImplementation(async (...args) => {
-+        const [owner,batch,continuation] = args;
-+        const [chosen] = selected;
-+        const atCall = { run:owner.runId, childKey:owner.childSessionKey, physical:owner.completionRequesterSessionId,
-+          logical:owner.requesterSessionKey, generation:owner.requesterSettleWake?.rearmGeneration,
-+          ownerMatched: chosen !== undefined && selected.size === 1 && isSameSubagentRunOwner(chosen,owner) &&
-+            isSameSubagentRunOwner(current(owner),owner) && owner.runId === chosen.runId && owner.childSessionKey === chosen.childSessionKey };
-+        const received = await reserve(...args);
-+        if (received) { returnedInputs.add(received); }
-+        need(!reserved && received && atCall.ownerMatched && atCall.generation === g &&
-+          atCall.physical === parent.sessionId && atCall.logical === parent.sessionKey && batch && continuation &&
-+          received.sourceTurnId === batch && received.protocolRunId === continuation && received.target?.incarnation === atCall.physical &&
-+          received.target.sessionKey === atCall.logical && received.mailbox.entries.includes(received), "reservation owner");
-+        reserved = received;
-+        witnessed.set(received,randomUUID());
-+        mark("reserve",[atCall.run,atCall.childKey,atCall.physical,atCall.logical,batch,continuation,label(received),
-+          received.instance.id,received.sourceTurnId,received.protocolRunId,received.target.incarnation,received.target.sessionKey],
-+          atCall.generation,[selected.size]);
-+        return received;
-+      });
-+      const observe = observations.observeSubagentRequesterDelivery;
-+      using install = vi.spyOn(observations,"observeSubagentRequesterDelivery").mockImplementation((input,record) => {
-+        const drain = observe(input,record);
-+        need(!saved && input === reserved && witnessed.has(input) && input.onTranscriptCommitted && input.protocolRunId && input.sourceTurnId &&
-+          input.target?.incarnation === parent.sessionId && input.mailbox.entries.includes(input),"unbound installation");
-+        saved=input; original=input.onTranscriptCommitted;
-+        mark("install",[label(input),input.instance.id,input.protocolRunId,input.sourceTurnId,input.target.incarnation]);
-+        return drain;
-+      });
-+      const send = delivery.deliverSubagentAnnouncement;
-+      using envelopeProbe = vi.spyOn(delivery,"deliverSubagentAnnouncement").mockImplementation((p) => {
-+        const i=p.controllerInput, [one]=p.subagentCompletions ?? [], [chosen]=selected;
-+        need(!envelope && i && label(i) && i.onTranscriptCommitted === original && i.protocolRunId === p.directIdempotencyKey &&
-+          i.protocolRunId && i.sourceTurnId && i.target?.incarnation === parent.sessionId && chosen && one &&
-+          one.runId === chosen.runId && one.sessionKey === chosen.childSessionKey && !one.outcome &&
-+          p.subagentCompletions?.length === 1 && p.sourceSessionKey === one.sessionKey &&
-+          p.sourceTool === "subagent_settle" && p.targetRequesterSessionKey === parent.sessionKey &&
-+          eq(p.settleWakeSourceSessionKeys,[one.sessionKey]) && !p.internalEvents?.length && p.onBeforeDispatch &&
-+          p.triggerMessage.includes(success) && !p.directOrigin?.to && !p.requesterSessionOrigin?.to,"delivery envelope");
-+        envelope=p;
-+        mark("envelope",[one.runId,one.sessionKey,i.target.incarnation,p.targetRequesterSessionKey,label(i),i.instance.id,
-+          i.protocolRunId,i.sourceTurnId,p.triggerMessage]);
-+        return send(p);
-+      });
-+      const handle = async (turn: AgentTurnStartRequest) => {
-+        const env = envelope, input=turn.controllerInput, req=turn.preflight.request, run=turn.preflight.runId;
-+        const [c] = turn.subagentCompletions ?? [], provenance=turn.preflight.inputProvenance;
-+        need(env && input && label(input) && original && input.onTranscriptCommitted === original && c &&
-+          turn.subagentCompletions?.length === 1 && eq(turn.subagentCompletions,env.subagentCompletions) &&
-+          !req.internalEvents?.length && req.deliver === false && !req.attachments?.length && input.sourceTurnId &&
-+          req.idempotencyKey === run && run === input.protocolRunId && req.message === env.triggerMessage &&
-+          req.sessionKey === parent.sessionKey && input.target?.incarnation === parent.sessionId &&
-+          turn.preflight.expectedExistingSessionId === parent.sessionId && provenance?.sourceTool === "subagent_settle" &&
-+          provenance.kind === "inter_session" && provenance.sourceSessionKey === c.sessionKey &&
-+          eq(turn.settleWakeReplay?.sourceSessionKeys,env.settleWakeSourceSessionKeys) && turn.settleWakeReplay,"in-process boundary");
-+        const guard = () => {
-+          turn.admissionSignal?.throwIfAborted(); turn.assertAdmissionCurrent?.();
-+          turn.assertInputCommitAllowed?.(); turn.executionSource?.(); turn.settleWakeReplay!.assertCurrent();
-+        };
-+        guard();
-+        mark("start",[c.runId,c.sessionKey,input.target.incarnation,req.sessionKey,label(input),input.instance.id,
-+          run,input.sourceTurnId,req.message],null,[turn.subagentCompletions.length,req.internalEvents?.length ?? 0]);
-+        const old = original;
-+        let notifyingRecorder: UserTurnTranscriptRecorder | undefined;
-+        const wrapped: Observe = function(incoming) {
-+          entries++;
-+          try { need(persisting && incoming === run && entries === 1 && input === saved,"unbound observer entry");
-+            const admission = notifyingRecorder?.getAdmissionReceipt();
-+            const key = buildRunUserTurnIdempotencyKey(incoming);
-+            need(!committedAtEntry && admission && forwards === 0, "no pre-forward commit");
-+            const hit = parentRead(key,admission);
-+            need(hit && hit.active && hit.m.role === "user", "no pre-forward commit");
-+            const comps = asRecord(hit.m.__openclaw).subagentCompletions;
-+            const completion = Array.isArray(comps) && comps.length === 1 ? asRecord(comps[0]) : undefined;
-+            const provenance = asRecord(hit.m.provenance);
-+            const part = Array.isArray(hit.m.content) && hit.m.content.length === 1 ? asRecord(hit.m.content[0]) : undefined;
-+            const body = typeof hit.m.content === "string" ? hit.m.content : part?.type === "text" ? part.text : undefined;
-+            need(completion && completion.runId === c.runId && completion.sessionKey === c.sessionKey && !completion.outcome &&
-+              provenance.kind === "inter_session" && provenance.sourceTool === "subagent_settle" && provenance.sourceSessionKey === c.sessionKey &&
-+              typeof body === "string" && Buffer.from(body).equals(Buffer.from(req.message)), "wrong callback parent row");
-+            committedAtEntry = { event:hit.id, logicalTurn:admission.logicalTurnId, anchor:anchorMaterial(admission), image:H(hit.image) };
-+            mark("entryCommit",[incoming,admission.entryId,hit.id,readMessageIdempotencyKey(hit.m)!,admission.sessionId,admission.sessionKey,
-+              admission.logicalTurnId,committedAtEntry.anchor,anchorMaterial(hit.active),hit.image,completion.runId,completion.sessionKey,body],
-+              null,[hit.count,entries,forwards]);
-+            mark("entry",[label(input),input.instance.id,incoming],null,[entries]);
-+          } catch { failed=true; }
-+          forwards++;
-+          try { const pending = old.call(input,incoming); if (pending) { void pending.catch(() => { failed=true; }); } return pending; }
-+          catch (error) { failed=true; throw error; }
-+        };
-+        input.onTranscriptCommitted=wrapped;
-+        await withSessionTurn({...parent,target:input.target,controllerInput:input,abortSignal:turn.admissionSignal},async (operation,signal) => {
-+            const claim=getCurrentSessionControllerClaim(), [actual]=claim?.inputs ?? [];
-+            need(operation && claim && claim.inputs.length === 1 && actual === input && actual.protocolRunId === run && actual.target?.incarnation,"requester claim");
-+            mark("claim",[label(actual),actual.instance.id,actual.protocolRunId,actual.target.incarnation],null,[claim.inputs.length]);
-+            const prepared=await prepareAgentRunUserTurn({
-+              cfg:turn.preflight.cfg,client:turn.principal,senderIsOwner:turn.principal?.internal?.operatorRunAuthority?.grant.owner === true,
-+              admittedOperatorAuthority:turn.principal?.internal?.operatorRunAuthority,sessionEntry:entry,request:req,runId:run,
-+              message:req.message,effectiveTranscriptInputText:req.message,images:[],offloadedRefs:[],inputProvenance:provenance,
-+              subagentCompletions:turn.subagentCompletions,resolvedSessionKey:req.sessionKey,admittedSessionId:parent.sessionId,
-+              activeSessionAgentId:parent.agentId,privateCompletion:turn.privateCompletion,replyExpectation:turn.replyExpectation,
-+              canUseInternalRuntimeHandoff:turn.preflight.canUseInternalRuntimeHandoff,suppressVisibleSessionEffects:turn.preflight.suppressVisibleSessionEffects,
-+              requestedPromptPersistenceSuppression:turn.preflight.requestedPromptPersistenceSuppression,abortSignal:signal,
-+              settleWakeReplay:turn.settleWakeReplay,assertCurrent:guard,onTranscriptCommitted:actual.onTranscriptCommitted,
-+              onUserTurnMediaPersisted() {},context,
-+            });
-+            const recorder=prepared.recorder;
-+            notifyingRecorder=recorder;
-+            try {
-+              const k=buildRunUserTurnIdempotencyKey(run), pending=recorder?.getPendingInputMessage?.();
-+              need(recorder && !recorder.hasPersisted() && readMessageIdempotencyKey(pending) === k &&
-+                prepared.message === req.message && pending && actual.onTranscriptCommitted === wrapped,"unbound recorder");
-+              mark("prepare",[run,k,prepared.message]);
-+              const [sel,other]=owners(), fact=sel?.delivery?.requesterDelivery, before=parentRead(k);
-+              need(sel?.runId === c.runId && sel.childSessionKey === c.sessionKey && sel.requesterSettleWake?.rearmGeneration === g &&
-+                other && other.delivery?.requesterDelivery === undefined && fact?.state === "waiting" && fact.runId === run && !before &&
-+                tally().entries === 0 && tally().facts === 0,"no durable waiting baseline");
-+              mark("waiting",[sel.runId,sel.childSessionKey,fact.runId,sel.completionRequesterSessionId!,k,other.runId],
-+                sel.requesterSettleWake.rearmGeneration,[Number(fact.state === "waiting"),Number(Boolean(before)),entries,facts]);
-+              turn.io.emitAcceptance([true,{runId:run,status:"accepted"},undefined],{runId:run});
-+              mark("ack",[run]);
-+              persisting=true;
-+              const append=await recorder.persistApproved();
-+              await recorder.waitForRuntimePersistence();
-+              persisting=false;
-+              need(append?.appended && append.messageId === append.admission.entryId && append.admission.idempotencyKey === k &&
-+                append.admission.sessionId === parent.sessionId && entries === 1 && !failed,"missing persisted input");
-+              resultId=append.messageId;
-+              need(committedAtEntry && committedAtEntry.event === append.messageId &&
-+                committedAtEntry.logicalTurn === append.admission.logicalTurnId &&
-+                committedAtEntry.anchor === anchorMaterial(append.admission), "callback commit mismatch");
-+              mark("append",[append.messageId,append.admission.idempotencyKey,append.admission.sessionId,
-+                append.admission.logicalTurnId,anchorMaterial(append.admission)],null,[1]);
-+              need(publication,"missing consumed write");
-+              await publication;
-+              need(!failed && facts === 1 && writes === 1 && published === 1 && forwards === 1,"consumption not published");
-+              const [seen] = publishedInput;
-+              need(seen && publishedInput.length === 1 && seen.row.runId === c.runId && seen.run === run,"missing published owner");
-+              mark("publication",[seen.row.runId,seen.row.childSessionKey,seen.run,seen.material],seen.gen,[facts,writes,published]);
-+            } finally { persisting=false; prepared.releaseProcessingAbortObserver?.();recorder?.releasePendingInput?.(); }
-+          });
-+          turn.io.emitFinal([true,{status:"ok",inputProcessingCompleted:true,result:{payloads:[{text:"Completion received."}]}},undefined]);
-+      };
-+      // Test seam: stop at startTurn, not at selection, persistence, or registry publication.
-+      using bridge = vi.spyOn(service,"createAgentTurnService").mockImplementation(() => ({startTurn:handle}));
-+      const transition: Wake["transitionBatch"] = async (batch,state,onPublished,waiting) => {
-+        const row = single(batch,state.rearmGeneration);
-+        need(state.status === "dispatching" && eq(state.batchRunIds,[row.runId]) && waiting?.state === "waiting" &&
-+          waiting.runId && state.privateInput?.runId === waiting.runId && state.privateInput.message === envelope?.triggerMessage &&
-+          waiting.runId === saved?.protocolRunId, "wrong waiting transition");
-+        const ok = await mutateRequesterSettleWakeBatch(driver.controller,batch,state.rearmGeneration,
-+          {kind:"transition",state,requesterDelivery:waiting},ctx,{},onPublished);
-+        need(ok,"waiting unpublished");
-+        mark("transition",[row.runId,row.childSessionKey,waiting.runId,state.privateInput.message],state.rearmGeneration!,
-+          [batch.length,Number(ok)]);
-+      };
-+      const record: NonNullable<Wake["recordRequesterDelivery"]> = (batch,fact,onPublished) => {
-+        facts++;
-+        const write = (async () => {
-+          const row = single(batch,batch[0]?.requesterSettleWake?.rearmGeneration);
-+          need(persisting && entries === 1 && forwards === 1 && facts === 1 && !publication &&
-+            fact.state === "consumed" && fact.runId === saved?.protocolRunId && typeof fact.at === "number","unbound consumed fact");
-+          const gen=row.requesterSettleWake!.rearmGeneration!;
-+          const material = factMaterial(fact);
-+          originalFactDigest = H(material);
-+          const originalForCopy = { ...fact, at:fact.at };
-+          differentAtForCopy = () => H(factMaterial({ ...originalForCopy, at:originalForCopy.at === 0 ? 1 : 0 }));
-+          mark("fact",[row.runId,row.childSessionKey,fact.runId,material],gen,[facts]);
-+          writes++;
-+          const ok = await mutateRequesterSettleWakeBatch(driver.controller,batch,gen,{kind:"requesterDelivery",fact},ctx,{},(rows) => {
-+            onPublished(rows);
-+            const fresh=single(rows,gen), stored=fresh.delivery?.requesterDelivery;
-+            need(stored?.state === "consumed" && stored.runId === fact.runId && fresh.requesterSettleWake?.rearmGeneration === gen,
-+              "wrong published member");
-+            const materialAtPublication = factMaterial(stored);
-+            need(H(materialAtPublication) === originalFactDigest, "consumed fact mismatch");
-+            publishedInput.push({row:fresh,run:stored.runId,gen,material:materialAtPublication});
-+          });
-+          need(ok,"consumption unpublished");
-+          published++;
-+        })();
-+        void write.catch(() => { failed=true; });
-+        publication ??= write;
-+        return write;
-+      };
-+      const finish: Wake["completeBatch"] = async (batch,gen,outcome,after) => {
-+        const observed=single(batch,gen);
-+        closed++;
-+        need(closed === 1 && gen === g && outcome?.path === "direct" && resultId && saved?.protocolRunId && publication && !failed,"early cleanup");
-+        await publication;
-+        const [sel,other]=owners(), run=saved.protocolRunId;
-+        const fact=sel?.delivery?.requesterDelivery, otherWake=other?.requesterSettleWake;
-+        need(sel && sel.runId === observed.runId && sel.childSessionKey === observed.childSessionKey &&
-+          sel.requesterSettleWake?.rearmGeneration === gen && eq(sel.requesterSettleWake?.batchRunIds,[observed.runId]) &&
-+          fact?.state === "consumed" && fact.runId === run && sel.completionRequesterSessionId === parent.sessionId &&
-+          other?.runId === mate.runId && other.childSessionKey === mate.childSessionKey &&
-+          otherWake?.rearmGeneration === gen && otherWake?.batchRunIds === undefined &&
-+          other.delivery?.requesterDelivery === undefined,"reopened child mismatch");
-+        const materialAtReopen = factMaterial(fact);
-+        need(H(materialAtReopen) === originalFactDigest && publishedInput[0]?.material === materialAtReopen,
-+          "consumed fact mismatch");
-+        mark("registryRead",[sel.runId,sel.childSessionKey,fact.runId,sel.completionRequesterSessionId,
-+          sel.requesterSessionKey,other.runId,other.childSessionKey,materialAtReopen],gen!,[batch.length,Number(fact.state === "consumed"),Number(Boolean(other.delivery?.requesterDelivery))]);
-+        const key=buildRunUserTurnIdempotencyKey(fact.runId), parentRow=parentRead(key);
-+        need(parentRow && parentRow.id === resultId && parentRow.m.role === "user" && committedAtEntry &&
-+          parentRow.id === committedAtEntry.event && H(parentRow.image) === committedAtEntry.image,"missing committed occurrence");
-+        const m=parentRow.m, src=asRecord(m.provenance), comps=asRecord(m.__openclaw).subagentCompletions;
-+        const first=Array.isArray(comps) ? asRecord(comps[0]) : {};
-+        const part=Array.isArray(m.content) && m.content.length === 1 ? asRecord(m.content[0]) : undefined;
-+        const body=typeof m.content === "string" ? m.content : part?.type === "text" ? part.text : undefined;
-+        need(Array.isArray(comps) && comps.length === 1 && first.runId === sel.runId && first.sessionKey === sel.childSessionKey &&
-+          !first.outcome && src.kind === "inter_session" && src.sourceTool === "subagent_settle" &&
-+          src.sourceSessionKey === first.sessionKey && typeof body === "string" && envelope &&
-+          Buffer.from(body).equals(Buffer.from(envelope.triggerMessage)),"parent projection");
-+        mark("parentRead",[parentRow.id,readMessageIdempotencyKey(m)!,parent.sessionId,first.runId,src.sourceSessionKey,body,parentRow.image],null,[parentRow.count]);
-+        mark("joined",[sel.runId,fact.runId,parentRow.id]);
-+        complete = await mutateRequesterSettleWakeBatch(driver.controller,batch,gen,{kind:"settle",outcome},ctx,{});
-+        need(complete,"cleanup unpublished");
-+        await after?.();
-+      };
-+      const woke=await withPluginRuntimeGatewayRequestScope({
-+        context,client:createSyntheticPluginRuntimeClient(),isWebchatConnect:() => false,
-+      }, () => maybeWakeRequesterAfterAllChildrenSettled({
-+        requesterSessionKey:parent.sessionKey,settledEntry:admitted,
-+        isSourceCurrent:() => isSameSubagentRunOwner(current(admitted),admitted),
-+        transitionBatch:transition,recordRequesterDelivery:record,completeBatch:finish,
-+      }));
-+      need(woke && complete && closed === 1 && !failed && entries === 1 && forwards === 1 &&
-+        facts === 1 && writes === 1 && published === 1 && bridge.mock.calls.length === 1 &&
-+        selection.mock.calls.length === 1 && reservationProbe.mock.calls.length === 1 && install.mock.calls.length === 1 && envelopeProbe.mock.calls.length === 1,"unqualified delivery");
-+      const evidence=extractObserved(trace);
-+      need(saved && saved.protocolRunId && saved.sourceTurnId && resultId,"missing final bindings");
-+      need(originalFactDigest, "missing original fact digest");
-+      const binding = bindJournal(epoch, H(admitted.runId), g, H(saved.protocolRunId), H(resultId), originalFactDigest, journal);
-+      const cert: Cert = { trace, journal, binding, seal:evidence.receipt, family:evidence.supports.map((s) => [...s.members]),
-+        fresh:[epoch,H(registryPath),H(parent.storePath),H(parent.sessionKey),H(parent.sessionId),H(admitted.runId),
-+          H(admitted.childSessionKey),H(mate.runId),H(mate.childSessionKey),H(saved.instance.id),H(label(saved)),
-+          H(saved.protocolRunId),H(saved.sourceTurnId),H(resultId)] };
-+      need(!saved.mailbox.entries.includes(saved),"reservation not drained");
-+      audit(cert);
-+      const change = (op: string) => {
-+        const c=structuredClone(cert), row=c.journal.find((j) => j.op === op);
-+        need(row,"copy missing stage");
-+        return { c,row };
-+      };
-+      const swap=change("envelope"); swap.row.v[0]=H(mate.runId); swap.row.v[1]=H(mate.childSessionKey);
-+      rejects(() => audit(swap.c),"selected owner");
-+      const wrongReservation=change("reserve");
-+      wrongReservation.row.v[0]=H(mate.runId); wrongReservation.row.v[1]=H(mate.childSessionKey);
-+      rejects(() => audit(wrongReservation.c),"reservation owner");
-+      const early=change("entryCommit");
-+      early.row.counts=[0,1,0]; early.row.v=[];
-+      rejects(() => audit(early.c),"no pre-forward commit");
-+      const late=structuredClone(cert);
-+      const at=late.journal.findIndex((j) => j.op === "entryCommit"), [moved]=late.journal.splice(at,1);
-+      need(moved,"missing commit observation");
-+      late.journal.splice(late.journal.findIndex((j) => j.op === "append")+1,0,moved);
-+      late.trace={...late.trace,firings:late.journal.map(({op},i) => ({
-+        rule:op,output:n(op),inputs:edges[op]!.map(n),source:n("at-"+i),
-+      }))};
-+      rejects(() => audit(late),"no pre-forward commit");
-+      rejects(() => { extractObserved(late.trace); },"missing, foreign or future premise");
-+      const replacement=differentAtForCopy?.();
-+      need(replacement && originalFactDigest && replacement !== originalFactDigest,"missing fact control");
-+      for (const stages of [["registryRead"],["publication","registryRead"]]) {
-+        const changed=structuredClone(cert);
-+        for (const name of stages) {
-+          const row=changed.journal.find((j) => j.op === name);
-+          need(row,"missing receipt stage");
-+          row.v[row.v.length-1]=replacement;
-+        }
-+        rejects(() => audit(changed),"consumed fact mismatch");
-+      }
-+      const stale=change("fact"); stale.row.gen=(stale.row.gen ?? 0)+1;
-+      rejects(() => audit(stale.c),"stale generation");
-+      const handleCopy={...saved};
-+      rejects(() => label(handleCopy),"copied controller");
-+      const cloned=change("claim"); cloned.row.v[0]=H(randomUUID());
-+      rejects(() => audit(cloned.c),"object identity");
-+      const ack=structuredClone(cert); ack.journal=ack.journal.slice(0,ack.journal.findIndex((s) => s.op === "ack")+1);
-+      ack.trace={...ack.trace,firings:ack.trace.firings.slice(0,ack.journal.length)};
-+      rejects(() => audit(ack),"missing witness");
-+      rejects(() => { extractObserved(ack.trace); },"no witnessed derivation");
-+      return cert;
-+    } finally {
-+      try { await publication; } finally {
-+        if (saved && original) { saved.onTranscriptCommitted=original; }
-+        for (const input of returnedInputs) {
-+          if (!input.custody.rpcAdopted && input.mailbox.entries.includes(input)) { retireSessionControllerInput(input); }
-+        }
-+        for (const id of ids) { subagentRuns.delete(id); }
-+        clearRuntimeConfigSnapshot();
-+      }
-+    }
++function audit(fork: string, t: Trial) {
++  const {budget: b, epoch, origin: o, meter: m, shared: s} = t;
++  need(Number.isSafeInteger(b) && b >= 0 && b <= 4 && epochOf(fork,b,o) === epoch, "foreign ledger");
++  need(o.frozen === freeze(o.ledger,o.census) && o.frozen === t.after && o.census.length >= 3 &&
++    o.census.every((row,i) => Number.isSafeInteger(row.seq) && (i === 0 || o.census[i-1]!.seq < row.seq)) &&
++    new Set(o.census.map((x) => x.eid)).size === o.census.length, "unstable census");
++  need(o.writes.length === 3 && new Set(o.writes).size === 3 && o.addresses.length === 3 &&
++    new Set(o.addresses).size === 3 && o.point === o.addresses[1] && o.target === o.writes[1] &&
++    eq(o.census.filter((x) => x.seq > o.q - 2 && x.seq < o.q + 2).map((x) => [x.seq,x.eid]),
++      o.writes.map((eid,i) => [o.q - 1 + i,eid])), "unbound consecutive events");
++  need([m.entered,m.called,m.returned,m.entries.length,m.calls.length,m.returns.length,s.reads.length]
++    .every((count) => count === b), "cutoff cardinality");
++  const g = grade(o,epoch,m);
++  need(g.attemptedUnknown.length === 0 && g.known.length === b && eq(g,t.result), "unvalidated return");
++  for (const [i,reading] of s.reads.entries()) {
++    const e = m.entries[i], c = m.calls[i], r = m.returns[i];
++    need(e && c && r && e.index === i && c.index === i && r.index === i &&
++      e.bits === reading.bits && c.bits === e.bits && r.bits === e.bits &&
++      eq(reading.trace, traceFor(epoch,o.q,o.target,c,r)), "wrong read evidence");
++    const proof = extractObserved(reading.trace);
++    need(proof.supports.length === 1 && eq(proof.supports[0]?.members, reading.trace.roots.toSorted()), "wrong query proof");
++  }
++  checkViewRun(space,epoch,seed,b,s);
++  need(eq(s.reads.map((r) => r.bits),prediction.slice(0,b)) && eq(s.plan.open,g.untried) &&
++    s.reason === (b === 4 ? "views-exhausted" : "budget") &&
++    eq(g.minima,b === 4 ? [1,2] : null), "wrong finite stop");
++  need(bind(t,g) === t.binding, "report binding");
++}
++
++function census(db: Reader, ledger: string) {
++  return transcript.readTranscriptEventRows(db, ledger).map(({seq,eventJson}) => {
++    const event = asRecord(JSON.parse(eventJson));
++    need(typeof event.id === "string" && event.id && Number.isSafeInteger(seq), "missing event identity");
++    return { seq, eid: blind("event",event.id), image: sha256Hex(stableStringify(event)), event };
 +  });
 +}
++const withoutPayload = ({seq,eid,image}: Census[number]) => ({seq,eid,image});
 +
-+it("joins selected child wake to durable parent consumption", async ({ task }) => {
-+  vi.useRealTimers();
-+  const first=await trial(), replay=await trial();
-+  const all=[...first.fresh,...replay.fresh];
-+  need(all.length === 28 && all.every((v) => /^[0-9a-f]{64}$/u.test(v)) &&
-+    new Set(all).size === all.length && first.seal !== replay.seal && verifyFreshTrace(first.trace,replay.trace),"nonfresh replay");
-+  const spliced = structuredClone({ first, replay });
-+  need(first.binding !== replay.binding, "nonfresh journal binding");
-+  for (const [op, index] of [["fact", 3], ["publication", 3], ["registryRead", 7]] as const) {
-+    const left = spliced.first.journal.find((row) => row.op === op);
-+    const right = spliced.replay.journal.find((row) => row.op === op);
-+    const a = left?.v[index], b = right?.v[index];
-+    need(left && right && a && b && a !== b, "missing two-way control");
-+    left.v[index] = b;
-+    right.v[index] = a;
++async function runBudget(fork: string, budget: number): Promise<Trial> {
++  const m: Meter = { entered: 0, called: 0, returned: 0, entries: [], calls: [], returns: [] };
++  let restore: (() => void) | undefined;
++  try {
++    const data = await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
++      const scope = { agentId: "main", sessionKey: "agent:main:window-" + randomUUID(),
++        sessionId: randomUUID(), storePath: path.join(state.agentDir("main"),"openclaw-agent.sqlite") };
++      const options = { agentId: scope.agentId, path: scope.storePath };
++      function snapshot<T>(read: (db: Reader) => T): T {
++        const got = withFreshOpenClawAgentDatabaseReadOnly((db) => {
++          need(db.path === scope.storePath, "wrong database");
++          return read(db);
++        }, options, { snapshot: true });
++        need(got.found, "missing database snapshot");
++        return got.value;
++      }
++      await upsertSessionEntryCore(scope,{sessionId:scope.sessionId,updatedAt:1});
++      const ids: string[] = [], keys: string[] = [];
++      const text = "An ordinary transcript row.";
++      for (let i = 0; i < 3; i++) {
++        const key = randomUUID() + ":user";
++        const added = await appendTranscriptMessage(scope,{message:{
++          role:"user",content:text,idempotencyKey:key,timestamp:1,
++        }});
++        need(added.appended && added.messageId && !ids.includes(added.messageId), "expected a fresh append");
++        ids.push(added.messageId);
++        keys.push(key);
++      }
++      const origin: Origin = snapshot((db) => {
++        const rows = census(db,scope.sessionId);
++        for (const [i,id] of ids.entries()) {
++          const matches = rows.filter(({event}) => event.id === id);
++          const [one] = matches, message = asRecord(one?.event.message);
++          need(one && matches.length === 1 && one.event.type === "message" && message.role === "user" &&
++            readMessageIdempotencyKey(message) === keys[i] && message.content === text, "unbound append");
++        }
++        const key = keys[1];
++        need(key, "missing target key");
++        const point = readIdempotencyKeyOwner(db,scope.sessionId,key);
++        const target = rows.find((r) => r.event.id === point?.eventId);
++        need(point && target && target.seq === point.seq && point.eventId === ids[1], "target lookup");
++        const place = blind("ledger",scope.sessionId), raw = rows.map(withoutPayload);
++        need(eq(raw.filter((r) => r.seq > point.seq - 2 && r.seq < point.seq + 2).map((r) => [r.seq,r.eid]),
++          ids.map((id,i) => [point.seq - 1 + i,blind("event",id)])), "nonconsecutive triple");
++        return { home:blind("store",scope.storePath),ledger:place,logical:blind("logical",scope.sessionKey),
++          writes:ids.map((id) => blind("event",id)),addresses:keys.map((k) => blind("addr",k)),
++          point:blind("addr",key), q:point.seq,target:blind("event",point.eventId),census:raw,frozen:freeze(place,raw) };
++      });
++      const epoch = epochOf(fork,budget,origin);
++      let tick = 0;
++      let active: {e: Entry; db: Reader; frozen: string} | undefined;
++      const observed = new WeakMap<object,{c:Call;r:Return}>();
++      const stock = transcript.loadTranscriptEventsFromDatabase;
++      const spy = vi.spyOn(transcript,"loadTranscriptEventsFromDatabase").mockImplementation((...args) => {
++        m.called++;
++        const t = tick++;
++        const [db,place,opts] = args, lo = opts?.afterEventSeq, hi = opts?.beforeEventSeq;
++        need(active && m.called <= budget && db === active.db && place === scope.sessionId && opts &&
++          eq(Object.keys(opts).toSorted(),["afterEventSeq","beforeEventSeq"]) &&
++          typeof lo === "number" && Number.isSafeInteger(lo) && typeof hi === "number" && Number.isSafeInteger(hi), "unmetered cursor call");
++        const c: Call = { ...active.e, tick:t, ledger:blind("ledger",place),frozen:active.frozen,lo,hi };
++        m.calls.push(c);
++        const rows = stock(...args);
++        m.returned++;
++        const rt = tick++;
++        need(Array.isArray(rows) && !observed.has(rows), "missing stock return");
++        const r: Return = { epoch,index:c.index,bits:c.bits,tick:rt,call:digestCall(c),rows:rows.map((row) => {
++          const {id} = asRecord(row);
++          need(typeof id === "string" && id, "unkeyed return");
++          return blind("event",id);
++        }),images:rows.map((row) => sha256Hex(stableStringify(row))) };
++        m.returns.push(r);
++        observed.set(rows,{c,r});
++        return rows;
++      });
++      restore = () => spy.mockRestore();
++      const evaluate = async (bits: number, index: number): Promise<ProofTrace> => {
++        m.entered++;
++        const e = { epoch,index,bits,tick:tick++ };
++        m.entries.push(e);
++        need(m.entered <= budget && !active && index === m.entered - 1 && space.legal(bits), "unexpected evaluator entry");
++        return snapshot((db) => {
++          const current = census(db,scope.sessionId).map(withoutPayload);
++          need(eq(origin.census,current), "ledger changed before query");
++          active = {e,db,frozen:freeze(origin.ledger,current)};
++          try {
++            const result = transcript.loadTranscriptEventsFromDatabase(db,scope.sessionId,{
++              afterEventSeq: bits & 1 ? origin.q : origin.q - 2,
++              beforeEventSeq: bits & 2 ? origin.q : origin.q + 2,
++            });
++            const witness = observed.get(result);
++            need(witness && m.called === m.entered && m.returned === m.called, "no observed stock query");
++            observed.delete(result);
++            return traceFor(epoch,origin.q,origin.target,witness.c,witness.r);
++          } finally {
++            active = undefined;
++          }
++        });
++      };
++      const shared = await runViews(space,epoch,seed,budget,evaluate);
++      const after = snapshot((db) => freeze(origin.ledger,census(db,scope.sessionId).map(withoutPayload)));
++      return {budget,epoch,origin,after,meter:m,shared};
++    });
++    need([m.entered,m.called,m.returned,m.entries.length,m.calls.length,m.returns.length]
++      .every((count) => count === budget), "post-teardown cutoff");
++    const result = grade(data.origin,data.epoch,m);
++    const trial: Trial = {...data,result,binding:bind(data,result)};
++    audit(fork,trial);
++    return trial;
++  } finally {
++    restore?.();
 +  }
-+  rejects(() => audit(spliced.first), "journal binding mismatch");
-+  rejects(() => audit(spliced.replay), "journal binding mismatch");
-+  const metadata={selectedConsumption03:{version:3,first,replay}};
-+  const copy=structuredClone(metadata), encoded=JSON.stringify(metadata);
-+  need(Buffer.byteLength(encoded) <= 100_000 && eq(metadata,JSON.parse(encoded)),"metadata transport");
++}
++
++function rejects(f: () => void, tag: string) {
++  try { f(); } catch (error) { if (error instanceof Error && error.message === tag) { return; } throw error; }
++  throw new Error("accepted altered evidence");
++}
++export async function observeBudgetStops() {
++  const fork = blind("invocation",randomUUID());
++  const trials: Trial[] = [];
++  for (const budget of [0,1,2,3,4]) {
++    trials.push(await runBudget(fork,budget));
++  }
++  const [zero,one,two,,full] = trials;
++  need(zero && one && two && full && trials.every((t,i) => t.budget === i), "missing budget");
++  for (const values of [
++    trials.map((t) => t.origin.home), trials.map((t) => t.origin.logical), trials.map((t) => t.origin.ledger),
++    trials.flatMap((t) => t.origin.census.map((r) => r.eid)), trials.flatMap((t) => t.origin.addresses),
++    trials.map((t) => t.epoch), trials.map((t) => t.binding),
++  ]) {
++    need(values.every((v) => /^[0-9a-f]{64}$/u.test(v)) && new Set(values).size === values.length, "nonfresh budget");
++  }
++  for (const short of trials.slice(0,4)) {
++    rejects(() => audit(fork,{...short,meter:structuredClone(full.meter)}), "cutoff cardinality");
++  }
++  const extra = structuredClone(one);
++  extra.meter.entered++;
++  rejects(() => audit(fork,extra), "cutoff cardinality");
++  const contrary = structuredClone(full);
++  const last = contrary.meter.returns.at(-1), first = contrary.meter.returns[0];
++  need(last && first && last.bits === 3 && last.rows.length === 0, "missing actual empty return");
++  last.rows = [...first.rows]; last.images = [...first.images];
++  rejects(() => audit(fork,contrary), "unvalidated return");
++  for (const original of [two,full]) {
++    const absent = structuredClone(original);
++    const removed = absent.meter.returns.pop();
++    need(removed, "missing negative operand");
++    absent.meter.returned--;
++    const incomplete = grade(absent.origin,absent.epoch,absent.meter);
++    need(eq(incomplete.attemptedUnknown,[removed.bits]) && eq(incomplete.untried,original.result.untried) &&
++      eq(incomplete.unresolved,[removed.bits,...original.result.untried].toSorted((a,b) => a-b)) &&
++      incomplete.minima === null, "unknown misclassified");
++    rejects(() => audit(fork,absent), "cutoff cardinality");
++  }
++  const mixed = structuredClone(one), foreign = structuredClone(full.meter.returns[0]);
++  need(foreign && foreign.bits === mixed.meter.entries[0]?.bits, "foreign prefix missing");
++  mixed.meter.returns[0] = foreign;
++  rejects(() => audit(fork,mixed), "unvalidated return");
++  const totals = trials.reduce((a,t) => ({entered:a.entered + t.meter.entered,called:a.called + t.meter.called,
++    returned:a.returned + t.meter.returned}), {entered:0,called:0,returned:0});
++  need(totals.entered === 10 && totals.called === 10 && totals.returned === 10, "process cutoff");
++  const metadata = {budgetStops01:{version:1,fork,pid:blind("process",String(process.pid)),seed,axes:[...axes],trials,totals}};
++  const copy = structuredClone(metadata), encoded = JSON.stringify(metadata);
++  need(Buffer.byteLength(encoded) <= 180_000 && eq(metadata,JSON.parse(encoded)), "nonportable evidence");
 +  redactDiagnostic(copy);
-+  need(eq(copy,metadata) && JSON.stringify(copy) === encoded,"incompatible redaction");
-+  Object.assign(task.meta,metadata);
-+}, 120_000);
++  need(eq(copy,metadata) && JSON.stringify(copy) === encoded, "incompatible stock redaction");
++  return metadata;
++}
+diff --git a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
+index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..54cdd5f430003939474c615fee187c40ffe29bec 100644
+--- a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
++++ b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
+@@ -181,6 +181,11 @@ afterEach(async () => {
+   await close();
+ });
+
++it("stops the shared generator before the next transcript read at every budget", async ({ task }) => {
++  const { observeBudgetStops } = await import("./session-accessor.budget-stops.test-support.js");
++  Object.assign(task.meta, await observeBudgetStops());
++}, 600_000);
++
+ it("retries display-only input after its receipt is retired without accepting changed text", async () => {
+   const runId = "display-only-retry";
+   const source = await stage(runId);
