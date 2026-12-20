@@ -204,6 +204,21 @@ describe("pw-tools-core", () => {
     await expect(fs.readFile(next.path, "utf8")).resolves.toBe("next download");
   });
 
+  it("rejects a missing saved file without losing the next download", async () => {
+    createDownloadEventHarness();
+    const missing = await savedDownload(downloadEvent(writer("missing"), "missing.bin"));
+    const next = await savedDownload(downloadEvent(writer("next"), "next.bin"), "next");
+    await fs.rm((await missing.saved).path);
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [missing, next],
+    });
+
+    await expect(waitForDownload()).rejects.toThrow("Saved download is no longer available");
+    const recovered = await waitForDownload();
+    expect(recovered).toEqual(await next.saved);
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("next");
+  });
+
   it.each(["policy denial", "temporary DNS failure"])(
     "continues recovery after a %s",
     async (mode) => {

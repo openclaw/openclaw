@@ -47,7 +47,9 @@ the existing timeout and cancellation still apply.
 
 Explicit download paths and `trace stop --out` preserve filename whitespace where the filesystem supports it. Quote these paths, for example `openclaw browser download <ref> " report.pdf "`. Output paths must stay inside their managed download or trace directory.
 
-If saving a download fails, OpenClaw requests cancellation of the transfer and reports the original save error. Correct the output path or filesystem problem before starting a new download.
+If saving a new download fails, OpenClaw requests cancellation of the transfer and reports the original save error. Correct the output path or filesystem problem before starting a new download.
+
+If a saved file was moved or deleted before recovery, `waitfordownload` reports an error and skips that entry. Run it again to check for another download.
 
 If a page closes before its next download starts, the pending download wait rejects
 immediately. Accepted downloads keep their existing save and cancellation behavior.

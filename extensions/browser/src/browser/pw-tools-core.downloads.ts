@@ -1,6 +1,7 @@
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
+  fileExists,
   isPrivateNetworkAllowedByPolicy,
   normalizeHostname,
 } from "openclaw/plugin-sdk/security-runtime";
@@ -370,7 +371,11 @@ export async function waitForDownloadViaPlaywright(
       ...navigationPolicy,
       pendingDownload,
     });
-    return await capture.promise;
+    const result = await capture.promise;
+    if (pendingDownload && !fileExists(result.path)) {
+      throw new Error("Saved download is no longer available");
+    }
+    return result;
   };
   if (!hasInteractionNavigationPolicy(navigationPolicy)) {
     return await waitForCapture();
