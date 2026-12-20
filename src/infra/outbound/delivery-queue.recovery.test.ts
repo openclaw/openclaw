@@ -1019,6 +1019,75 @@ describe("delivery-queue recovery", () => {
     cause: new Error("provider rejected before dispatch"),
     retryable: false,
   });
+  it.each(["unresolved", "not_sent", "staged"] as const)(
+    "audits a permanent refusal against the original thread send after restart (%s)",
+    async (status) => {
+      const id = "pending-final-replay-audit";
+      const { completion } = await pendingFinal(id, {
+        threadId: "007",
+        maxRetries: 2,
+        retryAmbiguousFinalText: true,
+      });
+      const reconcile = status === "staged" ? undefined : reconcileAs({ status });
+      if (status === "staged") {
+        const [entry] = await loadPendingDeliveries(tmpDir());
+        assert(entry);
+        // Reopen an older settlement with conflicting audit evidence.
+        const settlement = {
+          error: permanentRejection.message,
+          outcome: "unknown" as const,
+          unknownSendCleanup: true as const,
+          terminals: [
+            {
+              payloadIndex: 0,
+              terminal: { outcome: "failed" as const, failureStage: "platform_send" as const },
+            },
+          ],
+        };
+        expect(
+          await deliveryQueueStorage.stageDeliveryFailureSettlement(entry, settlement, tmpDir()),
+        ).toBeDefined();
+      } else {
+        const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+        assert(claim);
+        await reserveDeliveryAttempt(id, 2, tmpDir(), claim);
+        await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claim);
+      }
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads: true },
+      });
+      await closeStateDatabaseForTest();
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      deliver = vi.fn().mockRejectedValue(deliveryFailure("reply failed", permanentRejection));
+      const { result } = await recover({ deliver });
+      expect(result).toEqual(
+        status === "staged" ? RECOVERY_SUMMARY.empty : RECOVERY_SUMMARY.failed,
+      );
+      await expectRemoved(id);
+      await closeConversationAgentDatabases();
+      await closeStateDatabaseForTest();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      unsubscribe();
+      expect(deliver).toHaveBeenCalledTimes(status === "staged" ? 0 : 1);
+      if (reconcile) {
+        expect(reconcile).toHaveBeenCalledOnce();
+      }
+      const confirmed = status === "not_sent";
+      expect(
+        loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
+      ).toEqual([{ id, state: confirmed ? "suppressed" : "unknown" }]);
+      expect(drainSystemEvents(completion.sessionKey)).toEqual(
+        confirmed ? [expect.stringContaining(permanentRejection.message)] : [],
+      );
+      const outcome = confirmed ? "failed" : "unknown";
+      expectPayloadAudits(
+        auditEvents.filter((event) => event.action === "message.outbound.finished"),
+        id,
+        [{ outcome, status: outcome, failureStage: confirmed ? "platform_send" : "queue" }],
+      );
+    },
+  );
   const ambiguousRead = Object.assign(new Error("read ECONNRESET"), {
     code: "ECONNRESET",
     syscall: "read",

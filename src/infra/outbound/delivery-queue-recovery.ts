@@ -269,21 +269,30 @@ async function settleQueuedFailure(
     claimedAttemptId?: string;
     rejectionError?: string;
     events?: readonly IndexedMessageSentEvent[];
-    terminals?: ReturnType<typeof failedOutboundAuditTerminals>;
+    failedTerminals?: () => ReturnType<typeof failedOutboundAuditTerminals>;
   },
   stateContext: DeliveryQueueStateContext,
 ): Promise<"moved-to-failed" | "failed" | "already-gone"> {
   let terminalized = false;
   try {
-    const priorUnknown = params.entry.priorSendUnconfirmed === true;
-    const unknownSend = priorUnknown || needsUnknownSendReconciliation(params.entry);
+    const activeSend = needsUnknownSendReconciliation(params.entry);
+    // Older rows only count reservations. Reconciliation can rule out the
+    // active send, but cannot establish what happened on earlier attempts.
+    const priorUnknown =
+      params.entry.priorSendUnconfirmed ??
+      resolveDeliveryQueueAttemptCount(params.entry) > (activeSend ? 1 : 0);
     const settlement: DeliveryFailureSettlement = params.entry.settlement ?? {
       error: params.error,
-      ...(params.terminals ? { terminals: params.terminals } : {}),
-      ...(unknownSend ? { unknownSendCleanup: true as const } : {}),
-      ...(params.rejectionError !== undefined && !priorUnknown
-        ? { outcome: "failed" as const, rejectionError: params.rejectionError }
-        : { outcome: unknownSend ? ("unknown" as const) : ("failed" as const) }),
+      ...(activeSend || priorUnknown ? { unknownSendCleanup: true as const } : {}),
+      ...(priorUnknown || (activeSend && params.rejectionError === undefined)
+        ? { outcome: "unknown" as const }
+        : {
+            outcome: "failed" as const,
+            ...(params.rejectionError !== undefined
+              ? { rejectionError: params.rejectionError }
+              : {}),
+            ...(params.failedTerminals ? { terminals: params.failedTerminals() } : {}),
+          }),
     };
     const entry = await stageDeliveryFailureSettlement(
       params.entry,
@@ -326,7 +335,9 @@ async function settleQueuedFailure(
       emitRecoveredTerminalEvents(entry, { error: settlement.error, collected: params.events });
       emitQueuedAuditTerminals(
         entry,
-        settlement.terminals ??
+        // A staged row from an older build may still contain the failed
+        // retry's terminals even though the original send is unconfirmed.
+        (settlement.outcome === "failed" ? settlement.terminals : undefined) ??
           (() =>
             uniformOutboundAuditTerminals(entry.preparedBatch.sourcePayloadCount, {
               outcome: settlement.outcome,
@@ -995,12 +1006,13 @@ async function drainQueuedEntry(
             ? { rejectionError: permanentPlatformRejection.message }
             : {}),
           events: messageSentEvents,
-          terminals: failedOutboundAuditTerminals({
-            payloadCount: entry.preparedBatch.sourcePayloadCount,
-            results: deliveredResults,
-            payloadOutcomes,
-            failureStage: "queue",
-          }),
+          failedTerminals: () =>
+            failedOutboundAuditTerminals({
+              payloadCount: entry.preparedBatch.sourcePayloadCount,
+              results: deliveredResults,
+              payloadOutcomes,
+              failureStage: "queue",
+            }),
         },
         stateContext,
       );
@@ -1183,14 +1195,11 @@ async function processQueuedRecovery(
     }
   }
   if (admission.status !== "allowed") {
-    // A reservation spends an attempt before dispatch. Older rows without
-    // replay evidence are conclusive only if they have never spent one.
-    const priorUnknown = entry.priorSendUnconfirmed ?? attemptCount > 0;
     const settled = await settleQueuedFailure(
       {
         ...opts,
         error: admission.reason,
-        ...(!needsReconciliation && !priorUnknown ? { rejectionError: admission.reason } : {}),
+        ...(!needsReconciliation ? { rejectionError: admission.reason } : {}),
       },
       stateContext,
     );
