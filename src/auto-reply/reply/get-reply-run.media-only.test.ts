@@ -1269,7 +1269,6 @@ describe("runPreparedReply media-only handling", () => {
           if (latest) {
             const [call] = getFollowupTurnTestState().execute.mock.calls;
             expect(call?.[0].commandBody.split(latest)).toHaveLength(2);
-            expect(saved.split(latest)).toHaveLength(2);
           }
         } finally {
           session[sessionManagerReleaseTranscript]();

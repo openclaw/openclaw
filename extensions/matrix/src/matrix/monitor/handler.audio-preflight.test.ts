@@ -273,16 +273,22 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
   });
 
   it.each([
-    { body: "example.com", filename: "voice.ogg", expected: "example.com" },
-    { body: "voice.ogg", filename: undefined, expected: media.placeholder },
-    { body: "voice.ogg", filename: "voice.ogg", expected: media.placeholder },
-  ])("prepares audio body $body with filename $filename", async ({ body, filename, expected }) => {
+    { msgtype: "m.audio", body: "example.com", filename: "voice.ogg", caption: "example.com" },
+    { msgtype: "m.audio", body: "voice.ogg", filename: undefined, caption: "" },
+    { msgtype: "m.audio", body: "voice.ogg", filename: "voice.ogg", caption: "" },
+    { msgtype: "m.file", body: "voice.ogg", filename: "voice.ogg", caption: "" },
+  ])("prepares audio body $body from $msgtype with filename $filename", async (input) => {
+    const { body, filename, msgtype, caption } = input;
     const harness = setup();
-    await harness.voice({ body, filename });
+    await harness.voice({
+      body,
+      filename,
+      ...(msgtype === "m.file" ? { msgtype, info: { mimetype: "application/octet-stream" } } : {}),
+    });
     expect(harness.context()).toMatchObject({
-      RawBody: expected,
-      CommandBody: expected,
-      BodyForAgent: expected,
+      RawBody: caption,
+      CommandBody: caption || media.placeholder,
+      BodyForAgent: caption || media.placeholder,
     });
   });
 

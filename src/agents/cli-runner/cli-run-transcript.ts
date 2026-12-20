@@ -167,8 +167,14 @@ export async function persistApprovedCliUserTurnTranscript(
   if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
     recorder.markBlocked();
   }
-  if (recorder.hasPersisted() && !recorder.isBlocked() && !reusingPersistedTurn) {
-    await recorder.captureModelPromptProjection?.(params.prompt, () => {
+  const replayPrompt = params.imagePrompt ?? params.prompt;
+  if (
+    recorder.hasPersisted() &&
+    !recorder.isBlocked() &&
+    !reusingPersistedTurn &&
+    recorder.getPersistedMessage?.()?.content !== replayPrompt
+  ) {
+    await recorder.captureModelPromptProjection?.(replayPrompt, () => {
       params.abortSignal?.throwIfAborted();
       params.assertCurrent?.();
     });

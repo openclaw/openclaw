@@ -77,7 +77,7 @@ export async function resolveMatrixInboundContext(config: {
     locationPayload,
     media,
     preflightAudioTranscript,
-    caption,
+    rawBody,
     hasExplicitSessionBinding,
   } = ingress;
   const contextVisibilityMode = resolveChannelContextVisibilityMode({
@@ -247,7 +247,7 @@ export async function resolveMatrixInboundContext(config: {
     },
     message: {
       body,
-      rawBody: preflightAudioTranscript ? caption : bodyText,
+      rawBody,
       commandBody: commandBodyText,
       bodyForAgent: bodyText,
       inboundHistory: inboundHistory && inboundHistory.length > 0 ? inboundHistory : undefined,
