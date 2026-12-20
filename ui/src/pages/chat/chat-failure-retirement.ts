@@ -1,21 +1,25 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { readTerminalSourceReplyDeliveryMirror } from "../../../../src/shared/chat-message-content.js";
 import {
   readRunFailureNotice,
   type RunFailureNotice,
 } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
+import { isRealUserInput, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
+import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
 import {
   readRetiredOutboxFailureRuns,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { assistantMessageCanOwnTurnActions } from "./chat-assistant-reply.ts";
 import {
   chatFailureEvidenceForScope,
   ensureChatFailureEvidence,
   forgetEmptyChatFailureEvidence,
 } from "./chat-failure-evidence.ts";
+import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
 import { chatFailureRunId, type ChatRunError } from "./run-lifecycle.ts";
 
@@ -58,6 +62,7 @@ export function projectChatFailureRetirements(
   }
   const latest = chatFailureRunId(props.runError, props.selectedSession);
   const failures: string[] = [];
+  const awaitingAnswer = new Set<string>();
   let retireThrough = 0;
   let latestNotice: RunFailureNotice | undefined;
   for (const entry of props.messages) {
@@ -66,15 +71,49 @@ export function projectChatFailureRetirements(
     const runId = notice?.runId;
     if (typeof runId === "string") {
       failures.push(runId);
-      if (runId === latest && props.connected && !props.runActive) {
-        const candidate = readRunFailureNotice(message, { audience: "desktop" });
-        if (candidate && readCapabilityDependentInlineTitle(candidate)) {
-          latestNotice = candidate;
-        }
+      const candidate = readRunFailureNotice(message, { audience: "desktop" });
+      const reason = candidate?.cause?.failoverReason;
+      if (
+        candidate &&
+        !candidate.cause?.code &&
+        (!reason || reason === "timeout" || reason === "unknown")
+      ) {
+        awaitingAnswer.add(runId);
+      } else if (
+        candidate &&
+        runId === latest &&
+        props.connected &&
+        !props.runActive &&
+        readCapabilityDependentInlineTitle(candidate)
+      ) {
+        latestNotice = candidate;
       }
     }
     if ((typeof runId === "string" && retired.delete(runId)) || isRealUserInput(message)) {
       retireThrough = failures.length;
+      awaitingAnswer.clear();
+    } else if (awaitingAnswer.size && message && resolveMessageRole(message) === "assistant") {
+      const mirror = message.openclawDeliveryMirror;
+      const answered = mirror
+        ? readTerminalSourceReplyDeliveryMirror(message)?.sourceTurnId
+        : transcriptRunId(message);
+      const provenance = asNullableRecord(message.provenance)?.kind;
+      if (
+        answered &&
+        awaitingAnswer.has(answered) &&
+        !notice &&
+        message.display !== false &&
+        message.endTurn !== false &&
+        provenance !== "internal_system" &&
+        provenance !== "inter_session" &&
+        asNullableRecord(message["__openclaw"])?.silentTurnActivity !== true &&
+        (message.channel === undefined || message.channel === "final") &&
+        isVisibleChatHistoryMessage(message) &&
+        assistantMessageCanOwnTurnActions(message, !mirror)
+      ) {
+        awaitingAnswer.delete(answered);
+        retired.add(answered);
+      }
     }
   }
   for (let index = 0; index < retireThrough; index++) {

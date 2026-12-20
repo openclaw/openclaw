@@ -5,6 +5,7 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { projectChatFailureRetirements } from "../chat-failure-retirement.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
@@ -567,7 +568,10 @@ it("retires only the answered request and keeps newer actions and inline guidanc
     drawNotice(item, {
       failureActionsRunId: item.runError.runId,
       runFailureModelsAction: item === newer ? () => openModels : undefined,
-      messages: [...messages],
+      failureRetirement: projectChatFailureRetirements(
+        { sessionKey: "session-a", connected: true, selectedSession: undefined, messages },
+        [],
+      ),
     });
 
   messages.push({

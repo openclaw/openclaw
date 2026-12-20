@@ -256,6 +256,8 @@ suite.define(() => {
             ? freeTierTitle
             : "This reply ended without an available recovery action.";
           const richTitle = "The model provider could not finish this reply.";
+          const timeoutTitle = "The request took too long.";
+          const lateAnswer = "The report finished.";
           const savedFailure = (runId: string, seq: number, presentation: Payload) =>
             message(
               "custom",
@@ -301,6 +303,10 @@ suite.define(() => {
                 title: richTitle,
                 description: "Wait a moment, then try again.",
                 recoveries: ["retry"],
+              }),
+              savedFailure("answered", 5, { title: timeoutTitle, recoveries: ["retry"] }),
+              message("assistant", lateAnswer, now + 6, ["result", 6, "answered"], {
+                stopReason: "stop",
               }),
             ].toSorted((a, b) => a.timestamp - b.timestamp),
           });
@@ -358,6 +364,8 @@ suite.define(() => {
             await held.promise;
             await row(inlineTitle).waitFor();
             await row(richTitle).waitFor();
+            await paragraph(page, lateAnswer).waitFor();
+            expect(await row(timeoutTitle).count()).toBe(0);
             expect(await thread.locator(".chat-run-failure--card").count()).toBe(0);
             if (kind === "invited") {
               await capture("before-send-asset-held");
@@ -410,6 +418,8 @@ suite.define(() => {
           await page.reload({ waitUntil: "domcontentloaded" });
           await unavailable.promise;
           await row(inlineTitle).waitFor();
+          await paragraph(page, lateAnswer).waitFor();
+          expect(await row(timeoutTitle).count()).toBe(0);
           expect(await mounted.count()).toBe(0);
           expect(await thread.getByText(richTitle, { exact: true }).count()).toBe(0);
           expect(await thread.locator(".lazy-view-error__action").count()).toBe(0);

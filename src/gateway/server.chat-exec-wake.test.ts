@@ -342,7 +342,12 @@ for (const failure of ["connection", "billing", "empty"] as const) {
             )
             .toBe(true);
           const publishedAnswers = finalFrames
-            .filter((frame) => frame.runId === firstWake || frame.runId === secondWake)
+            .filter(
+              (frame) =>
+                frame.runId === accepted.runId ||
+                frame.runId === firstWake ||
+                frame.runId === secondWake,
+            )
             .flatMap((frame) => {
               const text = visibleAnswer(frame.message);
               return text ? [text] : [];
