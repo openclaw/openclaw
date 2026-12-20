@@ -7,7 +7,11 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
-import type { SqliteTranscriptSnapshotState } from "./session-accessor.sqlite-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotState,
+} from "./session-accessor.sqlite-read.js";
 import {
   toDatabaseOptions,
   type ResolvedTranscriptScope,
@@ -37,6 +41,7 @@ import {
 import { withLockedSessionTranscriptReads } from "./session-transcript-execution-read.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
+import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -259,7 +264,7 @@ export async function withWorkerTranscriptWriteLock<T>(
             }
             return receipt;
           };
-          const prepareWithLockedReads = <R>(prepare: () => Promise<R>) =>
+          const withLockedReads = <R>(prepare: () => Promise<R>) =>
             withTranscriptLockSettlement((queueRead) =>
               withLockedSessionTranscriptReads(
                 {
@@ -330,7 +335,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                     input,
                   })
                 : undefined;
-            const authority = await prepareWithLockedReads(() =>
+            const authority = await withLockedReads(() =>
               prepareSessionSourceAuthority(
                 expected?.pending || expected?.existing ? undefined : freshGuard,
               ),
@@ -359,7 +364,7 @@ export async function withWorkerTranscriptWriteLock<T>(
             try {
               let message: TMessage | undefined = originalMessage;
               if (prepare && expected && !expected.pending && !expected.existing) {
-                message = await prepareWithLockedReads(() => prepare(originalMessage));
+                message = await withLockedReads(() => prepare(originalMessage));
               }
               assertCurrent();
               const preparedMessageJson =
@@ -409,17 +414,41 @@ export async function withWorkerTranscriptWriteLock<T>(
                 publishUpdate: (update) => queued(() => publishTranscriptUpdate(fenced, update)),
                 readEvents: () =>
                   queued(async () => {
-                    const read = await executeSessionMessageRewriteOperation(
-                      worker,
-                      database.agentId,
-                      {
-                        type: "session.transcript.lock.read",
-                        input: { scope: resolved },
-                      },
+                    let digest = createEmptySqliteTranscriptSnapshotDigest();
+                    const read = await withLockedReads(() =>
+                      withSessionTranscriptReadSource(fenced, async (source) => {
+                        if (!source.expectedIdentity) {
+                          return undefined;
+                        }
+                        return source.owner.readTranscript(
+                          {
+                            caller: "history-mutation",
+                            target: {
+                              agentId: source.scope.agentId,
+                              sessionId: resolved.sessionId,
+                              sessionKey: resolved.sessionKey,
+                              storePath: source.scope.storePath,
+                              env: source.scope.env,
+                            },
+                            resolvedScope: source.resolved,
+                            expectedIdentity: source.expectedIdentity,
+                          },
+                          undefined,
+                          (eventJson, seq) => {
+                            digest = appendSqliteTranscriptSnapshotDigestRow(digest, {
+                              eventJson,
+                              seq,
+                            });
+                          },
+                        );
+                      }),
                     );
                     assertCurrent();
-                    snapshot = { kind: "current", digest: read.digest };
-                    return read.events;
+                    if (read && read.kind !== "full") {
+                      throw new Error("Locked transcript read requires its complete history");
+                    }
+                    snapshot = { kind: "current", digest };
+                    return read?.snapshot.events ?? [];
                   }),
                 readMessageFacts: (params) =>
                   queued(async () => {
