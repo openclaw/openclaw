@@ -57,6 +57,7 @@ import {
   drainGatewayServiceBeforeStop,
 } from "./update-command-service-resident-restart.js";
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
+import * as stopError from "./update-command-service-stop-error.js";
 import { windowsUpdateManualGuidance } from "./update-command-windows-preflight.js";
 import {
   abortWindowsTaskUpdateIfInterrupted,
@@ -209,9 +210,18 @@ async function stopManagedServiceBeforeMutableUpdate(
     }
     executorFence?.assertCurrent();
   };
+  const diagnose = !updateRun && params.retainNativeIdentity && process.platform === "linux";
+  let guardFailure: stopError.GuardFailure | undefined;
   const assertCurrent = (phase?: "restore") => {
-    params.assertCurrent?.(phase);
-    assertNative?.();
+    let guard: stopError.GuardFailure["guard"] = "caller";
+    try {
+      params.assertCurrent?.(phase);
+      guard = "native";
+      assertNative?.();
+    } catch (error) {
+      guardFailure = { guard, error };
+      throw error;
+    }
     assertExecutor();
   };
   const { warn, recordStop: recordUpdateGatewayStop } = createGatewayMaintenanceHistory(
@@ -478,6 +488,8 @@ async function stopManagedServiceBeforeMutableUpdate(
   }
   const windowsTaskAutoStartRecovery = await suspendTask();
   let stoppedAtMs: number | undefined;
+  let stopMutation = false;
+  let stage = "preflight";
   try {
     // Ownership inspection and native preparation await work. Recheck the exact
     // launcher before stopping so a replacement service cannot inherit authority.
@@ -569,6 +581,7 @@ async function stopManagedServiceBeforeMutableUpdate(
       assertCurrent();
     }
     const stop = async () => {
+      stage = "before-stop";
       await params.waitForCurrent?.();
       assertCurrent();
       if (process.platform === "linux") {
@@ -598,6 +611,7 @@ async function stopManagedServiceBeforeMutableUpdate(
         params.assertDeadline?.();
       }
       stoppedAtMs = Date.now();
+      stage = "native-stop";
       await service.stop({
         env: currentState.env,
         ...(inspected.serviceSystemdIdentity
@@ -605,19 +619,23 @@ async function stopManagedServiceBeforeMutableUpdate(
           : {}),
         stdout: params.jsonMode ? JSON_MODE_SERVICE_STDOUT : process.stdout,
         assertCurrent,
-        beforeEffect: params.assertDeadline,
+        beforeEffect: stopError.observeStopGate(diagnose, params.assertDeadline, () => {
+          stage = "stop-gate-passed";
+        }),
         warn,
         ...(updateRun
           ? { updateHandoff: { root: params.handoffRoot ?? params.root, runId: updateRun.runId } }
           : {}),
         // Native stop may unload the service before a later port check fails.
         onMutation: () => {
+          stopMutation = true;
           recordUpdateGatewayStop(stoppedAtMs);
           params.onStopped?.({ ...inspected, stopped: true, stoppedAtMs });
         },
       });
     };
     if (process.platform === "linux") {
+      stage = "drain";
       await drainGatewayServiceBeforeStop({
         state: currentState,
         timeoutMs: params.timeoutMs ?? updateRun?.defaultStepTimeoutMs,
@@ -625,23 +643,27 @@ async function stopManagedServiceBeforeMutableUpdate(
         warn,
         stop,
         reinspect: async () => {
+          stage = "reinspect";
           currentState = await readCurrentService(currentState.env);
           await assertAncestry(currentState);
           // The stop record names the process that is stopped, not the one that exited.
           inspected.servicePid = currentState.runtime?.pid;
           inspected.serviceControlGroup = currentState.runtime?.systemd?.controlGroup;
+          stage = "drain";
           return currentState;
         },
       });
     } else {
       await stop();
     }
+    stage = "settle";
     await params.waitForCurrent?.();
     assertCurrent();
     if (windowsTaskAutoStartRecovery) {
       await abortWindowsTaskUpdateIfInterrupted(windowsTaskAutoStartRecovery);
     }
   } catch (err) {
+    const originalGuard = guardFailure;
     try {
       assertCurrent("restore");
     } catch (cause) {
@@ -652,9 +674,10 @@ async function stopManagedServiceBeforeMutableUpdate(
       } catch (settlementError) {
         failures.push(settlementError);
       }
-      throw new AggregateError(failures, "Update executor was lost during native preparation", {
-        cause,
-      });
+      const message = diagnose
+        ? `Native preparation lost custody (stage=${stage}, original=${stopError.nativeFailure(err, originalGuard)}, recheck=${stopError.nativeFailure(cause, guardFailure)}, stopMutation=${stopMutation})`
+        : "Update executor was lost during native preparation";
+      throw new AggregateError(failures, message, { cause });
     }
     if (err instanceof UpdateCommandAbort) {
       throw err;
