@@ -78,7 +78,9 @@ describe("protected command gate", () => {
     async (scenario) => {
       const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
       const h = setup();
-      if (scenario === "expired") now.mockReturnValue(2_000);
+      if (scenario === "expired") {
+        now.mockReturnValue(2_000);
+      }
       if (scenario === "expires during consumption") {
         h.consumeAllowOnce.mockImplementationOnce(async () => {
           now.mockReturnValue(2_000);
@@ -98,7 +100,9 @@ describe("protected command gate", () => {
             throw new Error("revoked");
           });
       }
-      if (scenario === "not approved") h.consumeAllowOnce.mockResolvedValueOnce(false);
+      if (scenario === "not approved") {
+        h.consumeAllowOnce.mockResolvedValueOnce(false);
+      }
       expect(await h.gate.submit(approved, Buffer.from("synthetic"))).toBe("denied");
       expect(h.openApprovedStdin).not.toHaveBeenCalled();
     },
