@@ -268,20 +268,26 @@ describe("Windows process start identity", () => {
       },
     );
 
-    it("asks the process handle first after a native access-denied under a short deadline", () => {
-      mockProcessPlatform("win32");
-      identity.mockImplementation(() => {
-        throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
-      });
-      spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
+    it.each([
+      { timeout: 1000, budget: 1000 },
+      { timeout: 9999, budget: 5000 },
+    ])(
+      "asks the process handle first after a native access-denied under a $timeout ms deadline",
+      ({ timeout, budget }) => {
+        mockProcessPlatform("win32");
+        identity.mockImplementation(() => {
+          throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+        });
+        spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
 
-      expect(readWindowsProcessStartTimeSync(6888, 1000, { SystemRoot: "D:\\Native" })).toBe(
-        Date.parse("2026-11-27T15:12:01.404Z"),
-      );
-      expect(spawn.mock.calls.map((call) => call[0])).toEqual([shellPath]);
-      expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([1000]);
-      expect(spawn.mock.calls[0]?.[1]?.join(" ")).toContain("GetProcessById(6888)");
-    });
+        expect(readWindowsProcessStartTimeSync(6888, timeout, { SystemRoot: "D:\\Native" })).toBe(
+          Date.parse("2026-11-27T15:12:01.404Z"),
+        );
+        expect(spawn.mock.calls.map((call) => call[0])).toEqual([shellPath]);
+        expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([budget]);
+        expect(spawn.mock.calls[0]?.[1]?.join(" ")).toContain("GetProcessById(6888)");
+      },
+    );
 
     it.each([
       { name: "helper-unavailable", error: new ProcSafeError("helper-unavailable", "No helper") },
@@ -294,7 +300,7 @@ describe("Windows process start identity", () => {
       });
       spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
 
-      expect(readWindowsProcessStartTimeSync(6888, 5000, { SystemRoot: "D:\\Native" })).toBe(
+      expect(readWindowsProcessStartTimeSync(6888, undefined, { SystemRoot: "D:\\Native" })).toBe(
         Date.parse("2026-11-27T15:12:01.404Z"),
       );
       expect(spawn.mock.calls.map((call) => call[0])).toEqual([shellPath]);
