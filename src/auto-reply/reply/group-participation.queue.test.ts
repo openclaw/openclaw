@@ -48,7 +48,7 @@ it.each(["reply", "silent"] as const)(
         `queued-${choice}`,
         "-10004",
         {
-          readQueuedThreadStarter: async () => ({ body: starter, label: starter }),
+          readQueuedThreadStarter: async () => ({ body: starter, label: `Ports: ${starter}` }),
           turnAdoptionLifecycle: { onAdopted, onAbandoned },
           onQueuedFollowupSettled: () => {
             settlement.resolve();
@@ -57,7 +57,11 @@ it.each(["reply", "silent"] as const)(
             batches.push(batch);
           },
         },
-        { ThreadStarterBody: starter, ThreadLabel: starter },
+        {
+          ConversationLabel: "#ports",
+          ThreadStarterBody: starter,
+          ThreadLabel: `Ports: ${starter}`,
+        },
       );
       expect(queued.deferredToActiveRun).toBe("followup");
       expect(decision).not.toHaveBeenCalled();
@@ -76,6 +80,7 @@ it.each(["reply", "silent"] as const)(
       if (choice === "reply") {
         const request = JSON.stringify(fixture.requests[1]);
         expect(request).toContain("Which port?");
+        expect(request).toContain("#ports");
         expect(request).toContain("Corrected port 4000");
         expect(request).not.toContain("Original port 3000");
       }

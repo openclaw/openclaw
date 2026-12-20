@@ -179,7 +179,6 @@ export type GroupHistorySnapshot = {
 };
 
 export type GetReplyOptions = {
-  /** Re-read an already visible thread opener when a queued follow-up starts. */
   readQueuedThreadStarter?: (
     signal: AbortSignal,
   ) => Promise<{ body: string; label: string } | undefined>;
