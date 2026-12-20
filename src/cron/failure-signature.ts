@@ -15,7 +15,7 @@ const ISO_TIMESTAMP_PATTERN =
   /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/gi;
 // Only values labelled as per-run metadata are volatile; a bare id may name a stable resource.
 const KEYED_RUN_ID_PATTERN =
-  /\b(pid|cid|req|request[_-]?id|run[_-]?id|trace[_-]?id|attempt)(?:\s*[=:]\s*|\s+)(?:\d+|[0-9a-f-]{8,})\b/gi;
+  /\b(pid|cid|req|request[_-]?id|run[_-]?id|trace[_-]?id|attempt)(?:\s*[=:]\s*|\s+)(?:[0-9a-f-]{8,}|\d+)\b/gi;
 const ELAPSED_DURATION_PATTERN =
   /\b(after|in|for|took|elapsed|waited)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b/gi;
 
