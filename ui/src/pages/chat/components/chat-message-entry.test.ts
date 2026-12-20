@@ -218,10 +218,58 @@ describe("chat transcript entry lifecycle", () => {
   it("keeps a retried explicit correction dimmed while the original run is active", async () => {
     const view = await setupEntryTranscript();
     view.startReply("working", "Waiting for a tool.");
-    view.set({ queue: [{ ...pendingSend("Correction"), queueMode: "steer", sendAttempts: 2 }] });
+    const correction = {
+      ...pendingSend("Correction"),
+      queueMode: "steer" as const,
+      displayTargetRunId: "working",
+    };
+    view.set({ queue: [{ ...correction, sendAttempts: 2 }] });
     expect(
       required(view.container, ".chat-group.user .chat-bubble").getAttribute("aria-busy"),
     ).toBe("true");
+  });
+
+  it.each(["steer", undefined] as const)(
+    "does not infer a new target for legacy %s replays",
+    async (queueMode) => {
+      const view = await setupEntryTranscript();
+      view.startReply("later", "Another prompt.");
+      const legacy = { ...pendingSend("Legacy"), queueMode, sendAttempts: 1 };
+      view.set({ queue: [{ ...legacy, sendState: "waiting-reconnect" }] });
+      view.set({ queue: [{ ...legacy, sendAttempts: 2 }] });
+      expect(
+        required(view.container, ".chat-group.user .chat-bubble").hasAttribute("aria-busy"),
+      ).toBe(false);
+      expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
+    },
+  );
+
+  it("keeps one waiting announcement through disconnect and replay, then clears it on failure", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "Checking.");
+    const correction = {
+      ...pendingSend("Keep waiting"),
+      displayTargetRunId: "working",
+      sendAttempts: 1,
+    };
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    const announcement = required(live, "span");
+    view.set({ queue: [{ ...correction, sendState: "waiting-reconnect" }], connected: false });
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.firstElementChild).toBe(announcement);
+    expect(required(view.container, ".chat-send-status").textContent).toContain(
+      "Waiting for reconnect",
+    );
+    view.set({ queue: [{ ...correction, sendAttempts: 2 }], connected: true });
+    expect(live.firstElementChild).toBe(announcement);
+    view.set({
+      queue: [{ ...correction, sendAttempts: 2, sendState: "failed", sendError: "Rejected" }],
+    });
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+    expect(required(view.container, ".chat-send-status").textContent).toContain("Not sent");
   });
 
   it("dims an inherited steer only while a different run is active", async () => {

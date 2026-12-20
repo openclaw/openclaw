@@ -190,11 +190,9 @@ export function placeChatInputs(
     let target = queued.displayTargetRunId;
     if (target === undefined) {
       const canSteer =
-        queued.queueMode === "steer" ||
-        (!queued.queueMode &&
-          !queued.intent &&
-          !queued.offlineTarget &&
-          (queued.sendAttempts ?? 0) <= 1);
+        !queued.sendAttempts &&
+        (queued.queueMode === "steer" ||
+          (!queued.queueMode && !queued.intent && !queued.offlineTarget));
       target = previousTargets?.has(key)
         ? previousTargets.get(key)
         : canSteer && activeRunId !== queued.sendRunId
