@@ -586,12 +586,14 @@ src/channels/plugins/exposure.ts
 src/channels/plugins/legacy-config.ts
 src/channels/plugins/legacy-state-migration-preview.ts
 src/channels/plugins/merge-plugin-section.ts
+src/channels/plugins/message-action-names.ts
 src/channels/plugins/meta-normalization.ts
 src/channels/plugins/module-loader.ts
 src/channels/plugins/optional-public-artifact.ts
 src/channels/plugins/package-state-probes.ts
 src/channels/plugins/registry-loaded.ts
 src/channels/plugins/setup-contract.ts
+src/channels/plugins/thread-actions.ts
 src/channels/registry-lookup.ts
 src/channels/registry-normalize.ts
 src/channels/registry.ts
@@ -818,6 +820,7 @@ src/config/sessions/metadata-projection.ts
 src/config/sessions/migration-required.ts
 src/config/sessions/model-override-provenance.ts
 src/config/sessions/paths.ts
+src/config/sessions/pending-final-delivery.ts
 src/config/sessions/session-accessor.sqlite-branch-summaries.ts
 src/config/sessions/session-accessor.sqlite-compaction-selection.ts
 src/config/sessions/session-accessor.sqlite-session-row.ts
@@ -3103,6 +3106,7 @@ src/config/sessions/session-entry-patch.ts
 src/config/sessions/session-lifecycle-worker-publication.ts
 src/config/sessions/session-native-binding.ts
 src/plugin-state/plugin-state-publication.ts
+src/config/sessions/thread-title.ts
 src/config/sessions/transcript-recent-text.ts
 src/state/startup-metadata-live-read.worker.ts
 src/state/state-domain-publication.ts

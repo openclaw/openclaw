@@ -1,64 +1,29 @@
 import {
-  type ChannelMessageActionName,
+  CHANNEL_THREAD_COMMANDS,
   resolveChannelMessageActionFacts,
+  type ChannelMessageActionName,
+  type ChannelThreadActions,
 } from "./message-action-names.js";
-import type { ChannelThreadingAdapter } from "./types.core.js";
+import type { ChannelThreadOperations } from "./types.core.js";
 import type { ChannelPlugin } from "./types.plugin.js";
 
-const threadCommands = {
-  create: "thread-create",
-  list: "thread-list",
-  reply: "thread-reply",
-  edit: "topic-edit",
-  close: "thread-close",
-  reopen: "thread-reopen",
-  hide: "thread-hide",
-  unhide: "thread-unhide",
-  delete: "thread-delete",
-} as const satisfies Record<string, ChannelMessageActionName>;
+type ThreadOperation = keyof typeof CHANNEL_THREAD_COMMANDS;
+export type CliThreadAction = (typeof CHANNEL_THREAD_COMMANDS)[ThreadOperation];
 
-type ThreadOperation = keyof typeof threadCommands;
-export type CliThreadAction = (typeof threadCommands)[ThreadOperation];
-export type ChannelThreadActions = {
-  [K in ThreadOperation]?:
-    | (typeof threadCommands)[K]
-    | (K extends "create" ? "topic-create" : K extends "reply" ? "send" | "reply" : never);
-};
+// SAFETY: the frozen command map has exactly the own string keys in ThreadOperation.
+const operationNames = Object.keys(CHANNEL_THREAD_COMMANDS) as ThreadOperation[];
+const commandNames = new Set<string>(Object.values(CHANNEL_THREAD_COMMANDS));
 
-export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
-  reply?: {
-    action: NonNullable<ChannelThreadActions["reply"]>;
-    resolveTarget: (input: { target: string; threadId?: string; replyTo?: string }) => {
-      target: string;
-      threadId?: string;
-      messageId?: string;
-    };
-  };
-};
+export type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
 
-const operationNames = Object.keys(threadCommands) as ThreadOperation[];
-const commandNames = new Set<string>(Object.values(threadCommands));
-
-export function resolveActionThreadTarget(
-  action: ChannelMessageActionName,
-  threading?: ChannelThreadingAdapter,
-) {
-  return (
-    resolveChannelMessageActionFacts(action)?.threadTarget ??
-    (threading?.deliveryThreadIds?.[action] ||
-    (action === "sticker" && threading?.isThreadAddressedByTarget)
-      ? "delivery"
-      : undefined)
-  );
+export function acceptsDeliveryThreadId(plugin: Partial<DeliveryChannel>): boolean {
+  return plugin.capabilities?.threads !== false && plugin.threading?.acceptsThreadId !== false;
 }
 
-type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
-
-export function acceptsDeliveryThreadId(plugin: DeliveryChannel): boolean {
-  return plugin.capabilities.threads !== false && plugin.threading?.operations?.reply?.action !== "reply";
-}
-
-export function deliveryThreadIssue(plugin: DeliveryChannel, threadId: unknown): string | undefined {
+export function deliveryThreadIssue(
+  plugin: DeliveryChannel,
+  threadId: unknown,
+): string | undefined {
   if (threadId == null) {
     return undefined;
   }
@@ -73,6 +38,93 @@ export function deliveryThreadIssue(plugin: DeliveryChannel, threadId: unknown):
   return undefined;
 }
 
+export function assertDeliveryThreadId(plugin: DeliveryChannel, threadId: unknown) {
+  const issue = deliveryThreadIssue(plugin, threadId);
+  if (issue) {
+    throw new Error(issue);
+  }
+}
+
+export function applyMessageThreadId(
+  args: Record<string, unknown>,
+  id: unknown,
+  delivery: boolean,
+  plugin?: DeliveryChannel,
+) {
+  if (id == null) {
+    throw new Error("The channel could not resolve a thread ID for this recipient.");
+  }
+  if (delivery && plugin) {
+    assertDeliveryThreadId(plugin, id);
+  }
+  if (typeof id === "number") {
+    if (!Number.isSafeInteger(id)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    args.threadId = String(id);
+  } else if (typeof id === "string") {
+    args.threadId = delivery ? id.trim() : id;
+  }
+}
+
+export function prepareActionThreadId(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  plugin: DeliveryChannel | undefined,
+  delivery: boolean,
+) {
+  const selected = plugin?.threading?.deliveryThreadIds?.[action]?.(args);
+  if (typeof selected === "function") {
+    if (
+      !plugin?.threading?.resolveCurrentChannelId ||
+      resolveChannelMessageActionFacts(action)?.targetMode !== "to"
+    ) {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
+    }
+    return selected;
+  }
+  const raw = args.threadId;
+  if (delivery && selected === undefined && typeof raw === "string" && !raw.trim()) {
+    delete args.threadId;
+  } else if (selected !== undefined || raw != null) {
+    applyMessageThreadId(args, selected === undefined ? raw : selected, delivery, plugin);
+  }
+  return undefined;
+}
+
+export type PreparedDeliveryThread = {
+  to: string;
+  threadId: string;
+  requestedThreadId?: string | number;
+};
+
+export function resolveTransportThreadId<T extends string | number>(
+  plugin: DeliveryChannel,
+  action: "send" | "poll",
+  to: string,
+  threadId: T | undefined,
+  prepared?: PreparedDeliveryThread,
+) {
+  if (prepared) {
+    if (prepared.to !== to || prepared.threadId !== threadId) {
+      throw new Error("The recipient or thread changed after thread selection.");
+    }
+    return threadId;
+  }
+  if (threadId == null || !plugin.threading?.deliveryThreadIds?.[action]) {
+    return threadId;
+  }
+  const args: Record<string, unknown> = { to, threadId };
+  const select = prepareActionThreadId(action, args, plugin, true);
+  if (select) {
+    applyMessageThreadId(args, select(to), true, plugin);
+  }
+  if (typeof args.threadId !== "string") {
+    throw new Error("The channel could not resolve a thread ID for this recipient.");
+  }
+  return args.threadId;
+}
+
 export function isCliThreadAction(action: string): action is CliThreadAction {
   return commandNames.has(action);
 }
@@ -85,7 +137,7 @@ export function resolveThreadActions(
   const routes: ChannelThreadActions = { ...native, reply: reply?.action };
   return Object.fromEntries(
     operationNames.flatMap((operation) => {
-      const action = routes[operation] ?? threadCommands[operation];
+      const action = routes[operation] ?? CHANNEL_THREAD_COMMANDS[operation];
       return available.includes(action) ? [[operation, action]] : [];
     }),
   );

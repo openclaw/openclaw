@@ -31,10 +31,12 @@ import type {
   ChannelMessageActionDiscoveryContext,
   ChannelMessageToolDiscovery,
   ChannelMessageToolSchemaContribution,
+  ChannelPlugin,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { settlePreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -228,15 +230,46 @@ describe("message tool discovery cache stability", () => {
   it("shows threadId only for bindings that can use it and separates the cached schemas", () => {
     const flat = { ...channel("flat", ["read", "send"]), acceptsThreadId: false };
     const root = { ...channel("topic", ["read", "send"]), acceptsThreadId: true };
-    const fields = (channels: DiscoveryChannel[]) => discover({
-      cfg: {},
-      preparedMessageToolCatalog: catalog(channels),
-    }).properties;
+    const fields = (channels: DiscoveryChannel[]) =>
+      discover({
+        cfg: {},
+        preparedMessageToolCatalog: catalog(channels),
+      }).properties;
     expect(fields([flat])).not.toHaveProperty("threadId");
-    expect(fields([root,flat])).toHaveProperty("threadId");
+    expect(fields([root, flat])).toHaveProperty("threadId");
     expect(fields([flat])).not.toHaveProperty("threadId");
-    expect(fields([channel("external",["send"])])).toHaveProperty("threadId");
-    expect(buildMessageToolDescription(["read"],false)).not.toContain("threadId");
+    expect(fields([channel("external", ["send"])])).toHaveProperty("threadId");
+    expect(buildMessageToolDescription(["read"], false)).not.toContain("threadId");
+  });
+
+  it("keeps the Zalo Personal reaction recipient without enabling threaded delivery", async () => {
+    const { zalouserPlugin: plugin } = await loadBundledPluginFacade<{
+      zalouserPlugin: ChannelPlugin;
+    }>({
+      pluginId: "zalouser",
+      artifactBasename: "channel-plugin-api.js",
+    });
+    const registry = createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]);
+    const preparedMessageToolCatalog = expectDefined(
+      settlePreparedMessageToolCatalog(registry),
+      "Zalo Personal catalog",
+    );
+    expect(preparedMessageToolCatalog.getChannel(plugin.id)?.acceptsThreadId).toBe(false);
+    const fields = (allow: string[]) =>
+      discover({
+        cfg: {
+          channels: { zalouser: { enabled: true } },
+          tools: { message: { actions: { allow } } },
+        },
+        currentChannelProvider: plugin.id,
+        preparedMessageToolCatalog,
+      });
+    expect(fields(["send"]).properties).not.toHaveProperty("threadId");
+    const reactions = fields(["react"]);
+    expect(reactions.actions).toEqual(["react"]);
+    expect(reactions.properties.threadId).toMatchObject({ type: "string" });
+    expect(fields(["send", "react"]).properties).toHaveProperty("threadId");
+    expect(fields(["send"]).properties).not.toHaveProperty("threadId");
   });
 
   it("limits actions and fields to the session's channel bindings with stable bytes", async () => {

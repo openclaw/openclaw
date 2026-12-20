@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
@@ -241,6 +242,18 @@ it("rejects named-account group fallback until a topic selects its own agent", a
   expect(agentInput()?.SessionKey).toBe("agent:topic-agent:telegram:group:-10042001:topic:100");
 });
 
+it("records the forum endpoint on native group messages", async () => {
+  const cfg = config({ requireMention: false });
+  const bot = await inputBot(cfg);
+  await receive(bot, textMessage("forum update"));
+  const api = new URL("/", cfg.channels!.telegram!.apiRoot);
+  const endpoint = createHash("sha256").update(api.href).digest("hex").slice(0, 32);
+  expect(agentInput()).toMatchObject({
+    MessageThreadId: 99,
+    ConversationRouteThreadOwnerId: endpoint,
+  });
+});
+
 it("uses topic agents for ordinary DMs while capability controls thread isolation", async () => {
   const cfg = config();
   cfg.channels!.telegram!.direct = { "42001": { topics: { "77": { agentId: "support" } } } };
@@ -259,19 +272,82 @@ it("uses topic agents for ordinary DMs while capability controls thread isolatio
 it.each([
   { enabled: false, native: false, expected: undefined },
   { enabled: false, native: true, expected: 77 },
-  { enabled: true, native: false, expected: 77 },
-])("qualifies a private fork at ingress (enabled=$enabled, native=$native)", async ({ enabled, native, expected }) => {
-  const cfg = config();
-  cfg.channels!.telegram!.direct = { "42001": { topics: { "77": { agentId: "support" } } } };
-  await receive(await inputBot(cfg, enabled), {
-    ...textMessage("/fork Invoices", false),
-    message_thread_id: 77,
-    ...(native ? { is_topic_message: true } : {}),
+  { enabled: true, native: false, expected: undefined },
+  { enabled: true, native: true, expected: 77 },
+])(
+  "qualifies a private fork at ingress separately from session isolation (enabled=$enabled, native=$native)",
+  async ({ enabled, native, expected }) => {
+    const cfg = config();
+    cfg.channels!.telegram!.direct = { "42001": { topics: { "77": { agentId: "support" } } } };
+    const bot = await inputBot(cfg, enabled);
+    await receive(bot, {
+      ...textMessage("/fork Invoices", false),
+      message_thread_id: 77,
+      ...(native ? { is_topic_message: true } : {}),
+    });
+    const input = agentInput();
+    expect(input?.MessageThreadId).toBe(77);
+    expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
+    expect(input?.ChannelContext?.chat?.botUserId).toBe(native ? bot.botInfo.id : undefined);
+    const api = new URL("/", cfg.channels!.telegram!.apiRoot);
+    const endpoint = createHash("sha256").update(api.href).digest("hex").slice(0, 32);
+    const owner = `${bot.botInfo.id}.${endpoint}`;
+    expect(input?.ChannelContext?.chat?.botApiEndpointId).toBe(native ? endpoint : undefined);
+    expect(input?.ConversationRouteThreadOwnerId).toBe(native ? owner : undefined);
+    expect(input?.SessionKey).toBe(
+      enabled || native ? "agent:support:main:thread:42001:77" : "agent:support:main",
+    );
+  },
+);
+
+it.each([
+  { name: "restored fork", fork: true, existing: true, reply: false, deliveryOnly: true },
+  { name: "fresh fork", fork: true, existing: false, reply: false, deliveryOnly: false },
+  { name: "reply in a fork", fork: true, existing: true, reply: true, deliveryOnly: false },
+  { name: "shared binding", fork: false, existing: true, reply: false, deliveryOnly: false },
+])("selects private topic history for a $name", async ({ fork, existing, reply, deliveryOnly }) => {
+  const bot = await inputBot();
+  const targetSessionKey = "agent:main:fork:target";
+  if (existing) {
+    await upsertSessionEntry({
+      storePath,
+      sessionKey: targetSessionKey,
+      entry: { sessionId: "topic-target", updatedAt: 1_700_000_000_000 },
+    });
+  }
+  const binding: conversationRuntime.SessionBindingRecord = {
+    bindingId: "topic-history",
+    targetSessionKey,
+    targetKind: "session",
+    status: "active",
+    boundAt: 1,
+    conversation: { channel: "telegram", accountId: "default", conversationId: "42001:topic:77" },
+    metadata: fork ? { privateTopicFork: true } : {},
+  };
+  conversationRuntime.registerSessionBindingAdapter({
+    channel: "telegram",
+    accountId: "default",
+    listBySession: () => [binding],
+    resolveByConversation: ({ conversationId }) =>
+      conversationId === binding.conversation.conversationId ? binding : null,
   });
-  const input = agentInput();
-  expect(input?.MessageThreadId).toBe(77);
-  expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
-  expect(input?.SessionKey).toBe(expected ? "agent:support:main:thread:42001:77" : "agent:support:main");
+  await receive(bot, {
+    ...textMessage("continue", false),
+    message_thread_id: 77,
+    is_topic_message: true,
+    ...(reply
+      ? {
+          reply_to_message: {
+            ...textMessage("original", false),
+            message_id: 11,
+            reply_to_message: undefined,
+          },
+        }
+      : {}),
+  });
+  expect(agentInput()?.SessionKey).toBe(targetSessionKey);
+  expect(agentInput()?.SessionTranscriptContext).toMatchObject({ chatWindow: true });
+  expect(agentInput()?.SessionTranscriptContext?.deliveryOnly).toBe(deliveryOnly || undefined);
 });
 
 it("routes an ordinary reply thread to the configured main session without a topic", async () => {

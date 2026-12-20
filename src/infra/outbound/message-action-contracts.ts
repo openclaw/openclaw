@@ -12,7 +12,10 @@ import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
 } from "../../channels/plugins/conversation-read-origin.js";
-import type { CliThreadAction } from "../../channels/plugins/thread-actions.js";
+import type {
+  CliThreadAction,
+  PreparedDeliveryThread,
+} from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -112,6 +115,8 @@ export type MessageActionInput = Pick<
   agentId?: string;
   /** @internal The Gateway owns this call and may use its active gateway-mode adapter directly. */
   gatewayOwnedDelivery?: boolean;
+  /** @internal The canonical recipient whose automatic thread (including no match) is final. */
+  preparedThreadTarget?: ResolvedMessagingTarget;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
   /** @internal Fail before platform I/O unless the core delivery queue persisted the intent. */
@@ -290,6 +295,7 @@ export type ResolvedActionContext = {
   input: MessageActionInput;
   agentId?: string;
   resolvedTarget?: ResolvedMessagingTarget;
+  preparedThread?: PreparedDeliveryThread;
   abortSignal?: AbortSignal;
 };
 

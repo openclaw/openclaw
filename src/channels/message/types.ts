@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundSendDeps } from "../../infra/outbound/send-deps.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { PollInput } from "../../polls.js";
+import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 
 export type MessageDurabilityPolicy = "required" | "best_effort" | "disabled";
 
@@ -296,6 +297,21 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
   accountId?: string | null;
   threadId?: string | number | null;
   phase: "live" | "recovery";
+  /** Original routing and prepared content, available when recovering an existing delivery. */
+  queued?: {
+    readonly sessionKey?: string;
+    readonly conversationType?: SilentReplyConversationType;
+    readonly deliveryBindingsApplied: boolean;
+    /** The original send recorded a requester on the outbound session. */
+    readonly hasRequester: boolean;
+    /** Whether the producer enabled ambiguous-send retries for a single plain text reply. */
+    readonly plainTextRetry?: boolean;
+    readonly entries: readonly {
+      readonly payload: ReplyPayload;
+      readonly replyHookChanged: boolean;
+      readonly messageHookChanged: boolean;
+    }[];
+  };
 };
 
 type ChannelMessageSendLifecycleAdapter<

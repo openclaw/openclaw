@@ -280,18 +280,195 @@ describe("sendMessage replyToId threading", () => {
     return capturedCtx;
   };
 
-  it("keeps ordinary quoted replies usable when thread delivery is unsupported",async()=>{
-    const sends=setupThreadChatCapture(false);
-    await expect(sendThreadMessage({threadId:"child"})).rejects.toThrow(/does not support thread delivery/);
-    await expect(sendDemoPoll({channel:"threadchat",threadId:"child",dryRun:true})).rejects.toThrow(/does not support thread delivery/);
-    await sendThreadMessage({replyToId:"message"});
+  it("keeps ordinary quoted replies usable when thread delivery is unsupported", async () => {
+    const sends = setupThreadChatCapture(false);
+    await expect(sendThreadMessage({ threadId: "child" })).rejects.toThrow(
+      /does not support thread delivery/,
+    );
+    await expect(
+      sendDemoPoll({ channel: "threadchat", threadId: "child", dryRun: true }),
+    ).rejects.toThrow(/does not support thread delivery/);
+    await sendThreadMessage({ replyToId: "message" });
     expect(sends).toHaveLength(1);
     expect(sends[0]?.replyToId).toBe("message");
   });
 
-  it("rejects an empty thread ID before a send reaches the parent",async()=>{
-    const sends=setupThreadChatCapture(true);
-    await expect(sendThreadMessage({threadId:"  "})).rejects.toThrow(/nonempty string/);
+  it.each(["send", "poll"] as const)(
+    "checks the resolved recipient on a standalone direct %s",
+    async (action) => {
+      const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
+      const deliverPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "threadchat",
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: {
+            [action]:
+              ({ threadId }: Readonly<Record<string, unknown>>) =>
+              (to: string) => {
+                if (threadId !== to + ":77") {
+                  throw new Error("Wrong thread recipient");
+                }
+                return 77;
+              },
+          },
+        },
+        outbound: {
+          deliveryMode: "direct",
+          resolveTarget: () => ({ ok: true, to: "room" }),
+          sendText,
+          sendPoll: deliverPoll,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const call = (threadId: string, dryRun = false) => {
+        const params = { channel: plugin.id, to: "alias", threadId, dryRun };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(call("other:77")).rejects.toThrow("Wrong thread recipient");
+      await expect(call("other:77", true)).rejects.toThrow("Wrong thread recipient");
+      await expect(call("room:77", true)).resolves.toMatchObject({ dryRun: true });
+      expect(sendText).not.toHaveBeenCalled();
+      expect(deliverPoll).not.toHaveBeenCalled();
+      await call("room:77");
+      expect(action === "send" ? sendText : deliverPoll).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "keeps a scoped selection through the %s fallback",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const channel = "threadchat";
+      const sendText = vi.fn(async () => ({ channel, messageId: "m1" }));
+      const poll = vi.fn(async () => ({ messageId: "p1" }));
+      const observed: unknown[] = [];
+      const parse = ({ threadId }: Readonly<Record<string, unknown>>) => {
+        observed.push(threadId);
+        return (to: string) => {
+          if (threadId !== to + ":77") {
+            throw new Error("Wrong thread recipient");
+          }
+          return 77;
+        };
+      };
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: channel,
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: { normalizeTarget: (raw) => raw, targetResolver: { looksLikeId: () => true } },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { [action]: parse },
+        },
+        outbound: { deliveryMode: "direct", sendText, sendPoll: poll },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      const run = () =>
+        runMessageAction({
+          cfg: {},
+          action,
+          params: {
+            channel,
+            target: "room",
+            thread_id: "room:77",
+            ...(action === "send"
+              ? { message: "hello" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+        });
+      await expect(run()).resolves.toMatchObject({ kind: action, handledBy: "core" });
+      expect(observed).toEqual(["room:77"]);
+      const delivered = action === "send" ? sendText : poll;
+      expect(delivered).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+      plugin.outbound!.resolveTarget = () => ({ ok: true, to: "other" });
+      await expect(run()).rejects.toThrow("changed after thread selection");
+      expect(delivered).toHaveBeenCalledOnce();
+      plugin.outbound!.deliveryMode = "gateway";
+      callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
+      await run();
+      expect(callGatewayMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: action,
+          params: expect.objectContaining({ to: "room", threadId: "room:77" }),
+        }),
+      );
+      expect(observed).toEqual(["room:77", "room:77", "room:77"]);
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "relays the selected thread after discarding a blank or superseded %s hint",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const channel = "threadchat";
+      const inherit = vi.fn(() => "77");
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: channel,
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: { normalizeTarget: (raw) => raw, targetResolver: { looksLikeId: () => true } },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          resolveAutoThreadId: inherit,
+          deliveryThreadIds: {
+            [action]: ({ nativeId }: Readonly<Record<string, unknown>>) =>
+              typeof nativeId === "number" ? nativeId : undefined,
+          },
+        },
+        outbound: {
+          deliveryMode: "gateway",
+          sendText: async () => ({ channel, messageId: "local" }),
+          sendPoll: async () => ({ messageId: "local" }),
+        },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      const hints = [
+        { thread_id: "  " },
+        { thread_id: "  ", nativeId: 88 },
+        { thread_id: "77", nativeId: 88 },
+        { thread_id: "other:77", nativeId: 88 },
+      ];
+      for (const hint of hints) {
+        callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
+        await runMessageAction({
+          cfg: {},
+          action,
+          params: {
+            channel,
+            target: "room",
+            ...hint,
+            ...(action === "send"
+              ? { message: "hello" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+        });
+        expect(callGatewayMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            method: action,
+            params: expect.objectContaining({ to: "room", threadId: String(hint.nativeId ?? 77) }),
+          }),
+        );
+        expect(inherit).toHaveBeenCalledOnce();
+      }
+      expect(callGatewayMock).toHaveBeenCalledTimes(hints.length);
+    },
+  );
+
+  it("rejects an empty thread ID before a send reaches the parent", async () => {
+    const sends = setupThreadChatCapture(true);
+    await expect(sendThreadMessage({ threadId: "  " })).rejects.toThrow(/nonempty string/);
     expect(sends).toHaveLength(0);
   });
 

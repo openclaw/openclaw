@@ -22,6 +22,7 @@ import {
   resolveAndPersistChatId,
   resolveTelegramMessageIdOrThrow,
   withTelegramApiContext,
+  type TelegramActionTopic,
   type TelegramApiContext,
 } from "./send-context.js";
 import type {
@@ -30,7 +31,11 @@ import type {
   TelegramSendResult,
 } from "./send-message-types.js";
 import { recordSentMessage } from "./sent-message-cache.js";
-import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import {
+  matchesTelegramTopicAddress,
+  parseTelegramTarget,
+  resolveTelegramTargetChatType,
+} from "./targets.js";
 import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 type PreparedTelegramOutbound = {
@@ -38,6 +43,10 @@ type PreparedTelegramOutbound = {
   requestedThreadId?: number;
   chatId: string;
   threadSpec?: ReturnType<typeof resolveTelegramSendThreadSpec>;
+  promptThread: Pick<
+    Parameters<typeof recordOutboundMessageForPromptContext>[0],
+    "contextThread" | "successfulSendThread"
+  >;
   threadParams: ReturnType<typeof buildTelegramThreadReplyParams>;
   request: ReturnType<typeof createTelegramRequestWithDiag>;
 };
@@ -50,7 +59,7 @@ type TelegramMessageActionContext<T> = TelegramApiContext & {
 export function withTelegramMessageAction<T, TMessageId extends string | number | undefined>(
   to: string | number,
   messageIdInput: TMessageId,
-  opts: TelegramMessageActionOpts,
+  opts: TelegramMessageActionOpts & { topicTarget?: TelegramActionTopic },
   operation: (context: TelegramMessageActionContext<TMessageId>) => Promise<T>,
   shouldRetry?: (error: unknown) => boolean,
   writebackAuthority: "caller" | "internal" = "caller",
@@ -61,6 +70,7 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
     const chatId = await resolveAndPersistChatId(context, {
       lookupTarget: parseTelegramTarget(rawTarget).chatId,
       persistTarget: rawTarget,
+      expectedThreadChatId: opts.expectedThreadChatId,
       verbose: opts.verbose,
       gatewayClientScopes: writebackAuthority === "internal" ? undefined : opts.gatewayClientScopes,
     });
@@ -170,7 +180,10 @@ export async function reportTelegramProviderDelivery(
 export async function prepareTelegramOutbound(params: {
   to: string | number;
   context: TelegramApiContext;
-  opts: Pick<TelegramSendOpts, "verbose" | "retry" | "gatewayClientScopes">;
+  opts: Pick<
+    TelegramSendOpts,
+    "verbose" | "retry" | "gatewayClientScopes" | "expectedThreadChatId"
+  >;
   thread?: {
     messageThreadId?: number;
     directMessagesTopicId?: number;
@@ -197,6 +210,7 @@ export async function prepareTelegramOutbound(params: {
     : undefined;
   const chatId = await resolveAndPersistChatId(params.context, {
     lookupTarget: target.chatId,
+    expectedThreadChatId: params.opts.expectedThreadChatId,
     persistTarget: rawTarget,
     verbose: params.opts.verbose,
     gatewayClientScopes: params.opts.gatewayClientScopes,
@@ -216,6 +230,9 @@ export async function prepareTelegramOutbound(params: {
     requestedThreadId: params.thread?.messageThreadId,
     chatId,
     threadSpec,
+    promptThread: matchesTelegramTopicAddress(target, threadSpec?.id)
+      ? { successfulSendThread: threadSpec }
+      : { contextThread: threadSpec },
     threadParams,
     request:
       params.wrapChatNotFound === false
@@ -228,7 +245,7 @@ export async function finalizeTelegramOutbound(params: {
   context: TelegramApiContext;
   prepared: Pick<
     PreparedTelegramOutbound,
-    "chatId" | "threadSpec" | "requestedTo" | "requestedThreadId"
+    "chatId" | "threadSpec" | "promptThread" | "requestedTo" | "requestedThreadId"
   >;
   result: Parameters<typeof recordOutboundMessageForPromptContext>[0]["message"];
   resultContext: string;
@@ -267,7 +284,7 @@ export async function finalizeTelegramOutbound(params: {
       messageId,
       text: params.text,
       messageThreadId: params.messageThreadId ?? params.prepared.threadSpec?.id,
-      successfulSendThread: params.prepared.threadSpec,
+      ...params.prepared.promptThread,
       promptContextProjection: projection,
     });
     if (projection && !recorded) {

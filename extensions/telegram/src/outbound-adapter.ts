@@ -19,7 +19,7 @@ import {
   resolveTelegramInteractiveTextFallback,
   resolveTelegramPresentationCapabilities,
 } from "./interactive-fallback.js";
-import { parseTelegramReplyToMessageId, parseTelegramThreadId } from "./outbound-params.js";
+import { parseTelegramReplyToMessageId, parseTelegramOutboundThread } from "./outbound-params.js";
 import {
   createTelegramPromptContextProjectionCursor,
   resolveTelegramPromptContextSource,
@@ -42,6 +42,8 @@ type ResolveTelegramSendFn = (deps?: OutboundSendDeps) => Promise<TelegramSendFn
 type LoadTelegramSendModuleFn = () => Promise<TelegramSendModule>;
 
 type TelegramPayloadData = {
+  expectedBotUserId?: number;
+  expectedApiEndpointId?: string;
   linkPreview?: boolean;
   buttons?: TelegramInlineButtons;
   quoteText?: string;
@@ -231,6 +233,12 @@ export async function sendTelegramPayloadMessages(params: {
   const payloadOpts = {
     ...params.baseOpts,
     ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
+    ...(telegramData?.expectedApiEndpointId !== undefined
+      ? { expectedApiEndpointId: telegramData.expectedApiEndpointId }
+      : {}),
+    ...(telegramData?.expectedBotUserId !== undefined
+      ? { expectedBotUserId: telegramData.expectedBotUserId }
+      : {}),
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
@@ -275,6 +283,7 @@ export async function sendTelegramPayloadMessages(params: {
       cfg: params.baseOpts.cfg,
       accountId: params.baseOpts.accountId,
       gatewayClientScopes: params.baseOpts.gatewayClientScopes,
+      expectedThreadChatId: params.baseOpts.expectedThreadChatId,
       signal: params.baseOpts.signal,
       assertPlatformSendAuthorized: params.baseOpts.assertPlatformSendAuthorized,
       verbose: false,
@@ -316,7 +325,7 @@ export function createTelegramOutboundAdapter(
       baseOpts: {
         verbose: false,
         cfg: params.cfg,
-        messageThreadId: parseTelegramThreadId(params.threadId),
+        ...parseTelegramOutboundThread(params.threadId),
         replyToMessageId: parseTelegramReplyToMessageId(params.replyToId),
         ...(params.replyToIdSource !== undefined
           ? { replyToIdSource: params.replyToIdSource }
@@ -532,7 +541,7 @@ export function createTelegramOutboundAdapter(
       return await sendPollTelegram(outboundTo, poll, {
         cfg,
         accountId: accountId ?? undefined,
-        messageThreadId: parseTelegramThreadId(threadId),
+        ...parseTelegramOutboundThread(threadId),
         silent: silent ?? undefined,
         isAnonymous: isAnonymous ?? undefined,
         gatewayClientScopes,

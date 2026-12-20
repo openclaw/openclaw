@@ -83,9 +83,7 @@ export const twitchPlugin: ChannelPlugin<ResolvedTwitchAccount> =
       setupWizard: twitchSetupPlugin.setupWizard,
       reload: twitchSetupPlugin.reload,
       security: twitchSetupPlugin.security,
-      capabilities: {
-        chatTypes: ["group"],
-      },
+      capabilities: twitchSetupPlugin.capabilities,
       messaging: {
         normalizeTarget: normalizeTwitchMessagingTarget,
         targetResolver: {

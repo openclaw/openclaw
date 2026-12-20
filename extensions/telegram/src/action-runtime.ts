@@ -33,9 +33,9 @@ import {
   readTelegramReplyToMessageId,
   readTelegramSendMediaUrls,
   readTelegramThreadId,
+  resolveTelegramActionThread,
   readTelegramTopicEditThreadId,
   readTelegramThreadControlTarget,
-  assertTelegramTopicDeleteConfirmation,
 } from "./action-params.js";
 import {
   appendTelegramDroppedControlFallback,
@@ -58,6 +58,7 @@ import {
   type TelegramMessageMutationContext,
 } from "./message-topic-binding.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import { parseTelegramOutboundThread, parseTelegramThreadId } from "./outbound-params.js";
 import { resolveTelegramPollVisibility } from "./poll-visibility.js";
 import { renderTelegramAccountProgressDraftPreview } from "./progress-draft-preview.js";
 import { resolveTelegramReactionLevel } from "./reaction-level.js";
@@ -79,7 +80,6 @@ import {
 import { TELEGRAM_SUPPORTED_REACTION_EMOJI_LIST } from "./status-reaction-variants.js";
 import { getCacheStats, searchStickers } from "./sticker-cache.js";
 import { normalizeTelegramOutboundTarget } from "./targets.js";
-import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { resolveTelegramToken } from "./token.js";
 import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
 
@@ -418,7 +418,7 @@ export async function handleTelegramAction(
       }
     }
     const replyToMessageId = readTelegramReplyToMessageId(params);
-    const messageThreadId = readTelegramThreadId(params);
+    const threadId = resolveTelegramActionThread(params, to);
     const quoteText = readStringParam(params, "quoteText", { trim: false });
     const messageEffectId = readTelegramMessageEffectId(params, to);
     requireToken();
@@ -467,7 +467,7 @@ export async function handleTelegramAction(
       ...(options?.reply
         ? { reply: options.reply }
         : { replyToId: replyToMessageId == null ? undefined : String(replyToMessageId) }),
-      threadId: messageThreadId,
+      threadId,
       forceDocument,
       silent,
       durability: "required",
@@ -497,7 +497,7 @@ export async function handleTelegramAction(
     }
     const result = durableResult.results.at(-1);
     const receipt = durableResult.receipt;
-    notifyVisibleOutboundSuccess(to, messageThreadId);
+    notifyVisibleOutboundSuccess(to, parseTelegramThreadId(threadId));
     return jsonResult({
       ok: true,
       messageId:
@@ -532,7 +532,7 @@ export async function handleTelegramAction(
       readTelegramPositiveIntegerParam(params, "durationHours") ??
       readTelegramPositiveIntegerParam(params, "pollDurationHours");
     const replyToMessageId = readTelegramReplyToMessageId(params);
-    const messageThreadId = readTelegramThreadId(params);
+    const thread = parseTelegramOutboundThread(resolveTelegramActionThread(params, to));
     const isAnonymous =
       readBooleanParam(params, "isAnonymous") ??
       resolveTelegramPollVisibility({
@@ -554,12 +554,12 @@ export async function handleTelegramAction(
         ...apiOptions,
         token,
         replyToMessageId,
-        messageThreadId,
+        ...thread,
         isAnonymous,
         silent,
       },
     );
-    notifyVisibleOutboundSuccess(to, messageThreadId);
+    notifyVisibleOutboundSuccess(to, thread.messageThreadId);
     return jsonResult({
       ok: true,
       messageId: result.messageId,
@@ -745,14 +745,14 @@ export async function handleTelegramAction(
       );
     }
     const target = readTelegramThreadControlTarget(params, action);
-    const token = requireToken();
-    assertTelegramTopicDeleteConfirmation(
-      params,
-      accountId,
-      target,
-      resolveTelegramBotUserIdFromToken(token),
+    return jsonResult(
+      await deleteForumTopicTelegram(target, {
+        ...apiOptions,
+        accountId,
+        token: requireToken(),
+        confirmDelete: readStringParam(params, "confirmDelete"),
+      }),
     );
-    return jsonResult(await deleteForumTopicTelegram(target, { ...apiOptions, accountId, token }));
   }
 
   if (action === "createForumTopic" || action === "editForumTopic") {

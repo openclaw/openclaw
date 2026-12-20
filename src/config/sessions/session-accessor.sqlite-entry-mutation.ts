@@ -91,6 +91,7 @@ export function writeSessionEntryPatchInDatabase(
   const selectedPreviousEntry = fresh[0]?.entry ?? params.writeBase;
   const postimages: SessionEntryWritePostimages = new Map();
   const persisted = writeSessionEntry(database, params.sessionKey, params.next, {
+    threadOwnerId: params.threadOwnerId,
     shellCallMutation: params.shellCallMutation,
     authoringPresentationMutation: params.authoringPresentationMutation,
     archiveUndo: params.invalidateArchiveUndo ? { kind: "invalidate" } : undefined,

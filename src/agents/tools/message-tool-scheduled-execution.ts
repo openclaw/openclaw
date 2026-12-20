@@ -53,7 +53,7 @@ export async function prepareMessageActionAccount(input: {
         args: params,
         toolContext,
         targetAliasSpec: selection.plugin.actions?.messageActionTargetAliases?.[action] ?? null,
-      });
+      }).args;
     }
   }
   return grant?.policy.mode === "account"
