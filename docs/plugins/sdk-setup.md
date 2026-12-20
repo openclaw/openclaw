@@ -78,8 +78,8 @@ Publishing externally on ClawHub requires `compat` and `build`. Shared publish s
 | `setupEntry`        | `string`   | Optional lightweight [setup entry](#setup-entry).                                                                                |
 | `runtimeSetupEntry` | `string`   | Built JavaScript peer for `setupEntry`. Requires `setupEntry`.                                                                   |
 | `plugin`            | `object`   | `{ id, label }` fallback identity when there is no channel or provider metadata.                                                 |
-| `channel`           | `object`   | [Channel catalog metadata](#openclaw-channel).                                                                                   |
-| `install`           | `object`   | [Install hints](#openclaw-install).                                                                                              |
+| `channel`           | `object`   | [Channel catalog metadata](/plugins/sdk-setup#openclaw-channel).                                                                                   |
+| `install`           | `object`   | [Install hints](/plugins/sdk-setup#openclaw-install).                                                                                              |
 | `startup`           | `object`   | Startup behavior flags.                                                                                                          |
 | `compat`            | `object`   | Supported `pluginApi` version range. Required for external ClawHub publishes.                                                    |
 
