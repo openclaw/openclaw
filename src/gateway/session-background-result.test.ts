@@ -16,6 +16,7 @@ import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { bindBackgroundTurn, hasBackgroundTurnOwner } from "./session-background-turn.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
 import { createTestProjection } from "./session-row-projection.read-fixture.test-support.js";
 
@@ -85,6 +86,7 @@ it.each([false, true])(
         {
           sessionId: "a",
           updatedAt: 1,
+          displayName: "Kyoto itinerary",
           $backgroundTurn: { runId: "incoming", sourceId: "a", key: middle, sessionId: "b" },
         },
       );
@@ -115,6 +117,13 @@ it.each([false, true])(
       expect(view.snapshot({ key: first, agentId: "main" }).row?.backgroundChatKey).toBe(
         archived ? middle : next,
       );
+      const query = { key: next, agentId: "main" };
+      const copy = await withReadySessionRows(
+        projection,
+        () => [query],
+        () => view.snapshot(query),
+      );
+      expect(copy.row?.displayName).toBe("Kyoto itinerary");
       expect(view.snapshot({ key: middle, agentId: "main" }).row).toMatchObject({
         parentSessionKey: first,
         sidebarRoot: true,
@@ -258,11 +267,14 @@ it("refreshes only the matching background task without copying its answer into 
       status: "done",
       afterEntryId: "previous",
     });
+    expect.assert(current);
+    await upsertSessionEntryCore(origin, { ...current, displayName: "Alpine inventory" });
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
     await projection.ensureMaterialized();
     const view = prepareProjectedSessionPresentation(projection);
     const task = view.snapshot({ key, agentId }).row;
     expect(task).toMatchObject({
+      displayName: "Alpine inventory",
       backgroundAfterEntryId: "previous",
       backgroundRequest: "Check Alpine.",
       backgroundStatus: "done",

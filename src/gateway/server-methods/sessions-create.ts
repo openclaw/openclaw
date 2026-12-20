@@ -54,6 +54,7 @@ import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
   resolveSessionCreateAgentId,
 } from "../session-request-agent.js";
+import { hasExplicitSessionName, sessionTitleRequests } from "../session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   sessionWorktreeSetupRequest,
@@ -856,13 +857,27 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     if (created.postCommit.status === "failed") {
       runError = errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(created.postCommit.error));
-    } else if (backgroundTurn && committedChild && p.titleSource) {
-      scheduleCreatedDashboardSessionTitle(
-        { ...created, storePath: committedChild.chat.storePath, isNew: true },
-        cfg,
-        context,
-        p.titleSource,
-      );
+    } else if (backgroundTurn && committedChild && created.entry.forkSource) {
+      const pending = sessionTitleRequests.get({
+        storePath: committedChild.chat.storePath,
+        sessionKey: created.entry.forkSource.sessionKey,
+        sessionId: created.entry.forkSource.sessionId,
+      });
+      if (pending && !hasExplicitSessionName(created.entry)) {
+        const target = {
+          sessionKey: created.key,
+          sessionId: created.entry.sessionId,
+          agentId: created.agentId,
+        };
+        void sessionTitleRequests.run(
+          { ...target, storePath: committedChild.chat.storePath },
+          (started) => {
+            started();
+            return pending;
+          },
+          () => emitSessionTitleChanged(context, target),
+        );
+      }
     }
     const createdWorktree = preparedWorktree?.worktree
       ? {

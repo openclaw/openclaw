@@ -3,6 +3,7 @@ import { SESSION_ROWS_DELTA_PREFIX } from "../../packages/gateway-protocol/src/s
 import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
+import { resolveBackgroundContinuation } from "../config/sessions/session-entry-lineage.js";
 import { personalSessionPinRank } from "../config/sessions/session-pin-policy.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -65,7 +66,11 @@ import {
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
-import { isTitlePending } from "./session-title-state.js";
+import {
+  hasExplicitSessionName,
+  isTitlePending,
+  resolveExplicitSessionName,
+} from "./session-title-state.js";
 import {
   matchesSessionArchiveFilter,
   prepareGatewaySessionBackgroundProcessScope,
@@ -326,6 +331,28 @@ export function prepareProjectedSessionPresentation(
       agentId ?? (owner?.ok ? owner.agentId : undefined),
       storePath,
     );
+  };
+  const backgroundParent = (child: records.EntryRow) => {
+    const fork = child.entry.forkSource;
+    if (!fork || child.privateSource || isIncognitoSessionKey(fork.sessionKey)) {
+      return undefined;
+    }
+    for (const parent of projection.selectEntries({ key: fork.sessionKey })) {
+      if (
+        parent.agentId !== child.agentId ||
+        parent.storeTarget.storePath !== child.storeTarget.storePath
+      ) {
+        continue;
+      }
+      const turn = resolveBackgroundContinuation(parent.entry, child.key, child.entry);
+      if (
+        turn &&
+        canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
+      ) {
+        return { parent, turn };
+      }
+    }
+    return undefined;
   };
   let executingCandidates: ReadonlySet<string> | undefined;
   const executionCandidates = () =>
@@ -755,19 +782,6 @@ export function prepareProjectedSessionPresentation(
       }
     }
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    const fork = record.entry.forkSource;
-    const parent =
-      fork && !record.privateSource && !isIncognitoSessionKey(fork.sessionKey)
-        ? projection
-            .selectEntries({ key: fork.sessionKey })
-            .find(
-              (source) =>
-                source.agentId === record.agentId &&
-                source.storeTarget.storePath === record.storeTarget.storePath &&
-                isSameSessionOccurrence({ sessionId: source.entry.sessionId }, fork),
-            )
-        : undefined;
-    const route = parent?.entry.$backgroundTurn;
     let backgroundRunId: string | undefined;
     let backgroundChatKey: string | undefined;
     if (record.entry.$backgroundTurn && !record.privateSource) {
@@ -805,23 +819,22 @@ export function prepareProjectedSessionPresentation(
         source = copy;
       }
     }
-    const destination =
-      parent &&
-      route &&
-      isSameSessionOccurrence(
-        { sessionId: route.sourceId },
-        { sessionId: parent.entry.sessionId },
-      ) &&
-      route.key === record.key &&
-      isSameSessionOccurrence(route, record.entry)
-        ? route
-        : undefined;
-    const continuation =
-      destination &&
-      parent &&
-      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
-        ? destination
-        : undefined;
+    const incoming = backgroundParent(record);
+    const continuation = incoming?.turn;
+    const useParentTitle = incoming && !hasExplicitSessionName(record.entry);
+    let parentTitle: string | undefined;
+    if (useParentTitle) {
+      let link: ReturnType<typeof backgroundParent> = incoming;
+      const visited = new Set([record.key]);
+      while (link && !visited.has(link.parent.key)) {
+        parentTitle = resolveExplicitSessionName(link.parent.entry);
+        if (parentTitle) {
+          break;
+        }
+        visited.add(link.parent.key);
+        link = backgroundParent(link.parent);
+      }
+    }
     const movedRunId = continuation?.status === undefined ? continuation?.runId : undefined;
     const added = movedChildren?.map((child) => child.key);
     const removed = options.omitSentinelChildren
@@ -846,7 +859,8 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[18] = continuation?.request;
     recipientFacts[19] = continuation?.status;
     recipientFacts[20] = backgroundChatKey;
-    recipientFacts.length = 21;
+    recipientFacts[21] = parentTitle;
+    recipientFacts.length = 22;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -875,6 +889,10 @@ export function prepareProjectedSessionPresentation(
       row.backgroundChatKey = backgroundChatKey;
     }
     if (continuation) {
+      if (useParentTitle) {
+        row.displayName = parentTitle;
+        row.derivedTitle = undefined;
+      }
       row.workflowContinuation = true;
       row.backgroundAfterEntryId = continuation.afterEntryId;
       row.backgroundRequest = continuation.request;

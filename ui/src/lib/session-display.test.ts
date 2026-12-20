@@ -43,11 +43,13 @@ it("renames the same dashboard title displayed after naming settles", () => {
 });
 
 describe("resolveSessionDisplayName", () => {
-  it("shows an untitled background request without carrying it into a later chat title", () => {
+  it("keeps the background request visible until the original chat gets its title", () => {
     const key = "agent:main:dashboard:current";
-    const row = { backgroundRequest: "Check the warehouse" };
+    const row = { backgroundRequest: "Check the warehouse", titlePending: true };
+    expect(isSessionTitlePending(key, row)).toBe(false);
     expect(resolveSessionDisplayName(key, row)).toBe("Check the warehouse");
     expect(resolveSessionTitleText(key, row)).toBeUndefined();
+    expect(resolveSessionDisplayName(key, { ...row, displayName: "Inventory" })).toBe("Inventory");
   });
 
   it.each(["Subagent [worker]:"])("treats translated prefix %s as literal text", (prefix) => {

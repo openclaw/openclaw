@@ -5,6 +5,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatProps } from "../chat-view-frame.ts";
 import { createBackgroundProcessRows } from "./chat-processes-presentation.ts";
 import "../../../styles/carapace-control-ui.css";
+import "./chat-background-tasks.css";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 

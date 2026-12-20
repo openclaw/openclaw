@@ -11,6 +11,7 @@ import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
+import { resolveBackgroundContinuation } from "../config/sessions/session-entry-lineage.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   sessionEntryCommitGuardOptions,
@@ -527,6 +528,15 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
     if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
       return false;
+    }
+    if (entry.forkSource && !memory) {
+      const parent = await readSessionEntryReadOnlyInWorker({
+        ...scope,
+        sessionKey: entry.forkSource.sessionKey,
+      });
+      if (resolveBackgroundContinuation(parent, sessionKey, entry)) {
+        return false;
+      }
     }
     markStarted();
     const skillCommands = await prepareTitleSkillCommands({

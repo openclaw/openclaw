@@ -152,7 +152,12 @@ function explicitTitle(key: string, row: SessionDisplayRow) {
 }
 
 export function isSessionTitlePending(key: string, row?: SessionDisplayRow): boolean {
-  return Boolean(row?.titlePending && isDashboardSessionKey(key) && !explicitTitle(key, row));
+  return Boolean(
+    row?.titlePending &&
+    isDashboardSessionKey(key) &&
+    !explicitTitle(key, row) &&
+    !usableTitle(row.backgroundRequest, key),
+  );
 }
 
 export function resolveSessionTitleText(key: string, row?: SessionDisplayRow): string | undefined {

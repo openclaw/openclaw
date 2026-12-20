@@ -772,6 +772,10 @@
   color: inherit;
 }
 
+.chat-notice[data-chat-row-key^="background:"] {
+  word-spacing: 1px;
+}
+
 .chat-notice__task-link {
   justify-self: center;
   font-weight: 500;
