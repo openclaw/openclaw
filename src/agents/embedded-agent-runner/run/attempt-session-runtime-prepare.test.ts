@@ -2205,6 +2205,26 @@ describe("saved MCP aliases", () => {
     },
   );
 
+  it("drops a restored MCP tool once this turn denies it", async () => {
+    const { open, save, build, load } = weatherSession();
+    const first = await open([original]);
+    expect(first.list().map((tool) => tool.name)).toContain(alias);
+    await first.save();
+    const pin = load();
+    const denied = gateAgentToolExecution(
+      expectDefined(weatherTools([], [original])[0], "weather tool"),
+      "denied",
+    );
+    const catalog = await build([denied]);
+    await catalog.installToolListingPin(
+      (listing) => listing,
+      () => readSessionPinnedTools(pin),
+      (inventory) => readSessionToolReservations(pin, inventory),
+      () => readSessionToolSnapshot(pin),
+    );
+    expect(catalog.effectiveTools.map((tool) => tool.name)).not.toContain(alias);
+  });
+
   it("keeps the prompt and executor on the restored MCP operation", async () => {
     const { fixture, build, calls } = weatherSession();
     const { input } = fixture;

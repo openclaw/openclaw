@@ -474,13 +474,24 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       readReservations = readLegacyNames;
       readBindings = readSavedBindings;
       const tools = input.bundleTools.uncompactedEffectiveTools;
+      // A restored listing keeps its slots for tools denied in this turn, but those
+      // tools are gated out of direct visibility so the prompt stops advertising them.
+      const deniedDirect = new Set(
+        tools.filter((tool) => !isAgentToolExecutionAvailable(tool)).map((tool) => tool.name),
+      );
       const restored = restorePinPlacement(tools);
+      const restoredNames = restored.names
+        ? new Set(restored.names)
+        : catalogRef?.sessionPinnedToolNames
+          ? new Set(catalogRef.sessionPinnedToolNames)
+          : undefined;
       let catalogChanged = restored.aliasesRequireRefresh;
       if (catalogRef?.current) {
         const entries = catalogRef.current.entries;
-        const previous = catalogRef.sessionPinnedToolNames;
         const { codeModeControlsEnabledForRun, toolSearchConfig } = input.preparedToolBase;
-        let next = restored.names ?? previous;
+        let next = restoredNames
+          ? new Set([...restoredNames].filter((name) => !deniedDirect.has(name)))
+          : undefined;
         if (
           !next &&
           !codeModeControlsEnabledForRun &&
@@ -509,7 +520,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           const pinnedMcp = next && selectDirectMcpToolNames(tools, next, toolSearchConfig);
           catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
-              ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
+              ? Boolean(entry.directVisible) !==
+                (pinnedMcp?.has(entry.name) === true && !deniedDirect.has(entry.name))
               : next !== undefined &&
                 !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name) &&
                 (next.has(entry.name)
@@ -524,6 +536,15 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
+      if (restoredNames && catalogRef) {
+        const listed = new Set(catalogRef.sessionPinnedToolNames);
+        for (const entry of catalogRef.current?.entries ?? []) {
+          if (entry.source === "mcp" && !deniedDirect.has(entry.name)) {
+            listed.add(entry.name);
+          }
+        }
+        catalogRef.sessionPinnedToolNames = listed;
+      }
       return true;
     },
     applyPromptToolPolicy: (allowedNames: ReadonlySet<string>) => {
