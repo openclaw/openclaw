@@ -541,8 +541,18 @@ const utilityKey = { id: "manual-utility", label: "API key", modelTarget };
 
 const expectRequest = (request: Fixture["request"], method: string, params: object) =>
   expect(request).toHaveBeenCalledWith(method, expect.objectContaining(params), expect.anything());
-const expectAssistant = (context: Fixture["context"]) =>
-  waitForFast(() => expect(context.navigate).toHaveBeenCalledWith("chat", undefined));
+/** A utility model runs setup tasks only, so first run stays here until a primary model exists. */
+async function expectChoosePrimary(
+  context: Fixture["context"],
+  request: Fixture["request"],
+  calls: string[],
+) {
+  await waitForFast(() => {
+    expect(request.mock.calls.map(([method]) => method)).toEqual(calls);
+    expect(readFirstRunActivationReceipt(context)).toBeNull();
+  });
+  expect(context.navigate).not.toHaveBeenCalledWith("chat", undefined);
+}
 
 function createUtilityContext() {
   const fixture = createFirstRunContext();
@@ -555,7 +565,7 @@ function createUtilityContext() {
 describe("ModelSetupPage utility roles", () => {
   useFirstRunFixtures("synthetic-utility-device-key");
 
-  it("opens the assistant after utility activation outside first run", async () => {
+  it("asks for a primary model after utility activation outside first run", async () => {
     const { context, request, mount } = createUtilityContext();
     request.mockResolvedValue(activatedUtility);
     const { page } = await mount({ candidates: [utility] }, false);
@@ -566,10 +576,10 @@ describe("ModelSetupPage utility roles", () => {
     await waitForText(page, "Setup & utility model ready");
     const success = page.querySelector(".model-setup-success")!;
     expect(success.textContent).not.toMatch(/start chatting|Active model/u);
-    modalButton(page, "Open setup agent")!.click();
-    await expectAssistant(context);
+    modalButton(page, "Choose primary model")!.click();
+    await waitForFast(() => expect(page.querySelector(".model-setup-success")).toBeNull());
     expect(request.mock.calls[0]?.[1]).toMatchObject(utilitySelection);
-    expect(context.navigate).not.toHaveBeenCalledWith("chat");
+    expect(context.navigate).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -588,12 +598,9 @@ describe("ModelSetupPage utility roles", () => {
       expect(page.textContent).toContain(
         primary
           ? "Other sessions use your primary model"
-          : "Choose a primary model below for other sessions",
+          : "Choose a primary model below so OpenClaw can chat",
       );
       const buttons = [...page.querySelectorAll<HTMLButtonElement>(".model-setup__utility button")];
-      buttons.find((button) => button.textContent?.includes("Open setup agent"))!.click();
-      await expectAssistant(context);
-      expect(request.mock.calls.map(([method]) => method)).toEqual(["openclaw.setup.welcome"]);
       buttons.find((button) => button.textContent?.includes("Recheck & repair"))!.click();
       await waitForFast(() =>
         expectRequest(request, "openclaw.setup.activate.start", utilitySelection),
@@ -642,13 +649,8 @@ describe("ModelSetupPage utility roles", () => {
         await page.updateComplete;
         pageButton(page, ".model-setup__manual .btn.primary")!.click();
       }
-      await expectAssistant(context);
+      await expectChoosePrimary(context, request, [method, ...(oauth ? ["wizard.next"] : [])]);
       expectRequest(request, method, params);
-      expect(request.mock.calls.map(([called]) => called)).toEqual([
-        method,
-        ...(oauth ? ["wizard.next"] : []),
-        "openclaw.setup.welcome",
-      ]);
     },
   );
 
@@ -670,11 +672,9 @@ describe("ModelSetupPage utility roles", () => {
     page.discoveryOpen = true;
     await page.updateComplete;
     pageButton(page, '[data-prepare-choice="local"] button')!.click();
-    await expectAssistant(context);
-    expect(request.mock.calls.map(([method]) => method)).toEqual([
+    await expectChoosePrimary(context, request, [
       "openclaw.setup.prepare.start",
       "openclaw.setup.activate.start",
-      "openclaw.setup.welcome",
     ]);
     expectRequest(request, "openclaw.setup.activate.start", {
       agentId: "main",

@@ -643,6 +643,11 @@ describe("renderModelSetup", () => {
           onClose,
           onWizardCancel,
           onOpenChat,
+          ...(mode === "utility"
+            ? {
+                page: { phase: "ready", result: { ...detected, configuredModel: "cloud/primary" } },
+              }
+            : {}),
           ...(mode === "wizard"
             ? {
                 wizard: {
