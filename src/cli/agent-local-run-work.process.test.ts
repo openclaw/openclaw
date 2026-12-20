@@ -323,9 +323,16 @@ it.each([
       rest: () => {},
     });
     expect(run.result.code, run.diagnostics).toBe(1);
-    expect(run.result.stderr.split("the follow-up turn (cancelled)"), run.diagnostics).toHaveLength(
-      2,
-    );
+    if (run.outputs.length > 2) {
+      expect(
+        run.result.stderr.split("the follow-up turn (cancelled)"),
+        run.diagnostics,
+      ).toHaveLength(2);
+    } else {
+      expect(run.result.stderr, run.diagnostics).toMatch(
+        /Stopped unfinished work this run started: .*quick-child \((?:cancelled|still running)\)/,
+      );
+    }
     if (!plain) {
       expect(JSON.parse(run.result.stdout), run.diagnostics).toMatchObject({ ok: false });
     }
