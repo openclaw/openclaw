@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 46745d6f92254719e475557c3398c1223cb8bf59 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 4d9bae8c5d547b10fdf8f800e089e40f358b8848 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,7 +897,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'a98abdc7155bd70d96394d87744a2458485c4113219232832a415debe8a40031  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo 'fc6094d76f7fa71cad6d62ffe143b4c8615d4dd8622123cce89b17b40611bd5c  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -967,17 +967,17 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "a98abdc7155bd70d96394d87744a2458485c4113219232832a415debe8a40031  $box/fixture.patch" | sha256sum -c -
+          echo "fc6094d76f7fa71cad6d62ffe143b4c8615d4dd8622123cce89b17b40611bd5c  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           cmp "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == 1b0a66e79767a0d9c3ae783c8bdb509ff3e6422d ]]
+          [[ "$(git write-tree)" == 4f69b3bf9ddebd4f57a67131d9ecaaffbe81cf48 ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","files":{"scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","scripts/qa/chaos-claw/observed-lineage.ts":"1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730","src/agents/embedded-agent-runner/run/attempt-prompt-submit.child-consumption.test-support.ts":"452ee47cb4d3270bedc74348ac479381f4aee470c9ab9262033864f600573b9f","src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts":"d08663d867b0d2a3ef1a87b8a4190acc3f9bf3f4cb0b3dc96bae3ee1f7e4b1e6","src/config/sessions/session-accessor.collected-event.test-support.ts":"f9d536313e13665186f814a07246661e032c53eaea2ce0f194465b3991a728f2","src/config/sessions/session-accessor.pending-inputs-consumed.test.ts":"be3ecd134a31f0a2117a3a19bb92ff4f58712aa0c9776a88194480505d8b9e0c"},"patch":"a98abdc7155bd70d96394d87744a2458485c4113219232832a415debe8a40031","processes":["child-first","queue-first","child-replay","queue-replay"],"reports":{"child":{"keys":["anchor","anchorAbsent","atEntry","baseline","beforePrompt","child","clean","consumed","continuation","count","currentKey","entries","epoch","event","facts","firings","first","foreground","forwards","generation","goal","identities","incoming","input","inputs","isTail","key","length","notification","observer","optionPresent","output","parent","parentRow","parentRows","pendingKey","projected","projection","prompt","published","receipt","recordedKey","recordedText","replay","request","reservation","roots","row","rule","sinkText","source","state","stream","text","trace","userCount","version","writes"],"literals":["child-wake","consumed","durable-consumption-read","foreground-request","parent-row-read","persistence-notice","prepare-recorder","reserve-input","source-durable-consumption-read","source-foreground-request","source-parent-row-read","source-persistence-notice","source-prepare-recorder","source-reserve-input","source-stream-entered","source-verify-join","stream-entered","verify-join"],"roles":["anchor","child","continuation","event","generation","input","parent","receipt","request","row","text","user-key"],"schemaSha256":"c330edd75d36fb8e9a8cafa10fc7159458d5b6e9bd9ff27f1d29432bf11bb4e9","validatorSha256":"040a15724caff02d7b3cdbee50ed819e9057eea352c4749fbd71fc4d1e6c7cf7"},"queue":{"keys":["alias","argument","collection","consumedBy","decoy","digest","enqueuedAt","epoch","event","expected","extractedText","extractions","fallbackAbsent","fields","firings","first","fromReturnedContent","goal","identities","identity","index","initialGets","input","inputs","key","length","message","messageId","occurrence","offset","oracle","output","parts","point","producer","prompt","receipts","render","replay","resolutionGets","resolves","resultId","resultSeq","returnedSeq","returnedText","roots","row","rule","run","seq","session","soughtSeq","source","sourceKey","sources","text","trace","transcriptPrompt","version"],"literals":["a","aggregate-readable","b","committed-aggregate","derive-queue-key","indexed-owner","indexed-row","input-a","input-b","key-request","observed-0","observed-1","observed-10","observed-11","observed-12","observed-2","observed-3","observed-4","observed-5","observed-6","observed-7","observed-8","observed-9","physical-session","point-read","point-row","producer-key","producer-text","promote","queue-item-a","queue-item-b","raw-event","read-key-owner","read-raw-transcript","read-receipt","read-sequence","receipt-a","receipt-b","receipt-request","render-returned-content","stage-source","staged-a","staged-b","verify-event"],"roles":["event","fallback-prompt","fallback-transcript","key","message","queue-message","return","run","session","text"],"schemaSha256":"26d799c3b311ffc29985098ebcee7d0422452efabdbd65e815a2e4fef15f4f29","validatorSha256":"7aab4b628412da7fedfdf8ca065ee7b55f7e890c71298bbe27ac41a688b72a2d"}},"selectorSha256":"2f70c9a4599e666262121337e24179c32b86fb8d36054dcd502e7c8b3d221f2e","suites":{"child":{"ancestorTitles":[],"config":"test/vitest/vitest.infra.config.ts","file":"src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts","metaKey":"childConsumed03","project":"infra","title":"joins one reserved child wake to foreground stream entry and reopened consumption without conflating them","version":3},"queue":{"ancestorTitles":[],"config":"test/vitest/vitest.runtime-config.config.ts","file":"src/config/sessions/session-accessor.pending-inputs-consumed.test.ts","metaKey":"queueEvent02","project":"runtime-config","title":"reads the same collected event through a source receipt and the aggregate key","version":2}},"tree":"1b0a66e79767a0d9c3ae783c8bdb509ff3e6422d","version":1}
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","files":{"scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","scripts/qa/chaos-claw/observed-lineage.ts":"1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730","src/agents/embedded-agent-runner/run/attempt-prompt-submit.child-consumption.test-support.ts":"452ee47cb4d3270bedc74348ac479381f4aee470c9ab9262033864f600573b9f","src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts":"d08663d867b0d2a3ef1a87b8a4190acc3f9bf3f4cb0b3dc96bae3ee1f7e4b1e6","src/config/sessions/session-accessor.collected-event.test-support.ts":"2e8a349f00862e4884ba1824fa726c384e165ef1fc8fb9a3fc6ce4e0ed53f840","src/config/sessions/session-accessor.pending-inputs-consumed.test.ts":"702e336f0018e010f15672637a466e1f01195e6ea053dd56bf8027d2dea2337b"},"patch":"fc6094d76f7fa71cad6d62ffe143b4c8615d4dd8622123cce89b17b40611bd5c","processes":["child-first","queue-first","child-replay","queue-replay"],"reports":{"child":{"keys":["anchor","anchorAbsent","atEntry","baseline","beforePrompt","child","clean","consumed","continuation","count","currentKey","entries","epoch","event","facts","firings","first","foreground","forwards","generation","goal","identities","incoming","input","inputs","isTail","key","length","notification","observer","optionPresent","output","parent","parentRow","parentRows","pendingKey","projected","projection","prompt","published","receipt","recordedKey","recordedText","replay","request","reservation","roots","row","rule","sinkText","source","state","stream","text","trace","userCount","version","writes"],"literals":["child-wake","consumed","durable-consumption-read","foreground-request","parent-row-read","persistence-notice","prepare-recorder","reserve-input","source-durable-consumption-read","source-foreground-request","source-parent-row-read","source-persistence-notice","source-prepare-recorder","source-reserve-input","source-stream-entered","source-verify-join","stream-entered","verify-join"],"roles":["anchor","child","continuation","event","generation","input","parent","receipt","request","row","text","user-key"],"schemaSha256":"c330edd75d36fb8e9a8cafa10fc7159458d5b6e9bd9ff27f1d29432bf11bb4e9","validatorSha256":"040a15724caff02d7b3cdbee50ed819e9057eea352c4749fbd71fc4d1e6c7cf7"},"queue":{"keys":["alias","argument","collection","consumedBy","decoy","digest","enqueuedAt","epoch","event","expected","extractedText","extractions","fallbackAbsent","fields","firings","first","fromReturnedContent","goal","identities","identity","index","initialGets","input","inputs","key","ledger","length","message","messageId","occurrence","offset","oracle","output","parts","point","producer","prompt","receipts","render","replay","resolutionGets","resolves","resultId","resultSeq","returnedSeq","returnedText","roots","row","rule","run","seq","soughtSeq","source","sourceKey","sources","text","trace","transcriptPrompt","version"],"literals":["a","aggregate-readable","b","committed-aggregate","derive-queue-key","indexed-owner","indexed-row","input-a","input-b","key-request","observed-0","observed-1","observed-10","observed-11","observed-12","observed-2","observed-3","observed-4","observed-5","observed-6","observed-7","observed-8","observed-9","physical-ledger","point-read","point-row","producer-key","producer-text","promote","queue-item-a","queue-item-b","raw-event","read-key-owner","read-raw-transcript","read-receipt","read-sequence","receipt-a","receipt-b","receipt-request","render-returned-content","stage-source","staged-a","staged-b","verify-event"],"roles":["event","fallback-prompt","fallback-transcript","key","ledger","message","queue-message","return","run","text"],"schemaSha256":"f72b132f1cfee42de7ddeff61b54fcb0e1f9a0ace58382b1fb220b1dbe0d450b","validatorSha256":"c42ba0b9cff5b715aa9ba45108a410f3bc1cfc25b97d34528d678c2c225620de"}},"selectorSha256":"2f70c9a4599e666262121337e24179c32b86fb8d36054dcd502e7c8b3d221f2e","suites":{"child":{"ancestorTitles":[],"config":"test/vitest/vitest.infra.config.ts","file":"src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts","metaKey":"childConsumed03","project":"infra","title":"joins one reserved child wake to foreground stream entry and reopened consumption without conflating them","version":3},"queue":{"ancestorTitles":[],"config":"test/vitest/vitest.runtime-config.config.ts","file":"src/config/sessions/session-accessor.pending-inputs-consumed.test.ts","metaKey":"queueEvent02","project":"runtime-config","title":"reads the same collected event through a source receipt and the aggregate key","version":2}},"tree":"4f69b3bf9ddebd4f57a67131d9ecaaffbe81cf48","version":1}
           SPEC
-          sha256sum -c - <<< "b6aca3cea03543e09fd952517329f4d3c83022d0c5ffcd800ccd92cefc577985  $box/spec.json"
+          sha256sum -c - <<< "79281d18814ba2283a40973e9cfd5973490e5330573a273414d40b00d2c70611  $box/spec.json"
           cp "$box/spec.json" "$RUNNER_TEMP/cc-viewer/inputs.json"
       - name: Prepare ledger evidence checker
         run: |
@@ -1135,15 +1135,15 @@ jobs:
                   require(type(i) is int and 0<i<2**53)
                   return i
               def checked(x):
-                  equal(sorted(x),sorted("session event key text message length".split()))
-                  for k in ("session","event","key","text","message"):tag(k,x[k])
+                  equal(sorted(x),sorted("ledger event key text message length".split()))
+                  for k in ("ledger","event","key","text","message"):tag(k,x[k])
                   pos(x["length"])
                   return x
               equal(sorted(c),sorted("trace producer collection sources receipts oracle decoy point index".split()))
               main=checked(c["oracle"])
               sibling=checked(c["decoy"])
-              equal(c["collection"],{k:main[k] for k in ("session","key","event")})
-              for k in ("session","text","length"):equal(main[k],sibling[k])
+              equal(c["collection"],{k:main[k] for k in ("ledger","key","event")})
+              for k in ("ledger","text","length"):equal(main[k],sibling[k])
               for k in ("event","key","message"):require(main[k]!=sibling[k])
               sources=c["sources"]
               a,b=sources
@@ -1182,20 +1182,20 @@ jobs:
               equal(render,dict(occurrence=token,expected=main["text"],output=main["text"],parts=parts))
               equal(identity,dict(occurrence=token,fields=fields,digest=h(tuples),key=main["key"]))
               def key(s):return e+":"+s
-              base="physical-session input-a input-b queue-item-a queue-item-b receipt-request key-request".split()
+              base="physical-ledger input-a input-b queue-item-a queue-item-b receipt-request key-request".split()
               common=set(base[:5])
               spec=[
-                  ("stage-source","staged-a","physical-session input-a"),
-                  ("stage-source","staged-b","physical-session input-b"),
+                  ("stage-source","staged-a","physical-ledger input-a"),
+                  ("stage-source","staged-b","physical-ledger input-b"),
                   ("render-returned-content","producer-text","staged-a staged-b"),
-                  ("derive-queue-key","producer-key","queue-item-a queue-item-b physical-session"),
-                  ("promote","committed-aggregate","producer-text producer-key physical-session"),
+                  ("derive-queue-key","producer-key","queue-item-a queue-item-b physical-ledger"),
+                  ("promote","committed-aggregate","producer-text producer-key physical-ledger"),
                   ("read-receipt","receipt-a","receipt-request committed-aggregate staged-a"),
                   ("read-receipt","receipt-b","receipt-request committed-aggregate staged-b"),
                   ("point-read","point-row","receipt-a committed-aggregate"),
                   ("read-key-owner","indexed-owner","key-request producer-key committed-aggregate"),
                   ("read-sequence","indexed-row","indexed-owner committed-aggregate"),
-                  ("read-raw-transcript","raw-event","physical-session committed-aggregate"),
+                  ("read-raw-transcript","raw-event","physical-ledger committed-aggregate"),
                   ("verify-event","aggregate-readable","point-row raw-event"),
                   ("verify-event","aggregate-readable","indexed-row raw-event")]
               facts=[]
@@ -1281,7 +1281,7 @@ jobs:
               require_match(meta["isolation"],dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,
                             elevated=False,node='v24.24.0',pnpm='12.15.0',resourceLimits=True,inputsVerified=True))
           CHECK
-          sha256sum -c - <<< "9b8b554fcd2e963677ba3ff6b392d0cb6846ce1b27905f2dfe1deab2c41a39ef  $box/check.py"
+          sha256sum -c - <<< "3f80faf5b880ea238949e11abfc40dc2f01f183c56e79e0980e21b3ca9d12768  $box/check.py"
       - name: Prepare pinned GATE for isolated ledger reads
         run: |
           set -euo pipefail
@@ -2148,8 +2148,8 @@ jobs:
           sha256sum -c - <<< "21d8838ebaeb32b69646815818e40959349514696bca140eadcdf1b83742fbbd  $box/container.mjs"
           sha256sum -c - <<< "2f70c9a4599e666262121337e24179c32b86fb8d36054dcd502e7c8b3d221f2e  $box/selectors.json"
           sha256sum -c - <<< "0e2aaa8f76954e7490116b4b20a0ad934033554099673e28174289eec106f355  $box/report-interface.mjs"
-          sha256sum -c - <<< "b6aca3cea03543e09fd952517329f4d3c83022d0c5ffcd800ccd92cefc577985  $box/spec.json"
-          node "$box/container.mjs" b6aca3cea03543e09fd952517329f4d3c83022d0c5ffcd800ccd92cefc577985 </dev/null >/dev/null 2>&1
+          sha256sum -c - <<< "79281d18814ba2283a40973e9cfd5973490e5330573a273414d40b00d2c70611  $box/spec.json"
+          node "$box/container.mjs" 79281d18814ba2283a40973e9cfd5973490e5330573a273414d40b00d2c70611 </dev/null >/dev/null 2>&1
       - name: Check ledger joins and retain bounded evidence
         if: always()
         run: |
@@ -2157,10 +2157,10 @@ jobs:
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-viewer"
-          sha256sum -c - <<< "9b8b554fcd2e963677ba3ff6b392d0cb6846ce1b27905f2dfe1deab2c41a39ef  $box/check.py"
+          sha256sum -c - <<< "3f80faf5b880ea238949e11abfc40dc2f01f183c56e79e0980e21b3ca9d12768  $box/check.py"
           cat > "$box/contract.py" <<'CONTRACT'
           slots=("child-first","queue-first","child-replay","queue-replay")
-          protocol="b6aca3cea03543e09fd952517329f4d3c83022d0c5ffcd800ccd92cefc577985"
+          protocol="79281d18814ba2283a40973e9cfd5973490e5330573a273414d40b00d2c70611"
           selector_hash="2f70c9a4599e666262121337e24179c32b86fb8d36054dcd502e7c8b3d221f2e"
           def confirm_processes(p,plan):
               require_test(set(p)=={"tree","rows","hashes","protocol"} and p["tree"]==plan["tree"] and p["protocol"]==protocol)
@@ -2274,7 +2274,7 @@ jobs:
               finally:
                   retain("assertions.json",status)
           CONTRACT
-          sha256sum -c - <<< "6f5fa166d35b1c07d610ccb87f4e2edc02bdead23aa206f5021a85401c5649dc  $box/contract.py"
+          sha256sum -c - <<< "e88eb8ac666db3a77f31db69192493aee31e4e9037cf8e03f4a54879abff7b49  $box/contract.py"
           { cat "$box/check.py"; echo; cat "$box/contract.py"; echo 'verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
           echo "$GITHUB_SHA" > "$out/checked"
 

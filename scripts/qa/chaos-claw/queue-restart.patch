@@ -864,7 +864,7 @@ index 18085f5ea330eacdc4092fba12fef5b1e83bf394..6d3520f8dbc564de3e93afea5ed978c0
 +}, 120_000);
 diff --git a/src/config/sessions/session-accessor.collected-event.test-support.ts b/src/config/sessions/session-accessor.collected-event.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864cca31b9e3
+index 0000000000000000000000000000000000000000..b0992583b7eaa3a59f343261c9484c8f6177af26
 --- /dev/null
 +++ b/src/config/sessions/session-accessor.collected-event.test-support.ts
 @@ -0,0 +1,448 @@
@@ -895,7 +895,7 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +type ProofTrace = { epoch: string; goal: string; roots: string[]; firings: Firing[] };
 +type Scope = { sessionId: string; sessionKey: string; agentId: string; storePath: string };
 +type Tag = (kind: string, ...values: string[]) => string;
-+type Row = { session: string; event: string; key: string; text: string; message: string; length: number };
++type Row = { ledger: string; event: string; key: string; text: string; message: string; length: number };
 +type Alias = "a" | "b";
 +type Source = { alias: Alias; run: string; input: string; key: string; seq: number; consumedBy: string };
 +type Receipt = { run: string; consumedBy: string };
@@ -910,7 +910,7 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +  identity: { occurrence: string; fields: QueueFields[]; digest: string; key: string };
 +};
 +type Certificate = {
-+  trace: ProofTrace; collection: { session: string; key: string; event: string };
++  trace: ProofTrace; collection: { ledger: string; key: string; event: string };
 +  sources: Source[]; receipts: Receipt[]; oracle: Row; decoy: Row; producer: ProducerFacts;
 +  point: { run: string; argument: string; row: Row };
 +  index: { argument: string; resultId: string; resultSeq: number; soughtSeq: number; returnedSeq: number; row: Row };
@@ -934,7 +934,7 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +  const key = readMessageIdempotencyKey(message);
 +  need(key && event && message, "unkeyed-row");
 +  const text = userText(message);
-+  return { session: tag("session", scope.agentId, scope.storePath, scope.sessionKey, scope.sessionId),
++  return { ledger: tag("ledger", scope.agentId, scope.storePath, scope.sessionKey, scope.sessionId),
 +    event: tag("event", scope.sessionId, event), key: tag("key", key),
 +    text: tag("text", text), message: tag("message", JSON.stringify(message)), length: Buffer.byteLength(text, "utf8") };
 +}
@@ -1020,7 +1020,7 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +    const prefix = trace.epoch + ":" + kind + "-";
 +    return typeof value === "string" && value.startsWith(prefix) && /^[0-9a-f]{64}$/.test(value.slice(prefix.length));
 +  };
-+  need(/^[a-z0-9-]{1,64}$/.test(trace.epoch) && opaque("session", collection.session) &&
++  need(/^[a-z0-9-]{1,64}$/.test(trace.epoch) && opaque("ledger", collection.ledger) &&
 +    opaque("event", collection.event) && opaque("key", collection.key) && opaque("event", decoy.event) &&
 +    opaque("key", decoy.key) && opaque("text", oracle.text) && opaque("message", oracle.message) &&
 +    Number.isSafeInteger(oracle.length) && oracle.length > 0 && sources.every((s) =>
@@ -1055,31 +1055,31 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +  need(ar.run === a.run && br.run === b.run && a.consumedBy === ar.consumedBy && b.consumedBy === br.consumedBy &&
 +    ar.consumedBy === oracle.event && br.consumedBy === oracle.event &&
 +    point.run === ar.run && point.argument === ar.consumedBy, "source-receipt");
-+  need(oracle.session === collection.session && oracle.event === collection.event && oracle.key === collection.key &&
-+    decoy.session === oracle.session && decoy.event !== oracle.event && decoy.key !== oracle.key &&
++  need(oracle.ledger === collection.ledger && oracle.event === collection.event && oracle.key === collection.key &&
++    decoy.ledger === oracle.ledger && decoy.event !== oracle.event && decoy.key !== oracle.key &&
 +    decoy.text === oracle.text && decoy.length === oracle.length, "oracle");
 +  need(index.argument === collection.key && index.resultId === oracle.event &&
 +    Number.isSafeInteger(index.resultSeq) && index.resultSeq === index.soughtSeq && index.soughtSeq === index.returnedSeq,
 +    "index-binding");
 +  for (const view of [point.row, index.row]) {
-+    need(view.event === oracle.event && view.session === oracle.session && view.key === oracle.key &&
++    need(view.event === oracle.event && view.ledger === oracle.ledger && view.key === oracle.key &&
 +      view.message === oracle.message && view.text === oracle.text && view.length === oracle.length, "wrong-event");
 +  }
 +  const roots = trace.roots.map(local);
-+  need(new Set(roots).size === roots.length && roots.join("/") === "physical-session/input-a/input-b/queue-item-a/queue-item-b/receipt-request/key-request" &&
++  need(new Set(roots).size === roots.length && roots.join("/") === "physical-ledger/input-a/input-b/queue-item-a/queue-item-b/receipt-request/key-request" &&
 +    local(trace.goal) === "aggregate-readable", "trace-scope");
 +  const steps = [
-+    ["stage-source", "staged-a", ["physical-session", "input-a"]],
-+    ["stage-source", "staged-b", ["physical-session", "input-b"]],
++    ["stage-source", "staged-a", ["physical-ledger", "input-a"]],
++    ["stage-source", "staged-b", ["physical-ledger", "input-b"]],
 +    ["render-returned-content", "producer-text", ["staged-a", "staged-b"]],
-+    ["derive-queue-key", "producer-key", ["queue-item-a", "queue-item-b", "physical-session"]],
-+    ["promote", "committed-aggregate", ["producer-text", "producer-key", "physical-session"]],
++    ["derive-queue-key", "producer-key", ["queue-item-a", "queue-item-b", "physical-ledger"]],
++    ["promote", "committed-aggregate", ["producer-text", "producer-key", "physical-ledger"]],
 +    ["read-receipt", "receipt-a", ["receipt-request", "committed-aggregate", "staged-a"]],
 +    ["read-receipt", "receipt-b", ["receipt-request", "committed-aggregate", "staged-b"]],
 +    ["point-read", "point-row", ["receipt-a", "committed-aggregate"]],
 +    ["read-key-owner", "indexed-owner", ["key-request", "producer-key", "committed-aggregate"]],
 +    ["read-sequence", "indexed-row", ["indexed-owner", "committed-aggregate"]],
-+    ["read-raw-transcript", "raw-event", ["physical-session", "committed-aggregate"]],
++    ["read-raw-transcript", "raw-event", ["physical-ledger", "committed-aggregate"]],
 +    ["verify-event", "aggregate-readable", ["point-row", "raw-event"]],
 +    ["verify-event", "aggregate-readable", ["indexed-row", "raw-event"]],
 +  ] as const;
@@ -1117,7 +1117,7 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +  const db = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
 +  need(resolved.sessionId === scope.sessionId && resolved.path === db.path && resolved.sessionKey === scope.sessionKey,
 +    "physical-scope");
-+  const session = root("physical-session");
++  const session = root("physical-ledger");
 +  const owners: UserTurnTranscriptRecorder[] = [];
 +  const restore: (() => void)[] = [];
 +  try {
@@ -1292,7 +1292,7 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +    fire("verify-event", "aggregate-readable", observed.pointNode, raw);
 +    fire("verify-event", "aggregate-readable", observed.indexedRow, raw);
 +    const certificate: Certificate = {
-+      trace, producer: producerFacts, collection: { session: tag("session", scope.agentId, scope.storePath, scope.sessionKey, scope.sessionId),
++      trace, producer: producerFacts, collection: { ledger: tag("ledger", scope.agentId, scope.storePath, scope.sessionKey, scope.sessionId),
 +        key: tag("key", producerKey), event: tag("event", scope.sessionId, promotion.messageId) },
 +      sources: check.value.persisted, receipts: observed.receipts.map((r) => {
 +        need(r.state === "consumed", "missing-receipt");
@@ -1317,7 +1317,7 @@ index 0000000000000000000000000000000000000000..9b4ac13baddb0d674cfb1866b78c864c
 +  }
 +}
 diff --git a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..b86be212bbf5d56a3a9ac8950c241a25f14538af 100644
+index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..b4abc3e0f9f580894c0ac8b0db308134c8a709e8 100644
 --- a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
 +++ b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
 @@ -909,0 +910,90 @@ it("publishes a legacy output retirement through ordinary transcript notificatio
@@ -1394,7 +1394,7 @@ index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..b86be212bbf5d56a3a9ac8950c241a25
 +    const normalize = (rows: readonly (readonly string[])[]) =>
 +      rows.map((row) => JSON.stringify(row.map(local).toSorted())).toSorted();
 +    expect(proof.structure.scope).toBe("known-only");
-+    const common = ["physical-session", "input-a", "input-b", "queue-item-a", "queue-item-b"];
++    const common = ["physical-ledger", "input-a", "input-b", "queue-item-a", "queue-item-b"];
 +    const routes = ["receipt-request", "key-request"];
 +    const expected = routes.map((r) => JSON.stringify([...common, r].toSorted())).toSorted();
 +    expect(normalize(proof.supports.map((s) => s.members))).toEqual(expected);
