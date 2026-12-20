@@ -140,10 +140,14 @@ describe("buildCliMcpGrantContext", () => {
       "bashElevated",
       "requesterModel",
       "nativeChannelId",
+      "currentMessagingTarget",
     ]) {
       expect(grant).not.toHaveProperty(field);
     }
     expect(buildGrant({ chatId: " D01234567 " }).nativeChannelId).toBe("D01234567");
+    expect(
+      buildGrant({ currentMessagingTarget: " channel:thread-1 " }).currentMessagingTarget,
+    ).toBe("channel:thread-1");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
     expect(buildGrant()).not.toHaveProperty("progressCardVisibleInChat");
     expect(
