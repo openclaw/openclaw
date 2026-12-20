@@ -504,17 +504,28 @@ function configureSqliteWalMaintenanceInternal(
     let truncateDeferred = false;
     const completed = runMaintenance(() => {
       let checkpointed: boolean;
-      const startedAt = isScheduled ? performance.now() : undefined;
+      let startedAt: number | undefined;
+      const admitMaintenance = (stage: "transaction" | "commit") => {
+        const waitingAt = startedAt === undefined ? undefined : performance.now();
+        admit?.(stage);
+        if (isScheduled) {
+          const grantedAt = performance.now();
+          startedAt =
+            startedAt === undefined || waitingAt === undefined
+              ? grantedAt
+              : startedAt + (grantedAt - waitingAt);
+        }
+      };
       if (checkpointOnly) {
-        admit?.("transaction");
+        admitMaintenance("transaction");
         checkpointed = runTickCheckpoint("PASSIVE");
       } else {
         const reclaimed = reclaimSqliteWalFreePages(db, runTickCheckpoint, {
           checkpointMode: request.checkpointMode,
           maxPages: request.maxPages,
           yieldAfterCheckpointMs: scheduledPassive ? SLOW_SQLITE_WAL_CHECKPOINT_MS : undefined,
-          beforeMutation: () => admit?.("transaction"),
-          onCommit: () => admit?.("commit"),
+          beforeMutation: () => admitMaintenance("transaction"),
+          onCommit: () => admitMaintenance("commit"),
         });
         checkpointed = reclaimed.checkpointCompleted;
         if (
@@ -537,11 +548,16 @@ function configureSqliteWalMaintenanceInternal(
         checkpointOwner.health?.state === "complete" &&
         walBytes > DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES
       ) {
-        if (isScheduled && slowBeforeTruncate && walBytes < EMERGENCY_SQLITE_WAL_BYTES) {
+        if (
+          isScheduled &&
+          !request.emergency &&
+          slowBeforeTruncate &&
+          walBytes < EMERGENCY_SQLITE_WAL_BYTES
+        ) {
           deferred = true;
           truncateDeferred = true;
         } else {
-          admit?.("transaction");
+          admitMaintenance("transaction");
           runWithSqliteBusyTimeout(db, 0, () => runTickCheckpoint("TRUNCATE"));
         }
       }

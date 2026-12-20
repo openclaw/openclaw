@@ -571,6 +571,22 @@ describe("idle WAL checkpoint ticks", () => {
     expect(statements.counts.checkpoint).toBe(3);
   });
 
+  it.each([0, 512])(
+    "excludes admission waits from scheduled checkpoint timing (%i pages)",
+    (maxPages) => {
+      const setElapsed = checkpointClock(sqliteSchedulerClock());
+      const { maintenance } = fixture({ checkpointIntervalMs: 0 });
+      const maintainPlanner = vi.fn();
+      const result = maintenance.maintainPeriodic?.(
+        { ...tick, scheduled: true, maxPages },
+        () => setElapsed(3000),
+        maintainPlanner,
+      );
+      expect(result?.deferred).toBeUndefined();
+      expect(maintainPlanner).toHaveBeenCalledTimes(maxPages ? 1 : 0);
+    },
+  );
+
   it("arms slow-checkpoint backoff and returns deferred for scheduled worker maintainPeriodic calls", async () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
@@ -583,7 +599,12 @@ describe("idle WAL checkpoint ticks", () => {
     const statements = observeCheckpoints(writer, () => setElapsed(cost));
 
     writer.exec("INSERT INTO events VALUES ('first')");
-    const first = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    writer.exec("INSERT INTO events VALUES (zeroblob(65536)); DELETE FROM events");
+    expect(Number(writer.prepare("PRAGMA freelist_count").get()?.freelist_count)).toBeGreaterThan(
+      0,
+    );
+    const first = maintenance.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true });
+    expect(first?.reclaimedPages).toBe(0);
     expect(first?.deferred).toBe(true);
     expect(statements.counts.checkpoint).toBe(1);
 
@@ -595,6 +616,10 @@ describe("idle WAL checkpoint ticks", () => {
     expect(skipped?.deferred).toBe(true);
     expect(statements.counts.checkpoint).toBe(1);
 
+    const peerCheckpoints = countCheckpoints(sibling);
+    peer.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true, emergency: true });
+    expect(peerCheckpoints.counts.checkpoint).toBeGreaterThan(0);
+    writer.exec("INSERT INTO events VALUES ('after-emergency')");
     cost = 0;
     setElapsed(0);
     await clock.advanceBy(10_400);
@@ -658,6 +683,13 @@ describe("idle WAL checkpoint ticks", () => {
     writer.exec("INSERT INTO events VALUES ('emergency-wal')");
     const emergencyResult = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
     expect(emergencyResult?.deferred).toBe(true);
+    expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
+
+    modes.length = 0;
+    setElapsed(0);
+    simulatedWalBytes = DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES + 1;
+    writer.exec("INSERT INTO events VALUES ('lagging-health')");
+    maintenance.maintainPeriodic?.({ ...tick, scheduled: true, emergency: true });
     expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
   });
 

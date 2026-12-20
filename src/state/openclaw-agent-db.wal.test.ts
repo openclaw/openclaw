@@ -8,6 +8,7 @@ import {
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
 import { registerOpenClawAgentWalMaintenance } from "./openclaw-agent-db.wal.js";
+import * as agentExecution from "./openclaw-agent-execution.js";
 import * as writeAdmission from "./openclaw-agent-write-admission.js";
 
 const roots = useAgentDatabaseDirectories(() => {
@@ -40,11 +41,19 @@ describe("openclaw agent WAL maintenance priority", () => {
     registerOpenClawAgentWalMaintenance(database, env);
     expect(capturedExecute).toBeDefined();
 
+    const execute = vi.fn().mockResolvedValue({ reclaimedPages: 0 });
+    const capture = agentExecution.captureOpenClawAgentDatabaseExecution;
+    vi.spyOn(agentExecution, "captureOpenClawAgentDatabaseExecution").mockImplementation(
+      (...args) => ({
+        ...capture(...args),
+        runExisting: (_source, run) => run({ execute }),
+      }),
+    );
     const priorities: Array<unknown> = [];
     vi.spyOn(writeAdmission, "runOpenClawAgentWorkerWrite").mockImplementation(
-      async (_options, _run, _diagnostics, _signal, priority) => {
+      async (_options, run, _diagnostics, _signal, priority) => {
         priorities.push(priority);
-        return { reclaimedPages: 0 };
+        return run();
       },
     );
 
@@ -66,9 +75,16 @@ describe("openclaw agent WAL maintenance priority", () => {
     simulatedWalBytes = 32 * 1024 * 1024;
     await capturedExecute!(request);
     expect(priorities).toEqual(["background"]);
+    expect(execute.mock.calls[0]).toStrictEqual([
+      { type: "database.walMaintenance", input: { ...request } },
+    ]);
+    expect(request).not.toHaveProperty("emergency");
 
     simulatedWalBytes = EMERGENCY_SQLITE_WAL_BYTES;
     await capturedExecute!(request);
     expect(priorities).toEqual(["background", undefined]);
+    expect(execute.mock.calls[1]).toStrictEqual([
+      { type: "database.walMaintenance", input: { ...request, emergency: true } },
+    ]);
   });
 });

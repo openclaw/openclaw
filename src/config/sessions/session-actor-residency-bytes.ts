@@ -31,7 +31,7 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
     return 8;
   }
   if (typeof value === "string") {
-    return 32 + value.length * (/[\u0100-\u{10ffff}]/u.test(value) ? 2 : 1);
+    return 32 + (value.length < 64 ? value.length * 2 : Buffer.byteLength(value, "utf8"));
   }
   const kind = typeof value;
   if (kind === "number" || kind === "boolean" || kind === "bigint" || kind === "symbol") {
