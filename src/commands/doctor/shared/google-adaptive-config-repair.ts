@@ -400,12 +400,19 @@ export function migrateGoogleAdaptiveConfig(params: {
   let defaultsChanged = false;
 
   const defaultsModels = asObjectRecord(defaults?.models);
-  const inheritedAdaptiveDefaultModelKeys = defaultsModels
+  const inheritedDefaultModelKeys = defaultsModels
     ? Object.entries(defaultsModels)
-        .filter(([, entryVal]) =>
-          isAdaptiveValue(asObjectRecord(asObjectRecord(entryVal)?.params)?.thinking),
-        )
+        .filter(([, entryVal]) => {
+          const thinking = asObjectRecord(asObjectRecord(entryVal)?.params)?.thinking;
+          return isAdaptiveValue(thinking) || (defaultsAdaptive && thinking === undefined);
+        })
         .map(([key]) => key)
+    : [];
+  const defaultRawAllow = asObjectRecord(defaults?.modelPolicy)?.allow;
+  const defaultAllowedRefs = Array.isArray(defaultRawAllow)
+    ? defaultRawAllow.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      )
     : [];
   const defaultConfiguredPins = buildConfiguredProfilePinMap(
     defaultModelRefs,
@@ -454,7 +461,11 @@ export function migrateGoogleAdaptiveConfig(params: {
     }
   };
 
-  materializeInDefaults(defaultModelRefs);
+  materializeInDefaults([
+    ...defaultModelRefs,
+    ...Object.keys(defaultsModels ?? {}),
+    ...defaultAllowedRefs,
+  ]);
 
   const migrateAgentEntry = (
     entryValue: unknown,
@@ -615,7 +626,19 @@ export function migrateGoogleAdaptiveConfig(params: {
     } else if (entry.thinkingDefault === undefined) {
       const agentSpecificRefs: string[] = [];
       const sharedRefs: string[] = [];
-      const candidateRefs = [...effectiveRefs, ...inheritedAdaptiveDefaultModelKeys];
+      const rawEntryAllow = asObjectRecord(entry.modelPolicy)?.allow;
+      const entryAllowedRefs = Array.isArray(rawEntryAllow)
+        ? rawEntryAllow.filter(
+            (item): item is string => typeof item === "string" && item.trim().length > 0,
+          )
+        : [];
+      const entryModelKeys = defaultsAdaptive ? Object.keys(entryModels ?? {}) : [];
+      const candidateRefs = [
+        ...effectiveRefs,
+        ...inheritedDefaultModelKeys,
+        ...entryModelKeys,
+        ...entryAllowedRefs,
+      ];
       for (const rawRef of candidateRefs) {
         const agentResolved = resolveReplacementForRef({
           rawRef,
@@ -661,6 +684,13 @@ export function migrateGoogleAdaptiveConfig(params: {
           if (currentDefaultThinking !== agentResolved.level) {
             agentSpecificRefs.push(rawRef);
           }
+          continue;
+        }
+        if (
+          entryModels &&
+          (Object.hasOwn(entryModels, rawRef) || Object.hasOwn(entryModels, agentResolved.ref.key))
+        ) {
+          agentSpecificRefs.push(rawRef);
           continue;
         }
         const defaultResolved = resolveReplacementForRef({

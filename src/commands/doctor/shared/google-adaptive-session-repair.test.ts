@@ -783,4 +783,72 @@ describe("google adaptive session and persisted config migration", () => {
     ).toBe("minimal");
     expect(await planAutomaticConfigRepair(after, undefined, state.env)).toBeNull();
   });
+
+  it("migrates empty configured model-map entries inheriting global adaptive and preserves fixed overrides across reload", async () => {
+    const state = await createOpenClawTestState({
+      layout: "home",
+      prefix: "google-adaptive-empty-map-",
+    });
+    states.push(state);
+    state.applyEnv();
+
+    const configPath = path.join(state.stateDir, "openclaw.json");
+    const legacyConfig: OpenClawConfig = {
+      agents: {
+        defaults: {
+          thinkingDefault: "adaptive",
+          model: { primary: "anthropic/claude-opus-4-7" },
+          models: {
+            "google/gemini-4-neon": {},
+            "google/gemini-4-carbon": { params: { thinking: "low" } },
+          },
+        },
+        entries: {
+          main: {},
+        },
+      },
+    };
+    await fs.mkdir(path.dirname(configPath), { recursive: true });
+    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
+
+    const before = await createConfigIO({
+      configPath,
+      env: state.env,
+      observe: false,
+    }).readConfigFileSnapshot();
+    const plan = await planAutomaticConfigRepair(before, undefined, state.env);
+    expect(plan).not.toBeNull();
+    await commitAutomaticConfigRepair(plan!, before);
+
+    const after = await createConfigIO({
+      configPath,
+      env: state.env,
+      observe: false,
+    }).readConfigFileSnapshot();
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google",
+        model: "gemini-4-neon",
+        agentId: "main",
+      }),
+    ).toBe("high");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google",
+        model: "gemini-4-carbon",
+        agentId: "main",
+      }),
+    ).toBe("low");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "anthropic",
+        model: "claude-opus-4-7",
+        agentId: "main",
+      }),
+    ).toBe("adaptive");
+    expect(await planAutomaticConfigRepair(after, undefined, state.env)).toBeNull();
+  });
 });

@@ -105,6 +105,35 @@ describe("google adaptive config migration", () => {
     expect(models?.["google/gemini-4-neon"]?.params?.thinking).toBe("high");
   });
 
+  it("preserves prior lowered high effort on OpenAI-compatible Google routes", async () => {
+    const env = await makeEnv();
+    const cfg: OpenClawConfig = {
+      models: {
+        providers: {
+          google: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+            api: "openai-completions",
+            models: [],
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          models: {
+            "google/gemini-4-carbon": { params: { thinking: "adaptive" } },
+            "google/gemini-3.5-flash-lite": { params: { thinking: "adaptive" } },
+          },
+        },
+      },
+    };
+
+    const result = await repairGoogleAdaptiveConfig(cfg, { env });
+    const models = result.config.agents?.defaults?.models;
+    expect(models?.["google/gemini-4-carbon"]?.params?.thinking).toBe("high");
+    expect(models?.["google/gemini-3.5-flash-lite"]?.params?.thinking).toBe("high");
+    expect((await repairGoogleAdaptiveConfig(result.config, { env })).changes).toEqual([]);
+  });
+
   it("uses GenerateContent for official google-generative-ai when only GEMINI_API_KEY env auth is configured", async () => {
     const apiKeyEnv = { ...(await makeEnv()), GEMINI_API_KEY: "test-api-key" };
     const officialGenerateContentCfg: OpenClawConfig = {

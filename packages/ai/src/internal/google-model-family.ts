@@ -68,20 +68,27 @@ function isOfficialGoogleAiStudioBaseUrl(baseUrl?: string | null): boolean {
   );
 }
 
-function usesPriorGoogleInteractionsRoute(params: {
+const GOOGLE_GENERATE_CONTENT_APIS = new Set([
+  "google-generative-ai",
+  "google-vertex",
+  "google-gemini-cli",
+]);
+
+function usesPriorLoweredHighRoute(params: {
   provider: string;
   isGemma4: boolean;
   api?: string | null;
   baseUrl?: string | null;
 }): boolean {
-  if (params.provider !== "google" || params.isGemma4) {
-    return false;
-  }
   const explicitApi = normalizeLowercaseStringOrEmpty(params.api);
   if (explicitApi) {
-    return explicitApi === "google-interactions";
+    return !GOOGLE_GENERATE_CONTENT_APIS.has(explicitApi);
   }
-  return isOfficialGoogleAiStudioBaseUrl(params.baseUrl);
+  return (
+    params.provider === "google" &&
+    !params.isGemma4 &&
+    isOfficialGoogleAiStudioBaseUrl(params.baseUrl)
+  );
 }
 
 export function resolveRemovedGoogleAdaptiveThinkingLevel(params: {
@@ -112,7 +119,7 @@ export function resolveRemovedGoogleAdaptiveThinkingLevel(params: {
   }
   let target: "minimal" | "medium" | "high";
   if (
-    usesPriorGoogleInteractionsRoute({
+    usesPriorLoweredHighRoute({
       provider,
       isGemma4,
       api: params.api,
