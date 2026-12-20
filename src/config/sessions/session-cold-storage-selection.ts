@@ -743,10 +743,8 @@ export function readSessionAdmissionProtectionKeys(
           eb("entry_valid", "!=", 1),
           eb("has_optional_references", "!=", 0),
           eb("current_session_id", "in", sqliteStringSet(selectedIds)),
-          eb(firstCode, "<=", 32),
-          eb(firstCode, ">=", 160),
-          eb(lastCode, "<=", 32),
-          eb(lastCode, ">=", 160),
+          eb.not(eb.between(firstCode, 33, 159)),
+          eb.not(eb.between(lastCode, 33, 159)),
         ]);
       }),
   )) {
