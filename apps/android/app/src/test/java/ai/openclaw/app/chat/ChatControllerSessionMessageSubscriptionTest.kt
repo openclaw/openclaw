@@ -19,8 +19,7 @@ class ChatControllerSessionMessageSubscriptionTest {
   private val first = "agent:main:subscribed-first"
   private val second = "agent:main:subscribed-second"
 
-  private fun page(id: String) =
-    """{"sessionId":"physical-$id","messages":[{"role":"user","content":"hello","__openclaw":{"id":"$id-user"}}],"deltaCursor":"d1","defaults":{"modelProvider":"test","model":"model"}}"""
+  private fun page(id: String) = """{"sessionId":"physical-$id","messages":[{"role":"user","content":"hello","__openclaw":{"id":"$id-user"}}],"deltaCursor":"d1","defaults":{"modelProvider":"test","model":"model"}}"""
 
   private fun subscriptionCalls(requests: List<Pair<String, String?>>) =
     requests
@@ -47,12 +46,14 @@ class ChatControllerSessionMessageSubscriptionTest {
       assertTrue(methods.indexOf("sessions.messages.subscribe") in 0 until methods.indexOf("chat.history"))
       assertEquals(listOf("subscribe $first"), subscriptionCalls(requests))
 
-      controller.handleGatewayEvent("session.message", """{"sessionKey":"$first","agentId":"main","message":$custom}""")
+      val event = """{"sessionKey":"$first","agentId":"main","message":$custom}"""
+      controller.handleGatewayEvent("session.message", event)
       runCurrent()
+
       fun rendered() = controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" }
       assertTrue("live row renders before the transcript read settles", rendered())
 
-      delta.complete("""{"kind":"delta","messages":[$custom],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom"}}""")
+      delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom"}}""")
       runCurrent()
       assertTrue("the confirming delta keeps the row", rendered())
     }
