@@ -18,6 +18,8 @@ it.each([
   ["gpt-live-1.1-codex", "  ", "spruce"],
   ["gpt-live-1-codex", "marin", "spruce"],
   ["gpt-live-1.1-codex", " CoVe ", "cove"],
+  ["gpt-live-1.2-codex", "marin", "spruce"],
+  ["gpt-live-1.2-codex", " CoVe ", "cove"],
 ] as const)(
   "carries the resolved %s voice %j through reservation and both sessions",
   async (model, voice, expected) => {

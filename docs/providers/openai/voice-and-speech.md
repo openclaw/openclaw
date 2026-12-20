@@ -250,8 +250,7 @@ sidebarTitle: "Voice and speech"
     `gleam`, `marin`, `meridian`, `quartz`, `ripple`, `sage`, `shimmer`, `stone`,
     `tempo`, `verse`, `vesper`, and `willow`. Unsupported configured voices fall
     back to `marin`. Choose the voice before starting a session.
-    `cove` belongs to `gpt-live-1-codex`; selecting it with the public
-    `gpt-live-1` model falls back to `marin`.
+    `cove` is a Codex voice. Selecting it with `gpt-live-1` falls back to `marin`.
 
     Custom instructions should keep `session.thinking.append` as quiet context
     and `session.commentary.append` as spoken updates. The voice model is told
@@ -269,12 +268,11 @@ sidebarTitle: "Voice and speech"
     `openai` API-key profile, then `OPENAI_API_KEY`. Create the OAuth profile
     with `openclaw models auth login --provider openai`.
 
-    Select `gpt-live-1.1-codex` to request GPT-Live 1.1. It uses the same
-    Codex WebRTC route and voices, but requires ChatGPT sign-in. It does not
+    Select `gpt-live-1.2-codex` or `gpt-live-1.1-codex` for GPT-Live 1.2 or 1.1.
+    Both use the same Codex WebRTC voices, require ChatGPT sign-in, and never
     fall back to a Platform API key.
 
-    Discord uses this same Gateway-owned WebRTC bridge when
-    `channels.discord.voice.realtime.model` is `gpt-live-1-codex`. Set
+    Discord uses Gateway-owned WebRTC for all three Codex models. Set
     `channels.discord.voice.realtime.speakerVoice` to `cove` for the Codex
     default voice. The other supported voices are `arbor`, `breeze`, `ember`,
     `juniper`, `maple`, `sol`, `spruce`, and `vale`. A voice selection is specific
