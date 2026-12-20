@@ -21,6 +21,7 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 
 | Model                        | Type             | Description                                                                    |
 | ---------------------------- | ---------------- | ------------------------------------------------------------------------------ |
+| `MiniMax-M4-Highspeed`       | Chat (reasoning) | Same M4 quality with ~2-3x output speed; pay-as-you-go plans only              |
 | `MiniMax-M3`                 | Chat (reasoning) | Default hosted reasoning model                                                 |
 | `MiniMax-M3.1-Flash`         | Chat (reasoning) | Adjustable effort, 1M context                                                  |
 | `MiniMax-M3.1-Flash-Preview` | Chat (reasoning) | Legacy Preview id for saved configurations                                     |

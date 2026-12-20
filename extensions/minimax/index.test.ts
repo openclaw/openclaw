@@ -322,6 +322,22 @@ describe("minimax provider hooks", () => {
     },
   );
 
+  it("lists MiniMax-M4-Highspeed with its published rates", async () => {
+    for (const provider of [apiProvider, portalProvider]) {
+      const catalog = await provider.staticCatalog?.run({ env: {}, config: {} } as never);
+      const models =
+        catalog && "providers" in catalog ? catalog.providers[provider.id]?.models : [];
+      expect(models?.find((model) => model.id === "MiniMax-M4-Highspeed")).toEqual(
+        expect.objectContaining({
+          id: "MiniMax-M4-Highspeed",
+          input: ["text", "image"],
+          contextWindow: 1_000_000,
+          cost: { input: 1.6, output: 6.2, cacheRead: 0.1, cacheWrite: 0 },
+        }),
+      );
+    }
+  });
+
   it.each([
     ["minimax", "MiniMax-M3", "adaptive"],
     ["minimax-portal", "MiniMax-M3", "adaptive"],
