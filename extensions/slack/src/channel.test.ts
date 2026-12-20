@@ -110,6 +110,23 @@ function callRecord(mock: ReturnType<typeof vi.fn>, argIndex = 0, callIndex = 0)
 }
 
 describe("slackPlugin actions", () => {
+  it("prepares a Slack broadcast using the reply timestamp when its fallback is invalid", async () => {
+    const to = "channel:C123";
+    const params = {
+      to,
+      replyBroadcast: true,
+      replyTo: "1712345678.000100",
+      threadId: "msg-internal-1",
+    };
+    expect(
+      await slackPlugin.actions?.prepareSendPayload?.({
+        ctx: { action: "send", params, cfg: {}, channel: "slack" },
+        to,
+        payload: { text: "hello" },
+      }),
+    ).toBeNull();
+  });
+
   it.each([
     { to: "channel:C123", provider: "slack", workspaceAware: true },
     { to: "team:T123:channel:C123", provider: undefined, workspaceAware: false },

@@ -393,6 +393,40 @@ describe("Slack action adapter", () => {
     expectForwardedCfg(invoke, cfg);
   });
 
+  it.each([
+    {
+      action: "send",
+      fields: { replyTo: "1712345678.000100", threadId: "msg-internal-1", replyBroadcast: true },
+    },
+    { action: "send", fields: { reply_to: "1712345678.000100", thread_id: "1712345678.000200" } },
+    { action: "upload-file", fields: { reply_to: "1712345678.000100" } },
+    { action: "upload-file", fields: { replyTo: "1712345678.000100", threadId: " " } },
+    {
+      action: "upload-file",
+      fields: { thread_id: "1712345678.000100", replyTo: "1712345678.000200" },
+    },
+  ] as const)(
+    "selects the same Slack parent for dispatch and tracking (%o)",
+    async ({ action, fields }) => {
+      const params = {
+        to: "channel:C1",
+        message: "Reply",
+        ...fields,
+        ...(action === "upload-file" ? { filePath: "report.txt" } : {}),
+      };
+      await dispatch(invoke, action, params, { cfg: slackConfig() });
+      const expected = "1712345678.000100";
+      expect(firstAction(invoke)).toMatchObject({ threadTs: expected });
+      expect(extractSlackToolSend({ ...params, action })).toMatchObject({
+        to: params.to,
+        threadId: expected,
+      });
+      if ("replyBroadcast" in fields) {
+        expect(firstAction(invoke).replyBroadcast).toBe(true);
+      }
+    },
+  );
+
   it.each(["invalid", 123.45, ""])(
     "rejects an explicit invalid thread before sending text or a file (%j)",
     async (threadId) => {
