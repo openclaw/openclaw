@@ -1,7 +1,7 @@
 import { instant, record } from "./lease.js";
 import { identifier } from "./plan.js";
 
-export const MAX_AVAILABLE_PROVIDERS = 6;
+const MAX_AVAILABLE_PROVIDERS = 6;
 export const FALLBACK_CONCURRENCY = 3;
 
 const PROVIDER_ALIASES: Record<string, string> = {
@@ -176,7 +176,7 @@ export function extractCandidateProviders(input: {
   return ordered.slice(0, limit);
 }
 
-export function mergeProviderLeases(
+function mergeProviderLeases(
   entries: ReadonlyArray<{ provider: string; rows: ReadonlyArray<Record<string, unknown>> }>,
 ): Record<string, unknown>[] {
   const merged: Record<string, unknown>[] = [];

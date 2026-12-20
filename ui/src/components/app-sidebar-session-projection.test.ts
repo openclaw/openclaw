@@ -42,6 +42,32 @@ it("reuses the held Home lookup across routed lineage changes", () => {
   expect(projection.mainSessionRow("agent:work:main", rows, successor)).toBeNull();
   expect(projection.mainSessionRow("main", [], successor)).toBe(successor);
 });
+
+it("reuses one roster across interleaved Home keys without holding lineage", () => {
+  const key = vi.fn(() => "agent:main:chat");
+  const chat = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+  };
+  const main = { key: "main", kind: "direct" as const };
+  const work = { ...main, key: "AGENT:WORK:MAIN" };
+  const rows = [main, chat, work, { ...work, key: "agent:work:main" }];
+  const missing = { ...main, key: "agent:other:main" };
+
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(projection.mainSessionRow(missing.key, rows, missing)).toBe(missing);
+  key.mockClear();
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(projection.mainSessionRow(missing.key, rows, null)).toBeNull();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [...rows, missing], null)).toBe(missing);
+});
+
 const project = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput> = {}) =>
   projection.project(projectionInput(rows, overrides));
 const sectionIds = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput>) =>

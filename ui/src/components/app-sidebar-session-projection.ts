@@ -11,7 +11,11 @@ import {
   type SidebarSessionSection,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
-import { areUiSessionKeysEquivalent, normalizeAgentId } from "../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  normalizeAgentId,
+  normalizeDefaultMainSessionAliasForUi,
+} from "../lib/sessions/session-key.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { SidebarChildExpansion } from "./app-sidebar-child-expansion.ts";
 import { sidebarPresencePresentation, type SidebarPresenceScope } from "./app-sidebar-presence.ts";
@@ -150,7 +154,8 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 }
 
 export class SidebarSessionProjection {
-  private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
+  #mainRows: readonly GatewaySessionRow[] | undefined;
+  #mainRowsByKey = new Map<string, GatewaySessionRow | null>();
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
   readonly #pluginPresentation = new SidebarProjectionMemo<string>();
@@ -421,12 +426,26 @@ export class SidebarSessionProjection {
     rows: readonly GatewaySessionRow[],
     lineage: GatewaySessionRow | null,
   ): GatewaySessionRow | null {
-    return (
-      this.mainRowMemo.read(
-        () => [rows, mainKey],
-        () => rows.find((row) => areUiSessionKeysEquivalent(row.key, mainKey)) ?? null,
-      ) ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null)
-    );
+    // Team cards alternate Home keys on the same roster. Cache only roster
+    // hits and misses so a routed lineage change can still supply a new row.
+    if (this.#mainRows !== rows) {
+      this.#mainRows = rows;
+      this.#mainRowsByKey = new Map();
+    }
+    let row = this.#mainRowsByKey.get(mainKey);
+    if (row === undefined) {
+      let normalized: string | undefined;
+      row =
+        rows.find(({ key }) => {
+          if (key === mainKey) {
+            return Boolean(key.trim());
+          }
+          normalized ??= normalizeDefaultMainSessionAliasForUi(mainKey);
+          return Boolean(normalized) && normalizeDefaultMainSessionAliasForUi(key) === normalized;
+        }) ?? null;
+      this.#mainRowsByKey.set(mainKey, row);
+    }
+    return row ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null);
   }
 
   agentUnreadCount(

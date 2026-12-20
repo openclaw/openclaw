@@ -1,5 +1,7 @@
 import { restoreCronOperatorSource } from "../../gateway/cron-operator-source.js";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { captureSessionControllerSettlement } from "../../sessions/session-controller.lifecycle.js";
 import { removeCronRunContinuationSessionIfIdle } from "../run-continuation-cleanup.js";
@@ -49,9 +51,16 @@ export async function prepareCronRunContext(
         runtimeResources.defer(async () => {
           try {
             prepared.context.sessionPreparationEffect.release();
-            await captureSessionControllerSettlement({
+            const settlement = captureSessionControllerSettlement({
               target: prepared.context.sessionPreparationEffect.target,
             });
+            if (settlement) {
+              const drain = getGatewayRestartDrainSignal();
+              await waitForAbortSignal(drain, settlement);
+              if (drain.aborted) {
+                return;
+              }
+            }
             await withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, () =>
               removeCronRunContinuationSessionIfIdle(prepared.context.runSessionKey),
             );
