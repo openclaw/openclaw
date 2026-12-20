@@ -112,7 +112,7 @@ it("passes the current occurrence assertion to tool construction", async () => {
   const runtime = createCronScriptRuntime({
     config,
     prepareRuntime: async () => ({
-      createTools: async (_admitted, _signal, _capability, assertCurrent) => {
+      createTools: async (_admitted, _signal, _capability, _authority, assertCurrent) => {
         assertCurrent();
         guards.push(assertCurrent);
         return [

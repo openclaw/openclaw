@@ -130,8 +130,8 @@ type PreparedTriggerRuntime = {
     admitted: AdmittedRunContext,
     signal: AbortSignal,
     messageActionTurnCapability: string | undefined,
+    authority: ScriptToolAuthority | undefined,
     assertInvocationCurrent: () => void,
-    authority?: ScriptToolAuthority,
   ) => Promise<AnyAgentTool[]>;
   /** Starts this evaluation's own MCP runtime for servers its toolsAllow names by prefix. */
   acquireMcpTools?: (
@@ -294,8 +294,8 @@ async function prepareTriggerRuntime(
         admitted,
         signal,
         messageActionTurnCapability,
-        assertInvocationCurrent,
         authority,
+        assertInvocationCurrent,
       ) => {
         const assertSource = resolveAdmittedRunActiveAssertion(admitted, signal);
         const allTools = toolPlan.constructTools
@@ -621,8 +621,8 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           admitted,
           evaluationScope.signal,
           admission?.messageActionTurnCapability,
-          assertActive,
           toolAuthority,
+          assertActive,
         ),
       );
       assertActive();
