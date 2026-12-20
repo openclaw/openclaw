@@ -10,7 +10,7 @@ import {
   TERMINAL_START_FEATURE_METHODS,
   cliAgentCatalog,
 } from "./new-session-page.native-terminal.test-support.ts";
-import { createPageOpener } from "./new-session-page.scenario.test-support.ts";
+import { bounds, createPageOpener } from "./new-session-page.scenario.test-support.ts";
 import {
   createNewSessionPageE2eSuite,
   installMockGateway,
@@ -207,6 +207,16 @@ suite.define(() => {
       await gateway.emitGatewayEvent("node.runnerInventory.changed", { nodeId: "builder" });
       await destination.waitFor();
       await destination.selectOption(node.hostId);
+      const folderName = "Existing absolute folder on this device";
+      const folder = page.getByRole("textbox", { name: folderName });
+      const folderLabel = await bounds(page.getByText(folderName, { exact: true }));
+      const composer = await bounds(
+        page.locator(".new-session-page__composer > .agent-chat__input"),
+      );
+      const tray = await bounds(page.locator(".new-session-page__context-tray"));
+      const field = await bounds(folder);
+      expect(folderLabel.y).toBeGreaterThanOrEqual(composer.y + composer.height);
+      expect(field.y + field.height).toBeLessThanOrEqual(tray.y + tray.height);
       if (id === "claude") {
         await page.setViewportSize({ width: 390, height: 844 });
         const where = await page.getByText("Where", { exact: true }).boundingBox();
@@ -214,7 +224,6 @@ suite.define(() => {
           where!.y + where!.height,
         );
       }
-      const folder = page.getByRole("textbox", { name: "Existing absolute folder on this device" });
       await folder.fill("/workspace/native-project");
       expect(await page.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
 
