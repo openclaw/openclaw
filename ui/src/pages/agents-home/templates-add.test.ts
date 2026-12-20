@@ -239,10 +239,14 @@ describe("Template Add", () => {
     },
   );
 
-  it("shows a rolled-back Add on the catalog page opened after it failed", async () => {
-    const { request, context, wrapper, unmountPage } = createPage({ templatesEnabled: true });
-    await waitForSolid(() => expect(context.agents.state.agentsList).not.toBeNull());
-    unmountPage();
+  it.each(["early", "late", "new visit", "new Gateway"])("Add error: %s", async (timing) => {
+    const { request, context, wrapper, unmountPage, page, setRecoveryScope } = createPage({
+      templatesEnabled: true,
+    });
+    await waitForSolid(() => expect(page.querySelector("[data-templates-entry]")).not.toBeNull());
+    if (timing === "late") {
+      unmountPage();
+    }
     const original = request.getMockImplementation()!;
     request.mockImplementation((method, params, options) =>
       method === "templates.add.apply"
@@ -254,24 +258,38 @@ describe("Template Add", () => {
       { entry: workflowOperator, source, agentId: "workflow-operator" },
       false,
     );
+    if (timing !== "late") {
+      unmountPage();
+    }
+    if (timing === "new visit") {
+      context.navigate("chat", { pathname: "/chat" });
+      context.navigate("templates", { pathname: "/templates" });
+    } else if (timing === "new Gateway") {
+      setRecoveryScope("another-gateway-identity");
+    }
     const openCatalog = () => {
       const view = mountSolid(
         () =>
           createComponent(TemplatesPage, {
-            routeData: { basePath: "", location: { pathname: "/templates", search: "", hash: "" } },
+            routeData: {
+              basePath: "",
+              location: { pathname: "/templates", search: "", hash: "" },
+            },
           }),
         { wrapper },
       );
       onTestFinished(view.unmount);
       return view;
     };
-    const reopened = openCatalog();
-    await waitForSolid(() =>
-      expect(
-        reopened.container.querySelector("[data-templates-entry] [role=alert]")?.textContent,
-      ).toContain("ClawHub could not deliver this Template."),
-    );
-    reopened.unmount();
+    if (timing === "early" || timing === "late") {
+      const reopened = openCatalog();
+      await waitForSolid(() =>
+        expect(
+          reopened.container.querySelector("[data-templates-entry] [role=alert]")?.textContent,
+        ).toBe("ClawHub could not deliver this Template."),
+      );
+      reopened.unmount();
+    }
     const revisited = openCatalog().container;
     await waitForSolid(() =>
       expect(revisited.querySelector("[data-templates-entry]")).toBeTruthy(),

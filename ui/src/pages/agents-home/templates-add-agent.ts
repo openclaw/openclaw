@@ -4,6 +4,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import type { TemplatesAddApplyResult } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { RouteLocation } from "@openclaw/uirouter";
 import { readClawHubRiskAcknowledgementRequiredError } from "../../../../packages/gateway-protocol/src/clawhub-trust-error-details.js";
 import {
   selectNextTemplateAgentId,
@@ -40,7 +41,10 @@ export type TemplateAddFailure = {
 };
 
 type FailureReceiver = (failure: TemplateAddFailure) => boolean;
-type FailureMailbox = { waiting?: TemplateAddFailure; receivers: Set<FailureReceiver> };
+type FailureMailbox = {
+  waiting?: { location: RouteLocation; scopeKey: number; failure: TemplateAddFailure };
+  receivers: Set<FailureReceiver>;
+};
 const failureMailboxes = new WeakMap<ApplicationContext, FailureMailbox>();
 
 function failureMailbox(context: ApplicationContext): FailureMailbox {
@@ -58,7 +62,13 @@ export function receiveTemplateAddFailures(
 ): () => void {
   const mailbox = failureMailbox(context);
   mailbox.receivers.add(receive);
-  if (mailbox.waiting && receive(mailbox.waiting)) {
+  const waiting = mailbox.waiting;
+  if (
+    waiting &&
+    (waiting.location !== context.router.getState().location ||
+      waiting.scopeKey !== gatewayPresentationScope(context.gateway).key ||
+      receive(waiting.failure))
+  ) {
     mailbox.waiting = undefined;
   }
   return () => mailbox.receivers.delete(receive);
@@ -349,9 +359,6 @@ export async function addTemplateAgent(
           ...(trustWarning ? { trustWarning } : {}),
         };
         if (foreground) {
-          const mailbox = failureMailbox(context);
-          const shown = [...mailbox.receivers].filter((receive) => receive(failure));
-          mailbox.waiting = shown.length > 0 ? undefined : failure;
           context.replace(
             "templates",
             initialRoute === "templates"
@@ -362,6 +369,11 @@ export async function addTemplateAgent(
                   hash: "",
                 },
           );
+          const mailbox = failureMailbox(context);
+          mailbox.waiting = { location: context.router.getState().location, scopeKey, failure };
+          for (const receive of mailbox.receivers) {
+            receive(failure);
+          }
         } else {
           showToast({ severity: "error", message: failure.message });
         }
