@@ -193,12 +193,12 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           });
           await page.locator("[name=identifier]").fill("member@example.test");
           await page.locator("[name=pass]").fill("test password");
-          await page.evaluate(() =>
-            document.body.insertAdjacentHTML(
-              "beforeend",
-              '<input name="totp" value="123456"><input name="code" value="654321">',
-            ),
-          );
+          await page.evaluate(() => {
+            document.body.insertAdjacentHTML("beforeend", '<input name="totp" value="123456">');
+            const challenge = document.body.appendChild(document.createElement("div"));
+            challenge.attachShadow({ mode: "open" }).innerHTML =
+              '<input name="code" value="654321">';
+          });
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           try {
             refreshBrowserLoginTimeout(login);

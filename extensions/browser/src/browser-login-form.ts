@@ -139,23 +139,23 @@ export async function clearLoginInputs(tab: BrowserLoginRequest["tab"]): Promise
     await Promise.all(
       page.frames().map((frame) =>
         frame
-          .evaluate(
-            ({ passwords, codes }) => {
-              for (const el of document.querySelectorAll<HTMLInputElement>(passwords)) {
-                const user = el.form?.querySelector<HTMLInputElement>(
+          .locator(`${PASSWORD_INPUT_SELECTOR}, ${VERIFICATION_INPUT_SELECTOR}`)
+          .evaluateAll((inputs, passwords) => {
+            for (const input of inputs) {
+              if (!(input instanceof HTMLInputElement)) {
+                continue;
+              }
+              if (input.matches(passwords)) {
+                const user = input.form?.querySelector<HTMLInputElement>(
                   'input[type="email"],input[autocomplete~="username"],input[name="user" i],input[name="username" i],input[name="email" i],input[name="login" i]',
                 );
                 if (user) {
                   user.value = "";
                 }
-                el.value = "";
               }
-              for (const code of document.querySelectorAll<HTMLInputElement>(codes)) {
-                code.value = "";
-              }
-            },
-            { passwords: PASSWORD_INPUT_SELECTOR, codes: VERIFICATION_INPUT_SELECTOR },
-          )
+              input.value = "";
+            }
+          }, PASSWORD_INPUT_SELECTOR)
           .catch(() => {}),
       ),
     );
