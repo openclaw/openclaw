@@ -721,4 +721,19 @@ describe("runDaemonInstall inside a distrobox container", () => {
 
     expect(actionState.failed).toEqual([]);
   });
+
+  it("keeps the installed wrapper when a forced reinstall names none", async () => {
+    const wrapper = "/home/test/.local/bin/openclaw-dev-box";
+    loadedService({
+      programArguments: [wrapper, "gateway", "run"],
+      environment: { OPENCLAW_WRAPPER: wrapper },
+    });
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(buildGatewayInstallPlanMock).toHaveBeenCalledWith(
+      expect.objectContaining({ wrapperPath: wrapper }),
+    );
+  });
 });
