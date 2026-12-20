@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { GatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
 import { sendJsonNoStore } from "openclaw/plugin-sdk/http-response-runtime";
+import { buildHostedOutboundMediaResponseHeaders } from "openclaw/plugin-sdk/outbound-media";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isJsonContentType,
@@ -23,6 +24,11 @@ import { createBeamIngressLimits } from "./http.js";
 import { packetDigest, snapshotBytes } from "./packet-state.js";
 import { BEAM_V2_API, parsePublicationId, publicationHead } from "./publication.js";
 import {
+  ATTACHMENTS_MEDIA_TYPE,
+  BeamAttachmentInputError,
+  describeBeamDocument,
+  MAX_ATTACHMENT_BYTES,
+  MAX_DOCUMENT_BYTES,
   MAX_SCREENSHOT_BYTES,
   readScreenshotEnvelope,
   SCREENSHOT_MEDIA_TYPE,
@@ -100,8 +106,6 @@ export function createBeamV2Handler(options: {
       fail(res, 401, "authentication_required", "Sign in to the receiving Gateway.");
       return true;
     }
-    // The host distinguishes revoked credentials from an unavailable access policy.
-    // Preserve the original rejection even if a worker serializes the error at admission.
     const publisher = publisherFor(admitted);
     const write = req.method !== "GET";
     const sharedRead = admitted.scopes.includes("operator.read") || publisher?.kind === "staff";
@@ -284,9 +288,9 @@ export function createBeamV2Handler(options: {
           );
           return true;
         }
-        const rich =
-          req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() ===
-          SCREENSHOT_MEDIA_TYPE;
+        const mediaType = req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+        const withDocument = mediaType === ATTACHMENTS_MEDIA_TYPE;
+        const rich = withDocument || mediaType === SCREENSHOT_MEDIA_TYPE;
         if (rich ? !options.getScreenshot : !isJsonContentType(req.headers["content-type"])) {
           fail(res, 415, "unsupported_media", "Submit a supported snapshot representation.");
           return true;
@@ -298,12 +302,12 @@ export function createBeamV2Handler(options: {
           return true;
         }
         try {
-          // The shared bounded body reader exposes a lossless one-byte encoding. Decode
-          // strictly in the packet validator before converting accepted bytes to text.
           const raw = Buffer.from(
             await readRequestBodyWithLimit(req, {
               maxBytes: rich
-                ? Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4 + 6 * BEAM_MAX_BODY_BYTES + 2048
+                ? Math.ceil((withDocument ? MAX_ATTACHMENT_BYTES : MAX_SCREENSHOT_BYTES) / 3) * 4 +
+                  6 * BEAM_MAX_BODY_BYTES +
+                  4096
                 : BEAM_MAX_BODY_BYTES,
               timeoutMs: 10_000,
               encoding: "latin1",
@@ -316,7 +320,7 @@ export function createBeamV2Handler(options: {
           let packetBytes: Buffer = raw;
           try {
             if (rich) {
-              const envelope = readScreenshotEnvelope(raw);
+              const envelope = readScreenshotEnvelope(raw, withDocument);
               packetBytes = envelope.packet;
               image = envelope.image;
             }
@@ -324,14 +328,25 @@ export function createBeamV2Handler(options: {
             if (packet.beamId !== path[1]) {
               throw new Error("Beam ID mismatch");
             }
-          } catch {
+          } catch (error) {
+            if (withDocument && error instanceof BeamAttachmentInputError) {
+              fail(
+                res,
+                error.tooLarge ? 413 : 400,
+                error.tooLarge ? "too_large" : "invalid_packet",
+                error.message,
+              );
+              return true;
+            }
             fail(
               res,
               400,
               "invalid_packet",
-              rich
-                ? "Submit one bounded PNG with its display filename and a valid v2 packet for this Beam ID."
-                : "Preview a valid v2 packet with the same Beam ID as the URL.",
+              withDocument
+                ? "Submit a valid v2 packet for this Beam ID with one named PNG and one named PDF."
+                : rich
+                  ? "Submit one bounded PNG with its display filename and a valid v2 packet for this Beam ID."
+                  : "Preview a valid v2 packet with the same Beam ID as the URL.",
             );
             return true;
           }
@@ -410,22 +425,37 @@ export function createBeamV2Handler(options: {
           operations: [
             ...(allowed ? ["read", "resolve"] : []),
             ...(publisher ? ["publish"] : []),
-            ...(publisher && options.getScreenshot ? ["publishScreenshot"] : []),
+            ...(publisher && options.getScreenshot
+              ? ["publishScreenshot", "publishAttachments"]
+              : []),
             ...(publisher?.profileId ? ["release"] : []),
             ...(publisher && options.continuation ? ["continue"] : []),
           ],
           maxBodyBytes: BEAM_MAX_BODY_BYTES,
           ...(publisher && options.getScreenshot
-            ? { maxScreenshotBytes: MAX_SCREENSHOT_BYTES }
+            ? {
+                maxScreenshotBytes: MAX_SCREENSHOT_BYTES,
+                maxDocumentBytes: MAX_DOCUMENT_BYTES,
+                maxAttachmentBytes: MAX_ATTACHMENT_BYTES,
+              }
             : {}),
           sendReceiptRetentionSeconds: options.continuation ? BEAM_SEND_RETENTION_SECONDS : 0,
         });
         return true;
       }
       const [kind, id = "", operation] = path;
+      const download =
+        operation === "attachments" &&
+        path.length === 4 &&
+        /^sha256:[a-f0-9]{64}$/.test(path[3] ?? "");
+      const listAttachments = operation === "attachments" && path.length === 3;
       const publication =
         kind === "publications" &&
-        (operation === "snapshot" || operation === "destination" || operation === "image")
+        (operation === "snapshot" ||
+          operation === "destination" ||
+          operation === "image" ||
+          listAttachments ||
+          download)
           ? selected
           : undefined;
       const beamId =
@@ -435,12 +465,11 @@ export function createBeamV2Handler(options: {
         /^[a-f0-9]{32}$/.test(id)
           ? id
           : undefined);
-      if (path.length !== 3 || !beamId) {
+      if ((!download && path.length !== 3) || !beamId) {
         unavailable();
         return true;
       }
       const retained = await options.readPublication(beamId).catch(() => undefined);
-      // This admitted read may finish after a role edit. A disconnected request may not.
       authority.assertCurrent();
       if (!retained) {
         fail(res, 503, "temporary", "The receiving Gateway could not read the publication.");
@@ -478,11 +507,33 @@ export function createBeamV2Handler(options: {
         fail(res, 410, "expired", "The snapshot is no longer retained.");
         return true;
       }
-      if (operation === "image") {
+      if (operation === "image" || listAttachments || download) {
         const image =
           snapshot.presentationDigest &&
           (await options.getScreenshot?.(beamId, snapshot.presentationDigest));
+        await authority.revalidate(grant);
         authority.assertCurrent(grant);
+        const doc = image && image.document;
+        if (listAttachments) {
+          sendJsonNoStore(res, 200, { attachments: doc ? [describeBeamDocument(doc)] : [] });
+          return true;
+        }
+        if (download) {
+          if (!doc || doc.digest !== path[3]) {
+            unavailable();
+            return true;
+          }
+          res.writeHead(
+            200,
+            buildHostedOutboundMediaResponseHeaders({
+              byteLength: doc.sizeBytes,
+              contentType: "application/pdf",
+              fileName: doc.name,
+            }),
+          );
+          res.end(Buffer.from(doc.pdf, "base64"));
+          return true;
+        }
         if (!image) {
           unavailable();
           return true;
@@ -535,8 +586,6 @@ export function createBeamV2Handler(options: {
             ? "The request body exceeds the size limit for this operation."
             : "The request body could not be read.",
         );
-        // A response-first body limit has already selected this connection for closure.
-        // Finish its framed rejection so the next request opens a usable connection.
         res.setHeader("Cache-Control", "no-store");
         await sendHttpRequestRejection(
           req,

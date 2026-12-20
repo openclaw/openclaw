@@ -20,6 +20,7 @@ import { isLocalDirectRequest } from "../net.js";
 import {
   startOpenClawIdIngressListener,
   type OpenClawIdIngressListener,
+  type ResolveBrowserChannel,
 } from "./ingress-listener.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { upstreamHeaders } from "./tunnel-child/headers.js";
@@ -53,9 +54,7 @@ afterEach(async () => {
   started = gateway = dir = undefined;
 });
 
-// A stand-in for the Gateway's primary listener: records how the ingress
-// attribution owner classifies each request it receives.
-async function setup(authenticate = false) {
+async function setup(authenticate = false, channel?: ResolveBrowserChannel) {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocid-ingress-"));
   const seen: Seen[] = [];
   const observe = async (req: IncomingMessage, ws = false) => {
@@ -101,6 +100,7 @@ async function setup(authenticate = false) {
   started = await startOpenClawIdIngressListener({
     socketPath: path.join(dir, "openclaw-id", "ingress.sock"),
     gatewayServer: () => gateway,
+    channel,
     log,
   });
   return { seen, log, listener: started };
@@ -119,6 +119,72 @@ function request(socketPath: string, headers: Record<string, string>) {
 }
 
 describe("OpenClaw ID ingress listener", () => {
+  it("requires the current browser connection on HTTP and WebSocket ingress", async () => {
+    let active = true;
+    let principal = {
+      kind: "owner",
+      peerKey: PEER_KEY,
+      authority: { v: 2, clawId: "studio", generation: "g1", grantId: "grant" },
+    } as const;
+    setOpenClawIdTunnelPrincipalResolver(async () => ({ kind: "owner", peerKey: PEER_KEY }));
+    const { listener, seen } = await setup(true, (id, peer) =>
+      active && id === 17 && peer === PEER_KEY ? principal : undefined,
+    );
+    const base = {
+      "x-openclaw-id-proxy-token": listener.proxyToken,
+      "x-openclaw-id-peer-key": PEER_KEY,
+    };
+    const field = "x-openclaw-id-channel-id";
+    const bound = { ...base, [field]: "17" };
+    for (const headers of [
+      base,
+      { ...bound, [field]: "18" },
+      { ...bound, [field]: "017" },
+      { ...bound, "x-openclaw-id-peer-key": `iroh:${"cd".repeat(32)}` },
+    ]) {
+      expect((await request(listener.socketPath, headers)).status).toBe(403);
+    }
+    expect(seen).toHaveLength(0);
+    expect((await request(listener.socketPath, bound)).status).toBe(200);
+    expect(seen[0]?.req.rawHeaders).not.toContain(field);
+    expect(seen[0]?.req.headersDistinct[field]).toBeUndefined();
+    expect(seen[0]?.auth?.openclawId).toEqual(principal);
+    active = false;
+    const received = seen[0]!;
+    expect(
+      await authorizeHttpGatewayConnect({
+        req: received.req,
+        ingressAttribution: received.attribution,
+        auth: { mode: "none", allowTailscale: false },
+      }),
+    ).toMatchObject({ ok: false, reason: "openclaw_id_not_admitted" });
+    const ws = new WebSocket(`ws+unix:${listener.socketPath}:/`, { headers: bound });
+    const code = await new Promise<number>((resolve, reject) => {
+      ws.on("unexpected-response", (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.on("open", () => {
+        ws.close();
+        reject(new Error("Unexpected WebSocket admission"));
+      });
+      ws.on("error", reject);
+    });
+    expect(code).toBe(403);
+    expect(seen).toHaveLength(1);
+    principal = structuredClone(principal);
+    active = true;
+    expect((await request(listener.socketPath, bound)).status).toBe(200);
+    expect(seen[1]?.auth?.openclawId).toEqual(principal);
+    expect(
+      await authorizeHttpGatewayConnect({
+        req: received.req,
+        ingressAttribution: received.attribution,
+        auth: { mode: "none", allowTailscale: false },
+      }),
+    ).toMatchObject({ ok: false, reason: "openclaw_id_not_admitted" });
+  });
+
   it("ignores proxy identity on real HTTP and WS ingress in trusted-proxy mode", async () => {
     const { seen, listener } = await setup(true);
     setOpenClawIdTunnelPrincipalResolver(async (peerKey) => ({
@@ -206,7 +272,6 @@ describe("OpenClaw ID ingress listener", () => {
       rateLimit: { subject: { key: `openclaw-id:${PEER_KEY}` } },
     });
     expect(isLocalDirectRequest(req)).toBe(false);
-    // The contract headers never reach Gateway handlers or anything they forward to.
     expect(req.headers["x-openclaw-id-proxy-token"]).toBeUndefined();
     expect(req.headers["x-openclaw-id-peer-key"]).toBeUndefined();
     expect(req.rawHeaders.map((name) => name.toLowerCase())).not.toContain(

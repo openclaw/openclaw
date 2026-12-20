@@ -17,7 +17,6 @@ export function resolveAcpCommandBindingContext(
 } {
   const resolved = resolveConversationBindingContextFromAcpCommand(params);
   if (resolved) {
-    // Binding lookup drops self-parent defaults that inbound routing may retain.
     return normalizeConversationTargetRef(resolved);
   }
   return {

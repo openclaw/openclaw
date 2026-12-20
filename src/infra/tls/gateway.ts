@@ -1,4 +1,3 @@
-// Public certificate inspection is read-only; server startup alone provisions TLS material.
 import { X509Certificate } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
@@ -15,10 +14,8 @@ import { canonicalPathFromExistingAncestor, pathExists } from "../fs-safe.js";
 import { resolveSystemBin } from "../resolve-system-bin.js";
 
 const GATEWAY_TLS_CERT_GENERATION_TIMEOUT_MS = 30_000;
-// Leaf material may include a certificate chain; CA bundles retain their separate contract.
 const MAX_TLS_LEAF_FILE_BYTES = 64 * 1024;
 
-// OpenSSL's TLS server purpose accepts serverAuth and the two legacy SGC purposes.
 const SERVER_AUTH_USAGES = new Set([
   "1.3.6.1.5.5.7.3.1",
   "1.3.6.1.4.1.311.10.3.3",
@@ -37,7 +34,6 @@ function splitCertificateBundle(bundle: string): string[] {
 }
 
 async function readTlsLeafFile(filePath: string): Promise<string> {
-  // Follow configured certificate/key symlinks, then bound reads on the opened descriptor.
   const file = await fs.open(filePath, "r");
   try {
     return (await readFileDescriptorBounded(file.fd, MAX_TLS_LEAF_FILE_BYTES)).toString("utf8");
@@ -83,8 +79,6 @@ async function publishGeneratedTlsOutput(
   return degradationReasons;
 }
 
-// Gateway TLS runtime carries loaded cert material plus the normalized SHA-256
-// fingerprint advertised to clients.
 export type GatewayTlsRuntime = {
   enabled: boolean;
   certPath?: string;
@@ -118,8 +112,6 @@ async function generateSelfSignedCert(params: {
     keyStageDir = await fs.mkdtemp(path.join(keyDir, ".openclaw-gateway-tls-key-"));
     const stagedKeyPath = path.join(keyStageDir, "key.pem");
     await Promise.all([fs.chmod(certStageDir, 0o700), fs.chmod(keyStageDir, 0o700)]);
-    // OpenSSL never sees the configured final paths, so timeout and generation
-    // failures cannot strand a half-written certificate pair there.
     await runExec(
       opensslBin,
       [
@@ -161,7 +153,6 @@ async function generateSelfSignedCert(params: {
       path.join(certDirectory.path, path.basename(params.certPath)),
     );
     certDegradationReasons.forEach((reason) => degradationReasons.add(reason));
-    // Preserve the published certificate on key failure: conditional pathname removal is not atomic.
     const keyDegradationReasons = await publishGeneratedTlsOutput(
       stagedKeyPath,
       path.join(keyDirectory.path, path.basename(params.keyPath)),
@@ -193,7 +184,6 @@ async function generateSelfSignedCert(params: {
 }
 
 function resolveGatewayTlsCertPath(certPath: string | undefined): string {
-  // Blank paths use the default; resolveUserPath owns trimming and home expansion.
   return resolveUserPath(
     typeof certPath === "string" && certPath.trim()
       ? certPath
@@ -201,7 +191,6 @@ function resolveGatewayTlsCertPath(certPath: string | undefined): string {
   );
 }
 
-/** Read only public certificate bytes. Inspection never provisions or requires server secrets. */
 export async function inspectGatewayTlsCertificate(
   cfg: Pick<GatewayTlsConfig, "enabled" | "certPath"> | undefined,
 ): Promise<Result<{ cert: string; fingerprintSha256: string }, string>> {
@@ -219,7 +208,6 @@ export async function inspectGatewayTlsCertificate(
   }
 }
 
-/** Server lifecycle only: load TLS material; startup may also provision a missing pair. */
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
@@ -236,10 +224,6 @@ export async function loadGatewayTlsServerRuntime(
 
   const autoGenerate = cfg.autoGenerate !== false;
   const baseDir = path.join(CONFIG_DIR, "gateway", "tls");
-  // Only blank/whitespace values fall back to the default. Any non-empty path is
-  // passed through verbatim so resolveUserPath owns all normalization (it trims
-  // and expands ~); trimming here would duplicate it and silently rewrite paths
-  // that contain leading/trailing spaces.
   const certPath = resolveGatewayTlsCertPath(cfg.certPath);
   const keyPath = resolveUserPath(
     typeof cfg.keyPath === "string" && cfg.keyPath.trim()
@@ -275,7 +259,6 @@ export async function loadGatewayTlsServerRuntime(
     const key = await readTlsLeafFile(keyPath);
     const ca = caPath ? await fs.readFile(caPath, "utf8") : undefined;
     if (ca !== undefined) {
-      // OpenSSL silently skips malformed CA material, including a truncated final PEM.
       const certificates = splitCertificateBundle(ca);
       if (certificates.length === 0) {
         throw new Error("CA bundle contains no certificates");
@@ -314,7 +297,6 @@ export async function loadGatewayTlsServerRuntime(
     }
 
     const tlsOptions: tls.TlsOptions = { cert, key, ca, minVersion: "TLSv1.3" };
-    // Reject incomplete renewals before any listener can adopt mismatched material.
     tls.createSecureContext(tlsOptions);
     return {
       ...runtime,

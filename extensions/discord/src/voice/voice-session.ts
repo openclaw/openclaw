@@ -45,8 +45,6 @@ export class DiscordVoiceSessions {
     if (!audio) {
       return;
     }
-    // Keep the retiring owner discoverable until its final gateway leave and
-    // worker exit settle; a replacement must not overtake physical shutdown.
     await audio.stop();
     if (this.transports.get(guildId) === audio) {
       this.transports.delete(guildId);
@@ -69,7 +67,7 @@ export class DiscordVoiceSessions {
       discordConfig: DiscordAccountConfig;
       membership: DiscordVoiceMembershipTracker;
       onLeaveFollowState: (guildId: string) => void;
-      onSessionStopped: (entry: VoiceSessionEntry, reason: string) => void;
+      onSessionStopped: (entry: VoiceSessionEntry, reason: string, selfStopped: boolean) => void;
       receive: DiscordVoiceReceive;
       sessions: Map<string, VoiceSessionEntry>;
     },
@@ -178,7 +176,6 @@ export class DiscordVoiceSessions {
     }
 
     const resolved = await this.resolveChannel(params);
-    // Leave or replacement wins over a lookup that failed after this join lost ownership.
     if (authority && !authority.isCurrent()) {
       return failedJoinResult("Discord voice join was cancelled.");
     }
@@ -209,8 +206,6 @@ export class DiscordVoiceSessions {
       } connectTimeout=${connectReadyTimeoutMs}ms reconnectGrace=${reconnectGraceMs}ms`,
     );
     await this.stopTransport(guildId);
-    // Leave/destroy can win while the previous worker is releasing its sockets.
-    // Revalidate before a replacement can send a new voice-state update.
     if (this.params.destroyed() || authority?.isCurrent() === false) {
       return failedJoinResult("Discord voice join was cancelled.");
     }
@@ -243,8 +238,6 @@ export class DiscordVoiceSessions {
     }
 
     const sessionChannelId = channelInfo.id;
-    // Use the voice channel id as the session channel so text chat in the voice channel
-    // shares the same session as spoken audio.
     if (sessionChannelId !== channelId) {
       logVoiceVerbose(
         `join: using session channel ${sessionChannelId} for voice channel ${channelId}`,
@@ -346,12 +339,12 @@ export class DiscordVoiceSessions {
     const stopEntry = (
       reason: string,
       disposition: "abort" | "text-fallback" = "abort",
+      selfStopped = false,
     ): void | Promise<void> => {
       if (entry.sessionLifecycle.status === "stopped") {
         return stopCompletion;
       }
       entry.sessionLifecycle = { status: "stopped", reason };
-      // A late callback from an old connection must not remove its replacement.
       if (this.params.sessions.get(guildId) === entry) {
         this.params.sessions.delete(guildId);
       }
@@ -378,7 +371,7 @@ export class DiscordVoiceSessions {
       const audioCompletion = this.stopTransport(guildId, audio);
       stopCompletion = Promise.allSettled([realtimeCompletion, audioCompletion]).then(() => {
         entry.conversations.close();
-        this.params.onSessionStopped(entry, reason);
+        this.params.onSessionStopped(entry, reason, selfStopped);
       });
       const completion = stopCompletion;
       this.pendingStops.add(completion);
@@ -435,7 +428,7 @@ export class DiscordVoiceSessions {
       }
     };
     const destroyedHandler = () => {
-      void stopEntry("audio worker stopped", "text-fallback");
+      void stopEntry("voice connection or audio worker stopped", "text-fallback", true);
     };
     audio.on("stopped", destroyedHandler);
     entry.audio.enablePassthrough(
@@ -560,8 +553,6 @@ export class DiscordVoiceSessions {
           lifecycle.status === "starting" &&
           lifecycle.instance === realtime
         ) {
-          // Failed promotion retires only its realtime attempt. The already-ready
-          // receiver still belongs to the previous capture or conversation owner.
           entry.realtimeLifecycle = {
             status: "stopped",
             reason: "realtime terminal error",

@@ -27,7 +27,6 @@ import { UsageFilterSheet } from "./view-filter-sheet.tsx";
 import { UsageQueryFilter } from "./view-query-filter.tsx";
 
 export type UsageControlsProps = UsageProps & {
-  /** Phone widths move the agent picker from the page header into the toolbar. */
   agentScope?: () => JSX.Element;
 };
 
@@ -44,7 +43,6 @@ function DateInput(props: { value: string; label: string; onChange: (value: stri
   );
 }
 
-/** The page's controls, arranged as the full toolbar or as presets, metric and a filter sheet. */
 export function createUsageControls(
   props: UsageControlsProps,
   ctx: {
@@ -67,7 +65,6 @@ export function createUsageControls(
   );
   const application = useOptionalApplication();
   const gateway = application ? projectGateway(application.gateway) : undefined;
-  // "You" leads the identity picker; the viewer is the Gateway's signed-in profile.
   const viewerId = () => gateway?.read().snapshot.selfUser?.id ?? null;
   const queryTerms = createMemo(() => extractQueryTerms(props.filters.queryDraft));
   const querySuggestions = createMemo(() =>
@@ -83,7 +80,6 @@ export function createUsageControls(
     props.data.overview?.unfilteredSessionCount ??
     props.data.aggregates?.sessionCount ??
     props.data.sessions.length;
-  // A refresh still behind the stored usage leaves totals short until it catches up.
   const partialNotice = () =>
     props.data.partialNotice ??
     (props.data.cacheRefresh === "complete" ? "" : t("usage.refreshingNotice"));
@@ -124,7 +120,6 @@ export function createUsageControls(
         ? { startDate: "1970-01-01", endDate: formatIsoDate(new Date(), props.filters.timeZone) }
         : presetRange(Number(key)),
     );
-  // Everything behind the phone filter button; presets and metric stay on the page.
   const filtersActive = () =>
     selectedPreset() === "" || props.filters.creatorKey !== null || hasDraftQuery() || hasQuery();
   const presetsControl = () => (
@@ -168,7 +163,6 @@ export function createUsageControls(
     />
   );
   const partialStatus = () => (
-    /* One fixed slot: the incomplete-data chip, laid out even when hidden so nothing reflows. */
     <span class="usage-summary-strip__status">
       <openclaw-tooltip
         open-on-click
@@ -250,7 +244,6 @@ export function createUsageControls(
     </For>
   );
   const queryCount = () => (
-    /* Last in the row, so the count arriving with data moves nothing. */
     <span class="usage-query-hint usage-query-count">
       {!ctx.hasOverviewData()
         ? undefined
@@ -266,7 +259,6 @@ export function createUsageControls(
           : t("usage.query.inRange", { total: totalSessions().toLocaleString() })}
     </span>
   );
-  // The range total only repeats the Sessions tile, so phones show it when the two differ.
   const hasAppliedFilters = () =>
     queryTerms().length > 0 ||
     props.filters.selectedDays.length > 0 ||
@@ -338,7 +330,6 @@ export function createUsageControls(
           total: totalSessions().toLocaleString(),
         })
       : undefined;
-  // Applied filters sit in their own row under the toolbar, never inside it.
   const appliedFilters = () =>
     ctx.phone() ? undefined : <UsageAppliedFilters model={filterFields} count={matchCount} />;
   const queryWarningCallout = () =>

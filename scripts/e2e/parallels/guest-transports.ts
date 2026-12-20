@@ -1,4 +1,3 @@
-// Guest Transports script supports OpenClaw repository automation.
 import { randomUUID } from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { sleep } from "../../lib/sleep.mjs";
@@ -135,7 +134,6 @@ const WINDOWS_BACKGROUND_LAUNCH_TIMEOUT_MS = 8_000;
 const WINDOWS_BACKGROUND_POLL_FAILURE_LIMIT = 3;
 
 export function windowsBackgroundPowerShellTimeoutMs(commandTimeoutMs: number): number {
-  // Upload/launch and status capture must not consume the CLI's own deadline.
   return (
     addTimerTimeoutGraceMs(commandTimeoutMs, 150_000 + WINDOWS_BACKGROUND_CLEANUP_RESERVE_MS) ?? 1
   );
@@ -159,9 +157,7 @@ function cleanupPosixGuestScript(
         timeoutMs: POSIX_GUEST_SCRIPT_CLEANUP_TIMEOUT_MS,
       }),
     );
-  } catch {
-    // Cleanup must not hide the command failure that made the phase useful.
-  }
+  } catch {}
 }
 
 export async function runPosixBackgroundShell(options: PosixBackgroundShellOptions): Promise<void> {
@@ -349,9 +345,7 @@ fi
         });
         appendOutput(append, remove);
       }
-    } catch {
-      // Cleanup must not hide the background failure or timeout.
-    }
+    } catch {}
   }
 }
 
@@ -372,8 +366,6 @@ export async function runWindowsBackgroundPowerShell(
   const windowsLogPath = `%WINDIR%\\Temp\\${guestRunDir}\\run.log`;
   const backgroundExitPrefix = `__OPENCLAW_BACKGROUND_EXIT__:${nonce}:`;
   const backgroundDoneMarker = `__OPENCLAW_BACKGROUND_DONE__:${nonce}`;
-  // PhaseRunner cannot cancel an in-flight callback. Keep cleanup inside the
-  // helper budget so a timed-out lane cannot overlap the next snapshot restore.
   const deadline =
     Date.now() + Math.max(1, options.timeoutMs - WINDOWS_BACKGROUND_CLEANUP_RESERVE_MS);
   let consecutivePollFailures = 0;
@@ -484,11 +476,7 @@ if (!(Test-Path $scriptPath)) { throw "${safeLabel} background script was not wr
   try {
     let launched = false;
     let lastLaunchStatus = 0;
-    // Setup can consume the active budget before the first launch; still observe
-    // its real result before using the deadline to suppress later attempts.
     for (let attempt = 1; attempt <= 5 && (attempt === 1 || Date.now() < deadline); attempt++) {
-      // Successful staging already proved readiness. Avoid another guest
-      // session between that proof and the first Windows launch.
       if (attempt > 1) {
         options.beforeLaunchAttempt?.();
       }
@@ -507,9 +495,6 @@ cmd.exe /d /s /c start "" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -
 'started'`,
           true,
         ),
-        // A busy Windows guest can leave one Parallels Tools session wedged.
-        // Keep polls short so a single transport cancellation cannot consume
-        // the entire install timeout while the detached process continues.
         { check: false, timeoutMs: timeoutBefore(deadline, WINDOWS_BACKGROUND_LAUNCH_TIMEOUT_MS) },
       );
       appendOutput(append, launch);
@@ -554,8 +539,6 @@ cmd.exe /d /s /c start "" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -
     let doneFileSeen = false;
     let completionProbeAttempted = false;
     const activeDeadline = () => (doneFileSeen ? completedLogDrainDeadline : deadline);
-    // A process can finish while setup exhausts the active budget; inspect its
-    // completion marker once before deciding whether cleanup must stop it.
     while (!completionProbeAttempted || Date.now() < activeDeadline()) {
       completionProbeAttempted = true;
       const doneProbe = runCommand(
@@ -905,8 +888,6 @@ export class WindowsGuest extends ParallelsGuest<GuestExecOptions> {
         timeoutMs: this.phases.remainingTimeoutMs(120_000),
       });
       appendCommandResult(this.phases, write);
-      // Rewriting this unique temporary file is idempotent; the command has
-      // not launched yet, so staging recovery cannot replay its effects.
       if (attempt === 0 && isParallelsSdkResultFailure(write)) {
         this.phases.append("Retry Windows script write after Parallels transport failure\n");
         continue;
@@ -924,8 +905,6 @@ export class WindowsGuest extends ParallelsGuest<GuestExecOptions> {
         `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`,
       ];
       let result = this.run(args, { ...options, check: false });
-      // Parallels can lose the result after execution. Replay only reads, once,
-      // and only for its known SDK error; guest failures remain terminal.
       if (options.readOnly && isParallelsSdkResultFailure(result)) {
         this.phases.append("Retry read-only Windows command after Parallels transport failure\n");
         result = this.run(args, { ...options, check: false });

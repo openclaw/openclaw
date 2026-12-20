@@ -215,7 +215,6 @@ it("rejects a reconnect as soon as the SSH child exits and never reuses its rele
   expect(beforeConnect).toHaveBeenCalledOnce();
   expect(client.connected).toBe(true);
   owned.close();
-  // The child is already dead even before its promise observer can stop the client.
   expect(() => base.options.hostDeps?.beforeConnect?.()).toThrow(/SSH|tunnel/i);
   await stopped.promise;
   expect(client.connected).toBe(false);

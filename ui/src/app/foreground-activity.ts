@@ -1,4 +1,3 @@
-// Count across replacement clients: an old request can settle after its successor starts.
 let pendingForegroundRequests = 0;
 export function reportPendingForegroundActivity(registration: ServiceWorkerRegistration): void {
   for (const worker of [registration.installing, registration.waiting, registration.active]) {
@@ -7,9 +6,7 @@ export function reportPendingForegroundActivity(registration: ServiceWorkerRegis
         { type: "openclaw-foreground-activity", active: pendingForegroundRequests > 0 },
         [],
       );
-    } catch {
-      // A retired worker need not receive this optional bandwidth hint.
-    }
+    } catch {}
   }
 }
 
@@ -22,7 +19,6 @@ function reportForegroundActivity(change: 1 | -1): void {
   ) {
     return;
   }
-  // Installation fills the offline cache before there is a controlling worker.
   void navigator.serviceWorker
     .getRegistration()
     .then((registration) => {
@@ -30,7 +26,7 @@ function reportForegroundActivity(change: 1 | -1): void {
         reportPendingForegroundActivity(registration);
       }
     })
-    .catch(() => {}); // Optional offline caching never owns request success.
+    .catch(() => {});
 }
 
 export function beginForegroundActivity(): () => void {

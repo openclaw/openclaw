@@ -1,4 +1,3 @@
-// Root-owned integration may combine the public Telegram plugin with the durable queue runtime.
 import { createServer, type Server } from "node:http";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import {
@@ -263,8 +262,6 @@ describe("Telegram rejected topic delivery over real Bot API transport", () => {
           expect(requests).toHaveLength(firstRequests);
           expectRecovery(1);
 
-          // Reopening the DB preserves active producer leases. Ambiguous sends
-          // stay protected while a rejected topic can retry its original route.
           closeDatabases();
           await drain("Telegram rejected topic database-reopen recovery");
           expect(requests).toHaveLength(ambiguous || terminal ? firstRequests : 2);
@@ -280,9 +277,6 @@ describe("Telegram rejected topic delivery over real Bot API transport", () => {
 
 const PROXY_TUNNEL_DELIVERY_INTENT_ID = "telegram-loopback-proxy-tunnel-refusal";
 
-// A forward proxy whose CONNECT handler always answers 503, the shape a stalled
-// upstream (for example an ssh -D hop behind an HTTP proxy) produces. The TLS
-// session to api.telegram.org never starts, so nothing can reach Telegram.
 async function startRefusingProxy() {
   const connectTargets: string[] = [];
   const server: Server = createServer((_request, response) => {
@@ -321,8 +315,6 @@ describe("Telegram proxy tunnel refusal over the real proxy transport", () => {
 
         await drain("Telegram loopback proxy tunnel recovery");
 
-        // Every attempt ended at the proxy hop: the in-process retry ran, each
-        // attempt targeted the Bot API tunnel, and nothing was accepted.
         const firstPassConnects = proxy.connectTargets.length;
         expect(firstPassConnects).toBeGreaterThanOrEqual(2);
         expect(new Set(proxy.connectTargets)).toEqual(new Set(["api.telegram.org:443"]));
@@ -331,8 +323,6 @@ describe("Telegram proxy tunnel refusal over the real proxy transport", () => {
           retryCount: stagedRetryCount + 1,
           status: "pending",
         });
-        // The typed no-send proof keeps the entry replayable instead of parking
-        // it as an ambiguous send that recovery must refuse to replay.
         expect(afterFirstPass?.recoveryState).not.toBe("unknown_after_send");
         for (const call of log.warn.mock.calls) {
           expect(String(call[0])).not.toContain("unknown_after_send");

@@ -8,11 +8,9 @@ import {
   resolveOperatorRoleSelection,
   roleChangeLosesAccess,
 } from "../operator-role-policy.js";
-// Member display belongs to the Gateway's canonical profile owner, not expiring invitations.
 import type { StoredClaw } from "./claw-store.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 
-/** Display-only facts; none of these fields grant access or create an email alias. */
 type MemberProfileDisplay = {
   id: string;
   displayName: string | null;
@@ -20,7 +18,6 @@ type MemberProfileDisplay = {
   effectiveRole?: string;
 };
 
-/** The existing profile owner, injectable alongside the claw store in isolated authority tests. */
 export type OpenClawIdMemberProfiles = {
   save: (input: {
     accountId: string;
@@ -47,7 +44,6 @@ export type OpenClawIdMemberProfiles = {
   ) => ReturnType<typeof linkCanonicalOpenClawIdUserProfile>;
 };
 
-/** Routes profile persistence and reads through the existing shared-state worker. */
 export function createCanonicalMemberProfiles(
   onAccessReduced?: (profileId: string) => Promise<void>,
 ): OpenClawIdMemberProfiles {
@@ -117,8 +113,6 @@ export function createCanonicalMemberProfiles(
           const { migrateSharedOpenClawIdMemberSources } =
             await import("./member-source-role-import-shared.js");
           const input = { profileId: profile.id, accountId, role, policy };
-          // A partial import remains unassigned and can be retried: rewritten sources
-          // cannot pass recovery's assignment check before this final profile commit.
           await migrateLegacyMemberSessionSources(input, config, assertCurrent);
           await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
         }
@@ -130,7 +124,6 @@ export function createCanonicalMemberProfiles(
           assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
           assertCurrent,
           onRoleCommitted: (change) => {
-            // The resident claw still holds the preimage while this atomic write settles.
             const transition = {
               before: isMember(membership.before),
               after: isMember(membership.after),
@@ -148,8 +141,6 @@ export function createCanonicalMemberProfiles(
             }
           },
           async settle(recoveredCommit) {
-            // A replacement worker can confirm the claw postimage without recovering the
-            // original role receipt. Prefer a visible Stop over retaining unknown access.
             if (recoveredCommit) {
               changedProfile = profile.id;
               lostAccess = profile.id;
@@ -157,7 +148,6 @@ export function createCanonicalMemberProfiles(
             if (changedProfile) {
               invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });
             }
-            // A committed reduction still stops work if its result delivery failed.
             if (lostAccess) {
               await onAccessReduced?.(lostAccess);
             }
@@ -200,7 +190,6 @@ export function createCanonicalMemberProfiles(
 
 export const canonicalMemberProfiles = createCanonicalMemberProfiles();
 
-/** Retains approved profiles before deleting reports; approval times follow membership lifetime. */
 export async function retainMemberProfiles(
   previous: StoredClaw | undefined,
   next: StoredClaw,
@@ -213,13 +202,27 @@ export async function retainMemberProfiles(
   const rolesCurrent = () =>
     memberRolesEnabled() && runtimeConfigPublication.current === publication;
   let hasRoleInitialization = false;
-  // The claw marker shares the import's feature and config lifetime through its durable commit.
   const assertCurrent = () => {
     if (hasRoleInitialization && !rolesCurrent()) {
       throw new Error("OpenClaw ID member role import changed; retry the role assignment.");
     }
   };
-  const members = next.authority?.members ?? {};
+  const membersOf = (record: StoredClaw | undefined): AuthorityState["members"] =>
+    record?.authority?.members ??
+    Object.fromEntries(
+      (record?.client_trust?.subjects ?? []).flatMap((s) =>
+        s.member
+          ? [
+              [
+                s.registration.accountId,
+                { role: s.member.role, peer_keys: s.devices.map((d) => d.peerKey), last_seen: {} },
+              ],
+            ]
+          : [],
+      ),
+    );
+  const members = membersOf(next);
+  const before = membersOf(previous);
   const accountIds = Object.keys(members);
   const approval = (record: StoredClaw | undefined, id: string) =>
     record?.member_approved_at && Object.hasOwn(record.member_approved_at, id)
@@ -251,12 +254,11 @@ export async function retainMemberProfiles(
     return { record: next, roles, assertCurrent };
   }
   const approvedAt = new Map<string, number | null>();
-  // Include reports about to be swept, so pre-partition records retain their display details too.
   const source = Object.entries({ ...previous?.invite_reports, ...next.invite_reports });
   for (const accountId of accountIds) {
     const currentApproval = approval(next, accountId);
     const known = currentApproval === undefined ? approval(previous, accountId) : currentApproval;
-    const existingMember = Object.hasOwn(previous?.authority?.members ?? {}, accountId);
+    const existingMember = Object.hasOwn(before, accountId);
     const approved = source
       .filter(
         ([inviteId, entry]) =>
@@ -297,11 +299,8 @@ export async function retainMemberProfiles(
       }
     }
     if (known === undefined || report?.existingProfile || report?.email || report?.display_name) {
-      // Profile creation never grants membership; only the subsequent claw commit may do that.
-      // A failed profile write preserves the previous record, including its source report.
       await profiles.save({
         accountId,
-        // Null reported fields mean unavailable, not a request to erase a retained profile.
         ...(report?.display_name ? { name: report.display_name } : {}),
         ...(report?.email ? { email: report.email } : {}),
       });
@@ -311,16 +310,14 @@ export async function retainMemberProfiles(
     const requestedRole = requestedRoles.get(accountId);
     const initializesRole = rolesCurrent() && (!rolesInitialized[accountId] || freshApproval);
     if (requestedRole !== undefined || initializesRole) {
-      // Upgrade imports the label once, preserving explicit profile assignments. New
-      // admission and owner-signed role changes assign the requested profile role.
       const prepared = await profiles.prepareRole(
         accountId,
         requestedRole ?? members[accountId]!.role,
         requestedRole === undefined &&
           !freshApproval &&
           existingMember &&
-          previous?.authority?.members[accountId]?.role === members[accountId]!.role,
-        { before: previous?.authority?.members ?? {}, after: members },
+          before[accountId]?.role === members[accountId]!.role,
+        { before, after: members },
         requestedRole === undefined ? rolesCurrent : undefined,
       );
       if (prepared) {
@@ -331,10 +328,7 @@ export async function retainMemberProfiles(
         hasRoleInitialization = true;
       }
     }
-    // Old direct additions have no recorded approval time; do not invent one during migration.
-    const createdAt = Object.hasOwn(previous?.authority?.members ?? {}, accountId)
-      ? null
-      : Math.floor(Date.now() / 1000);
+    const createdAt = Object.hasOwn(before, accountId) ? null : Math.floor(Date.now() / 1000);
     approvedAt.set(accountId, known === undefined ? (report?.resolved_at ?? createdAt) : known);
   }
   const inviteReports = Object.fromEntries(

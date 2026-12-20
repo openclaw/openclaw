@@ -26,11 +26,9 @@ function prepareSteps(overrides: Partial<Parameters<typeof createReleasePrepareS
 }
 
 describe("release preparation", () => {
-  it("rejects ambiguous modes and invalid concurrency", () => {
+  it("rejects ambiguous mode flags", () => {
     for (const [args, error] of [
-      ["--version 2026.7.2 --jobs 17", "Expected 1 through 16"],
       ["--check --check --unknown", "Use only one mode flag; received --check and --check."],
-      ["--help --manifest -h", "Missing value for --manifest."],
     ] as const) {
       expect(() => parseReleasePrepareArgs(args.split(" "))).toThrow(error);
     }

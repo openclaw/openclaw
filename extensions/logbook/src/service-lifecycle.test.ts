@@ -104,7 +104,6 @@ it.each([
     let pruning = Promise.allSettled([Promise.resolve(0)]);
     runtime.llm.complete = vi.fn(async () => {
       if (prune) {
-        // Let synthesis enqueue its next worker command, then queue retention before its reply.
         queueMicrotask(() =>
           queueMicrotask(() => {
             pruning = Promise.allSettled([peer.pruneFrames(endMs)]);

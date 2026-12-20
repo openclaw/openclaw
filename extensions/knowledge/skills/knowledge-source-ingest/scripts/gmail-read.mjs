@@ -21,18 +21,14 @@ const USAGE =
   "A failure prints {ok: false, problem, detail} and exits 2. problem is cli-missing, signed-out,\n" +
   "gmail-not-linked, temporary (the CLI says the same command can safely run again) or gmail-error.\n";
 
-// The only Composio tools this script runs. Each reads Gmail and changes nothing.
 const READS = Object.freeze({
   profile: "GMAIL_GET_PROFILE",
   threads: "GMAIL_LIST_THREADS",
   thread: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID",
 });
-// Threads one list call asks for, and the most pages one listing reads.
 const PAGE_SIZE = 50;
 const MAX_PAGES = 40;
-// Threads fetched at once.
 const FETCHES_AT_ONCE = 4;
-// Gmail IDs are hexadecimal; anything else is refused before the CLI sees it.
 const GMAIL_ID = /^[0-9a-f]{6,32}$/i;
 
 class ReadError extends Error {
@@ -42,12 +38,8 @@ class ReadError extends Error {
   }
 }
 
-// The CLI saves large answers under its output and session folders, which default to the
-// system temporary folder. Both go in .composio under the working folder, so removing the
-// run's working folder also removes any answer an interrupted read left behind.
 const CLI_OUTPUT_DIR = path.resolve(".composio");
 
-// One CLI call without a shell. Resolves with exit code, stdout and stderr.
 const cli = (args) =>
   new Promise((resolve, reject) => {
     execFile(
@@ -77,22 +69,26 @@ const cli = (args) =>
     );
   });
 
-// The first line of what the CLI said, without the rest of its output.
-const firstLine = (text) =>
-  String(text ?? "")
+const FIRST_LINE_MAX = 300;
+const firstLine = (text) => {
+  const line = String(text ?? "")
     .split("\n")
-    .map((line) => line.trim())
-    .find(Boolean)
-    ?.slice(0, 300) ?? "";
+    .map((part) => part.trim())
+    .find(Boolean);
+  if (!line) {
+    return "";
+  }
+  const cap = /[\uDC00-\uDFFF]/.test(line[FIRST_LINE_MAX] ?? "")
+    ? FIRST_LINE_MAX - 1
+    : FIRST_LINE_MAX;
+  return line.slice(0, cap);
+};
 
 const LINK_WORDS =
   /\b(?:no (?:active )?connected account|not connected|composio link|connect(?:ion)? (?:required|not found)|link gmail)\b/i;
 const LOGIN_WORDS =
   /\b(?:composio login|not (?:logged|signed) in|log in again|unauthori[sz]ed|api key)\b/i;
 
-// The CLI saves a large answer to a file and prints only where it is (storedInFile and
-// outputFilePath). Read the whole answer from that file, then remove the file and its folder,
-// which hold the owner's mail.
 async function storedAnswer(stored, slug) {
   const file = stored.outputFilePath;
   if (typeof file !== "string" || !path.isAbsolute(file)) {
@@ -119,7 +115,6 @@ async function storedAnswer(stored, slug) {
   return answer;
 }
 
-// Run one allowlisted read and return its data. `tool` is a key of READS, never a slug.
 async function read(tool, input, account) {
   const slug = READS[tool];
   if (!slug) {
@@ -160,9 +155,7 @@ async function read(tool, input, account) {
   return data?.response_data ?? data;
 }
 
-// The connected Gmail address, after the CLI confirms it is signed in.
 async function check(account) {
-  // `composio whoami` exits 0 with nothing on stdout when signed out.
   const whoami = await cli(["whoami"]);
   if (whoami.code !== 0 || !whoami.stdout.trim()) {
     throw new ReadError(
@@ -178,7 +171,6 @@ async function check(account) {
   return address.toLowerCase();
 }
 
-// Gmail historyIds are decimal strings too large for a Number; compare them by length, then text.
 const historyOrder = (a, b) =>
   a.historyId.length - b.historyId.length ||
   (a.historyId < b.historyId ? -1 : a.historyId > b.historyId ? 1 : 0);
@@ -234,7 +226,6 @@ async function fetchThreads(ids, account, dir) {
   const written = [];
   const worker = async () => {
     for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-      // A long thread comes in pages; the file holds every message or is not written.
       let data;
       const messages = [];
       for (let pageToken, page = 0; ; page++) {

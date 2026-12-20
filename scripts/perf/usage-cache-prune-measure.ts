@@ -1,13 +1,3 @@
-/**
- * Real usage refresh over synthetic obsolete rollups, with foreground writer probes.
- * Run the same script in base/candidate roots, alternating order:
- * node --import ./scripts/tsx.mjs scripts/perf/usage-cache-prune-measure.ts \
- *   --state-dir .local/prune-base --rows 10800 --passes 3 --mode timing
- * Repeat with --mode allocation in separate processes. Seeding and warmup are excluded.
- * Probes arrive every 10 ms independently of completion; they measure writer
- * admission wait, not chat.send ACK or provider latency.
- * Main-isolate sampled allocations include collected objects; CPU includes workers.
- */
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";

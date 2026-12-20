@@ -116,7 +116,6 @@ it.each(["lease_ended", "lease_expired", "cleanup_in_progress"])(
     expect(heartbeat).toHaveBeenCalledTimes(2);
     expect(warnings).toHaveLength(2);
 
-    // A fresh active observation can register again only after the old entry is removed.
     await provider.inspect(lifecycleLease());
     await vi.advanceTimersByTimeAsync(0);
     expect(heartbeat).toHaveBeenCalledTimes(3);

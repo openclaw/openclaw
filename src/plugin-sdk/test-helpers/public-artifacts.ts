@@ -1,6 +1,3 @@
-/**
- * Shared public artifact basename helpers for bundled plugin contracts.
- */
 import { uniqueStrings } from "../../../packages/normalization-core/src/string-normalization.js";
 import { BUNDLED_RUNTIME_SIDECAR_PATHS } from "../../plugins/runtime-sidecar-paths.js";
 

@@ -404,7 +404,30 @@ describe("openai completions stream", () => {
     ]);
   });
 
+  const emoji = "🙂";
+  const atLimit = "x".repeat(256_000 - Buffer.byteLength(emoji)) + emoji;
+
+  it("counts a split emoji once at the post-tool-call buffer limit", async () => {
+    const { output, run } = streamFixture(routerMiniMax);
+    await run([
+      makeCompletionsChunk(toolDelta("{}", "lookup", "call_1")),
+      makeCompletionsChunk({ content: atLimit.slice(0, -1) }),
+      makeCompletionsChunk({ content: atLimit.slice(-1) }),
+      makeCompletionsChunk({}, "tool_calls"),
+    ]);
+    expect(collectVisibleText(output)).toBe(atLimit);
+  });
+
   it.each([
+    {
+      name: "counts separate blocks independently at the post-tool-call buffer limit",
+      makeChunks: () => [
+        makeCompletionsChunk(toolDelta("{}", "lookup", "call_1")),
+        makeCompletionsChunk({ content: atLimit.slice(0, -1) }),
+        makeCompletionsChunk({ reasoning_content: atLimit.slice(-1) }),
+      ],
+      expectedError: "Exceeded post-tool-call delta buffer limit",
+    },
     {
       name: "fails fast when post-tool-call buffering grows beyond the safety cap",
       makeChunks: () => [

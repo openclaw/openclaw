@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mts";
 
-/** Keep cold loading visible without spending the settings operation's deadline on imports. */
 export async function runMlxSettingsProducer(options: {
   args: string[];
   cwd: string;
@@ -82,7 +81,6 @@ export async function runMlxSettingsProducer(options: {
         state.readyAt = performance.now();
         observation.bootstrapReady = true;
         observation.bootstrapElapsedMs = state.readyAt - began;
-        // The operation cannot begin until this external deadline is armed.
         arm("operation", operationLimit);
         state.phase = "operation";
         state.child!.send({ kind: "go", token }, (error) => {
@@ -93,7 +91,6 @@ export async function runMlxSettingsProducer(options: {
       } else if (message.kind === "complete" && state.phase === "operation") {
         state.phase = "complete";
         observation.operationSignaledComplete = true;
-        // Keep the operation deadline until the managed owner joins the process tree.
       } else {
         throw new Error("Unexpected or duplicate settings producer handoff");
       }

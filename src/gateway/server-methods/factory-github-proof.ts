@@ -7,7 +7,6 @@ import type { GatewayRequestHandlers } from "./types.js";
 export const factoryGitHubProofHandlers: GatewayRequestHandlers = {
   "factory.githubPublication.redeem": (options) => {
     const { client, context, params, respond } = options;
-    // Direct-local is handshake provenance. A public proxy's loopback socket is not this client.
     if (
       process.env.FACTORY_AUTH_MODE !== "github" ||
       client?.internal?.isLocalClient !== true ||

@@ -3,6 +3,7 @@ import {
   hasBillableUsage,
   hasNonzeroUsage,
   type NormalizedUsage,
+  unmeasuredCacheInput,
 } from "../../agents/usage.js";
 import { accountSessionGoalUsage } from "./goals-transitions.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
@@ -28,8 +29,7 @@ export type SessionEntryUsageUpdate = {
   preserveFreshTotalTokensOnStaleUsage?: boolean;
 };
 
-/** Both CLI and reply finalizers publish the same latest-run billing snapshot. */
-export function projectSessionUsageSnapshot(
+export function projectSessionBillingSnapshot(
   usage: NormalizedUsage | undefined,
   estimatedCostUsd: number | undefined,
 ): Partial<SessionEntry> {
@@ -40,10 +40,8 @@ export function projectSessionUsageSnapshot(
       outputTokens: undefined,
       cacheRead: undefined,
       cacheWrite: undefined,
+      cacheUnmeasuredInput: undefined,
       estimatedCostUsd: undefined,
-      totalTokens: undefined,
-      totalTokensFresh: false,
-      totalTokensVersion: undefined,
     };
   }
   if (!hasBillableUsage(usage)) {
@@ -57,13 +55,29 @@ export function projectSessionUsageSnapshot(
           outputTokens: usage.output ?? 0,
           cacheRead: usage.cacheRead ?? 0,
           cacheWrite: usage.cacheWrite ?? 0,
+          // Compute before missing reads are projected as zeroes for session accounting.
+          cacheUnmeasuredInput: unmeasuredCacheInput(usage) || undefined,
         }
       : {}),
     estimatedCostUsd,
   };
 }
 
-/** Apply prepared billing facts to the transaction's current context and Goal state. */
+export function projectSessionUsageSnapshot(
+  usage: NormalizedUsage | undefined,
+  estimatedCostUsd: number | undefined,
+): Partial<SessionEntry> {
+  const snapshot = projectSessionBillingSnapshot(usage, estimatedCostUsd);
+  return snapshot.usageReport?.state === "unavailable"
+    ? {
+        ...snapshot,
+        totalTokens: undefined,
+        totalTokensFresh: false,
+        totalTokensVersion: undefined,
+      }
+    : snapshot;
+}
+
 export function projectSessionEntryUsageUpdate(
   entry: SessionEntry,
   update: SessionEntryUsageUpdate,
@@ -72,7 +86,6 @@ export function projectSessionEntryUsageUpdate(
   const resolvedContextTokens = update.preserveSessionModelState
     ? entry.contextTokens
     : (update.contextTokensUsed ?? entry.contextTokens);
-  // Arrival order owns context freshness; billing stays independent of that observation.
   const totalTokens = update.hasCurrentContextSnapshot
     ? update.currentContextTokens
     : update.hasFreshContextSnapshot

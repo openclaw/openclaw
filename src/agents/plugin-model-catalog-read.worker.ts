@@ -27,7 +27,6 @@ import {
 } from "./plugin-model-catalog.kernel.js";
 
 let startHostedWorker: HostedWorkerStart | undefined;
-// The shared worker host starts this server per endpoint; other importers only need its types.
 if (parentPort && (workerData?.pluginCatalogRead === true || isSharedWorkerHostIsolate())) {
   startHostedWorker = serveOwnedWorkerTasks<
     PluginModelCatalogReadResult,
@@ -57,7 +56,6 @@ if (parentPort && (workerData?.pluginCatalogRead === true || isSharedWorkerHostI
         }, input);
         catalogs = result.found ? result.value : [];
       } catch (error) {
-        // Report ordinary refusal only after native cleanup succeeds; failed close retires the worker.
         return { error: error instanceof Error ? error.message : String(error) };
       } finally {
         scope.close();
@@ -116,7 +114,6 @@ export const pluginModelCatalogCredentialReadOperations = {
           ),
         { agentId: candidate.agentId, path: candidate.databasePath, env },
       );
-      // An unadmitted schema cannot prove absence; preserve the canonical writer's handling.
       return result.found ? result.value : result.reason === "schema-missing";
     });
   },

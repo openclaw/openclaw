@@ -93,8 +93,6 @@ describe("doctor legacy session exec policy", () => {
       expect(migrated?.permissionMode).toBe(expected);
       expect(migrated).not.toHaveProperty("execSecurity");
       expect(migrated).not.toHaveProperty("execAsk");
-      // Resolve the stored policy without a sandbox or approval floor masking a
-      // broadened migration. These fixtures state the old effective pair explicitly.
       const resolved = resolveExecDefaults({
         cfg,
         agentId: scope.agentId,
@@ -129,7 +127,6 @@ describe("doctor legacy session exec policy", () => {
       policyCase("deny", "deny", "off", "read-only"),
       policyCase("allowlist", "allowlist", "off", "guarded"),
       policyCase("ask", "allowlist", "on-miss", "guarded"),
-      // No mode encodes approval for every command; retire ask=always to read-only.
       policyCase("always", "full", "always", "read-only"),
       policyCase("allowlist-always", "allowlist", "always", "read-only"),
       policyCase("partial-always", undefined, "always", "read-only"),
@@ -193,8 +190,6 @@ describe("doctor legacy session exec policy", () => {
       const migrated = repaired.find(
         (row) => row.sessionKey === `agent:main:exec-policy-${name}`,
       )?.entry;
-      // Resolve the migrated mode alone: the fixture's sandbox binding would
-      // deny on its own and make this assertion vacuous.
       const resolved = resolveExecDefaults({
         cfg: fullConfig,
         execApprovals: { version: 1 },

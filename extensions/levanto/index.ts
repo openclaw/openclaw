@@ -24,7 +24,6 @@ export default definePluginEntry({
           return { status: "unavailable", reason: "unsupported-input" };
         }
         if (!context.auth.apiKey) {
-          // Effective headers never provide a second credential-discovery route.
           return { status: "unavailable", reason: "credentials-unavailable" };
         }
         const { evaluateLevantoDecision } = await loadRuntime();
@@ -45,7 +44,6 @@ export default definePluginEntry({
             flagName: "--levanto-api-key",
             envVar: "LEVANTO_API_KEY",
             promptMessage: "Enter your Levanto API key",
-            // Connecting credentials never changes a conversational or decision model selection.
             wizard: {
               choiceId: "levanto-api-key",
               choiceLabel: "Levanto API key",

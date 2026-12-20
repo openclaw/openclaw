@@ -23,22 +23,17 @@ import {
 } from "./node-command-policy.js";
 
 const log = createSubsystemLogger("gateway/node-connect");
-// Eviction may repeat a warning; Gateway close/restart starts a fresh warning history.
 const warnedWithheldSets = resolveGlobalSet<string>(
   Symbol.for("openclaw.nodeConnectWithheldWarnings"),
   "close-and-restart",
 );
 
-// Node connect reconciliation turns declared caps/commands/permissions into the
-// effective runtime surface. New or upgraded surfaces create a pending pairing
-// request while already-approved surfaces are intersected with the declaration.
 type NodeConnectPairingReconcileResult = {
   nodeId: string;
   declaredCaps: string[];
   effectiveCaps: string[];
   declaredCommands: string[];
   effectiveCommands: string[];
-  /** Commands the node declared that gateway policy refused to admit. */
   withheldCommands: string[];
   declaredComputerUse?: ComputerUseCapabilityDescriptor;
   declaredPermissions?: Record<string, boolean>;
@@ -47,8 +42,6 @@ type NodeConnectPairingReconcileResult = {
   shouldClearPendingPairings?: boolean;
 };
 
-// Permissions are sorted before comparison/results so reconnects are stable
-// even when clients send JSON object keys in different orders.
 function normalizePermissionMap(
   value: Record<string, boolean> | undefined,
 ): Record<string, boolean> | undefined {
@@ -66,11 +59,6 @@ export async function reconcileNodePairingOnConnect(params: {
   connectParams: ConnectParams;
   pairedNode: PairedDeviceNode | null;
   reportedClientIp?: string;
-  /**
-   * Marks the first-surface capability request silent when device pairing was
-   * approved non-interactively; approval UIs may then auto-approve it (macOS
-   * SSH trust probe) instead of prompting. Upgrade requests stay interactive.
-   */
   initialSurfaceSilent?: boolean;
   requestPairing: (input: NodePairingRequestInput) => Promise<RequestNodePairingResult | null>;
 }): Promise<NodeConnectPairingReconcileResult> {
@@ -87,9 +75,6 @@ export async function reconcileNodePairingOnConnect(params: {
     declaredCommands: connectCommands,
     allowlist: pairingAllowlist,
   });
-  // Caps and commands arrive as one advertisement and must stay one after policy,
-  // or the node reads as capable and rejects every invoke. Refusing a declared
-  // command is an operator-visible decision, so it is recorded where it happens.
   const withheldCommands = connectCommands.filter((command) => !declared.includes(command));
   const declaredCaps = retainFulfilledNodeCapabilities({
     caps: normalizeNodeApprovalSurfaceList(params.connectParams.caps),
@@ -117,9 +102,6 @@ export async function reconcileNodePairingOnConnect(params: {
     declaredPermissions,
   };
 
-  // Approved commands reconcile against the pairing allowlist. Dangerous
-  // surfaces awaiting persistent enablement must not read as a pairing upgrade
-  // on every reconnect; invoke-time policy still applies the runtime allowlist.
   const { pairedNode } = params;
   const approvedCommands = new Set(
     normalizeDeclaredNodeCommands({
@@ -129,8 +111,6 @@ export async function reconcileNodePairingOnConnect(params: {
   );
   const approvedCaps = new Set(normalizeNodeApprovalSurfaceList(pairedNode?.caps));
   const approvedPermissions = normalizePermissionMap(pairedNode?.permissions);
-  // Availability and permission loss only narrow the live surface. Reapproval
-  // is required when a reconnect widens authority beyond the durable approval.
   if (
     pairedNode &&
     declared.every((command) => approvedCommands.has(command)) &&

@@ -14,6 +14,7 @@ import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   codeModeCommandFailed,
+  isCodeModeNestedCallId,
   readCodeModeNativeCall,
   type CodeModeNativeCall,
 } from "./event-projector-code-mode.js";
@@ -64,6 +65,7 @@ const NATIVE_COMMAND_WORKSPACE_REJECTION_RE =
   /^\s*command rejected:\s*writing outside of the project;\s*rejected by user approval settings\s*$/iu;
 const CODE_MODE_RESULT_RE =
   /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
+const CODE_MODE_YIELD_RE = /^\s*Script running with cell ID (\S+)/u;
 const MAX_TOOL_APPROVAL_REVIEWS = 16;
 
 type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
@@ -71,7 +73,6 @@ type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
 type ToolApprovalReviewState = {
   reviews: JsonObject[];
   denied: boolean;
-  /** `null` means more unresolved IDs existed than the bounded set could retain. */
   unresolvedReviewIds: Set<string> | null;
 };
 
@@ -96,6 +97,9 @@ export class CodexToolTranscriptProjection {
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
   private readonly pendingRawOutputIds = new Set<string>();
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
+  private readonly runningCodeModeCellIds = new Set<string>();
+  // A yielded script keeps running until a `wait` on its Codex cell ID settles it.
+  private readonly yieldedCodeModeCallIdsByCell = new Map<string, string>();
   private readonly codeModeNativeCallsByCallId = new Map<
     string,
     {
@@ -191,8 +195,6 @@ export class CodexToolTranscriptProjection {
         return;
       }
       const name = call.name;
-      // Native items have independent IDs, so never guess which concurrent
-      // cell owns one. A possible native receipt suppresses fallback synthesis.
       for (const pending of this.codeModeNativeCallsByCallId.values()) {
         if (pending.call.name === name) {
           pending.nativeItemObserved = true;
@@ -277,8 +279,11 @@ export class CodexToolTranscriptProjection {
         args = { input: item.input };
       } else if (type === "custom_tool_call" && item.name === "exec") {
         const call = readCodeModeNativeCall(item.input);
+        this.runningCodeModeCellIds.add(callId);
         if (call) {
           this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
+        } else {
+          this.recordToolCall({ id: callId, name: "exec", arguments: { input: item.input } });
         }
         return;
       } else if (type === "function_call" && typeof item.arguments === "string") {
@@ -330,6 +335,20 @@ export class CodexToolTranscriptProjection {
         : null;
     const codeModeCall = this.codeModeNativeCallsByCallId.get(callId);
     this.codeModeNativeCallsByCallId.delete(callId);
+    const yieldedCell = CODE_MODE_YIELD_RE.exec(responseText)?.[1];
+    if (rawCall?.name === "exec" && yieldedCell) {
+      this.yieldedCodeModeCallIdsByCell.set(yieldedCell, callId);
+    } else {
+      this.runningCodeModeCellIds.delete(callId);
+    }
+    if (rawCall?.name === "wait" && !yieldedCell) {
+      const waitedCell = readCodeModeWaitCellId(rawCall.arguments);
+      const settled = waitedCell && this.yieldedCodeModeCallIdsByCell.get(waitedCell);
+      if (settled) {
+        this.yieldedCodeModeCallIdsByCell.delete(waitedCell);
+        this.runningCodeModeCellIds.delete(settled);
+      }
+    }
     if (codeModeCall && !codeModeCall.nativeItemObserved) {
       const commandExecuted =
         execution?.[1]?.toLowerCase() === "completed" && codeModeCall.call.name === "bash";
@@ -351,14 +370,14 @@ export class CodexToolTranscriptProjection {
         });
         return;
       }
-      // Native items own success; unknown formats remain outer exec evidence.
     }
     const result = this.messages.find(
       (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
         message.role === "toolResult" && message.toolCallId === callId,
     );
     if (!result) {
-      if (!this.namesById.has(callId) && rawCall) {
+      const codeModeCell = type === "custom_tool_call_output" && rawCall?.name === "exec";
+      if (rawCall && (codeModeCell || !this.namesById.has(callId))) {
         const isCommandFallback =
           type === "function_call_output" && rawCall.name === "exec_command";
         const name = isCommandFallback ? "bash" : rawCall.name;
@@ -373,17 +392,13 @@ export class CodexToolTranscriptProjection {
                 ...(cwd !== undefined ? { cwd } : {}),
               };
             }
-          } catch {
-            // Retain malformed arguments as evidence in the fallback transcript.
-          }
+          } catch {}
         }
         const commandWorkspaceRejected =
           isCommandFallback && NATIVE_COMMAND_WORKSPACE_REJECTION_RE.test(text);
         if (commandWorkspaceRejected) {
           this.progress.recordToolFailure(callId, name);
         }
-        // Calls can fail before a native item exists. Keep the response under
-        // its own call ID, never under a nested code-mode process ID.
         this.recordToolCall({ ...rawCall, name, arguments: args });
         this.recordToolResult({
           id: callId,
@@ -396,8 +411,6 @@ export class CodexToolTranscriptProjection {
         this.namesById.get(callId) === "apply_patch" &&
         NATIVE_PATCH_REJECTION_RE.test(text)
       ) {
-        // Only the upstream's explicit rejection can settle without a native
-        // FileChange status; unknown outcomes must remain failed-closed.
         this.progress.recordToolFailure(callId, "apply_patch");
         this.recordToolResult({
           id: callId,
@@ -408,8 +421,6 @@ export class CodexToolTranscriptProjection {
       }
       return;
     }
-    // Terminal items describe execution; the response arrives separately.
-    // Enrich the pending checkpoint without replacing status, details or identity.
     const replacement = this.createToolResultMessage({
       id: callId,
       name: result.toolName,
@@ -424,15 +435,12 @@ export class CodexToolTranscriptProjection {
     });
   }
 
-  // Preparation can outlive finalization; the projector owns recording after its close guard.
   async prepareNativeToolResultDetails(item: CodexThreadItem | undefined): Promise<unknown> {
     const preparedDetails =
       item?.type === "commandExecution" && typeof item.exitCode === "number"
         ? { exitCode: item.exitCode }
         : await this.prepareNativeMcpAppResultDetails(item);
     const approvalReviewState = item ? this.approvalReviewsByCallId.get(item.id) : undefined;
-    // The terminal tool result is the durable owner for its reviews. Live
-    // review events disappear with the run snapshot; details survive history.
     const reviewDetails = approvalReviewState
       ? {
           approvalReviews: approvalReviewState.reviews,
@@ -645,10 +653,21 @@ export class CodexToolTranscriptProjection {
     if (!params.id || !params.name || this.namesById.has(params.id)) {
       return;
     }
+    // Codex names nested Code Mode calls exec-<uuid> without saying which script ran them.
+    // With overlapping scripts the owner is ambiguous, so the call stays unlinked.
+    const [cellId, ...otherCells] = this.runningCodeModeCellIds;
+    const parentToolCallId =
+      cellId && cellId !== params.id && otherCells.length === 0 && isCodeModeNestedCallId(params.id)
+        ? cellId
+        : undefined;
+    const cell = parentToolCallId ? this.rawCallsById.get(parentToolCallId) : undefined;
+    if (cell) {
+      this.recordToolCall(cell);
+    }
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
     const message = attachCodexMirrorIdentity(
-      this.createToolCallMessage(params),
+      this.createToolCallMessage(params, parentToolCallId),
       `${this.turnId}:tool:${params.id}:call`,
     );
     this.messages.push(message);
@@ -671,8 +690,6 @@ export class CodexToolTranscriptProjection {
     this.messages.push(message);
     this.options.checkpointMessage?.({
       read: () => message,
-      // A raw model call promises a separate response; nested execution items
-      // have no such response ID and must not block later checkpoints.
       ready: () => !this.pendingRawOutputIds.has(params.id),
     });
   }
@@ -696,9 +713,12 @@ export class CodexToolTranscriptProjection {
     });
   }
 
-  private createToolCallMessage(params: ToolTranscriptCallInput): AgentMessage {
+  private createToolCallMessage(
+    params: ToolTranscriptCallInput,
+    parentToolCallId: string | undefined,
+  ): AgentMessage {
     const attribution = resolveCodexLocalRuntimeAttribution(this.params);
-    return createAgentHarnessToolCallMessage(
+    const message = createAgentHarnessToolCallMessage(
       {
         ...attribution,
         api: attribution.api ?? "openai-chatgpt-responses",
@@ -707,6 +727,15 @@ export class CodexToolTranscriptProjection {
       params,
       this.nextTranscriptTimestamp(),
     );
+    if (!parentToolCallId) {
+      return message;
+    }
+    for (const block of message.content) {
+      if (block.type === "toolCall") {
+        block.parentToolCallId = parentToolCallId;
+      }
+    }
+    return message;
   }
 
   private createToolResultMessage(params: ToolTranscriptResultInput) {
@@ -718,8 +747,6 @@ export class CodexToolTranscriptProjection {
     return {
       ...message,
       __openclaw: {
-        // rawResponseItem precedes Codex history normalization/truncation. It is
-        // better evidence than stdout, but not an exact model-request receipt.
         toolOutput: {
           source: response === undefined ? "execution" : "provider-response",
           modelInput: "unverified",
@@ -744,4 +771,17 @@ function resolveStartedAtFromDurationMs(durationMs: unknown): number | undefined
     return undefined;
   }
   return asDateTimestampMs(Date.now() - Math.max(0, durationMs));
+}
+
+function readCodeModeWaitCellId(args: unknown): string | undefined {
+  if (!isJsonObject(args) || typeof args.arguments !== "string") {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(args.arguments);
+    const cellId = isJsonObject(parsed) ? parsed.cell_id : undefined;
+    return typeof cellId === "string" || typeof cellId === "number" ? String(cellId) : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -7,7 +7,7 @@ import XCTest
 @MainActor
 final class ChatRunStartupObservationTests: XCTestCase {
     func testAnswerSequenceAdvancesWithoutInvalidatingStartupLabels() throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupObservationTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         model.pendingRuns.insert("run")
         defer { model.clearPendingRuns() }
         func agent(_ seq: Int, stream: String, data: String, runID: String = "run") throws {
@@ -80,29 +80,5 @@ final class ChatRunStartupObservationTests: XCTestCase {
         XCTAssertNil(model.runStartup)
         XCTAssertNil(model.runWorkingLabel)
         XCTAssertNil(model.runStartupStatus)
-    }
-}
-
-private struct StartupObservationTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }

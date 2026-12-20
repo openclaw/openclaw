@@ -107,7 +107,6 @@ async function canDiscoverDeepInfra(options?: DeepInfraDiscoveryOptions): Promis
   );
 }
 
-// Keep pre-auth offline; successful discovery shares the five-minute live catalog cache.
 export async function discoverDeepInfraSurfaces(
   options?: DeepInfraDiscoveryOptions,
 ): Promise<DeepInfraDiscoveredCatalog | null> {
@@ -202,8 +201,6 @@ export async function discoverDeepInfraModels(
     return DEEPINFRA_MODEL_CATALOG.map(buildDeepInfraModelDefinition);
   }
   const strict = options?.discoveryMode !== "advisory";
-  // Resolve auth once and load independent public facts concurrently within the discovery deadline.
-  // Finish both request releases before publishing; media only loads the projection.
   const [metadata, pricing] = await Promise.allSettled([
     loadDeepInfraSurfaces(),
     discoverDeepInfraPricing(),
@@ -218,7 +215,6 @@ export async function discoverDeepInfraModels(
   }
   const catalog = metadata.status === "fulfilled" ? metadata.value : undefined;
   const chatModels = catalog ? (catalog.chat.length > 0 ? catalog.chat : catalog.vlm) : [];
-  // No price schedule is needed to publish an authoritative empty chat inventory.
   if (strict && chatModels.length === 0) {
     return [];
   }
@@ -237,7 +233,6 @@ export async function discoverDeepInfraModels(
       `Native pricing unavailable or qualified for ${unknownPrices} models; keeping metadata with unknown estimates. Configure explicit model costs if needed.`,
     );
   }
-  // Runtime requires zeros for unknown prices; this is not evidence of free billing.
   return models.map((model) =>
     buildDeepInfraModelDefinition({
       ...model,

@@ -2,7 +2,6 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
 
-/** The executor keeps accepted work until its borrower or resource close joins settlement. */
 export function createAgentDatabaseAcceptedWork() {
   const pending = new Map<
     Promise<unknown>,
@@ -22,7 +21,6 @@ export function createAgentDatabaseAcceptedWork() {
       const reason = error instanceof Error ? error : new Error(formatErrorMessage(error));
       const listeners = [...terminalListeners];
       terminalListeners.clear();
-      // Never join this notification from close/run: accepted work must settle first.
       void Promise.resolve().then(async () => {
         await Promise.allSettled(pending.keys());
         notifyListeners(listeners, reason);
@@ -45,7 +43,6 @@ export function createAgentDatabaseAcceptedWork() {
     },
     closeAccepted: async (close: () => Promise<void>) => {
       const reads = [...pending].flatMap(([work, owner]) => (owner.queuedReadAbort ? [work] : []));
-      // A default prepare may await this close during backoff; native close owns its settlement.
       const nativeClose = close();
       await Promise.allSettled([nativeClose, ...reads]);
       await nativeClose;

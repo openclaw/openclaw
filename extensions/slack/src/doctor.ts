@@ -30,9 +30,7 @@ const collectSlackMutableAllowlistWarnings =
           if (target?.kind === "user" && target.teamId) {
             return false;
           }
-        } catch {
-          // Invalid qualified entries remain mutable so Doctor reports them.
-        }
+        } catch {}
       }
       return isSlackMutableUnqualifiedAllowEntry(entry);
     },
@@ -51,11 +49,7 @@ const SLACK_LOWERCASE_CHANNEL_ID_RE = /^(?:channel:)?[cg][0-9][a-z0-9]{7,}$/;
 const SLACK_CANONICAL_DM_ID_RE = /^(?:channel:)?D[A-Z0-9]{8,}$/;
 const SLACK_PREFIXED_LOWERCASE_DM_ID_RE = /^channel:d[a-z0-9]{8,}$/;
 const SLACK_AMBIGUOUS_LOWERCASE_DM_ID_RE = /^d[a-z0-9]{8,}$/;
-// Letter-leading lowercase forms may be valid IDs or human names. Warn conditionally instead of
-// claiming they are unroutable.
 const SLACK_AMBIGUOUS_LOWERCASE_CHANNEL_ID_RE = /^(?:channel:)?[cgd][a-z][a-z0-9]{7,}$/;
-// Slack supports international channel names, and runtime name matching preserves exact names.
-// Keep Unicode letters/marks/numbers while enforcing lowercase, length, and punctuation rules.
 const SLACK_CHANNEL_NAME_RE = /^[\p{L}\p{M}\p{N}_-]{1,80}$/u;
 const SLACK_CHANNEL_NAME_ALPHANUMERIC_RE = /[\p{L}\p{N}]/u;
 
@@ -98,8 +92,6 @@ function looksLikeSlackChannelNameKey(channelKey: string): boolean {
   );
 }
 
-// A name key applies only after the monitor resolves it to a channel ID through Slack. Doctor
-// cannot see that lookup, so it diagnoses the authored keys.
 function collectSlackNameKeyedChannelWarnings({ cfg }: { cfg: OpenClawConfig }): string[] {
   const warnings = new Set<string>();
   const slackCfg = asObjectRecord(asObjectRecord(cfg.channels)?.slack);
@@ -112,7 +104,6 @@ function collectSlackNameKeyedChannelWarnings({ cfg }: { cfg: OpenClawConfig }):
     }
     const scopedGroupPolicy =
       typeof account.groupPolicy === "string" ? (account.groupPolicy as GroupPolicy) : undefined;
-    // Slack's schema materializes this provider default before runtime account merging.
     const effectiveGroupPolicy = scopedGroupPolicy ?? "allowlist";
     const rawAccount = asObjectRecord(accounts?.[accountId]);
     const accountPrefix = rawAccount ? `channels.slack.accounts.${accountId}` : "channels.slack";

@@ -40,7 +40,6 @@ suite.define(() => {
           match: { key: backgroundSessionKey },
         });
 
-        // Record transient notices too, so an auto-dismiss cannot turn an unwanted alert into a pass.
         const observerNotices = await page.locator("openclaw-toast-host").evaluateHandle((host) => {
           const notices = { count: 0 };
           new MutationObserver(() => {
@@ -62,7 +61,6 @@ suite.define(() => {
             updatedAt: baseTime + revision,
           });
           await expect.poll(() => row.textContent()).toContain(headline);
-          // Include the old lazy notification chunk in the baseline observation.
           await page.waitForLoadState("networkidle");
         };
 
@@ -82,7 +80,6 @@ suite.define(() => {
         expect(await toast.textContent()).toContain("Session archived");
         expect(await page.getByText(conversation).count()).toBe(1);
         await undo.click();
-        // Undo cancels the held archive locally; the row returns without a write.
         await archiveRow.waitFor({ state: "visible" });
         expect(await ui.requestCount(gateway, "sessions.patch")).toBe(0);
         expect(page.url()).toBe(currentUrl);

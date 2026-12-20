@@ -33,7 +33,6 @@ async function snapshot(file: string, heading: string, jobDeadlineMs: number): P
       ? [{ pid: Number(match[1]), parent: Number(match[2]), name: path.basename(match[3]), line }]
       : [];
   });
-  // Exit tests can launch another swiftpm-testing-helper. Sample the outer helper in this launch.
   const descendants = [process.pid];
   let helper: number | undefined;
   for (const parent of descendants) {
@@ -82,7 +81,6 @@ async function snapshot(file: string, heading: string, jobDeadlineMs: number): P
     ),
   );
   fs.appendFileSync(file, `\nSwift concurrency tasks (PID ${pid})\n`);
-  // The SwiftPM helper requires a task port to inspect its suspended Swift tasks.
   fs.appendFileSync(
     file,
     await diagnostic("/usr/bin/sudo", ["-n", "/usr/bin/swift-inspect", "dump-concurrency", pid]),
@@ -160,7 +158,6 @@ export function watchSwiftTestStall(stream: string, runnerTemp: string): () => P
         payload.kind === "testCaseCancelled" ||
         payload.kind === "testEnded"
       ) {
-        // Nonparameterized functions have no separate testCaseEnded event.
         lastFinished = payload.instant
           ? `${new Date(payload.instant.since1970 * 1000).toISOString()} ${id}`
           : id;
@@ -191,7 +188,6 @@ export function watchSwiftTestStall(stream: string, runnerTemp: string): () => P
         } finally {
           fs.closeSync(fd);
         }
-        // A writer can still be appending a UTF-8 record. Consume only complete lines.
         const end = buffer.subarray(0, count).lastIndexOf(10) + 1;
         offset += end;
         for (const line of buffer.toString("utf8", 0, end).trimEnd().split("\n")) {

@@ -37,6 +37,7 @@ import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
   createInitialApplicationLocationResolver,
+  createPluginLanding,
   isResolvedDefaultLanding,
   navigateApplicationLink,
   normalizeInitialApplicationLocation,
@@ -51,6 +52,7 @@ import {
   subscribeWarmBootConnection,
 } from "./bootstrap-warm-boot.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
+import { startBrowserTelemetryWhenEnabled } from "./browser-telemetry.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createApplicationConfigCapability } from "./config.ts";
@@ -65,6 +67,7 @@ import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
@@ -112,12 +115,14 @@ export function bootstrapApplication(
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
+  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
     hasPendingGateway ? "" : (startup.pendingBootstrapToken ?? ""),
     {
       earlyGateway,
+      connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
@@ -142,7 +147,6 @@ export function bootstrapApplication(
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
     isDocumentGateway() ? getGatewayAuth() : {},
   );
-  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const bootRecord = initial.bootRecord;
@@ -150,7 +154,6 @@ export function bootstrapApplication(
   const warmBootConnectionRevision = gateway.connectionRevision;
   initial.prewarmChatSnapshot();
   if (startsApplicationRouter && !firstRunDefaultLanding) {
-    // Explicit routes download alongside snapshot reads, before shell construction.
     warmApplicationRouteModule(router, applicationLocation, basePath);
   }
   const stopWarmBootConnection = ownsWarmBoot
@@ -164,7 +167,7 @@ export function bootstrapApplication(
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
   const deferInitialLocationUntilGateway = firstRunDefaultLanding && !parsedInitialSession;
   let resolveInitialFirstRunDecision: (() => void) | null = null;
-  const initialFirstRunDecision = deferInitialLocationUntilGateway
+  const initialFirstRunDecision = firstRunDefaultLanding
     ? new Promise<void>((resolve) => {
         resolveInitialFirstRunDecision = resolve;
       })
@@ -221,7 +224,6 @@ export function bootstrapApplication(
     }
   }
   let firstPreferencesConnection = true;
-  // Seed profile preferences before later connected observers start their reads.
   const stopBootstrapPreferences = gateway.subscribe((snapshot) => {
     if (snapshot.phase !== "connected" || !snapshot.client || !firstPreferencesConnection) {
       return;
@@ -263,7 +265,6 @@ export function bootstrapApplication(
   );
   let channels: ChannelCapability | undefined;
   const acquireChannels = (create: typeof createChannelCapability): ChannelCapability => {
-    // A lazy route can finish importing after application teardown.
     startupLifecycle.signal.throwIfAborted();
     if (!channels) {
       const owner = create(gateway);
@@ -285,6 +286,7 @@ export function bootstrapApplication(
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
+    initialRosterVisible: !startsApplicationRouter || !usesBrowserDrawer(isMobileNavLayout()),
     bootRecord,
     connectionBootstrap,
   });
@@ -304,7 +306,6 @@ export function bootstrapApplication(
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
-    getActiveSessionKey: () => gateway.snapshot.sessionKey || undefined,
     drainConfigWrites: () => runtimeConfig.waitForPendingWrites(),
     onUpdateFailure: (failure, admission) =>
       void openUpdateFailureTriage(context, failure, admission),
@@ -359,8 +360,6 @@ export function bootstrapApplication(
   });
   const chatAttachmentHandoff = createChatAttachmentHandoff(gateway);
   let routerStarted = false;
-  // Pre-start navigations are invisible to history; retain the latest request so
-  // router.start() cannot resolve the stale browser URL over the user's route.
   let pendingRouterStartNavigation: { location: RouteLocation; mode: "push" | "replace" } | null =
     null;
   let pendingGatewayConnection =
@@ -381,7 +380,6 @@ export function bootstrapApplication(
   );
   const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;
-  // Start shared reads and connection recovery independently of mounted views.
   const stopPostConnect = gateway.subscribe((snapshot) => {
     if (snapshot.phase === "connected") {
       browserBootstrapAttempted = true;
@@ -393,7 +391,6 @@ export function bootstrapApplication(
         snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING)
     ) {
       browserBootstrapAttempted = true;
-      // Recovery stays off the startup path; loading it cannot revive a replaced connection.
       startupLifecycle.trackDisposer(
         import("./browser-bootstrap.runtime.ts").then(({ startBrowserBootstrapRecovery }) =>
           gateway.snapshot.client === snapshot.client &&
@@ -420,7 +417,6 @@ export function bootstrapApplication(
         sendSessionObserverVisibility(gateway.snapshot),
       );
     }
-    // Recovery scope resolves after hello, so dedupe its later publication independently.
     if (!client.recoveryScopeReady || lastRecoveryClient === client) {
       return;
     }
@@ -449,18 +445,29 @@ export function bootstrapApplication(
   const cancelPendingGatewayConnection = () => {
     pendingGatewayConnection = null;
   };
+  const pluginLanding =
+    firstRunDefaultLanding && !initial.startupLocationChanged
+      ? createPluginLanding({
+          startup: applicationLocation,
+          history,
+          basePath,
+          initialRoutingLocation,
+          setupDecision: initialFirstRunDecision,
+          resolveInitialLocation,
+          signal: startupLifecycle.signal,
+          replace: (route, location) => context.replace(route, location),
+        })
+      : undefined;
   const navigateWithMode = (
     routeId: RouteId,
     options: ApplicationNavigationOptions | undefined,
     requested: "push" | "replace",
   ) => {
+    pluginLanding?.cancel();
     const location = applicationRouteLocation(router, basePath, routeId, options);
-    // Preserve pre-start navigation exactly as the fire-and-forget entry point does.
     if (!routerStarted) {
       pendingRouterStartNavigation = { location, mode: requested };
     }
-    // Re-clicking the active nav item must not stack identical history
-    // entries: Back would appear dead until every duplicate is popped.
     const samePage = routerStarted && sameRouteLocation(history.location(), location);
     const historyMode = samePage ? "replace" : requested;
     const navigationPromise = router.navigate(routeId, context, { history: historyMode }, location);
@@ -471,11 +478,10 @@ export function bootstrapApplication(
   };
   const navigateAndWait = (routeId: RouteId, options?: ApplicationNavigationOptions) =>
     navigateWithMode(routeId, options, "push");
-  const plugins = new ControlUiPluginRuntime(() => context);
+  const plugins = new ControlUiPluginRuntime(() => context, pluginLanding?.offer);
   const guestWelcome = startsApplicationRouter
     ? createGuestWelcome({
         gateway,
-        // Home is only the default landing the app resolved; explicit links are never replaced.
         isHomeLanding: async () =>
           firstRunDefaultLanding &&
           isResolvedDefaultLanding(resolveInitialLocation(), history, basePath),
@@ -560,7 +566,9 @@ export function bootstrapApplication(
       shell = owner;
     },
     start: () => {
-      if (!startupLifecycle.signal.aborted) {
+      const { bootstrapToken, token, password } = gateway.connection;
+      const waitForHello = bootstrapToken && !token && !password && isDocumentGateway();
+      if (!startupLifecycle.signal.aborted && !waitForHello) {
         void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
       }
       const stopRouter = () => router.stop();
@@ -580,9 +588,9 @@ export function bootstrapApplication(
         },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
+        () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
         () => guestWelcome?.start(),
         () => {
-          // The bootstrap config can arrive after startup; the Labs switch gates the status read.
           let stopLanding: (() => void) | undefined;
           const start = () => {
             if (!stopLanding && startsApplicationRouter && config.current.openclawIdEnabled) {
@@ -606,7 +614,6 @@ export function bootstrapApplication(
           return () => plugins.dispose();
         },
       ];
-      // Native bridge parsers and listeners stay out of browser startup.
       // SAFETY: WebKit supplies the optional handler map; the native initializer checks each callable.
       const nativeWindow = window as Window & { webkit?: { messageHandlers?: unknown } };
       if (nativeWindow.webkit?.messageHandlers) {
@@ -619,14 +626,13 @@ export function bootstrapApplication(
           });
         });
       }
-      // Resolve first-run setup before routing: the default Chat route owns the
-      // workspace graph, which setup users would otherwise fetch and discard.
       steps.push(() =>
         startModelSetupFirstRunRedirectAfterLocation({
           context,
           enabled: firstRunDefaultLanding,
           history,
           initialLocationReady: initialRoutingLocationReady,
+          onInitialDecision: () => resolveInitialFirstRunDecision?.(),
           ...(deferInitialLocationUntilGateway
             ? {
                 redirect: () =>
@@ -634,13 +640,12 @@ export function bootstrapApplication(
                     ...locationForRoute("model-providers", basePath),
                     search: "?firstRun=1",
                   }),
-                onInitialDecision: () => resolveInitialFirstRunDecision?.(),
               }
             : {}),
         }),
       );
       if (startsApplicationRouter) {
-        if (initialFirstRunDecision) {
+        if (deferInitialLocationUntilGateway && initialFirstRunDecision) {
           steps.push(() => initialFirstRunDecision);
         }
         steps.push(async () => {
@@ -656,8 +661,6 @@ export function bootstrapApplication(
       }
       if (firstRunDefaultLanding) {
         steps.push(() => {
-          // Post-connect validation may replace only the provisional landing;
-          // navigation during startup remains authoritative.
           startupLifecycle.trackDisposer(
             startModelSetupFirstRunRedirectAfterLocation({
               context,

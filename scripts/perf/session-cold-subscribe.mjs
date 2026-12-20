@@ -1,23 +1,3 @@
-/**
- * Synthetic initial-history subscription benchmark, using the selected revision's
- * real Gateway request handler, history readers, SQLite owners, and cold archive.
- * Run one fresh process per arm from the selected revision root so TypeScript
- * aliases resolve within that revision. Roots need installed dependencies and
- * their normal worker/runtime build prerequisites; the script may live elsewhere:
- *
- * cd /path/to/base
- * node --import ./scripts/tsx.mjs /path/to/tooling/scripts/perf/session-cold-subscribe.mjs \
- *   --mode busy --iterations 32 > base-busy.jsonl
- * Repeat from the candidate root; repeat hot, cold, and busy with --allocation
- * for separate inspector passes. No live Gateway, operator state, or model calls.
- *
- * Each operation selects an independent 256-message transcript prepared outside
- * measurement. busy holds the writer for 1,000 ms; hot/cold leave it available.
- * CPU includes worker threads; mainThreadCpuMs records the calling thread separately.
- * Allocation samples only the main isolate, including
- * collected objects, at 16 KiB. Traced timings are not latency evidence. p99 with
- * fewer than 1,000 observations is context only. State is private and cleaned up.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -222,7 +202,6 @@ try {
   for (const scope of scopes) {
     replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
   }
-  // Warm one disposable historical session so module and worker startup is excluded.
   await request(scopes.at(-1));
   const samples = [];
   const before = process.memoryUsage();

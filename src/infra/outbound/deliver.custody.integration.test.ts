@@ -340,7 +340,6 @@ describe("retired caller delivery settlement", () => {
       const staging = vi
         .spyOn(queueStorage, "stageDeliveryFailureSettlement")
         .mockImplementationOnce(async (...args) => {
-          // A schema trigger reaches the worker's existing connection and real transaction.
           db.exec(`
               CREATE TRIGGER main.reject_first_failure_settlement
               BEFORE UPDATE ON delivery_queue_entries
@@ -406,7 +405,6 @@ describe("retired caller delivery settlement", () => {
       const queueId = await queueIdReady.promise;
       await adapter.prepared;
       const originalClaim = readQueuedEntry(stateDir, queueId).producerClaimId;
-      // Expire the lease without running its heartbeat so the queue CAS owns the rejection.
       setQueuedEntryState(stateDir, queueId, { retryCount: 0, availableAt: Date.now() - 1 });
       const replacementClaim = await queueStorage.claimDeliveryPlatformSendAttempt(
         queueId,
@@ -516,8 +514,6 @@ describe("post-delivery pin authority", () => {
         expect(pending).toMatchObject(
           required ? [{ recoveryState: "unknown_after_send", lastError: revoked.message }] : [],
         );
-        // A required-pin failure retains post-send evidence. Recovery must
-        // terminalize that custody without replaying the accepted message.
         await drainMatrixReconnect({ stateDir, deliver: deliverOutboundPayloads });
         expect(await loadPendingDeliveries(stateDir)).toEqual([]);
         expect(send).toHaveBeenCalledOnce();

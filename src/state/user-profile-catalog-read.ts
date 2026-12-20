@@ -11,7 +11,6 @@ const pendingReads = new Map<
   ReturnType<typeof executeExistingOpenClawStateRead<{ type: "userProfiles.catalog" }>>
 >();
 
-/** Share only hydration; catalog consumers keep independent admission, authority, and leases. */
 export function readUserProfileCatalogSnapshot(
   options: OpenClawStateDatabaseOptions,
   revision: { identityKey: string; profileRevision: number; bindingRevision: number },

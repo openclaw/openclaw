@@ -65,8 +65,6 @@ export function createConfigFieldDiscard(options: {
             state.configAutoSaveStatus = "error";
             return false;
           }
-          // The fresh snapshot includes confirmed writes; removing only the
-          // canceled intent must never restore a pre-ack reference over them.
           return discardConfigFormValue(state, intent.path);
         });
         return discarded;

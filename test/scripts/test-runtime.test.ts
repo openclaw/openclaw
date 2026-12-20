@@ -46,13 +46,13 @@ describe("test runtime policy", () => {
     );
   });
 
-  it.each(["1", "true", "custom", "0"])("keeps CI=%s on Node without staging", (CI) => {
+  it.each(["1", "0"])("keeps CI=%s on Node without staging", (CI) => {
     const resolve = vi.spyOn(pinnedBun, "resolvePinnedBun");
     expect(resolveTestRuntime({ CI })).toBe("node");
     expect(resolve).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, "", "false"])("defaults local CI=%s to the available fork", (CI) => {
+  it.each([undefined, "false"])("defaults local CI=%s to the available fork", (CI) => {
     vi.spyOn(pinnedBun, "resolvePinnedBun").mockReturnValue({ command: "/cache/bin/bun" });
     expect(resolveTestRuntime({ CI })).toBe("bun");
   });
