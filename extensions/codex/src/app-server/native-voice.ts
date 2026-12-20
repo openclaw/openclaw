@@ -21,6 +21,7 @@ export async function nativeVoiceInput(
   params: Pick<
     CodexRunAttemptParams,
     | "sessionKey"
+    | "media"
     | "messageChannel"
     | "messageProvider"
     | "trigger"
@@ -51,8 +52,9 @@ export async function nativeVoiceInput(
       : [];
   };
   const recordings = mediaOf(message);
-  const current = mediaOf(recorder?.message);
-  if (!recordings.length && !current.length) {
+  const initial = mediaOf(recorder?.message);
+  const current = params.media?.filter((item) => item.nativeAudio === true) ?? [];
+  if (!recordings.length && !initial.length && !current.length) {
     return undefined;
   }
   const fact = recordings[0];
@@ -71,20 +73,25 @@ export async function nativeVoiceInput(
     !route.local ||
     asOptionalRecord(asOptionalRecord(message)?.provenance)?.kind !== "external_user" ||
     recordings.length !== 1 ||
-    current.length !== 1 ||
-    current[0]?.url !== fact?.url ||
+    initial.length > 1 ||
+    current.length > 1 ||
+    (!initial.length && !current.length) ||
     !match ||
     !match[1] ||
     typeof fact?.sizeBytes !== "number" ||
     !Number.isSafeInteger(fact.sizeBytes) ||
     fact.sizeBytes <= 0 ||
     fact.sizeBytes > maxBytes ||
-    fact.path !== undefined ||
-    fact.source === "quote" ||
-    fact.hydrationSuppressed === true ||
-    fact.unresolvedThisTurn === true ||
-    (fact.kind !== undefined && fact.kind !== "audio") ||
-    fact.contentType !== "audio/wav" ||
+    [fact, ...initial, ...current].some(
+      (item) =>
+        item?.url !== fact.url ||
+        item?.path !== undefined ||
+        item?.source === "quote" ||
+        item?.hydrationSuppressed === true ||
+        item?.unresolvedThisTurn === true ||
+        (item?.kind !== undefined && item.kind !== "audio") ||
+        item?.contentType !== "audio/wav",
+    ) ||
     route.provider !== "openai" ||
     !route.model ||
     (route.auth === undefined

@@ -745,3 +745,48 @@ it("passes explicit recordings only to audio-aware harnesses with a turn recorde
   await runAgentHarnessAttempt({ ...attempt, media, userTurnTranscriptRecorder });
   expect(nativeStart).toHaveBeenCalledOnce();
 });
+
+it("recognizes an admitted recording resolved after the initial Chat message", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  const input = { text: "Listen", timestamp: 1 };
+  const recorder = createUserTurnTranscriptRecorder({
+    input,
+    resolveInput: async () => ({ ...input, media }),
+    target: createSqliteTranscriptTarget({
+      dir: trajectoryTempDirs.make("harness-recording-"),
+      sessionKey: attempt.sessionKey,
+      sessionId: attempt.sessionId,
+    }),
+  });
+  await recorder.persistApproved();
+  expect(recorder.message?.["__openclaw"]?.media).toBeUndefined();
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.media).toMatchObject(media);
+  await runAgentHarnessAttempt({ ...attempt, media, userTurnTranscriptRecorder: recorder });
+  expect(nativeStart).toHaveBeenCalledOnce();
+});
+
+it("does not use provisional audio when the admitted Chat message omitted it", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  const input = { text: "Listen", timestamp: 1 };
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { ...input, media },
+    resolveInput: async () => input,
+    target: createSqliteTranscriptTarget({
+      dir: trajectoryTempDirs.make("harness-removed-recording-"),
+      sessionKey: attempt.sessionKey,
+      sessionId: attempt.sessionId,
+    }),
+  });
+  await recorder.persistApproved();
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.media).toBeUndefined();
+  await expect(
+    runAgentHarnessAttempt({ ...attempt, media, userTurnTranscriptRecorder: recorder }),
+  ).rejects.toThrow(/recordings/);
+  expect(nativeStart).not.toHaveBeenCalled();
+});

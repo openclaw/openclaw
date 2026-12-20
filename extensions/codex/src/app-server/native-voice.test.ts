@@ -218,3 +218,44 @@ it("accepts a verified native ChatGPT sign-in but not other unprepared routes", 
     }),
   ).rejects.toThrow("Send text");
 });
+
+it("binds deferred Chat audio to the same current and admitted managed reference", async () => {
+  const base = attempt();
+  const current = { nativeAudio: true as const, url: valid.url, contentType: valid.contentType };
+  const input = {
+    ...base,
+    media: [current],
+    userTurnTranscriptRecorder: {
+      ...base.userTurnTranscriptRecorder,
+      message: attempt([]).userTurnTranscriptRecorder.message,
+    },
+  };
+  const supportsAudio = vi.fn(route.supportsAudio);
+  const changed = { ...current, url: valid.url.replace("001.wav", "002.wav") };
+  for (const media of [
+    [],
+    [changed],
+    [current, current],
+    [{ ...current, contentType: "audio/mpeg" }],
+    [{ ...current, source: "quote" as const }],
+    [{ ...current, hydrationSuppressed: true }],
+    [{ ...current, unresolvedThisTurn: true }],
+    [{ ...current, path: "/tmp/untrusted.wav" }],
+  ]) {
+    await expect(
+      nativeVoiceInput({ ...input, media }, { ...route, supportsAudio }),
+    ).rejects.toThrow("Send text");
+  }
+  await expect(
+    nativeVoiceInput({ ...base, media: [changed] }, { ...route, supportsAudio }),
+  ).rejects.toThrow("Send text");
+  expect(supportsAudio).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce({
+    buffer: Buffer.concat([Buffer.from("RIFF\0\0\0\0WAVE"), Buffer.alloc(88)]),
+  });
+  await expect(nativeVoiceInput(input, { ...route, supportsAudio })).resolves.toMatchObject({
+    type: "audio",
+    url: expect.stringMatching(/^data:audio\/wav;base64,/),
+  });
+  expect(supportsAudio).toHaveBeenCalledOnce();
+});
