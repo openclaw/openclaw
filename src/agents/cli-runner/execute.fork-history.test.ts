@@ -427,6 +427,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         privateContext: true,
       }).prependContext,
     };
+    context.params.cliSessionResumeAt = undefined;
     await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
     expect(execute.mock.lastCall?.[0].args).not.toContain("--resume");
     expectStoppedImages(execute.mock.lastCall?.[0]);
