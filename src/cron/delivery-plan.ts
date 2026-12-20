@@ -105,9 +105,10 @@ export function usesLastCronChannel(job: Pick<CronJob, "delivery">) {
 
 export function withKnownLastChannel<T extends Pick<CronJob, "delivery">>(
   job: T,
+  next: Pick<CronJob, "delivery">,
   channel: string | undefined,
 ): T {
-  return channel && job.delivery && usesLastCronChannel(job)
+  return channel && job.delivery && usesLastCronChannel(job) && !usesLastCronChannel(next)
     ? { ...job, delivery: { ...job.delivery, channel } }
     : job;
 }

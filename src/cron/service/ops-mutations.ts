@@ -23,6 +23,7 @@ import {
 } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
+import { resolveCronDeliverySessionKey } from "../session-target.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
@@ -365,9 +366,15 @@ export async function resolveLastCronChannel(
   job: CronStoredJob,
   patch: CronJobPatch,
 ): Promise<string | undefined> {
-  return patch.delivery && usesLastCronChannel(job)
-    ? (await state.deps.resolveOriginDeliveryContext?.(job))?.channel
-    : undefined;
+  if (!patch.delivery || !usesLastCronChannel(job)) {
+    return undefined;
+  }
+  const route = { agentId: job.agentId, sessionKey: resolveCronDeliverySessionKey(job) };
+  try {
+    return (await state.deps.resolveOriginDeliveryContext?.(route))?.channel;
+  } catch {
+    return undefined;
+  }
 }
 
 async function updateLoadedJob(params: {
@@ -426,7 +433,7 @@ async function updateLoadedJob(params: {
     mutation,
     mutationSnapshot,
     (storedJob, nextJob) => {
-      const previousJob = withKnownLastChannel(storedJob, lastChannel);
+      const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
       if (
         patch.delivery &&
         nextJob.delivery?.accountId &&

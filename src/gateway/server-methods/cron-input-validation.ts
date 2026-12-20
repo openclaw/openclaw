@@ -173,7 +173,7 @@ export async function assertValidCronUpdatePatch(params: {
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
-  const previousJob = withKnownLastChannel(params.currentJob, params.lastChannel);
+  const previousJob = withKnownLastChannel(params.currentJob, nextJob, params.lastChannel);
   if (params.patch.delivery) {
     clearRetargetedCronDeliveryAccount(
       nextJob.delivery,
