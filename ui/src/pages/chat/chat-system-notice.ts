@@ -304,8 +304,7 @@ export function projectChatSystemNotice(
     const custom = readMessage();
     const text = extractTextCached(item.message)?.trim();
     if (text && custom?.role === "custom") {
-      const fields = readNoticeContent().customNotice(raw, text, noticeKey);
-      return fields ? notice(custom.timestamp, fields) : pendingItems;
+      return notice(custom.timestamp, readNoticeContent().customNotice(raw, text, noticeKey));
     }
   }
   if (provenance?.kind !== "internal_system") {

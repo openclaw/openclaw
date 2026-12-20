@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isGatewayProtocolResponseError } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
@@ -43,7 +44,10 @@ import { captureRequesterContinuationCaller } from "../requester-cron-authority.
 import { transferRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../spawn/subagent-depth.js";
 import { reserveSubagentControllerSource } from "./subagent-announce-controller-source.js";
-import { summarizeDeliveryError } from "./subagent-announce-delivery-retry.js";
+import {
+  hasAnnounceSendEvidence,
+  summarizeDeliveryError,
+} from "./subagent-announce-delivery-retry.js";
 import {
   deliverSubagentAnnouncement,
   loadRequesterSessionEntry,
@@ -101,6 +105,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   params: Parameters<typeof maybeWakeRequesterAfterAllChildrenSettled>[0] & {
     onControllerInput: (input: SessionControllerInput) => void;
   },
+  allowRetry = true,
 ): ReturnType<typeof maybeWakeRequesterAfterAllChildrenSettled> {
   if (params.signal?.aborted || !params.isSourceCurrent()) {
     return false;
@@ -521,6 +526,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       });
     }
     let dispatchPrepared = false;
+    let retryImmediately = false;
     const attemptCount =
       state.status === "dispatching" ? state.attemptCount : Math.max(1, state.attemptCount + 1);
     let delivery: Awaited<ReturnType<typeof deliverSubagentAnnouncement>>;
@@ -569,6 +575,15 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             isSourceSessionEffectsAllowed,
             sourceReceiptAdmission,
             controllerInput: reservedInput,
+            onDeliveryError: (error) => {
+              retryImmediately =
+                isGatewayProtocolResponseError(error) &&
+                error.code === "UNAVAILABLE" &&
+                error.retryable &&
+                error.retryAfterMs === 0 &&
+                error.responsePayload === undefined &&
+                !hasAnnounceSendEvidence(error);
+            },
             onAccepted: acceptDispatch,
             onExecutionStarted: acceptDispatch,
             onBeforeDispatch: async () => {
@@ -643,6 +658,17 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         delivery.path === "queued")
     ) {
       return false;
+    }
+    if (
+      allowRetry &&
+      !dispatchAccepted &&
+      !settledDelivery.delivered &&
+      delivery.path === "direct" &&
+      !delivery.reason &&
+      retryImmediately &&
+      !currentBatch.some(hasConsumedRequesterInput)
+    ) {
+      return maybeWakeRequesterAfterAllChildrenSettledBound(params, false);
     }
     await completeBatch(
       settledBatch,

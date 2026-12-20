@@ -289,6 +289,108 @@ describe("requester settle dispatch deadline", () => {
       }),
   );
 
+  const retryNow = {
+    code: "UNAVAILABLE",
+    message: "Model runtime changed",
+    retryable: true,
+    retryAfterMs: 0,
+  };
+
+  it("retries one rejected batch without another user message or duplicate results", async () => {
+    const context = createContext();
+    const { child, completeBatch, params } = dispatchFixture();
+    child.delivery = { status: "pending" };
+    const sibling = {
+      ...child,
+      runId: "sibling",
+      childSessionKey: "agent:main:subagent:sibling",
+      completion: { required: true, resultText: "sibling result" },
+    };
+    const batch = [child, sibling];
+    child.requesterSettleWake!.batchRunIds = batch.map((entry) => entry.runId).toSorted();
+    registryRead.listSubagentRunsForRequester.mockReturnValue(batch);
+    useDirectDelivery();
+    const requests: Array<{ message: string; idempotencyKey: string }> = [];
+    startTurn.mockImplementation(async (turn: Turn) => {
+      requests.push(turn.preflight.request);
+      if (requests.length === 1) {
+        turn.io.emitAcceptance([false, undefined, retryNow]);
+        return;
+      }
+      acceptTurn(turn);
+      finishProcessedCompletion(turn.io);
+    });
+    await expect(
+      withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
+    ).resolves.toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toMatchObject({
+      idempotencyKey: requests[0]!.idempotencyKey,
+      message: requests[0]!.message,
+    });
+    expect(requests[1]!.message).toContain("child result");
+    expect(requests[1]!.message).toContain("sibling result");
+    expect(completeBatch).toHaveBeenCalledOnce();
+    expect(completeBatch.mock.calls[0]?.[2]).toMatchObject({ delivered: true });
+  });
+
+  it("does not retry a rejected handoff after Stop", async () => {
+    const context = createContext();
+    const { child, completeBatch, params } = dispatchFixture();
+    child.delivery = { status: "pending" };
+    const stop = new AbortController();
+    useDirectDelivery();
+    startTurn.mockImplementation(async (turn: Turn) => {
+      turn.io.emitAcceptance([false, undefined, retryNow]);
+      stop.abort();
+    });
+    await expect(
+      withGateway(context, () =>
+        maybeWakeRequesterAfterAllChildrenSettled({ ...params, signal: stop.signal }),
+      ),
+    ).resolves.toBe(false);
+    expect(startTurn).toHaveBeenCalledOnce();
+    expect(completeBatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "accepted",
+    "permanent",
+    "delayed",
+    "send evidence",
+    "response payload",
+    "rejected twice",
+  ] as const)("settles an unavailable handoff without extra attempts: %s", async (scenario) => {
+    const context = createContext();
+    const { child, completeBatch, params } = dispatchFixture();
+    child.delivery = { status: "pending" };
+    useDirectDelivery();
+    startTurn.mockImplementation(async (turn: Turn) => {
+      const error = {
+        ...retryNow,
+        retryable: scenario !== "permanent",
+        retryAfterMs: scenario === "delayed" ? 5000 : 0,
+        ...(scenario === "send evidence" ? { cause: { sentBeforeError: true } } : {}),
+      };
+      if (scenario === "accepted") {
+        acceptTurn(turn);
+        turn.io.emitFinal([false, undefined, error]);
+      } else {
+        turn.io.emitAcceptance([
+          false,
+          scenario === "response payload" ? { status: "error" } : undefined,
+          error,
+        ]);
+      }
+    });
+    await expect(
+      withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
+    ).resolves.toBe(false);
+    expect(startTurn).toHaveBeenCalledTimes(scenario === "rejected twice" ? 2 : 1);
+    expect(completeBatch).toHaveBeenCalledOnce();
+    expect(completeBatch.mock.calls[0]?.[2]).toMatchObject({ delivered: false });
+  });
+
   it.each([
     new WorkerTaskError("worker task timed out", "timeout"),
     new SessionWorkStartChangedError("Session target preparation outlived its attempt"),

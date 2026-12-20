@@ -112,11 +112,7 @@ function skippedFileNames(text: string) {
   return files.map(({ path, name }) => (byName.get(name)?.length === 1 ? name : path)).join("\n");
 }
 
-export function customNotice(
-  raw: Record<string, unknown>,
-  text: string,
-  key: unknown,
-): Notice | undefined {
+export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {
   const details = asRecord(raw.details);
   switch (raw.customType) {
     case "session-snooze-failed":
@@ -138,7 +134,7 @@ export function customNotice(
       break;
     case "subagent-completion-notice": {
       if (text.endsWith(" saved for the next turn.")) {
-        return undefined;
+        return { text: t("chat.systemNotice.askHelper") };
       }
       const title = text.split(/\. (?:Its |Their |Send a message)/u)[0] ?? text;
       return failure(

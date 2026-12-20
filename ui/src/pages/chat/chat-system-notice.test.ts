@@ -469,7 +469,7 @@ describe("server notices without a dedicated renderer", () => {
     },
   });
 
-  it("only shows the request for input alongside saved follow-ups", () => {
+  it("reserves the failure card for a task that needs input, not saved updates", () => {
     const completion = (content: string) =>
       custom("subagent-completion-notice", { content }).message;
     const items = render(
@@ -486,9 +486,13 @@ describe("server notices without a dedicated renderer", () => {
       ],
       [],
     );
+    const saved = { kind: "notice", text: "Send a message to get the saved update." };
     expect(items).toMatchObject([
-      { kind: "notice", text: 'Task "Review changes" needs your input' },
+      saved,
+      saved,
+      { kind: "notice", failure: true, text: 'Task "Review changes" needs your input' },
     ]);
+    expect(items.filter((item) => item.kind === "notice" && item.failure)).toHaveLength(1);
   });
 
   it("keeps unknown text visible without a sender or heading", () => {

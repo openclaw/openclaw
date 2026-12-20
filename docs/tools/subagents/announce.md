@@ -96,11 +96,14 @@ The parent reads the entry on its next turn and decides whether to tell the user
 resume the child, start a new one, or ignore it. A deleted requester receives
 nothing.
 
-If no requester turn is running, the Control UI also shows a **System** row for an
-undelivered result, a failed child, or a paused child that needs input. The row
-does not include the result. For known AI service failures it gives a plain
-reason, for example `because the AI service reached its usage limit`. The raw
-error is in the Gateway log entry `Subagent status appended to requester history`.
+If the Gateway rejects the follow-up before accepting it and explicitly requests
+an immediate retry, OpenClaw tries the same handoff once more. It does not rerun
+the child. A successful retry needs no user message.
+
+If delivery still fails while the parent is idle, the Control UI shows a short
+prompt to send a message for the saved update, not the result or a delivery error
+card. A paused task that needs input still asks for it. The Gateway logs the
+underlying error under `Subagent status appended to requester history`.
 
 A completion turn that fails before it starts still gives the user an outcome:
 one failure notice in the requester's channel, or, for a direct-message
