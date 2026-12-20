@@ -1010,6 +1010,81 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
+    it.each(["bot", "endpoint"] as const)(
+      "rejects a prebound recap when the %s changes before split admission",
+      async (change) => {
+        const { account, prefix, prepared } = await preparePrivateRecap();
+        const payload = setReplyPayloadMetadata(prepared.formatRecap!("Private copy"), {
+          bindDeliveryChannelData: prepared.bindRecapDelivery,
+        });
+        if (change === "bot") {
+          account.botToken = "654321:replacement";
+        } else {
+          account.apiRoot = prefix + "other";
+        }
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          to: "123",
+          threadId: 89,
+          payloads: [payload],
+        });
+        expect(requests).toEqual([]);
+        expect(result).toMatchObject({
+          status: "failed",
+          error: expect.objectContaining({
+            message: expect.stringContaining("saved Telegram recipient conflicts"),
+          }),
+        });
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    it("refuses an attachment when the prepared route conflicts with its recipient", async () => {
+      const { account, botApiEndpointId, prepared } = await preparePrivateRecap();
+      account.botToken = "654321:replacement";
+      await expect(
+        sendPayload(
+          { ...prepared.formatRecap!("Private copy"), mediaUrl: photoPath },
+          {
+            cfg: actionCfg,
+            mediaLocalRoots: [mediaDir],
+            threadId: 89,
+            threadOwnerId: `654321.${botApiEndpointId}`,
+          },
+        ),
+      ).rejects.toMatchObject({ retryable: false });
+      expect(requests).toEqual([]);
+    });
+
+    it("rejects a queued recap whose two saved recipients disagree", async () => {
+      const { account, botApiEndpointId, prepared } = await preparePrivateRecap();
+      const [entry] = await queueForRecovery(prepared.formatRecap!("Private copy"), {
+        to: "123",
+        threadId: 89,
+      });
+      assert(typeof entry?.id === "string");
+      account.botToken = "654321:replacement";
+      // Simulate a batch prepared after the account changed but before the
+      // adapter detected conflicts between the payload and transport owner.
+      const { db } = openOpenClawStateDatabase();
+      const updated = db
+        .prepare(
+          `UPDATE delivery_queue_entries
+          SET entry_json = json_set(entry_json, '$.preparedBatch.deliveryThreadOwnerId', ?)
+          WHERE id = ? AND status = 'pending'`,
+        )
+        .run(`654321.${botApiEndpointId}`, entry.id);
+      expect(updated.changes).toBe(1);
+      const warn = await drainRecap();
+      expect(requests).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("saved Telegram recipient conflicts"),
+      );
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+    });
+
     it.each(["removed", "replaced"] as const)(
       "retains the original recipient after a reply hook %s the recap data",
       async (change) => {
