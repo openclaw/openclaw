@@ -63,6 +63,7 @@ vi.mock("./http-utils.js", async (importOriginal) => ({
   authorizeScopedGatewayHttpRequestOrReply: lifecycle.authorize,
 }));
 
+// mock-isolation: Exercise HTTP cancellation with an inert tool, without loading the plugin catalog.
 vi.mock("./tool-resolution.js", () => ({
   resolveGatewayScopedTools: () => {
     lifecycle.resolve();

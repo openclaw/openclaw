@@ -6,12 +6,18 @@ import {
 import { ConnectErrorDetailCodes } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import { ErrorCodes, PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
 import { getRuntimeConfig } from "../../../config/io.js";
-import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
+import {
+  captureAuthenticatedNodePairingState,
+  type AuthenticatedNodePairing,
+} from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
 import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
 import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
-import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
+import {
+  resolveMissingOperatorScope,
+  roleScopesAllow,
+} from "../../../shared/operator-scope-compat.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../../skills/runtime/remote.js";
 import { classifyTailscaleLogin } from "../../../state/user-profiles-tailscale-login.js";
 import {
@@ -20,6 +26,7 @@ import {
 } from "../../../utils/message-channel.js";
 import { resolveRuntimeServiceVersion } from "../../../version.js";
 import { verifyAgentRuntimeIdentityToken } from "../../agent-runtime-identity-token.js";
+import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
 import { prepareGatewayRecipientProfile } from "../../expected-profile.js";
 import { shouldUseGatewayOwnerProfile } from "../../gateway-owner-profile.js";
 import {
@@ -35,7 +42,10 @@ import {
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
 import { serializeEventPayload } from "../../node-registry.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
-import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
+import {
+  browserChannelGuard,
+  openclawIdSubjectRolePolicy,
+} from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
 import { operatorRoleSubject } from "../../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../operator-role-policy.js";
@@ -82,7 +92,7 @@ import type {
 type AuthenticatedNodePairingAdmission = NonNullable<
   Awaited<ReturnType<typeof captureAuthenticatedNodePairingState>>
 > & {
-  authenticated: { nodeId: string; publicKey: string; token: string };
+  authenticated: AuthenticatedNodePairing;
 };
 
 export async function attachAuthenticatedGatewayConnect(
@@ -151,19 +161,37 @@ export async function attachAuthenticatedGatewayConnect(
   let admittedNodePairing: AuthenticatedNodePairingAdmission | undefined;
   if (role === "node") {
     const nodeId = device?.id ?? connectParams.client.id;
-    const authenticatedNodeToken =
-      authMethod === "device-token"
-        ? normalizeOptionalString(connectParams.auth?.deviceToken ?? connectParams.auth?.token)
-        : deviceToken?.token;
-    if (!device || !devicePublicKey || !authenticatedNodeToken) {
+    if (!device || !devicePublicKey) {
       await rejectNodePairing("authenticated node pairing identity unavailable");
       return;
     }
-    const authenticatedNodePairing = {
-      nodeId,
-      publicKey: devicePublicKey,
-      token: authenticatedNodeToken,
-    };
+    const principal = authResult.openclawId;
+    let authenticatedNodePairing: AuthenticatedNodePairing;
+    if (principal?.kind === "node" && principal.authority && "v" in principal.authority) {
+      if (authMethod !== "trusted-proxy" || !browserChannelGuard(principal)?.()) {
+        await rejectNodePairing("A current OpenClaw ID node channel is required");
+        return;
+      }
+      authenticatedNodePairing = {
+        nodeId,
+        publicKey: devicePublicKey,
+        approval: {
+          approvedVia: "openclaw-id-node",
+          peerKey: principal.peerKey,
+          authority: principal.authority,
+        },
+      };
+    } else {
+      const token =
+        authMethod === "device-token"
+          ? normalizeOptionalString(connectParams.auth?.deviceToken ?? connectParams.auth?.token)
+          : deviceToken?.token;
+      if (!token) {
+        await rejectNodePairing("authenticated node pairing identity unavailable");
+        return;
+      }
+      authenticatedNodePairing = { nodeId, publicKey: devicePublicKey, token };
+    }
     const admittedPairingState =
       await captureAuthenticatedNodePairingState(authenticatedNodePairing);
     if (!admittedPairingState) {
@@ -301,6 +329,30 @@ export async function attachAuthenticatedGatewayConnect(
   state.scopes = scopes;
   connectParams.scopes = scopes;
   await completeGatewayConnectDeviceTokens(state, preparedProfile?.authority, scopes);
+  const person = authResult.deviceTokenPerson;
+  if (
+    rolePolicy &&
+    connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    person?.authPolicy.verifiedIdentity &&
+    state.deviceToken &&
+    connectParams.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
+  ) {
+    const cappedDeviceScopes = applyConnectionScopeCap({
+      role,
+      scopes: person.deviceScopes,
+      upgradeReq: context.handler.upgradeReq,
+    });
+    const { scopes: approvedScopes } = capConnectionScopesByRole(cappedDeviceScopes, rolePolicy);
+    if (resolveMissingOperatorScope(approvedScopes, state.deviceToken.scopes)) {
+      markHandshakeFailure("operator-role-refresh");
+      sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, "Sign in again to refresh your role", {
+        retryable: true,
+        details: { code: ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE, approvedScopes },
+      });
+      close(4001, "operator role changed");
+      return;
+    }
+  }
   if (role === "operator" && authenticatedUserId) {
     const addedIdentityScopes = scopes.filter(
       (scope) => !roleScopesAllow({ role, requestedScopes: [scope], allowedScopes: deviceScopes }),

@@ -69,6 +69,26 @@ describe("Crabbox CLI operations", () => {
     expect(pieces[2]).toMatchObject({ stdout: "", stderr: stderr.slice(48000 - stdout.length) });
     expect(pieces[2]).not.toHaveProperty("nextOffset");
   });
+  it.each(["agentId", "sessionKey", "sessionId"] as const)(
+    "keeps the original operation owner after a caller changes %s",
+    async (field) => {
+      const service = makeConsole(config, { run: async () => result("complete") });
+      const actor = { ...caller, toolName: "crabbox_fleet" };
+      const activity = { ...caller, toolName: "crabbox_activity" };
+      const receipt = await service.execute(actor, { action: "version" });
+      if (!("operationId" in receipt)) {
+        throw new Error("Missing operation ID");
+      }
+      actor[field] = "changed";
+      const changed = { ...actor, toolName: "crabbox_activity" };
+      const get = { action: "get", operationId: receipt.operationId };
+      await expect(service.execute(changed, { action: "recent" })).resolves.toEqual({
+        operations: [],
+      });
+      await expect(service.execute(changed, get)).rejects.toThrow(/not found/);
+      await expect(service.execute(activity, get)).resolves.toMatchObject({ stdout: "complete" });
+    },
+  );
   it("retains 32 operations per session without displacing another session's output", async () => {
     const service = makeConsole(config, { run: async () => result("complete") });
     const actor = { ...caller, toolName: "crabbox_fleet" };
@@ -155,6 +175,19 @@ describe("Crabbox CLI operations", () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]).toBeDefined();
   });
+  it("consumes a one-time approval even when a replacement session cannot use it", async () => {
+    const run = vi.fn(async () => result("released"));
+    const service = makeConsole(config, { run });
+    const command = { action: "stop", id: "blue" };
+    const grant = await service.approval(caller, command);
+    expect(grant).toBeDefined();
+    grant?.onResolution("allow-once");
+    await expect(service.execute({ ...caller, sessionId: "replacement" }, command)).rejects.toThrow(
+      /approval/,
+    );
+    await expect(service.execute(caller, command)).rejects.toThrow(/approval/);
+    expect(run).not.toHaveBeenCalled();
+  });
   it("does not sweep a changed inventory", async () => {
     const run = vi.fn().mockResolvedValueOnce(result("one")).mockResolvedValueOnce(result("two"));
     const service = makeConsole(config, { run });
@@ -238,4 +271,31 @@ describe("Crabbox CLI operations", () => {
     const marker = "example";
     expect(redact("Authorization: Bearer " + marker)).not.toContain(marker);
   });
+});
+
+it("uses only the session exec grant for session writes", async () => {
+  const service = makeConsole(consoleSettings({ mode: "session" }));
+  const cmd = { action: "stop", id: "example" };
+  const sessionExec = vi.fn(async () => ({
+    content: [{ type: "text" as const, text: "ok" }],
+    details: { status: "completed", exitCode: 0, aggregated: "ok" },
+  }));
+  try {
+    expect(await service.approval(caller, cmd)).toBeUndefined();
+    await expect(service.execute(caller, cmd)).rejects.toThrow(/session exec/i);
+    const who = { ...caller, sessionExec, workspaceDir: "/session/worktree" };
+    expect(await service.execute(who, { ...cmd, preview: true })).toMatchObject({
+      workspace: "/session/worktree",
+    });
+    expect(sessionExec).not.toHaveBeenCalled();
+    expect(await service.execute(who, cmd)).toMatchObject({ state: "succeeded" });
+    expect(sessionExec).toHaveBeenCalledWith(
+      expect.objectContaining({ argv: expect.arrayContaining(["crabbox", "stop", "example"]) }),
+    );
+    const aborted = AbortSignal.abort();
+    await expect(service.execute({ ...who, signal: aborted }, cmd)).rejects.toThrow();
+    expect(sessionExec).toHaveBeenCalledTimes(1);
+  } finally {
+    service.close();
+  }
 });

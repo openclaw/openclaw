@@ -5,7 +5,10 @@ import { channel } from "node:diagnostics_channel";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
-import { SESSION_TRANSCRIPT_FOREGROUND_WORKERS } from "../../infra/worker-pool-sizing.js";
+import {
+  resolveSessionHistoryWorkerCount,
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+} from "../../infra/worker-pool-sizing.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import {
   beginGatewayShutdownCleanup,
@@ -206,8 +209,9 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   const releaseReaders = createDeferredCore();
   let started = 0;
   let completed = 0;
+  const historyWorkers = resolveSessionHistoryWorkerCount(undefined);
   observed.run.mockImplementation(async () => {
-    if (++started === SESSION_TRANSCRIPT_FOREGROUND_WORKERS) {
+    if (++started === historyWorkers) {
       readersOccupied.resolve();
     }
     await releaseReaders.promise;
@@ -222,7 +226,7 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   let writer: Promise<string> | undefined;
   try {
     await withinTest(readersOccupied.promise, signal);
-    expect(started).toBe(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
+    expect(started).toBe(historyWorkers);
     expect(historyLane.pending).toBe(65);
     writer = runOpenClawAgentWriteAdmission(request.database, () => "foreground admitted");
     await expect(withinTest(writer, signal)).resolves.toBe("foreground admitted");

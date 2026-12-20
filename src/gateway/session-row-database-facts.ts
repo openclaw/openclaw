@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   readSessionRuntimeOwnershipAsync,
@@ -11,6 +12,7 @@ import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-tr
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { capturePluginStateReadDependencies } from "../plugin-state/plugin-state-publication.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { isColdArchivedSessionRow } from "./session-row-projection-archive.js";
@@ -26,6 +28,9 @@ import {
 } from "./session-row-projection-record.js";
 import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
 import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
+
+const projectionWork = channel("openclaw.session.projection");
+const noDependencies = Object.freeze([]);
 
 export async function withSessionRowDatabaseFacts(
   owner: {
@@ -129,6 +134,7 @@ export async function withSessionRowDatabaseFacts(
     string,
     Awaited<ReturnType<typeof capturePluginStateReadDependencies>>
   >();
+  let ownershipAttempts = 0;
   try {
     await withSessionHistoryWorkerDatabases(
       readGroups.map(({ database }) => database),
@@ -155,6 +161,9 @@ export async function withSessionRowDatabaseFacts(
         }
         for (const [index, group] of readGroups.entries()) {
           const databaseOwner = expectDefined(owners[index], "captured session row database");
+          if (projectionWork.hasSubscribers) {
+            projectionWork.publish({ reads: group.rows.map((row) => row.generation) });
+          }
           const reply = await databaseOwner.readRowFacts({
             env,
             sessionKeys: [...new Set(group.rows.map((row) => row.key))],
@@ -175,7 +184,13 @@ export async function withSessionRowDatabaseFacts(
         for (const row of rows) {
           const prepared = facts.get(identity(row));
           if (prepared && prepared.runtimeOwnership === undefined) {
+            if (!resolveSessionPinnedHarnessId(prepared.entry)) {
+              prepared.runtimeOwnership = null;
+              prepared.runtimeOwnershipDependencies = noDependencies;
+              continue;
+            }
             try {
+              ownershipAttempts++;
               const ownership = await capturePluginStateReadDependencies(() =>
                 readSessionRuntimeOwnershipAsync({
                   config: owner.cfg,
@@ -258,6 +273,9 @@ export async function withSessionRowDatabaseFacts(
   } finally {
     for (const ownership of ownershipReads.values()) {
       ownership.release();
+    }
+    if (ownershipAttempts && projectionWork.hasSubscribers) {
+      projectionWork.publish({ ownershipReads: ownershipAttempts });
     }
   }
 }

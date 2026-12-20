@@ -187,7 +187,12 @@ it("reports Git errors when the recorded repository directory still exists", asy
       outcome: "partial",
       issues: expect.arrayContaining([
         expect.objectContaining({ id: idle!.id, stage: "idle", outcome: "failed" }),
-        expect.objectContaining({ stage: "git-maintenance", outcome: "failed" }),
+        expect.objectContaining({
+          id: repo,
+          stage: "git-maintenance",
+          outcome: "deferred",
+          reason: expect.stringMatching(/determine sandbox access.*Git metadata/),
+        }),
       ]),
     });
     expect(getRegistryWorktree(env, record!.id)).toEqual(retained);

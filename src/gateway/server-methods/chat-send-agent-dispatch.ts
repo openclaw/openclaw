@@ -305,7 +305,17 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           beginCapturedMessageInjection,
         );
         injectionPhase?.mark("detail.run_admission.steer_settlement");
+        using settlementWait = messageInjectionAttempt
+          ? diagnostics.scope("detail.run_admission.steer_settlement.active_run_accept")
+          : undefined;
+        void messageInjectionAttempt?.acceptance.then(
+          (accepted) =>
+            accepted &&
+            settlementWait?.mark("detail.run_admission.steer_settlement.active_run_commit"),
+          () => {},
+        );
         acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
+        settlementWait?.finish();
         messageInjectionAttempt = await injectionDisposition.observe(messageInjectionAttempt);
         injectionPhase?.finish();
         try {
@@ -532,7 +542,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   turnAdoptionLifecycle: queuedFollowup.lifecycle,
                   images: replyOptionImages,
                   imageOrder: imageOrder.length > 0 ? imageOrder : undefined,
-                  media: replyOptionMedia,
+                  media: replyOptionMedia?.filter((fact) => !fact.nativeAudio),
                   ...(p.timeoutMs !== undefined ? { timeoutOverrideMs: p.timeoutMs } : {}),
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,

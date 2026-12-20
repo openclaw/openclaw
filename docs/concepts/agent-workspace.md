@@ -66,9 +66,8 @@ If you already manage the workspace files yourself, disable bootstrap file creat
 
 ## Sharing generated memory files
 
-The bundled Dreaming writer that used `agents.defaults.workspaceFileMode` and
-`agents.entries.<agentId>.workspaceFileMode` was retired. OpenClaw still accepts
-these settings but bundled memory no longer uses them. Existing files keep their
+Bundled memory ignores `agents.defaults.workspaceFileMode` and
+`agents.entries.<agentId>.workspaceFileMode`. Existing files keep their
 permissions. New session imports are private (`0600`), even in a workspace that
 previously used `0660` for shared reports. Review excerpts before sharing them.
 
@@ -126,7 +125,7 @@ Standard files OpenClaw expects inside the workspace:
 If a required bootstrap file is missing, OpenClaw injects a "missing file" marker into the session and continues. Optional `USER.md` and `MEMORY.md` files are omitted when absent. Large bootstrap files are truncated when injected; adjust general limits with `agents.defaults.bootstrapMaxChars` (default: `20000`) and `agents.defaults.bootstrapTotalMaxChars` (default: `60000`). `USER.md` keeps its separate 4,000-character cap. `openclaw setup` can recreate missing defaults without overwriting existing files.
 </Note>
 
-The workspace document editor and `agents.files.set` accept up to 2 MiB of UTF-8 text per file. Larger saves are rejected before replacing the existing document. This byte limit is separate from prompt truncation settings and the identity form's avatar support.
+The workspace document editor and `agents.files.set` accept up to 2 MiB of UTF-8 text per file, with `IDENTITY.md` keeping its 4 MiB identity-document bound. Larger saves are rejected before replacing the existing document. This byte limit is separate from prompt truncation settings and the identity form's avatar support.
 
 ## What is NOT in the workspace
 

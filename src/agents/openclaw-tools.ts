@@ -93,6 +93,7 @@ import { createNodesTool } from "./tools/nodes-tool.js";
 import { createPdfTool } from "./tools/pdf-tool.js";
 import { createAvailablePortalTools } from "./tools/portal-tool.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
+import { resolveProgressCardVisibleInChat } from "./tools/progress-card-visibility.js";
 import { createScreenTool } from "./tools/screen-tool.js";
 import { createSecretsTool } from "./tools/secrets-tool.js";
 import { createSessionProjectTool } from "./tools/session-project-tool.js";
@@ -430,6 +431,7 @@ function* createOpenClawToolsSteps(
   });
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
   const embedded = isEmbeddedMode();
+  const headlessUiUnavailable = embedded || options?.oneShotCliRun === true;
   const { includeMessageTool, scheduledWidgetExplicitlyAllowed } =
     resolveOptionalToolRegistrationPolicy(options, embedded);
   const widgetBoardSessionKey = scheduledTargets?.boardSessionKey ?? sessionKey;
@@ -461,10 +463,18 @@ function* createOpenClawToolsSteps(
       ...options,
       agentId: sessionAgentId,
     });
+  const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
+    config: resolvedConfig,
+    channel: options?.agentChannel ?? options?.gatewayCallerChannel,
+    accountId: options?.agentAccountId ?? options?.gatewayCallerAccountId,
+    explicitVisibleInChat: options?.progressCardVisibleInChat,
+    inputProvenance: options?.inputProvenance,
+  });
   const progressCardTool = progressCardAvailable
     ? createProgressCardTool({
         agentSessionKey: sessionKey,
         agentId: sessionAgentId,
+        visibleInChat: progressCardVisibleInChat,
         onPlanSaved: options?.onProgressCardPlanSaved,
       })
     : null;
@@ -490,12 +500,14 @@ function* createOpenClawToolsSteps(
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
       modelContextWindowTokens: options?.modelContextWindowTokens,
     }),
-    createDashboardTool({
-      agentSessionKey:
-        scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
-      assertTargetCurrent: scheduledTargets?.assertCurrent,
-      agentId: sessionAgentId,
-    }),
+    headlessUiUnavailable
+      ? null
+      : createDashboardTool({
+          agentSessionKey:
+            scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
+          assertTargetCurrent: scheduledTargets?.assertCurrent,
+          agentId: sessionAgentId,
+        }),
     ...(embedded
       ? []
       : [
@@ -532,12 +544,14 @@ function* createOpenClawToolsSteps(
             requesterAgentIdOverride: sessionAgentId,
             config: sessionConfig,
           }),
-          createScreenTool({
-            agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-            agentId: sessionAgentId,
-            githubIdentitySettingsAvailable:
-              options?.clientCaps?.includes("ui-agent-github-settings") === true,
-          }),
+          headlessUiUnavailable
+            ? null
+            : createScreenTool({
+                agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+                agentId: sessionAgentId,
+                githubIdentitySettingsAvailable:
+                  options?.clientCaps?.includes("ui-agent-github-settings") === true,
+              }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed
             ? []
@@ -549,7 +563,7 @@ function* createOpenClawToolsSteps(
                       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
                     })
                   : null,
-                ...createAvailablePortalTools(options),
+                ...(headlessUiUnavailable ? [] : createAvailablePortalTools(options)),
               ]),
         ]),
     ...(!embedded &&
@@ -571,7 +585,8 @@ function* createOpenClawToolsSteps(
     includeMessageTool && (messageToolAvailable || options?.retainUnavailableMessageTool)
       ? messageTool
       : null,
-    !isCoreCanvasHostEnabled(resolvedConfig) && !currentChannelWidgetPresenter
+    !currentChannelWidgetPresenter &&
+    (headlessUiUnavailable || !isCoreCanvasHostEnabled(resolvedConfig))
       ? null
       : createShowWidgetTool({
           sessionId: options?.sessionId,

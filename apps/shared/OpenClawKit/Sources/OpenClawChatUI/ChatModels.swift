@@ -131,6 +131,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public internal(set) var thinkingSignature: String?
     public let mimeType: String?
     public let fileName: String?
+    private(set) var attachmentErrorCode: String?
     public let artifactId: String?
     public internal(set) var url: String?
     public internal(set) var openUrl: String?
@@ -288,15 +289,27 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     /// Gateway media and historical file attachments must stay visible in both chat and exports.
     var isInlineAttachment: Bool {
         switch self.type?.lowercased() {
-        case "file", "attachment", "image", "audio", "video":
+        case "file", "attachment", "attachment_error", "image", "audio", "video":
             true
         default:
             false
         }
     }
 
+    var attachmentFailureReason: String? {
+        switch self.attachmentErrorCode {
+        case nil: nil
+        case "file-not-found": String(localized: "File not found")
+        case "file-too-large": String(localized: "File too large")
+        case "unsupported-format": String(localized: "Unsupported format")
+        case "invalid-reference": String(localized: "Invalid path or URL")
+        default: String(localized: "Not sent")
+        }
+    }
+
     var mediaKind: OpenClawChatMediaKind? {
         let normalizedType = self.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedType == "attachment_error" { return nil }
         switch normalizedType {
         case "image": return .image
         case "audio": return .audio
@@ -365,6 +378,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     private struct AttachmentEnvelope: Decodable {
+        let code: String?
         let artifactId: String?
         let label: String?
         let mimeType: String?
@@ -375,7 +389,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case type, text, textSignature, thinking, thinkingSignature, mimeType, fileName, artifactId, url, openUrl
         case alt, width, height, sizeBytes, durationSeconds, playback, preview, runId, id, name, arguments, details
-        case isError, exitCode, parentToolCallId, kind
+        case isError, exitCode, parentToolCallId, kind, attachmentErrorCode
         #if os(iOS)
         case pluginId, packageName, displayName, status, error
         #endif
@@ -383,7 +397,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     private enum DecodingKeys: String, CodingKey {
-        case attachment, kind
+        case attachment, kind, attachmentErrorCode
         #if os(iOS)
         case pluginId, packageName, displayName, status, error, registryId, iconUrl, official
         #endif
@@ -432,8 +446,12 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         self.textSignature = try container.decodeIfPresent(String.self, forKey: .textSignature)
         self.thinking = try container.decodeIfPresent(String.self, forKey: .thinking)
         self.thinkingSignature = try container.decodeIfPresent(String.self, forKey: .thinkingSignature)
-        let attachment = self.type == "attachment"
+        let attachment = self.type == "attachment" || self.type == "attachment_error"
             ? try container.decodeIfPresent(AttachmentEnvelope.self, forKey: .attachment) : nil
+        if self.type == "attachment_error" {
+            self.attachmentErrorCode = try attachment?.code ?? container.decodeIfPresent(
+                String.self, forKey: .attachmentErrorCode) ?? "delivery-failed"
+        }
         self.mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType) ?? attachment?.mimeType
         self.fileName = try container.decodeIfPresent(String.self, forKey: .fileName) ?? attachment?.label
         let decodedURL = try container.decodeIfPresent(String.self, forKey: .url) ?? attachment?.url
@@ -675,6 +693,11 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let truncated: Bool?
         let tokensBefore: Double?
         let tokensAfter: Double?
+        struct TranscriptPosition: Codable, Hashable, Sendable {
+            let inherited: Bool?
+        }
+
+        var transcriptPosition: TranscriptPosition?
         var catalogSource: Bool?
         var catalogTruncated: Bool?
         var importedFrom: String?
@@ -729,6 +752,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     let sourceMetadata: SourceMetadata?
+    var isInheritedContext: Bool {
+        self.sourceMetadata?.transcriptPosition?.inherited == true
+    }
+
     var isCatalogTruncated: Bool {
         self.sourceMetadata?.catalogSource == true && self.sourceMetadata?.catalogTruncated == true
     }
@@ -1210,6 +1237,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     truncated: self.isTruncated ? true : nil,
                     tokensBefore: self.historyMarker?.tokensBefore,
                     tokensAfter: self.historyMarker?.tokensAfter,
+                    transcriptPosition: self.sourceMetadata?.transcriptPosition,
                     catalogSource: self.sourceMetadata?.catalogSource,
                     catalogTruncated: self.sourceMetadata?.catalogTruncated,
                     importedFrom: self.sourceMetadata?.importedFrom,
@@ -1276,6 +1304,7 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
         self.tokensBefore = try container.decodeIfPresent(Double.self, forKey: .tokensBefore)
         self.tokensAfter = try container.decodeIfPresent(Double.self, forKey: .tokensAfter)
+        self.transcriptPosition = try? container.decodeIfPresent(TranscriptPosition.self, forKey: .transcriptPosition)
         self.catalogSource = try? container.decodeIfPresent(Bool.self, forKey: .catalogSource)
         self.catalogTruncated = try? container.decodeIfPresent(Bool.self, forKey: .catalogTruncated)
         self.importedFrom = try? container.decodeIfPresent(String.self, forKey: .importedFrom)
@@ -1546,12 +1575,14 @@ public struct OpenClawChatEditorAttachment: Codable, Sendable {
 public struct OpenClawChatRewindResponse: Codable, Sendable {
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatForkAtMessageResponse: Codable, Sendable {
     public let sessionKey: String
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatSessionBranch: Codable, Sendable, Equatable, Identifiable {

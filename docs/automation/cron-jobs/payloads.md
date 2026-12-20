@@ -185,7 +185,7 @@ OpenClaw refuses to create an enabled command automation when the requester's ro
 <Note>
 When an agent-turn automation's exec needs approval, the card goes to connected approval surfaces and the run waits; **Always allow** mints a scoped standing grant for later occurrences. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
 
-Command payloads are an operator-admin Gateway surface, not an agent `tools.exec` call. Creating, updating, removing, or manually running jobs requires `operator.admin`. Agent exec policy (`tools.exec.mode`, approval prompts, per-agent tool allowlists) does not apply to command payloads.
+Command payloads run on the Gateway host outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, delete, or [transfer eligible jobs](/gateway/operator-scopes#automations).
 </Note>
 
 ```bash
@@ -293,7 +293,9 @@ With `announce`, results go to the delivery destination, or to the creating conv
 
   </Accordion>
   <Accordion title="What 'fresh session' means for isolated jobs">
-    Each run gets a new transcript and session id, except that a detached run interrupted by a graceful restart resumes its recorded session once; if that session is unavailable, the run ends rather than starting over. OpenClaw carries safe preferences (thinking/fast/verbose settings, labels, display names, sidebar placement, categories, icons and colors, dashboard presentation, cross-session communication limits, user-selected model/auth overrides) but not conversation context: channel/group routing, reply send or queue policy, elevation, origin, or ACP runtime binding. Use `current` or `session:<id>` to build on a conversation.
+    Each run gets a new transcript and session id, except that a detached run interrupted by a graceful restart resumes its recorded session once; if that session is unavailable, the run ends rather than starting over. OpenClaw carries safe preferences (thinking/fast/verbose settings, labels, display names, sidebar placement, categories, icons and colors, dashboard presentation, user-selected model/auth overrides) but not conversation context: channel/group routing, reply send or queue policy, elevation, origin, or ACP runtime binding. Use `current` or `session:<id>` to build on a conversation.
+
+    Detached runs check the linked conversation's current communication limits whenever a peer message is sent or received, including cross-agent and resumed runs. These limits are not copied to the automation. Changes apply to the next message; an explicit stricter automation override still applies. Use **Reset** in the session menu's **Advanced** settings to remove a saved override.
 
     Messages sent to the job's `cron:<jobId>` session, for example with `sessions_send`, reach only its latest run; later runs start without them. Put information later runs need in the payload or [scratch](#job-scratch-and-quiet-results).
 

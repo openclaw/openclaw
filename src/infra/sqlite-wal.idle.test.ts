@@ -247,6 +247,96 @@ describe("idle WAL checkpoint ticks", () => {
     expect(counts.checkpoint).toBe(1);
   });
 
+  it.each(["COMMIT", "ROLLBACK"])(
+    "leaves pending frames for the next tick when a sibling writer settles with %s",
+    async (finish) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, sibling, maintenance } = fixture();
+      const { counts } = countCheckpoints(writer);
+      const other = countCheckpoints(fixture().writer);
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('in flight')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      expect(other.counts.checkpoint).toBe(1);
+      expect(maintenance.health).toBeUndefined();
+      sibling.exec(finish);
+      await clock.advanceBy(9_999);
+      expect(counts.checkpoint).toBe(0);
+      await clock.advanceBy(1);
+      expect(counts.checkpoint).toBe(1);
+      expect(maintenance.health?.state).toBe("complete");
+      expect(writer.prepare("SELECT value FROM events").all()).toEqual(
+        finish === "COMMIT" ? [{ value: "in flight" }] : [],
+      );
+    },
+  );
+
+  it("yields only one scheduled tick and still admits explicit checkpoints", async () => {
+    const clock = sqliteSchedulerClock();
+    const { writer, sibling, maintenance } = fixture();
+    const { counts } = countCheckpoints(writer);
+    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('held')");
+    try {
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(1);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+    writer.exec("INSERT INTO events VALUES ('explicit')");
+    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('held again')");
+    try {
+      maintenance.maintainPeriodic?.(tick);
+      expect(counts.checkpoint).toBe(2);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+  });
+
+  it("finishes an explicit checkpoint without requesting missing tick state", () => {
+    const { maintenance } = fixture();
+    const exchange = vi.fn(() => {
+      throw new Error("unavailable checkpoint state");
+    });
+    const completed = withSqliteDatabaseAdmissionExchange(exchange, () => maintenance.checkpoint());
+    expect(completed).toBe(true);
+    expect(maintenance.health?.state).toBe("complete");
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it.each(["passive", "explicit", "reclaim"])(
+    "allows a fresh yield after a sibling completes a %s checkpoint",
+    async (mode) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, sibling, databasePath } = fixture();
+      const peer = maintain(sibling, { databasePath, checkpointIntervalMs: 0 });
+      const { counts } = countCheckpoints(writer);
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('first')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      sibling.exec("COMMIT");
+      if (mode === "explicit") {
+        expect(peer.checkpoint()).toBe(true);
+      } else {
+        peer.maintainPeriodic?.(mode === "reclaim" ? { ...tick, maxPages: 1 } : tick);
+      }
+      expect(peer.health?.state).toBe("complete");
+
+      sibling.exec("INSERT INTO events VALUES ('next')");
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('second')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      sibling.exec("COMMIT; BEGIN IMMEDIATE; INSERT INTO events VALUES ('third')");
+      try {
+        await clock.advanceBy(10_000);
+        expect(counts.checkpoint).toBe(1);
+      } finally {
+        sibling.exec("ROLLBACK");
+      }
+    },
+  );
+
   it("rechecks a sibling's deadline when an already queued tick is admitted", async () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);

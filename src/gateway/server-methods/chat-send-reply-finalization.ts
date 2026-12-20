@@ -325,6 +325,13 @@ export async function finalizeChatSendDispatchedReplies(
       return undefined;
     }
     if (shouldAppendAssistantTranscript) {
+      const directCommand =
+        params.commandText !== undefined &&
+        params.state === "final" &&
+        !useTranscriptMirrorOwner &&
+        backingSessionId !== undefined &&
+        latestEntry?.sessionId === backingSessionId &&
+        latestStorePath === session.storePath;
       const appended = await appendInjectedAssistantMessageToTranscript({
         sessionKey: transcriptSessionKey,
         message: transcriptReply,
@@ -333,12 +340,16 @@ export async function finalizeChatSendDispatchedReplies(
         storePath: latestStorePath,
         agentId: transcriptAgentId,
         idempotencyKey: clientRunId,
+        ...(directCommand ? { commandRunId: clientRunId } : {}),
         stopReason,
         ttsSupplement: ttsSupplementMarker,
         ...(contextFreeCommand ? { contextFreeCommand: true } : {}),
         config: cfg,
         onMessageCommitted: retainCommittedChatReplyMedia,
       });
+      if (appended.commandConflict) {
+        throw new Error(appended.error);
+      }
       if (appended.ok) {
         message = broadcastAssistantContent?.length
           ? applyAssistantDeliveryDirectives({

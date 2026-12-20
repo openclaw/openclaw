@@ -568,7 +568,11 @@ describe("buildAttemptSystemPrompt", () => {
   it("distinguishes Code Mode JavaScript from a shell on initial delivery and refresh", async () => {
     const read = tool("read"),
       exec = tool("exec");
-    const fixture = await preparePermissionPrompt({ codeModeActive: true, suppliedTools: [read] });
+    const fixture = await preparePermissionPrompt({
+      codeModeActive: true,
+      suppliedTools: [read],
+      attemptOverrides: { messageChannel: "webchat" },
+    });
     const { prepared, refreshSystemPrompt } = fixture;
     const check = async (prompt: string, shell: boolean) => {
       const { payload } = await captureAnthropicRequest("transport", {

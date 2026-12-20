@@ -80,15 +80,21 @@ openclaw node join "openclaw-node://join#<invitation>" --display-name "Build Nod
 
 Keep the full link quoted: its fragment contains a single-use secret. The node
 generates its own private key locally, submits a signed description of its name,
-platform, commands, and capabilities, and waits for approval. Compare **all six
-digits** shown in the terminal with the owner's approval dialog. The owner must
+platform, commands, and capabilities, and waits for approval. Compare the **entire code**
+shown in the terminal with the owner's approval dialog: two groups of four characters
+on v2, or six digits on v1. The owner must
 review the advertised surface and explicitly click **Approve**. Deny the request
 if the codes differ; opening the dialog alone does not approve anything.
 
-Pairing assumes the invitation remains secret. The six-digit comparison does not
+Pairing assumes the invitation remains secret. The comparison code does not
 protect against wrong-node approval when an attacker has stolen the invitation
 and can observe and control Discovery's pairing-message delivery. If the link
 is exposed, do not approve requests made with that invitation.
+
+A v2 node stores separate signing and connection keys. It can run only approved
+node tools, not open an operator session. If you lose the keys or the owner
+resets remote access, request a new invitation. A v1 enrollment cannot open a
+v2 connection.
 
 After approval, the node verifies and saves the OpenClaw ID target and runs in
 the foreground. Add `--service` to install and run it as a user service instead.
@@ -100,7 +106,9 @@ the owner removes the node on the Access page and sends a new link.
 Options:
 
 - `--service`: Install and run the node host as an OS service after approval.
-- `--discovery-url <url>`: Discovery API origin. Invitations from a Gateway with
+- `--discovery-url <url>`: Discovery API origin. For a v2 link, the node uses
+  this override, the configured Discovery URL, or the claw's loader configuration.
+  The relay URL comes from the node's configuration or the loader. V1 invitations from a Gateway with
   a configured Discovery origin carry it, so the flag is usually unnecessary.
   The node uses this flag first, then the invitation's origin, then the saved
   target's origin. There is no default origin; provide this flag when none of

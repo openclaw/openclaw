@@ -17,6 +17,7 @@ import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
 import { resolveGlobalManager } from "./shared.js";
+import * as databaseContext from "./update-command-database-context.js";
 import {
   expectFreshStatePreserved,
   installFreshUpdateFixture,
@@ -284,6 +285,33 @@ describe("update command admission with fresh state", () => {
     },
   );
 
+  it("previews a reinstalled CLI against the selected release without a Gateway service", async () => {
+    const { frontend, selected, slot } = createNpmRelease("2026.9.4");
+    fixture.root = frontend;
+
+    await updateCommand({ dryRun: true, json: true });
+    expectJson({
+      dryRun: true,
+      mode: "npm",
+      root: selected,
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.4",
+      tag: `file:${frontend}`,
+      downgradeRisk: false,
+      actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
+    });
+    expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+    await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
+    expectJson({
+      root: selected,
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.2",
+      downgradeRisk: true,
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.readlinkSync(slot)).toBe(selected);
+  });
+
   it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
     const { frontend, selected } = createNpmRelease("2026.9.4");
     fixture.root = frontend;
@@ -346,6 +374,54 @@ describe("update command admission with fresh state", () => {
       });
       expect(fs.readlinkSync(slot)).toBe(selected);
       expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+    },
+  );
+
+  const unsafeDefinition =
+    'SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file "/u/50-x.conf" is group/world-writable.';
+  it.skipIf(process.platform === "win32").each([
+    [undefined, "package", unsafeDefinition, true],
+    [undefined, "package", undefined, false],
+    ["dev", "package", unsafeDefinition, true],
+    ["dev", "checkout", unsafeDefinition, false],
+  ] as const)(
+    "previews a %s release service definition refusal for the %s service: %s",
+    async (channel, owner, definitionRefusal, refused) => {
+      writeFreshJson(path.join(fixture.root, "package.json"), {
+        name: "openclaw",
+        version: "2026.9.1",
+      });
+      const checkout = path.join(fixture.root, "missing-checkout");
+      vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+      const inspect = vi.mocked(databaseContext.inspectUpdateDatabaseContexts);
+      const inspectFresh = inspect.getMockImplementation()!;
+      inspect.mockImplementation(async (params) => ({
+        ...(await inspectFresh(params)),
+        service: {
+          stopped: false,
+          running: false,
+          inspected: true,
+          runtimeInspected: true,
+          serviceUpdateVerdict: {
+            kind: "owned",
+            root: owner === "checkout" ? checkout : params.roots[0]!,
+            fingerprint: "fixture",
+            refreshDefinition: !definitionRefusal,
+            ...(definitionRefusal ? { definitionRefusal } : {}),
+          },
+        },
+      }));
+
+      await updateCommand({ channel, dryRun: true, json: true, yes: true });
+
+      const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
+      if (refused) {
+        preview.toMatchObject({
+          failures: [{ reason: "service-definition", message: definitionRefusal }],
+        });
+      } else {
+        preview.not.toHaveProperty("failures");
+      }
     },
   );
 

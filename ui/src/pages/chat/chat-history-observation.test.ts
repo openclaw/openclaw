@@ -6,7 +6,6 @@ import { createRouter, definePage } from "@openclaw/uirouter";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import type { RouteId } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -17,6 +16,7 @@ import {
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
@@ -317,9 +317,7 @@ describe("history descriptor observation order", () => {
     expect(h.reads).toHaveLength(1);
     expect(h.reads[0]!.method).toBe(method);
     h.reads[0]!.pending.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "session history is rebuilding; retry shortly",
+      gatewayRequestError("UNAVAILABLE", "session history is rebuilding; retry shortly", {
         details: { method },
         retryable: true,
         retryAfterMs: 250,
@@ -440,9 +438,7 @@ describe("history descriptor observation order", () => {
     expect(h.reads[0]!.method).toBe("chat.startup");
     expect(h.reads[0]!.params).toMatchObject({ sessionKey: key });
     h.reads[0]!.pending.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "session history is rebuilding; retry shortly",
+      gatewayRequestError("UNAVAILABLE", "session history is rebuilding; retry shortly", {
         details: { method: "chat.startup" },
         retryable: true,
         retryAfterMs: 250,
