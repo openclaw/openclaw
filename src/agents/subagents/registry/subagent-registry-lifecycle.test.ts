@@ -987,41 +987,57 @@ describe("subagent registry lifecycle hardening", () => {
     }
   });
 
-  it("retires a pending history retry when Stop cancels its requester reply", async () => {
-    vi.useFakeTimers();
-    const entry = createRunEntry({
-      endedAt: Date.now() - 1_000,
-      expectsCompletionMessage: true,
-      outcome: { status: "ok" },
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
-      retainAttachmentsOnKeep: true,
-      requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
-    });
-    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
-    settle.mockResolvedValueOnce("requesterBusy");
-    const controller = createLifecycleController({
-      entry,
-      runs: new Map([[entry.runId, entry]]),
-      runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
-    });
-    try {
-      const join = observeRootWork();
-      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-      await join();
-      expect(settle).toHaveBeenCalledOnce();
-      await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
-        requesterNotified: true,
+  it.each([true, false])(
+    "retires a pending history retry when Stop cancels its requester reply (wake=%s)",
+    async (withWake) => {
+      vi.useFakeTimers();
+      const entry = createRunEntry({
+        endedAt: Date.now() - 1_000,
+        expectsCompletionMessage: true,
+        requesterTurnRunId: "requester-turn",
+        outcome: { status: "ok" },
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+        retainAttachmentsOnKeep: true,
+        requesterSettleWake: withWake
+          ? { status: "pending", attemptCount: 0, rearmGeneration: 1 }
+          : undefined,
       });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(settle).toHaveBeenCalledOnce();
-      expect(readLifecycleRun(entry).delivery?.status).toBe("not_required");
-      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
-    } finally {
-      controller.clearRuntimeState();
-      vi.useRealTimers();
-    }
-  });
+      const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+      settle.mockResolvedValueOnce("requesterBusy");
+      const controller = createLifecycleController({
+        entry,
+        runs: new Map([[entry.runId, entry]]),
+        runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
+      });
+      try {
+        const join = observeRootWork();
+        expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+        await join();
+        expect(settle).toHaveBeenCalledOnce();
+        const completion = structuredClone(readLifecycleRun(entry).completion);
+        expect(
+          await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
+            requesterNotified: true,
+          }),
+        ).toBe(true);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(settle).toHaveBeenCalledOnce();
+        expect(readLifecycleRun(entry).delivery?.status).toBe("not_required");
+        expect(readLifecycleRun(entry).completion).toEqual(completion);
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        expect(readLifecycleRun(entry).suppressCompletionDelivery).toBe(true);
+        expect(
+          await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
+            requesterNotified: true,
+          }),
+        ).toBe(false);
+      } finally {
+        controller.clearRuntimeState();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("finishes cleanup when a retried history settlement commits but cleanup fails", async () => {
     vi.useFakeTimers();

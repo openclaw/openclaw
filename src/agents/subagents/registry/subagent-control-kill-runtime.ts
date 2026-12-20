@@ -29,7 +29,6 @@ import type {
   SubagentKillInputSnapshot,
   SubagentRunKillResult,
 } from "./subagent-control.types.js";
-import { pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import type { captureSubagentExecution } from "./subagent-registry-execution-cleanup.js";
@@ -117,12 +116,7 @@ export async function mutateSubagentRunForKill(
   if (resolveSubagentKillTargetState(initial)) {
     let continuationRetired = false;
     if (params.suppressTaskDelivery) {
-      continuationRetired =
-        (initial.requesterSettleWake !== undefined ||
-          pendingLateExecRunId(initial) !== undefined) &&
-        initial.execution.status === "terminal" &&
-        initial.pauseReason !== "sessions_yield";
-      await retireSubagentObligations(
+      continuationRetired = await retireSubagentObligations(
         initial,
         () => {
           params.cancellationControl.assertCurrent();

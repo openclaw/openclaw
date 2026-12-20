@@ -215,16 +215,16 @@ export function resumeSubagentRun(runId: string) {
   resumeFinalizedSubagentRun(runId, entry);
 }
 
-function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void> {
-  return subagentLifecycleController.retireSubagentObligations(entry, () => {
+async function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void> {
+  await subagentLifecycleController.retireSubagentObligations(entry, () => {
     if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
       throw new Error("Killed subagent row changed before obligation retirement.");
     }
   });
 }
 
-function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<void> {
-  return subagentLifecycleController.retireSubagentObligations(
+async function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<void> {
+  await subagentLifecycleController.retireSubagentObligations(
     entry,
     () => {
       if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {

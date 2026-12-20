@@ -27,6 +27,8 @@ import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js"
 import {
   cancelLateExecCompletion,
   hasConsumedRequesterInput,
+  hasPendingRequesterDelivery,
+  isSubagentDeliveryClosed,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
@@ -108,15 +110,21 @@ export async function retireSubagentObligationsInContext(
   entry: SubagentRunRecord,
   assertCurrent: () => void,
   options: { requesterNotified?: boolean; detachRequester?: boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   assertCurrent();
   retireSubagentControllerInputs(entry);
   const detach = options.detachRequester === true;
-  if (!detach && !entry.requesterSettleWake && !pendingLateExecRunId(entry)) {
-    return;
-  }
   const requesterNotified =
     detach || options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
+  // A completion may still be reading its requester before it reserves an input.
+  if (
+    !detach &&
+    !entry.requesterSettleWake &&
+    !pendingLateExecRunId(entry) &&
+    !(requesterNotified && hasPendingRequesterDelivery(entry))
+  ) {
+    return false;
+  }
   const workerContext = captureOpenClawStateWorkerContext();
   const retirement = await mutateSubagentRuns(
     [entry.runId],
@@ -132,9 +140,18 @@ export async function retireSubagentObligationsInContext(
       }
       const next = { ...current };
       const cancelled = cancelLateExecCompletion(next, current);
-      if (!wake && !detach) {
+      const newlyCancelled = cancelled && !isSubagentDeliveryClosed(current);
+      const pendingDelivery = requesterNotified && !wake && hasPendingRequesterDelivery(current);
+      if (!wake && !detach && !pendingDelivery) {
         return {
-          value: undefined,
+          value: cancelled
+            ? {
+                wake,
+                keepsCohort: false,
+                scope: requesterSettleWakeScope(current),
+                continuationRetired: newlyCancelled,
+              }
+            : undefined,
           ...(cancelled ? { postimages: new Map([[next.runId, next]]) } : {}),
         };
       }
@@ -146,6 +163,18 @@ export async function retireSubagentObligationsInContext(
         !requesterNotified &&
         wake?.requesterYieldBatch === true &&
         Boolean(wake.batchRunIds?.length);
+      const continuationRetired =
+        newlyCancelled ||
+        (requesterNotified && wake?.requesterYieldBatch === true) ||
+        (requesterNotified &&
+          !isSubagentDeliveryClosed(current) &&
+          !hasConsumedRequesterInput(next) &&
+          next.delivery?.status !== "delivered" &&
+          next.delivery?.disposition !== "delivered" &&
+          Boolean(wake || pendingDelivery));
+      if (pendingDelivery) {
+        next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
+      }
       if (detach) {
         next.expectsCompletionMessage = false;
         next.requesterTurnYielded = undefined;
@@ -168,7 +197,7 @@ export async function retireSubagentObligationsInContext(
         next.requesterSettleWake = undefined;
       }
       return {
-        value: { wake, keepsCohort, scope: requesterSettleWakeScope(current) },
+        value: { wake, keepsCohort, scope: requesterSettleWakeScope(current), continuationRetired },
         postimages: new Map([[next.runId, next]]),
       };
     },
@@ -214,6 +243,7 @@ export async function retireSubagentObligationsInContext(
   if (retirement && !retirement.keepsCohort) {
     await settleLastRequesterWake([entry], retirement.wake, "aborted");
   }
+  return retirement?.continuationRetired === true;
 }
 
 function isRetiredByLiveRequesterTurn(entry: SubagentRunRecord): boolean {
