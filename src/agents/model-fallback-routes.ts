@@ -1,14 +1,12 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   allowsPluginModelNormalization,
   hasExactConfiguredProviderModel,
 } from "./configured-provider-model.js";
-import { resolveConfiguredImageModelRefs } from "./image-model-config.js";
 import type {
   ModelCandidate,
   ModelFallbackCandidate,
@@ -77,7 +75,7 @@ type ImageRouteParams = {
 } & ModelManifestNormalizationContext;
 
 function collectImageCandidates(params: ImageRouteParams, independentRetries: boolean) {
-  const { primary, defaultProvider, aliasIndex } = resolveImageModelSelection(params);
+  const { primary, fallbacks, defaultProvider, aliasIndex } = resolveImageModelSelection(params);
   const { candidates, addCandidate } = createModelCandidateCollector();
 
   const resolve = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
@@ -103,7 +101,7 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
   if (first && !independentRetries) {
     addCandidate(first, origin, "resolved");
   }
-  for (const raw of resolveAgentModelFallbackValues(params.cfg?.agents?.defaults?.imageModel)) {
+  for (const raw of fallbacks) {
     const ref = resolve(raw, "configured-fallback");
     if (ref) {
       addCandidate(ref, "configured-fallback", "resolved");
@@ -124,13 +122,9 @@ export function configuredImageRoutes(cfg: OpenClawConfig) {
     if (!model) {
       return undefined;
     }
-    const imageModel = resolveConfiguredImageModelRefs({
-      cfg,
-      imageModelConfig: typeof model === "string" ? { primary: model } : model,
-    });
     const effective = {
       ...cfg,
-      agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel } },
+      agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel: model } },
     };
     return collectImageCandidates({ cfg: effective }, true);
   });

@@ -110,6 +110,48 @@ it("keeps same-model fallbacks for distinct saved accounts", () => {
 });
 
 describe("resolveImageFallbackCandidates", () => {
+  it.each([undefined, "ollama/moondream"])(
+    "reaches the configured image provider with model override %s",
+    async (modelOverride) => {
+      const baseUrl = "http://127.0.0.1:11434";
+      const cfg: OpenClawConfig = {
+        ...imageConfig({ primary: "moondream", fallbacks: ["qwen2.5vl:7b"] }),
+        models: {
+          providers: {
+            ollama: {
+              api: "ollama",
+              baseUrl,
+              models: ["moondream", "qwen2.5vl:7b"].map((id) =>
+                makeProviderModelFixture({
+                  id,
+                  provider: "ollama",
+                  api: "ollama",
+                  baseUrl,
+                  input: ["text", "image"],
+                }),
+              ),
+            },
+          },
+        },
+      };
+      const result = await runImage(cfg, undefined, {
+        modelOverride,
+        run: async (provider, model) => {
+          if (provider === "ollama" && model === "qwen2.5vl:7b") {
+            return "image description";
+          }
+          throw new Error("model unavailable");
+        },
+      });
+      expect(result).toMatchObject({
+        result: "image description",
+        provider: "ollama",
+        model: "qwen2.5vl:7b",
+        attempts: [{ provider: "ollama", model: "moondream" }],
+      });
+    },
+  );
+
   it.each([
     { kind: "override", api: undefined },
     { kind: "fallback", api: "openai-completions" },

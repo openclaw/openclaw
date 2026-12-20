@@ -8,6 +8,7 @@ import {
   resolveSubagentSpawnModelFallbacksOverride,
 } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveConfiguredImageModelRefs } from "./image-model-config.js";
 import {
   type ModelManifestNormalizationContext,
   type ModelRef,
@@ -83,7 +84,13 @@ export function resolveAllowedModelRefCore(
 export function resolveImageModelSelection(
   params: { cfg: OpenClawConfig | undefined } & ModelManifestNormalizationContext,
 ) {
-  const primary = resolveAgentModelPrimaryValue(params.cfg?.agents?.defaults?.imageModel);
+  const { primary, fallbacks = [] } = resolveConfiguredImageModelRefs({
+    cfg: params.cfg,
+    imageModelConfig: {
+      primary: resolveAgentModelPrimaryValue(params.cfg?.agents?.defaults?.imageModel),
+      fallbacks: resolveAgentModelFallbackValues(params.cfg?.agents?.defaults?.imageModel),
+    },
+  });
   let defaultProvider = DEFAULT_PROVIDER;
   if (primary?.trim()) {
     const primaryAliasIndex = buildModelAliasIndex({
@@ -105,7 +112,7 @@ export function resolveImageModelSelection(
     defaultProvider,
     manifestPlugins: params.manifestPlugins,
   });
-  return { primary, defaultProvider, aliasIndex };
+  return { primary, fallbacks, defaultProvider, aliasIndex };
 }
 
 export function resolveFallbackModelSelection(
