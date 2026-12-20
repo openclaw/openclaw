@@ -537,6 +537,45 @@ describe("WebChat message tool internal source reply", () => {
     });
   });
 
+  it("tells explicit other-session WebChat sends to remove clawhub and still blocks the retry", async () => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "webchat-clawhub-" },
+      async (state) => {
+        const sessionKey = "agent:main:webchat:dm:current";
+        const sessionId = "webchat-clawhub-session";
+        const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
+        const scope = { agentId: "main", sessionKey, sessionId, storePath };
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+        const tool = createCurrentSourceMessageTool({
+          agentSessionKey: sessionKey,
+          currentChannelId: sessionKey,
+          sessionId,
+        });
+        const send = {
+          action: "send",
+          channel: "webchat",
+          target: "agent:main:dashboard:other",
+          message: "Status update",
+        };
+        await expect(
+          tool.execute("other-session-with-clawhub", {
+            ...send,
+            clawhub: { query: "x", kind: "plugin", plugin: "x" },
+          }),
+        ).rejects.toThrow(
+          'ClawHub recommendation cards only work in the current Control UI chat. For a regular message, remove "clawhub" and keep the intended channel and target. Other WebChat sessions cannot be targeted through message.',
+        );
+        await expect(tool.execute("other-session-without-clawhub", send)).rejects.toThrow(
+          'Unknown channel "webchat"',
+        );
+        const assistants = (await loadTranscriptEvents(scope))
+          .map(readTranscriptEventMessage)
+          .filter((message) => message?.role === "assistant");
+        expect(assistants).toHaveLength(0);
+      },
+    );
+  });
+
   it("publishes the final workspace HTML as a durable attachment without granting automatic publication", async () => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "message-tool-source-html-" },

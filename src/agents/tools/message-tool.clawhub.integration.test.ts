@@ -42,7 +42,7 @@ function skill(displayName: string, ownerHandle: string, official = false) {
 }
 
 async function search(
-  clawhub: Record<string, unknown>,
+  clawhub: unknown,
   message?: string,
   workspaceDir?: string,
   sendParams: Record<string, unknown> = {},
@@ -317,4 +317,103 @@ it("rejects an exact plugin name combined with search fields", async () => {
   await expect(search({ plugin: "@openclaw/whatsapp", kind: "plugin" })).rejects.toThrow();
   expect(registry.detail).not.toHaveBeenCalled();
   expect(registry.plugins).not.toHaveBeenCalled();
+});
+
+const OFF_ROUTE_CLAWHUB_ERROR =
+  'ClawHub recommendation cards only work in the current Control UI chat. For a regular message, remove "clawhub" and keep the intended channel and target. Other WebChat sessions cannot be targeted through message.';
+const NON_SEND_CLAWHUB_ERROR =
+  'ClawHub recommendation cards require action="send". Remove "clawhub" for other actions.';
+
+it.each([
+  { query: "x", kind: "plugin", plugin: "x" },
+  { query: "placeholder", kind: "plugin" },
+])(
+  "tells explicit other-session WebChat sends with %j to remove clawhub instead of dropping destination",
+  async (clawhub) => {
+    const err = await search(clawhub, "Hello", undefined, {
+      channel: "webchat",
+      target: "agent:main:dashboard:other",
+    }).catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe(OFF_ROUTE_CLAWHUB_ERROR);
+    expect((err as Error).message).not.toMatch(/omit channel and target/i);
+    expect(registry.plugins).not.toHaveBeenCalled();
+    expect(registry.detail).not.toHaveBeenCalled();
+    expect(registry.skills).not.toHaveBeenCalled();
+  },
+);
+
+it.each([{ threadId: "other-thread" }, { replyTo: "other-msg" }, { accountId: "acct-1" }])(
+  "rejects same-session explicit WebChat sends with route override %j and clawhub",
+  async (override) => {
+    await expect(
+      search({ plugin: "@openclaw/whatsapp" }, "Hello", undefined, {
+        channel: "webchat",
+        target: "agent:main:webchat:dm:clawhub-proof",
+        ...override,
+      }),
+    ).rejects.toThrow(OFF_ROUTE_CLAWHUB_ERROR);
+    expect(registry.plugins).not.toHaveBeenCalled();
+    expect(registry.detail).not.toHaveBeenCalled();
+    expect(registry.skills).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps same-session explicit WebChat clawhub routing and validation unchanged", async () => {
+  const currentSessionRoute = {
+    channel: "webchat",
+    target: "agent:main:webchat:dm:clawhub-proof",
+  };
+  registry.detail.mockResolvedValue(remotePlugin);
+  const { recommendations } = await search(
+    { plugin: "@openclaw/whatsapp" },
+    undefined,
+    undefined,
+    currentSessionRoute,
+  );
+  expect(recommendations).toMatchObject([{ kind: "plugin", name: "WhatsApp" }]);
+  expect(registry.detail).toHaveBeenCalledTimes(1);
+
+  await expect(
+    search({ query: "x", kind: "plugin", plugin: "x" }, "Hello", undefined, currentSessionRoute),
+  ).rejects.toThrow("either query");
+  expect(registry.detail).toHaveBeenCalledTimes(1);
+  expect(registry.plugins).not.toHaveBeenCalled();
+  expect(registry.skills).not.toHaveBeenCalled();
+});
+
+it.each([
+  { label: "null", clawhub: null, extra: {} },
+  { label: "empty string", clawhub: "", extra: {} },
+  { label: "empty object", clawhub: {}, extra: {} },
+  { label: "null-prototype object", clawhub: Object.create(null), extra: {} },
+  {
+    label: "throwing getter object",
+    clawhub: {
+      get query(): string {
+        throw new Error("boom");
+      },
+    },
+    extra: { idempotencyKey: "hostile-clawhub" },
+  },
+])("rejects off-route $label clawhub shapes without dereferencing", async ({ clawhub, extra }) => {
+  await expect(
+    search(clawhub, "Hello", undefined, {
+      channel: "webchat",
+      target: "agent:main:dashboard:other",
+      ...extra,
+    }),
+  ).rejects.toThrow(OFF_ROUTE_CLAWHUB_ERROR);
+  expect(registry.plugins).not.toHaveBeenCalled();
+  expect(registry.detail).not.toHaveBeenCalled();
+  expect(registry.skills).not.toHaveBeenCalled();
+});
+
+it.each(["read", "broadcast"])("tells non-send action %s to remove clawhub", async (action) => {
+  await expect(search({ query: "whatsapp" }, undefined, undefined, { action })).rejects.toThrow(
+    NON_SEND_CLAWHUB_ERROR,
+  );
+  expect(registry.plugins).not.toHaveBeenCalled();
+  expect(registry.detail).not.toHaveBeenCalled();
+  expect(registry.skills).not.toHaveBeenCalled();
 });

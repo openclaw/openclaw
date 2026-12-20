@@ -172,4 +172,37 @@ describe("runMessageAction send validation", () => {
       payload: { sourceReply: { text: "Visible answer" } },
     });
   });
+
+  it.each([
+    { query: "x", kind: "plugin", plugin: "x" },
+    { query: "gmail", kind: "app" },
+  ])(
+    "tells external channel sends to remove clawhub %j and delivers once omitted",
+    async (clawhub) => {
+      const sentText = captureWorkspaceSend();
+      await expect(runSend({ message: "hello", clawhub })).rejects.toThrow(
+        'ClawHub recommendation cards only work in the current Control UI chat. For a regular message, remove "clawhub" and keep the intended channel and target. Other WebChat sessions cannot be targeted through message.',
+      );
+      expect(sentText).toEqual([]);
+
+      const result = await runSend({ message: "hello" });
+      expect(result).toMatchObject({ kind: "send", channel: "workspace" });
+      expect(sentText).toEqual(["hello"]);
+    },
+  );
+
+  it("tells non-WebChat internal fallback sends to remove clawhub", async () => {
+    await expect(
+      runMessageAction({
+        cfg: {},
+        action: "send",
+        params: { message: "hi", clawhub: { query: "gmail" } },
+        toolContext: { currentChannelProvider: "telegram", currentChannelId: "user:123" },
+        sessionKey: "agent:main:telegram:direct:123",
+        sourceReplyDeliveryMode: "message_tool_only",
+      }),
+    ).rejects.toThrow(
+      'ClawHub recommendation cards only work in the current Control UI chat. Remove "clawhub" for a regular message.',
+    );
+  });
 });

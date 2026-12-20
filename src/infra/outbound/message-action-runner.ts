@@ -311,7 +311,9 @@ async function handleInternalSourceReplySendAction(
       normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
       INTERNAL_MESSAGE_CHANNEL
     ) {
-      throw new Error("ClawHub recommendation cards require the current Control UI conversation.");
+      throw new Error(
+        'ClawHub recommendation cards only work in the current Control UI chat. Remove "clawhub" for a regular message.',
+      );
     }
     const { resolveClawHubRecommendations } = await loadClawHubRecommendations();
     recommendations = await resolveClawHubRecommendations({
@@ -537,7 +539,9 @@ export async function runMessageAction(
     action,
   });
   if (params.clawhub !== undefined && action !== "send") {
-    throw new Error('ClawHub recommendations require action="send".');
+    throw new Error(
+      'ClawHub recommendation cards require action="send". Remove "clawhub" for other actions.',
+    );
   }
   if (action === "broadcast") {
     return handleBroadcastAction({ ...input, agentId: resolvedAgentId }, params);
@@ -555,7 +559,7 @@ export async function runMessageAction(
   }
   if (params.clawhub !== undefined) {
     throw new Error(
-      'ClawHub recommendation cards require action="send" to the current Control UI conversation; omit channel and target.',
+      'ClawHub recommendation cards only work in the current Control UI chat. For a regular message, remove "clawhub" and keep the intended channel and target. Other WebChat sessions cannot be targeted through message.',
     );
   }
 
