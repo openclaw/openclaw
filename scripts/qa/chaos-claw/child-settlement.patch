@@ -1,5 +1,5 @@
 diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
-index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..e2c750787fe1c597c717ebffed88c7948aad408e 100644
+index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..d622e106910f2f3bba84bc1636b8de60d6c4ace3 100644
 --- a/src/gateway/server.subagent-stop-followup.product.test.ts
 +++ b/src/gateway/server.subagent-stop-followup.product.test.ts
 @@ -0,0 +1,14 @@
@@ -19,7 +19,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..e2c750787fe1c597c717ebffed88c794
 +import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 @@ -17,0 +32 @@ import {
 +  prepareSubagentRunsByRunIds,
-@@ -837,0 +853,766 @@ it("retires a yielded parent's wait without stopping its only interactive child"
+@@ -837,0 +853,774 @@ it("retires a yielded parent's wait without stopping its only interactive child"
 +
 +type BatchArm = "success" | "terminal-error" | "exact-stop";
 +const settleArms = ["terminal-error", "exact-stop"] as const;
@@ -131,10 +131,18 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..e2c750787fe1c597c717ebffed88c794
 +  const withError = (error: string | undefined) => ({...r,execution:{...r.execution,
 +    outcome:{...r.execution.outcome!,error}}});
 +  const transport = cause.code + ": " + cause.message;
-+  const projected = renderAssistantFormatFailureCopy({
-+    errorCode:cause.code, errorType:"invalid_request_error", errorMessage:transport,
-+    errorBody:JSON.stringify({code:cause.code,type:"invalid_request_error",message:cause.message}),
-+  },"format");
++  // A flat response.error is not an API envelope. Stock falls back to the
++  // transport text in that case. Keep the wrapped detail as a separate control.
++  const rejection = {code:cause.code,type:"invalid_request_error",message:cause.message};
++  const project = (body: typeof rejection | {error: typeof rejection}) =>
++    renderAssistantFormatFailureCopy({
++      errorCode:cause.code, errorType:rejection.type, errorMessage:transport,
++      errorBody:JSON.stringify(body),
++    },"format");
++  const projected = project({error:rejection});
++  const flat = project(rejection);
++  fact(flat === formatProviderRejectionMarkdown(transport) &&
++    sample(withError(flat)) === "markdown_transport" && flat !== projected, "child_error_copy_control");
 +  const coded = (message: string, code = cause.code) =>
 +    formatErrorMessageWithCode(Object.assign(new Error(message), { code }));
 +  const rendered = formatProviderRejectionMarkdown(cause.message);
