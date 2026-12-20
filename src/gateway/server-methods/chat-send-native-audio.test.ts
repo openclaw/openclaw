@@ -547,9 +547,13 @@ it.each([
   },
 );
 
-it.each(["plain", "voice"])(
-  "uses the source agent's %s replacement for a denied saved model in both picker and Send",
-  async (preferred) => {
+it.each([
+  { preferred: "plain", crossProvider: false },
+  { preferred: "voice", crossProvider: false },
+  { preferred: "voice", crossProvider: true },
+])(
+  "uses the source agent's $preferred replacement for a denied saved model in both picker and Send (cross provider: $crossProvider)",
+  async ({ preferred, crossProvider }) => {
     await withOpenClawTestState({ label: "source-agent-recording" }, async (state) => {
       const other = preferred === "plain" ? "voice" : "plain";
       const cfg = enabledConfig(state, { mode: "off" });
@@ -577,7 +581,8 @@ it.each(["plain", "voice"])(
       assert(params.attachments[0]);
       Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
       const entry = {
-        providerOverride: "fixture",
+        ...(crossProvider ? { agentRuntimeOverride: "codex" } : {}),
+        providerOverride: crossProvider ? "openai" : "fixture",
         modelOverride: "old",
         modelOverrideSource: "user" as const,
       };
@@ -609,7 +614,11 @@ it.each(["plain", "voice"])(
       expect(picker.modelSelectionPolicy?.defaultModel).toBe(`fixture/${preferred}`);
       const { result } = await prepareAttachmentFixture({
         params,
-        session: { cfg, entry, resolvedSessionModel: { provider: "fixture", model: "old" } },
+        session: {
+          cfg,
+          entry,
+          resolvedSessionModel: { provider: entry.providerOverride, model: "old" },
+        },
         admission: { operatorAuthority: authority },
         abortCleanup: () => {},
         context,

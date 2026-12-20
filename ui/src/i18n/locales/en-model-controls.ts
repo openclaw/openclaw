@@ -94,6 +94,8 @@ const enModelControls = {
       claudeCliNotReady: "These Claude CLI models aren’t available to select.",
       noPermittedModels: "No models are permitted by your admin.",
       selectionRequired: "Choose a model",
+      lockedSelection:
+        "This session is locked to an unavailable model. Start a new session with a permitted model.",
       restrictedModelsHelp: "Your admin chooses which models are available.",
       emptyModelsAction: "Manage models",
       providerModels: "{provider} models",

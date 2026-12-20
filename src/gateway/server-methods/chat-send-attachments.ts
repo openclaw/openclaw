@@ -3,6 +3,7 @@ import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { findModelCatalogEntry, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -101,6 +102,7 @@ export async function prepareChatSendAttachments(params: {
         sessionKey: session.sessionKey,
         storePath: session.storePath,
         sessionEntry,
+        turnModel: resolvedSessionModel,
         requesterProfileId:
           admission.operatorAuthority?.profileId ??
           params.client?.authenticatedUserProfile?.profileId,
@@ -134,7 +136,10 @@ export async function prepareChatSendAttachments(params: {
       }
       const { provider, model } = selection;
       const row = findModelInCatalog(models, provider, model);
-      const runtime = resolveSessionCatalogRuntime(sessionEntry);
+      const runtime =
+        provider === resolvedSessionModel.provider
+          ? resolveSessionCatalogRuntime(sessionEntry)
+          : resolveSessionRuntimeOverrideForProvider({ cfg, provider, entry: sessionEntry });
       const selected =
         isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
           ? row

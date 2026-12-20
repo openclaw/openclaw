@@ -63,7 +63,9 @@ export function resolveChatModelSetup(
       kind: "above-composer",
       text: t(
         catalog.some((entry) => entry.manualSelectionAllowed !== false)
-          ? "chat.modelControls.selectionRequired"
+          ? state.activeSession?.modelSelectionLocked
+            ? "chat.modelControls.lockedSelection"
+            : "chat.modelControls.selectionRequired"
           : "chat.modelControls.noPermittedModels",
       ),
     };

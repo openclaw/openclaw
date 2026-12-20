@@ -38,7 +38,7 @@ import { resolveOperatorRolePolicy } from "./operator-role-policy.js";
 import { SerializedJsonArray } from "./serialized-json.js";
 import type {
   ChatMetadataResult,
-  ChatMetadataSessionEntry,
+  ChatMetadataReadParams,
 } from "./server-methods/chat-metadata-contract.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { projectModelFastModeCatalog } from "./session-fast-mode-presentation.js";
@@ -140,7 +140,7 @@ export function projectOperatorModelRead<
     client: GatewayClient | null;
     agentId: string;
     catalog?: ModelCatalogEntry[];
-    sessionEntry?: ChatMetadataSessionEntry;
+    sessionEntry?: ChatMetadataReadParams["sessionEntry"];
   },
   input: T,
 ): T {
@@ -158,7 +158,13 @@ export function projectOperatorModelRead<
   }
   const policy =
     result.defaults || result.metadata
-      ? presentation.forAgent(scope.agentId, scope.catalog, scope.sessionEntry)
+      ? presentation.forAgent(scope.agentId, scope.catalog, {
+          sessionEntry: scope.sessionEntry,
+          turnModel:
+            input.sessionInfo?.modelProvider && input.sessionInfo.model
+              ? { provider: input.sessionInfo.modelProvider, model: input.sessionInfo.model }
+              : undefined,
+        })
       : undefined;
   return {
     ...result,
@@ -395,7 +401,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
     forAgent(
       agentId: string,
       catalog: ModelCatalogEntry[] = [],
-      sessionEntry?: ChatMetadataSessionEntry,
+      session?: Pick<ChatMetadataReadParams, "sessionEntry" | "turnModel">,
     ) {
       if (!policy) {
         return {
@@ -450,9 +456,12 @@ export function prepareOperatorModelPolicyPresentation(params: {
               ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
             })).allows(ref),
         });
-      const saved = sessionEntry?.modelOverride
-        ? resolveSessionModelRef(cfg, sessionEntry, agentId, { allowPluginNormalization: false })
-        : undefined;
+      const sessionEntry = session?.sessionEntry;
+      const saved =
+        session?.turnModel ??
+        (sessionEntry?.modelOverride
+          ? resolveSessionModelRef(cfg, sessionEntry, agentId, { allowPluginNormalization: false })
+          : undefined);
       const savedModelDenied = saved && !policy.allows(saved);
       const defaultModel =
         savedModelDenied && sessionEntry?.modelSelectionLocked

@@ -314,7 +314,9 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       });
     }
     const selectedAgentRuntime =
-      selectedRuntimeOverride ?? sessionRuntimeId ?? selectedEntry?.agentRuntime?.id;
+      policy?.restricted && !currentOverride
+        ? selectedEntry?.agentRuntime?.id
+        : (selectedRuntimeOverride ?? sessionRuntimeId ?? selectedEntry?.agentRuntime?.id);
     const defaultRuntime = defaultCatalogEntry?.agentRuntime?.id ?? defaultsRuntimeId;
     const pickerValue =
       modelOverrideSource === null &&

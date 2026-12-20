@@ -14,6 +14,7 @@ export const chatMetadataSessionFields = [
   "modelSelectionLocked",
   "pluginOwnerId",
   "providerOverride",
+  "parentSessionKey",
   "modelOverride",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
@@ -36,6 +37,7 @@ export type ChatMetadataReadParams = {
   storePath?: string;
   requesterProfileId?: string;
   sessionEntry?: ChatMetadataSessionEntry;
+  turnModel?: { provider: string; model: string };
   workerInference?: "worker";
   isCurrent?: () => boolean;
   assertCurrent?: () => void;

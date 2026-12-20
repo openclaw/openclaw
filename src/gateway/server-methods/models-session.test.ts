@@ -436,6 +436,70 @@ it("retains session pins independently of viewer defaults", async (f) => {
   expect(f.snapshot.authStore.profiles).toEqual({});
 });
 
+it("uses the permitted turn model for a denied inherited parent without writing a child override", async (f) => {
+  const configs: OpenClawConfig = f.config;
+  configs.agents = {
+    ...configs.agents,
+    defaults: {
+      ...configs.agents?.defaults,
+      models: { "openai/gpt-5.6-luna": {}, "openai/plain": {} },
+    },
+    entries: {
+      main: {},
+      source: { model: { primary: "openai/plain", fallbacks: ["openai/gpt-5.6-luna"] } },
+    },
+  };
+  configs.gateway = {
+    ...configs.gateway,
+    roles: {
+      default: "reader",
+      definitions: {
+        reader: {
+          agents: "*",
+          scopes: ["operator.read"],
+          sessions: { others: "none" },
+          modelPolicy: { sourceAgent: "source" },
+        },
+      },
+    },
+  };
+  await f.state.writeConfig(configs);
+  const parentSessionKey = "agent:main:parent";
+  const sessionKey = "agent:main:repository-child";
+  await f.saveSession(parentSessionKey, {
+    modelOverride: "old",
+    providerOverride: "openai",
+    modelOverrideSource: "user",
+  });
+  const child = await f.saveSession(sessionKey, { parentSessionKey });
+  const turns = new Set<string | undefined>();
+  f.context.readPreparedModelsList = async ({ readScope }) => {
+    turns.add(readScope?.turnModel?.model);
+    return {
+      models: [
+        { id: "plain", provider: "openai", name: "Plain" },
+        { id: "gpt-5.6-luna", provider: "openai", name: "Voice", input: ["text", "audio"] },
+      ],
+    };
+  };
+  const read = () => f.request({ sessionKey, view: "configured" });
+  const first = await read();
+  expect(turns).toEqual(new Set(["old"]));
+  expectReply(first, {
+    modelSelectionPolicy: { restricted: true, defaultModel: "openai/plain" },
+  });
+  await f.saveSession(parentSessionKey, {
+    modelOverride: "gpt-5.6-luna",
+    providerOverride: "openai",
+    modelOverrideSource: "user",
+  });
+  expectReply(await read(), {
+    modelSelectionPolicy: { restricted: true, defaultModel: "openai/gpt-5.6-luna" },
+  });
+  expect(turns).toEqual(new Set(["old", "gpt-5.6-luna"]));
+  expect(loadSessionEntry(child)?.modelOverride).toBeUndefined();
+});
+
 it("shares native selection revisions with rows without borrowing host auth", async (f) => {
   clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
   const sessionKey = "agent:main:harness:catalog-native:saved";

@@ -74,6 +74,7 @@ export async function readRequesterModelCatalog(params: {
       sessionKey: session.canonicalKey,
       storePath: session.readSource?.path ?? session.storePath,
       sessionEntry: session.entry,
+      turnModel: await read.resolveTurnModel(),
       requesterProfileId: authority.profileId,
       ...(workerInference ? { workerInference } : {}),
       assertCurrent: assertSessionCurrent,
@@ -161,7 +162,7 @@ export async function readRequesterModelCatalog(params: {
           scopes: authority.scopes,
           metadataSnapshot: owner.metadataSnapshot,
         })
-          ?.forAgent(params.agentId, models, scope.sessionEntry)
+          ?.forAgent(params.agentId, models, scope)
           .catalog(projected) ?? projected;
       return projectRequesterModelCatalog(
         presented,
