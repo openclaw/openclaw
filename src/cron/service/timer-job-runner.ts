@@ -241,6 +241,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
+  let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -427,6 +428,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
       onPotentialSideEffects: () => {
         hadPotentialSideEffects = true;
+        reportEffect?.();
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
@@ -505,31 +507,36 @@ async function executeJobCoreWithTimeoutUnfinalized(
     );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
-      if (first === operatorCancellationMarker) {
-        const cancelled = await createInterruptionOutcome(
-          "cancelled",
-          watchdog?.activeExecution() ?? untimedExecution,
-        );
-        return {
-          ...cancelled,
-          sessionId: settledRestartSessionId(cancelled, progress.completedCoreResult),
-          remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          ...(executionPending ? { executionSettlement } : {}),
-          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
-        };
-      }
-      const result =
-        "status" in first
-          ? first
-          : {
-              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              ...(executionPending ? { executionSettlement } : {}),
-            };
-      const outcome =
-        result.status === "error" && hadPotentialSideEffects
-          ? { ...result, hadPotentialSideEffects: true }
-          : result;
-      return { ...outcome, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
+      const cancelled = first === operatorCancellationMarker;
+      const completed = !cancelled && "status" in first;
+      const result = completed
+        ? first
+        : await createInterruptionOutcome(
+            cancelled ? "cancelled" : first,
+            watchdog?.activeExecution() ?? untimedExecution,
+            watchdog,
+          );
+      const pending = !completed && executionPending;
+      const effectReported =
+        pending &&
+        result.status === "error" &&
+        !result.hadPotentialSideEffects &&
+        !hadPotentialSideEffects
+          ? createDeferredCore()
+          : undefined;
+      reportEffect = effectReported?.resolve;
+      return {
+        ...result,
+        ...(cancelled && {
+          sessionId: settledRestartSessionId(result, progress.completedCoreResult),
+        }),
+        remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
+        ...(pending && { executionSettlement }),
+        ...(effectReported && { effectReported: effectReported.promise }),
+        ...((cancelled || result.status === "error") && hadPotentialSideEffects
+          ? { hadPotentialSideEffects: true }
+          : {}),
+      };
     } finally {
       watchdog?.dispose();
     }

@@ -131,6 +131,7 @@ export function registerCancellationReconciliationTests({
             timeoutMs: 10_000,
             assertDispatchCurrent: expect.any(Function),
             prepareDispatchCurrent: expect.any(Function),
+            onDispatch: expect.any(Function),
           });
         }
       });

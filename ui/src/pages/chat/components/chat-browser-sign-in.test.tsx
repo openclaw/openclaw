@@ -1,14 +1,17 @@
 /* @vitest-environment jsdom */
 import { createSignal } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { BrowserSignIn } from "./chat-browser-sign-in.tsx";
+import { createContext } from "../../plugins/plugins-page.test-support.ts";
+import { createChatProps } from "../chat-view.test-helpers.ts";
+import ChatBrowserSignIn from "./chat-browser-sign-in.tsx";
 
 function mount(request: Parameters<typeof createTestGatewayClient>[0], recover = () => true) {
   const sessionKey = "agent:main:chat";
@@ -16,9 +19,27 @@ function mount(request: Parameters<typeof createTestGatewayClient>[0], recover =
   const { gateway, publishEvent } = createApplicationGateway(
     createApplicationGatewaySnapshot({ client, phase: "connected" }),
   );
-  const view = mountSolid(() => (
-    <BrowserSignIn client={client} source={gateway} sessionKey={sessionKey} recover={recover()} />
-  ));
+  const history = [
+    {
+      role: "toolResult",
+      toolCallId: "browser-sign-in",
+      toolName: "browser",
+      content: "ok",
+      details: { browserTab: { target: "host", profile: "managed", targetId: "tab-1" } },
+    },
+  ];
+  const emptyHistory: unknown[] = [];
+  const chat = {
+    ...createChatProps({ sessionKey }),
+    get messages() {
+      return recover() ? history : emptyHistory;
+    },
+  };
+  onTestFinished(() => chat.transcript.dispose());
+  const provider = createSolidApplicationContextProvider(createContext(gateway));
+  const view = mountSolid(() => <ChatBrowserSignIn chat={chat} sessionKey={sessionKey} />, {
+    wrapper: provider.wrapper,
+  });
   return { view, publishEvent, sessionKey };
 }
 
