@@ -42,6 +42,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
   private readonly persistLock = createAsyncLock();
   private readonly accumulator = new SyncAccumulator();
   private savedSync: ISyncData | null = null;
+  private savedSyncDirty = false;
   private savedClientOptions: IStoredClientOpts | undefined;
   private readonly hadSavedSyncOnLoad: boolean;
   private readonly hadCleanShutdownOnLoad: boolean;
@@ -115,8 +116,9 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
       }
     };
     try {
-      if (this.savedSync) {
-        const cachedSync = syncDataToSyncResponse(this.savedSync);
+      const savedSync = this.materializeSavedSync();
+      if (savedSync) {
+        const cachedSync = syncDataToSyncResponse(savedSync);
         await this.runSyncIngress(() => handler(cachedSync, { hasSavedSync: true, cached: true }));
       }
     } catch (error) {
@@ -132,12 +134,25 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     }
   }
 
+  private materializeSavedSync(): ISyncData | null {
+    if (this.savedSyncDirty) {
+      this.savedSync = this.accumulator.getJSON();
+      this.savedSyncDirty = false;
+    }
+    return this.savedSync;
+  }
+
   override getSavedSync(): Promise<ISyncData | null> {
-    return Promise.resolve(this.savedSync ? structuredClone(this.savedSync) : null);
+    const current = this.materializeSavedSync();
+    return Promise.resolve(current ? structuredClone(current) : null);
   }
 
   override getSavedSyncToken(): Promise<string | null> {
-    return Promise.resolve(this.savedSync?.nextBatch ?? null);
+    return Promise.resolve(
+      this.savedSyncDirty
+        ? (this.accumulator.getNextBatchToken() ?? null)
+        : (this.savedSync?.nextBatch ?? null),
+    );
   }
 
   override async setSyncData(syncData: ISyncResponse): Promise<void> {
@@ -160,7 +175,8 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
 
   private acceptSyncData(syncData: ISyncResponse): void {
     this.accumulator.accumulate(syncData);
-    this.savedSync = this.accumulator.getJSON();
+    this.savedSync = null;
+    this.savedSyncDirty = true;
     this.markDirtyAndSchedulePersist();
   }
 
@@ -206,6 +222,7 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
     await this.enqueuePersistence(async () => {
       await super.deleteAllData();
       this.savedSync = null;
+      this.savedSyncDirty = false;
       this.savedClientOptions = undefined;
       this.cleanShutdown = false;
       this.dirty = false;
@@ -275,9 +292,10 @@ export class SqliteBackedMatrixSyncStore extends MemoryStore {
   private async persist(): Promise<void> {
     const store = this.requireStore();
     this.dirty = false;
+    const savedSync = this.materializeSavedSync();
     const payload: PersistedMatrixSyncStore = {
       version: MATRIX_SYNC_CACHE_VERSION,
-      savedSync: this.savedSync,
+      savedSync,
       cleanShutdown: this.cleanShutdown,
       ...(this.savedClientOptions ? { clientOptions: this.savedClientOptions } : {}),
     };
