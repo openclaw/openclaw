@@ -136,32 +136,43 @@ describe("resolveContainerHostServiceBlock", () => {
     expect(await block({ ...distroboxTestEnv, DBUS_SESSION_BUS_ADDRESS: ownBus })).toBe(undefined);
   });
 
-  it("allows a private endpoint that answers ahead of a host fallback in the bus address list", async () => {
-    setHostUserRuntime("private");
-    const env = {
-      ...distroboxTestEnv,
-      DBUS_SESSION_BUS_ADDRESS: `${boxSessionBusAddress};${hostUserBusAddress}`,
-    };
+  const privateEndpoints = [
+    ["pathname", boxSessionBusAddress],
+    ["abstract", "unix:abstract=/tmp/dbus-box"],
+  ] as const;
 
-    expect(await block(env)).toBe(undefined);
-  });
+  it.each(privateEndpoints)(
+    "allows a private %s endpoint that answers ahead of a host fallback in the bus address list",
+    async (_kind, privateEndpoint) => {
+      setHostUserRuntime("private");
+      const env = {
+        ...distroboxTestEnv,
+        DBUS_SESSION_BUS_ADDRESS: `${privateEndpoint};${hostUserBusAddress}`,
+      };
 
-  it("refuses when only the host fallback in the bus address list answers", async () => {
-    setHostUserRuntime("private");
-    const runtimeDir = distroboxTestEnv.XDG_RUNTIME_DIR;
-    resolveSystemdUserTransport.mockImplementation(async (env: NodeJS.ProcessEnv) =>
-      env.DBUS_SESSION_BUS_ADDRESS === boxSessionBusAddress
-        ? { kind: "runtime-bus", address: `unix:path=${runtimeDir}/bus`, runtimeDir }
-        : selectTestTransport(env),
-    );
+      expect(await block(env)).toBe(undefined);
+    },
+  );
 
-    const result = await block({
-      ...distroboxTestEnv,
-      DBUS_SESSION_BUS_ADDRESS: `${boxSessionBusAddress};${hostUserBusAddress}`,
-    });
+  it.each(privateEndpoints)(
+    "refuses when a private %s endpoint is silent and the host fallback answers",
+    async (_kind, privateEndpoint) => {
+      setHostUserRuntime("private");
+      const runtimeDir = distroboxTestEnv.XDG_RUNTIME_DIR;
+      resolveSystemdUserTransport.mockImplementation(async (env: NodeJS.ProcessEnv) =>
+        env.DBUS_SESSION_BUS_ADDRESS === privateEndpoint
+          ? { kind: "runtime-bus", address: `unix:path=${runtimeDir}/bus`, runtimeDir }
+          : selectTestTransport(env),
+      );
 
-    expect(result?.message).toMatch(/^Gateway install blocked: /u);
-  });
+      const result = await block({
+        ...distroboxTestEnv,
+        DBUS_SESSION_BUS_ADDRESS: `${privateEndpoint};${hostUserBusAddress}`,
+      });
+
+      expect(result?.message).toMatch(/^Gateway install blocked: /u);
+    },
+  );
 
   it("allows shells that carried container variables out to the host", async () => {
     setHostUserRuntime("absent");

@@ -32,33 +32,33 @@ function fileIdentity(file: string): string | undefined {
   }
 }
 
-function sessionBusEndpoints(address = ""): { entry: string; socket: string }[] {
-  return address.split(";").flatMap((part) => {
-    const entry = part.trim();
-    const socket = /^unix:(?:[^,]*,)*path=([^,]+)/.exec(entry)?.[1];
-    if (!socket) {
-      return [];
-    }
-    try {
-      return [{ entry, socket: decodeURIComponent(socket) }];
-    } catch {
-      return [{ entry, socket }];
-    }
-  });
+function endpointSocket(entry: string): string | undefined {
+  const socket = /^unix:(?:[^,]*,)*path=([^,]+)/.exec(entry)?.[1];
+  if (!socket) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(socket);
+  } catch {
+    return socket;
+  }
 }
 
-async function answeringSocket(env: NodeJS.ProcessEnv, address: string) {
-  const endpoints = sessionBusEndpoints(address);
-  if (endpoints.length < 2) {
-    return endpoints[0]?.socket;
+async function answeringEndpoint(env: NodeJS.ProcessEnv, address: string) {
+  const entries = address
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (entries.length < 2) {
+    return entries[0];
   }
-  for (const { entry, socket } of endpoints) {
+  for (const entry of entries) {
     const single = await resolveSystemdUserTransport({
       ...env,
       DBUS_SESSION_BUS_ADDRESS: entry,
     }).catch(() => undefined);
     if (single?.kind === "session-bus") {
-      return socket;
+      return entry;
     }
   }
   return undefined;
@@ -77,7 +77,8 @@ async function reachesHostUserManager(env: NodeJS.ProcessEnv): Promise<boolean> 
       .map((socket) => fileIdentity(`${HOST_ROOT}${socket}`))
       .filter((identity) => identity !== undefined),
   );
-  const socket = await answeringSocket(env, transport.address);
+  const endpoint = await answeringEndpoint(env, transport.address);
+  const socket = endpoint === undefined ? undefined : endpointSocket(endpoint);
   return socket !== undefined && hostRoutes.has(fileIdentity(socket) ?? "");
 }
 
