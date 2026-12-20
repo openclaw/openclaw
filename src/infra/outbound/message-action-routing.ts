@@ -283,7 +283,9 @@ export async function prepareMessageRoute(params: {
         : undefined,
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
+  const coreSend = action === "send" && requiresCoreMessageDelivery(input);
   const normalized = normalizeMessageActionInput({
+    transportTarget: coreSend || input.preparedThreadTarget !== undefined,
     action,
     args: actionParams,
     toolContext: input.toolContext,
@@ -339,7 +341,7 @@ export async function prepareMessageRoute(params: {
   const delegatesActionToGateway =
     Boolean(threadDirectoryGateway) ||
     (Boolean(input.gateway) &&
-      (action !== "send" || !requiresCoreMessageDelivery(input)) &&
+      !coreSend &&
       channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway");
   const gatewaySelectsAccount =
     delegatesActionToGateway &&
