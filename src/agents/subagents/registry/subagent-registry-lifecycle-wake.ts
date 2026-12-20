@@ -200,6 +200,10 @@ export async function retireSubagentObligationsInContext(
       if (pendingDelivery) {
         next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
       }
+      if (options.retirePendingDelivery && continuationRetired && current.killReconciliation) {
+        // A later completion must retain this decision when it replaces a provisional kill.
+        next.killReconciliation = { ...current.killReconciliation, suppressTaskDelivery: true };
+      }
       if (detach) {
         next.expectsCompletionMessage = false;
         next.requesterTurnYielded = undefined;

@@ -81,7 +81,6 @@ import * as subagentRegistry from "./subagent-registry.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByChildSessionKey as latestRun,
-  testing,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -341,10 +340,11 @@ describe("killSubagentRunAdmin", () => {
     expect(result).toEqual({ found: false, killed: false });
   });
 
-  it.each(["kept", "suppressed", "rejected", "superseded"] as const)(
+  it.each(["kept", "suppressed", "rejected", "superseded", "claimed", "callback failed"] as const)(
     "preserves a pending cancellation notice unless suppression succeeds (%s)",
     async (mode) => {
       const suppressTaskDelivery = mode !== "kept";
+      const retired = mode === "suppressed" || mode === "callback failed";
       const endedAt = Date.now() - 1_000;
       const { run, storePath, childSessionKey } = await storedRun("pending-cancellation-notice", {
         ...adminOwner,
@@ -360,6 +360,15 @@ describe("killSubagentRunAdmin", () => {
       const notice = reserveSessionControllerSource(run.requesterSessionKey, {
         sourceTurnId: subagentCompletionSourceId(run),
         policy: { mode: "followup" },
+        ...(mode === "callback failed"
+          ? {
+              adapter: {
+                cancel: () => {
+                  throw new Error("notice callback failed");
+                },
+              },
+            }
+          : {}),
         target: captureSessionTarget({
           storeScope: run.requesterStorePath ?? storePath,
           physicalStorePath: run.requesterStorePath,
@@ -368,6 +377,7 @@ describe("killSubagentRunAdmin", () => {
           incarnation: "requester-notice",
         }),
       });
+      const claim = mode === "claimed" ? tryClaimSessionControllerTask(notice) : undefined;
       if (mode === "rejected") {
         fixture.rejectRegistryWrites(
           (row) => row.delivery?.status === "not_required",
@@ -397,20 +407,43 @@ describe("killSubagentRunAdmin", () => {
         expect(hasSubagentControllerInput(run)).toBe(true);
         const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery });
         expect(result).toMatchObject({ found: true, killed: false });
-        expect(notice.abortSignal.aborted).toBe(mode === "suppressed");
+        expect(notice.abortSignal.aborted).toBe(retired);
         if (mode === "rejected") {
           expect(result).toMatchObject({
             error: expect.stringContaining("notice retirement rejected"),
           });
         }
-        if (mode !== "suppressed") {
+        if (!retired) {
           expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
           expect(subagentRuns.get(run.runId)?.killReconciliation?.suppressTaskDelivery).not.toBe(
             true,
           );
           expect(result).not.toHaveProperty("continuationRetired");
+        } else {
+          expect(subagentRuns.get(run.runId)?.killReconciliation?.suppressTaskDelivery).toBe(true);
+        }
+        if (mode === "callback failed") {
+          expect(result).toMatchObject({ error: expect.stringContaining("withdrawal") });
+          await subagentRegistry.completeSubagentRunWithRecovery(
+            {
+              runId: run.runId,
+              expectedEntry: subagentRuns.get(run.runId)!,
+              endedAt: endedAt + 1,
+              outcome: { status: "ok" },
+              reason: SUBAGENT_ENDED_REASON_COMPLETE,
+              triggerCleanup: false,
+              suppressSessionEffects: true,
+              terminalReply: { disposition: "visible", text: "late completion" },
+            },
+            "notice-after-withdrawal",
+          );
+          expect(subagentRuns.get(run.runId)?.suppressCompletionDelivery).toBe(true);
         }
       } finally {
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
         retireSessionControllerInput(notice);
         await notice.settlement.promise;
       }
@@ -542,6 +575,7 @@ describe("killSubagentRunAdmin", () => {
   it.each([
     "before write",
     "lost receipt",
+    "live sibling",
     "readback retry",
     "publication refused",
     "withdrawal callback",
@@ -558,7 +592,36 @@ describe("killSubagentRunAdmin", () => {
     });
     const failure = new SqliteWorkerError("withdrawal outcome unknown", "outcome-unknown");
     const uncertain =
-      fault === "before write" || fault === "lost receipt" || fault === "readback retry";
+      fault === "before write" ||
+      fault === "lost receipt" ||
+      fault === "readback retry" ||
+      fault === "live sibling";
+    const sibling =
+      fault === "live sibling"
+        ? (
+            await storedRun("readback-sibling", {
+              ...adminOwner,
+              endedAt,
+              endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+              outcome: { status: "ok" },
+              expectsCompletionMessage: true,
+              completion: { required: true, resultText: "sibling reply", capturedAt: endedAt },
+              delivery: { status: "pending" },
+            })
+          ).run
+        : undefined;
+    if (sibling) {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: run.requesterSessionKey },
+        {
+          sessionId: "withdrawal-recovery",
+          lifecycleRevision: "requester-revision",
+          updatedAt: Date.now(),
+        },
+      );
+      fixture.announce.mockResolvedValue("delivered");
+      expect(subagentRuns.isCompletionAuthorityRetired(sibling)).toBe(false);
+    }
     let readbackFailed = false;
     const restore = registryPersistence.restoreUncertainSubagentWrites;
     using readbackFault = new DisposableStack();
@@ -591,7 +654,10 @@ describe("killSubagentRunAdmin", () => {
                 throw failure;
               }
               const value = await scope.execute(command, executeOptions);
-              if (selected && (fault === "lost receipt" || fault === "readback retry")) {
+              if (
+                selected &&
+                (fault === "lost receipt" || fault === "readback retry" || fault === "live sibling")
+              ) {
                 faulted = true;
                 if (!admission?.committed) {
                   throw new Error("Expected a native committed receipt");
@@ -700,13 +766,21 @@ describe("killSubagentRunAdmin", () => {
         if (fault === "readback retry") {
           await vi.waitFor(() => expect(readbackFailed).toBe(true));
           expect(input.withdrawalHolds).toBe(1);
-          await testing.runSweeperTickForTests();
         }
-        await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 5_000 });
+        await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 10_000 });
       } else {
         await restoreSubagentRunsFromDisk({ runs: subagentRuns });
       }
       restored = true;
+      if (sibling) {
+        expect(subagentRuns.isCompletionAuthorityRetired(sibling)).toBe(false);
+        subagentRegistry.resumeSubagentRun(sibling.runId);
+        await vi.waitFor(() =>
+          expect(fixture.announce).toHaveBeenCalledWith(
+            expect.objectContaining({ childSessionKey: sibling.childSessionKey }),
+          ),
+        );
+      }
       const committed = fault !== "before write";
       expect(input.withdrawalHolds).toBe(0);
       expect(input.abortSignal.aborted).toBe(committed);

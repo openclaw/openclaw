@@ -591,7 +591,22 @@ export function restoreUncertainSubagentWrites(runs: Map<string, SubagentRunReco
     ) {
       const context = captureOpenClawStateWorkerContext();
       if (matchesSource(pending, context.admission)) {
-        return restoreSubagentRunsFromDisk({ runs, context });
+        // Unlike startup restore, readback must preserve live completion custody outside the write.
+        return withSubagentRegistryRestore(context, async () => {
+          const selected = [...pendingWrites].filter(
+            (write) => write.uncertain && matchesSource(write, context.admission),
+          );
+          const runIds = [...new Set(selected.flatMap((write) => [...write.runIds]))];
+          const restored = await readFullSubagentRuns(
+            context,
+            { kind: "ids", runIds },
+            { current: true },
+          );
+          assertSubagentRegistryWriteSourceCurrent(context);
+          reconcileRetiredSubagentRegistryWrites(runs, restored, selected);
+          publishSubagentRunsAfterAtomicStore(runs, runIds, context.admission.databasePath)();
+          return restored.size;
+        });
       }
     }
   }
@@ -661,9 +676,10 @@ async function withSubagentRegistryRestore<T>(
 function reconcileRetiredSubagentRegistryWrites(
   runs: Map<string, SubagentRunRecord>,
   restored: ReadonlyMap<string, SubagentRunRecord>,
+  selected: Iterable<PendingRegistryWrite> = pendingWrites,
 ): void {
   const { admission } = captureOpenClawStateWorkerContext();
-  for (const pending of pendingWrites) {
+  for (const pending of selected) {
     if (!pending.uncertain || !matchesSource(pending, admission)) {
       continue;
     }

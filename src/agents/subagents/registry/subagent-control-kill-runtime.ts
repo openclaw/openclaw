@@ -128,6 +128,7 @@ export async function mutateSubagentRunForKill(
       : { killed: false };
     if (
       !retired.error &&
+      (!params.suppressTaskDelivery || retired.continuationRetired === true) &&
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
     ) {
