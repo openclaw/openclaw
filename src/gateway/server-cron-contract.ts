@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronJobScratchState, CronJobScratchWriteResult } from "../cron/scratch-contract.js";
 import type { CronServiceContract } from "../cron/service-contract.js";
-import type { CronJob, CronStoredJob } from "../cron/types.js";
+import type { CronJob, CronJobPatch, CronStoredJob } from "../cron/types.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import type { CronExitWatchers } from "./cron-exit-watchers.js";
 
@@ -10,6 +10,7 @@ export type GatewayCronServiceContract = CronServiceContract & {
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean;
   /** Records an automation review; an offer survives only while the job keeps that definition. */
   recordReview(id: string, review: NonNullable<CronStoredJob["state"]["review"]>): Promise<void>;
+  resolveLastDeliveryChannel?(job: CronStoredJob, patch: CronJobPatch): Promise<string | undefined>;
   getStoreKey?(): string;
   quiesceJobs(
     jobs: readonly { id: string; revision: string }[],

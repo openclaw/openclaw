@@ -363,6 +363,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         defaultAgentId: context.cron.getDefaultAgentId(),
         currentJob: jobToUpdate,
         patch: definitionPatch,
+        lastChannel: await context.cron.resolveLastDeliveryChannel?.(jobToUpdate, definitionPatch),
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });

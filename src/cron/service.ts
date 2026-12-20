@@ -291,6 +291,10 @@ export class CronService implements CronServiceContract {
     await streamOps.updateExternalCounters(this.state, id, counters);
   }
 
+  resolveLastDeliveryChannel(job: CronStoredJob, patch: CronJobPatch) {
+    return mutationOps.resolveLastCronChannel(this.state, job, patch);
+  }
+
   getDefaultAgentId(): string | undefined {
     return this.state.deps.resolveDefaultAgentId
       ? this.state.deps.resolveDefaultAgentId()
