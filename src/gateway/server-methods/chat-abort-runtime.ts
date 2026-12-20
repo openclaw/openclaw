@@ -285,9 +285,11 @@ export async function abortChatRunsForSessionKeyWithPartials(
   const preparedEarly = Boolean(params.cascadeDescendants && !plan.canCascade && prepare);
   try {
     if (preparedEarly) {
+      params.markPhase?.("prepare");
       await prepare?.();
     }
     if (params.cascadeDescendants && plan.canCascade) {
+      params.markPhase?.("descendants");
       descendants = await abortControlledSubagents({
         cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
         sessionKey: params.sessionKey,
@@ -310,6 +312,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
       });
     } else {
       if (prepare && !preparedEarly) {
+        params.markPhase?.("prepare");
         await prepare();
       }
       const custody = params.announceRunStopped
@@ -326,6 +329,9 @@ export async function abortChatRunsForSessionKeyWithPartials(
           )
         : undefined;
       plan.abort();
+      if (custody) {
+        params.markPhase?.("descendants");
+      }
       for (const runId of custody ? [...result.runIds] : []) {
         const next = await abortControlledSubagents({
           cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),

@@ -1,4 +1,7 @@
-import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import {
+  captureSessionMcpRuntimeRetirement,
+  startSessionMcpRuntimeRetirement,
+} from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -155,18 +158,7 @@ export async function stopExactClientRun(params: {
     }
   }
   if (result.aborted) {
-    const retired = await Promise.allSettled(
-      mcpRetirements.map((retirement) => retirement.retire(() => {})),
-    );
-    const errors = retired.flatMap((entry) => (entry.status === "rejected" ? [entry.reason] : []));
-    if (errors.length) {
-      result.failure = {
-        error: new AggregateError(
-          [...(result.failure ? [result.failure.error] : []), ...errors],
-          "Stopped MCP runtime cleanup failed",
-        ),
-      };
-    }
+    mcpRetirements.forEach(startSessionMcpRuntimeRetirement);
   }
   return result;
 }

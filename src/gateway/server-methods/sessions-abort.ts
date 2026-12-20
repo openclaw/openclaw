@@ -358,7 +358,14 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) => matchesGateway(ref.input))
         : [],
     );
-    const preAbortDedupe = new Map(context.dedupe);
+    const dedupeKeyForRun = (runId: string) =>
+      `${preAbortRuns.get(runId)?.adapter.kind === "agent" ? "agent" : "chat"}:${runId}`;
+    const preAbortDedupe = new Map(
+      [...preAbortRuns.keys()].map((runId) => {
+        const dedupeKey = dedupeKeyForRun(runId);
+        return [dedupeKey, context.dedupe.get(dedupeKey)] as const;
+      }),
+    );
     const preAbortSessions = new Map(
       [...preAbortRuns].map(([runId, entry]) => [
         runId,
@@ -418,9 +425,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         (p.clearQueued === true || canonicalKey === "global")
       ) {
         assertAbortCurrent();
-        await retireSessionMcpRuntime({
+        void retireSessionMcpRuntime({
           sessionId: persistedSessionId,
           reason: "session-stop",
+          onError: (error) =>
+            context.logGateway.warn(`session stop MCP cleanup failed: ${String(error)}`),
         });
       }
       if (loadedSession && stoppedYields.size) {
@@ -520,8 +529,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
               const endedAt = Date.now();
               const abortedRun = preAbortRuns.get(firstAbortedRunId);
               const runKind = abortedRun?.adapter.kind;
-              const dedupePrefix = runKind === "agent" ? "agent" : "chat";
-              const dedupeKey = `${dedupePrefix}:${firstAbortedRunId}`;
+              const dedupeKey = dedupeKeyForRun(firstAbortedRunId);
               if (context.dedupe.get(dedupeKey) !== preAbortDedupe.get(dedupeKey)) {
                 return;
               }
