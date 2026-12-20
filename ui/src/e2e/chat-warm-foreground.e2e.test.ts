@@ -13,12 +13,25 @@ import {
 } from "./chat-flow.test-support.ts";
 import { modelPicker, runtimeModel } from "./chat-runtime-fixtures.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import { holdModuleResponse } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
-  it("sends and renders a queued reply before loading unused composer menus", async () => {
+  it.each(["save-data", "idle"])("keeps menus out of queued chat boot (%s)", async (mode) => {
     await suite.withPage({ viewport: { width: 412, height: 860 } }, async ({ page }) => {
+      const idleManifest =
+        mode === "idle"
+          ? await holdModuleResponse(page, /\/assets\/navigation-preloads-[\w-]+\.json$/u)
+          : undefined;
+      if (!idleManifest) {
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "connection", {
+            configurable: true,
+            value: Object.assign(new EventTarget(), { saveData: true, effectiveType: "4g" }),
+          });
+        });
+      }
       const menu = controlUiE2eBuiltModuleRequest(
         "ui/src/pages/chat/components/chat-composer-emoji-engine.ts",
       );
@@ -77,12 +90,24 @@ suite.define(() => {
       });
       await page.getByText("Checking departure times", { exact: true }).first().waitFor();
       expect(await reads()).toEqual(before);
+      if (idleManifest) {
+        await idleManifest.request;
+        expect(menuRequests).toBe(0);
+        const warmed = page.waitForResponse(menu);
+        idleManifest.release();
+        expect((await warmed).ok()).toBe(true);
+        expect(await reads()).toEqual(before);
+      }
       await gateway.emitChatFinal({ runId, text: reply });
       await expectBrowser(page.locator(".chat-group.assistant").getByText(reply)).toBeVisible();
       await gateway.waitForRequest("models.list", { after: before[0] });
       await gateway.waitForRequest("sessions.list", { after: before[3] });
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      expect(menuRequests).toBe(0);
+      if (idleManifest) {
+        expect(menuRequests).toBe(1);
+      } else {
+        expect(menuRequests).toBe(0);
+      }
       await composer.pressSequentially(":smi");
       await expectBrowser(page.getByRole("listbox", { name: /emoji/i })).toBeVisible();
       expect(menuRequests).toBeGreaterThan(0);
