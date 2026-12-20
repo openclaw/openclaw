@@ -10,10 +10,18 @@ export const TRAJECTORY_SNAPSHOT_FRAGMENT = "model.snapshot.fragment";
 
 type SerializedEvent = { event: TrajectoryEvent; line: string; lineBytes: number };
 
+export function encodeTrajectorySnapshotMessages(snapshot: unknown[]) {
+  return snapshot.map((value) => {
+    const json = JSON.stringify(value) ?? "null";
+    return { value, json, bytes: Buffer.byteLength(json) };
+  });
+}
+
 export function fragmentTrajectorySnapshot(
   event: TrajectoryEvent,
   originalBytes: number,
   maxCaptureBytes: number,
+  encodedMessages?: ReturnType<typeof encodeTrajectorySnapshotMessages>,
 ): SerializedEvent[] | undefined {
   const captureLimit = Math.min(maxCaptureBytes, TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES);
   const snapshot = event.data?.messagesSnapshot;
@@ -28,10 +36,7 @@ export function fragmentTrajectorySnapshot(
     return undefined;
   }
   const id = randomUUID();
-  const messages = snapshot.map((value) => {
-    const json = JSON.stringify(value) ?? "null";
-    return { value, json, bytes: Buffer.byteLength(json) };
-  });
+  const messages = encodedMessages ?? encodeTrajectorySnapshotMessages(snapshot);
   let integrityToken = "0".repeat(64);
   const fragment = (chunk: unknown[], index: number, count: number): TrajectoryEvent => ({
     ...event,
