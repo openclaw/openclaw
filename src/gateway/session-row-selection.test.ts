@@ -529,6 +529,68 @@ it("filters active sentinels only after selecting their physical store winner", 
   });
 });
 
+it("selects active lists from running keys without a full-scope build", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    const projection = createSessionRowProjectionFixture({ cfg, store: {} });
+    const rows = Array.from({ length: 50 }, (_, index) => {
+      const key = `agent:main:dashboard:idle-${index}`;
+      const entry = { sessionId: `idle-${index}`, updatedAt: index + 1 };
+      return {
+        ...createSessionRow(
+          { key, agentId: "main", storeTarget: { agentId: "main", storePath: "primary" } },
+          entry,
+        ),
+        entry,
+      };
+    });
+    let fullScans = 0;
+    projection.selectEntries = (query) => {
+      const identities = query?.candidateSessionIdsOrKeys;
+      if (identities) {
+        return rows.filter((row) => identities.has(row.key) || identities.has(row.entry.sessionId));
+      }
+      fullScans++;
+      return rows;
+    };
+    projection.state.scope = () => ({
+      targets: [{ agentId: "main", storePath: "primary" }],
+      paths: new Map([["primary", 0]]),
+      path: "primary",
+      agentId: undefined,
+      configuredAgentIds: new Set(["main"]),
+      ownerAgentIds: new Set(["main"]),
+    });
+    const registration = registerRpcSourceForTest({
+      storeScope: "primary",
+      runId: "idle-7",
+      agentId: "main",
+      sessionId: "idle-7",
+      sessionKey: "agent:main:dashboard:idle-7",
+    });
+    const release = await claimRpcSourceForTest(registration.entry!);
+    const list = (activeOnly: boolean) =>
+      filterAndSortSessionEntries(
+        prepareProjectedSessionList({
+          projection,
+          context: requestContext(cfg),
+          opts: { activeOnly, configuredAgentsOnly: true, limit: 100 },
+          now: Date.now(),
+          metadataPrepared: true,
+        }).filters,
+      ).map(([, entry]) => entry.sessionId);
+    try {
+      expect(list(true)).toEqual(["idle-7"]);
+      expect(fullScans).toBe(0);
+      expect(list(false)).toHaveLength(50);
+    } finally {
+      release();
+      registration.cleanup();
+      projection.dispose();
+    }
+  });
+});
+
 it("rejects duplicate ordinary keys introduced after store admission before filtering or pagination", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg = { agents: { entries: { main: {} } } };

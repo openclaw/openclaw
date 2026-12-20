@@ -414,6 +414,10 @@ export class GatewayBrowserClient {
     return this.#offlineStorageRetired;
   }
 
+  inheritFeatureCatalog(previous: GatewayBrowserClient) {
+    this.#helloFeatureCatalog = previous.#helloFeatureCatalog;
+  }
+
   get offlineRecoveryScope(): string | undefined {
     return this.#opts.offlineRecoveryScope;
   }

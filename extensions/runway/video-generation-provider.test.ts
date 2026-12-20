@@ -160,6 +160,41 @@ it.each([
   );
 });
 
+it.each([
+  ["gen4.5", true, 1],
+  ["gen4_turbo", true, 1],
+  ["gen4.5", false, 1],
+  ["gen4.5", true, 1.2],
+  ["gen4.5", true, 2],
+] as const)(
+  "reports the submitted duration for %s (image: %s, requested: %ss)",
+  async (model, image, durationSeconds) => {
+    mockSuccessfulTask();
+    const result = await generateVideoRuntime(
+      {
+        cfg: {},
+        prompt,
+        modelOverride: `runway/${model}`,
+        durationSeconds,
+        ...(image ? { inputImages: [{ url: "https://example.com/frame.png" }] } : {}),
+      },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+      duration: 2,
+    });
+    expect(result.normalization?.durationSeconds).toEqual(
+      durationSeconds === 2 ? undefined : { requested: durationSeconds, applied: 2 },
+    );
+    if (durationSeconds !== 2) {
+      expect(result.metadata).toMatchObject({
+        requestedDurationSeconds: durationSeconds,
+        normalizedDurationSeconds: 2,
+      });
+    }
+  },
+);
+
 it("reports the requested duration as ignored for Aleph 2 edits", async () => {
   mockSuccessfulTask();
   const result = await generateVideoRuntime(

@@ -784,7 +784,7 @@ private fun VoiceSettingsScreen(
             val checked by viewModel.talkChimeEnabled(cue).collectAsState()
             val (title, subtitle) =
               when (cue) {
-                TalkChime.Listening -> nativeString("Listening") to nativeString("When Talk first opens the microphone.")
+                TalkChime.Listening -> nativeString("Listening") to nativeString("When Talk starts listening or you say a wake word and a command.")
                 TalkChime.CallEnd -> nativeString("Call end") to nativeString("When a call ends normally.")
                 TalkChime.ReadyForReply -> nativeString("Ready for reply") to nativeString("After a spoken reply in turn-based Talk. Realtime Talk is always listening.")
               }

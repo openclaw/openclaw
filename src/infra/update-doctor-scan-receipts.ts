@@ -21,7 +21,7 @@ export const UpdateDoctorHistoricalScansSchema = z
   .max(128);
 export type UpdateDoctorHistoricalScans = z.infer<typeof UpdateDoctorHistoricalScansSchema>;
 
-function observeFileFamily(pathname: string): string {
+export function observeFileFamily(pathname: string): string {
   return JSON.stringify(
     ["", "-wal", "-journal"].map((suffix) => {
       const file = fs.statSync(pathname + suffix, { bigint: true, throwIfNoEntry: false });

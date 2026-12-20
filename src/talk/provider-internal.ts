@@ -29,6 +29,8 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   initialGreetingUnavailableReason?: string;
   handlesAgentConsult?: boolean;
   supportsGatewayControl?: boolean;
+  /** A non-default browser signaling protocol must be advertised by the connecting client. */
+  browserSessionProtocol?: string;
 };
 
 export function resolveRealtimeVoiceProviderBrain(
