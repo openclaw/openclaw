@@ -183,7 +183,7 @@ export function createPluginLanding(params: {
     startup.hash ||
     (startup.pathname !== basePath && startup.pathname !== `${basePath}/`)
   ) {
-    return;
+    return undefined;
   }
   let eligible = true;
   let active = false;
@@ -195,7 +195,7 @@ export function createPluginLanding(params: {
   listen(signal, "abort", stop, { once: true });
   return {
     cancel,
-    async offer(page: PluginLanding) {
+    offer: async (page: PluginLanding) => {
       await params.setupDecision;
       if (!eligible) {
         return;
