@@ -76,7 +76,9 @@ it("limits source checks to the open scribe and checks every source again on ret
   const granola = { installed: true, enabled: true, authorized: false };
   const { calls, ui, render } = fixture({ granola });
   const inspections = () =>
-    calls.flatMap(([method, params]) => (method === "plugins.inspect" ? [params?.pluginId] : []));
+    calls.flatMap(([method, params]) =>
+      method === "plugins.inspect" ? [String(params?.pluginId)] : [],
+    );
 
   ui.s.scribe = "granola";
   expect((await render()).textContent).toContain("its connection isn’t ready");
