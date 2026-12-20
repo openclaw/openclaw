@@ -10,6 +10,7 @@ import {
   createSessionManagementE2eSuite,
   installMockGateway,
 } from "./session-management.test-support.ts";
+import { createUpdateRunFixture } from "./update-run.test-support.ts";
 
 const suite = createSessionManagementE2eSuite(true);
 
@@ -54,6 +55,28 @@ suite.define(() => {
         await toast.getByRole("link", { name: "Open session" }).hover();
         await closeChatDetails(page);
         expect(await right()).toBeCloseTo(20, 0);
+      },
+    );
+  });
+
+  it("keeps a running update inside both phone gutters", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, reducedMotion: "reduce", locale: "en-US" },
+      async ({ page }) => {
+        const initial = createUpdateRunFixture();
+        const run = { ...initial, origin: { ...initial.origin, noticeSurface: "app" as const } };
+        await installMockGateway(page, {
+          methodResponses: {
+            "update.status": { activeRun: run },
+            "update.runs.get": { run },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+        const toast = page.locator(".app-toast-lane--top-right > .app-toast");
+        await expectBrowser(toast).toContainText("Updating OpenClaw…");
+        const bounds = await toast.boundingBox();
+        expect(bounds?.x).toBeCloseTo(12, 0);
+        expect(bounds?.width).toBeCloseTo(366, 0);
       },
     );
   });
