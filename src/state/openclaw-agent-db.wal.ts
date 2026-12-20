@@ -10,9 +10,9 @@ import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "./openclaw-agent-db-resources.js";
 import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 
-function readWalFileBytes(databasePath: string): number {
+async function readWalFileBytes(databasePath: string): Promise<number> {
   try {
-    return fs.statSync(`${databasePath}-wal`).size;
+    return (await fs.promises.stat(`${databasePath}-wal`)).size;
   } catch {
     return 0;
   }
@@ -52,52 +52,53 @@ export function registerOpenClawAgentWalMaintenance(
         return undefined;
       }
       const release = retainAgentDatabase(database.db);
-      const walBytes = Math.max(
-        request.checkpoint?.health.walBytes ?? 0,
-        readWalFileBytes(database.path),
-      );
-      const emergencyWalPressure = walBytes >= EMERGENCY_SQLITE_WAL_BYTES;
-      const active = runOpenClawAgentWorkerWrite(
-        options,
-        async () => {
-          assertCurrent();
-          unregister = registerOpenClawAgentDatabaseAsyncResource({
-            ...options,
-            revoke: cancel,
-            async close() {
-              cancel();
-              await pending?.catch(() => {});
-            },
-          });
-          const { captureOpenClawAgentDatabaseExecution } =
-            await import("./openclaw-agent-execution.js");
-          assertCurrent();
-          const execution = captureOpenClawAgentDatabaseExecution(options, { expectedIdentity });
-          try {
-            const result = await execution.runExisting(
-              createSessionWorkerExecutionSource(
-                assertCurrent,
-                "Agent WAL maintenance authority expired",
-              ),
-              (worker) =>
-                worker.execute({
-                  type: "database.walMaintenance",
-                  input: emergencyWalPressure ? { ...request, emergency: true } : request,
-                }),
-            );
-            assertCurrent();
-            execution.assertCurrent();
-            return result;
-          } finally {
-            await execution.release();
-          }
-        },
-        undefined,
-        controller.signal,
-        emergencyWalPressure ? undefined : "background",
-      );
-      pending = active;
       try {
+        const emergencyWalPressure =
+          (request.checkpoint?.health.walBytes ?? 0) >= EMERGENCY_SQLITE_WAL_BYTES ||
+          (await readWalFileBytes(database.path)) >= EMERGENCY_SQLITE_WAL_BYTES;
+        if (controller.signal.aborted) {
+          return undefined;
+        }
+        const active = runOpenClawAgentWorkerWrite(
+          options,
+          async () => {
+            assertCurrent();
+            unregister = registerOpenClawAgentDatabaseAsyncResource({
+              ...options,
+              revoke: cancel,
+              async close() {
+                cancel();
+                await pending?.catch(() => {});
+              },
+            });
+            const { captureOpenClawAgentDatabaseExecution } =
+              await import("./openclaw-agent-execution.js");
+            assertCurrent();
+            const execution = captureOpenClawAgentDatabaseExecution(options, { expectedIdentity });
+            try {
+              const result = await execution.runExisting(
+                createSessionWorkerExecutionSource(
+                  assertCurrent,
+                  "Agent WAL maintenance authority expired",
+                ),
+                (worker) =>
+                  worker.execute({
+                    type: "database.walMaintenance",
+                    input: emergencyWalPressure ? { ...request, emergency: true } : request,
+                  }),
+              );
+              assertCurrent();
+              execution.assertCurrent();
+              return result;
+            } finally {
+              await execution.release();
+            }
+          },
+          undefined,
+          controller.signal,
+          emergencyWalPressure ? undefined : "background",
+        );
+        pending = active;
         return await active;
       } finally {
         release();

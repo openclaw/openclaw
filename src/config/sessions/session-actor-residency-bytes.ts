@@ -12,7 +12,6 @@ const MEDIUM_HOST_MEMORY_BYTES = 8 * GIB;
 const LARGE_HOST_MEMORY_BYTES = 64 * GIB;
 const MAX_WORKER_HEAP_FRACTION = 16;
 const MAX_ESTIMATE_DEPTH = 24;
-const DEPTH_CAP_BYTES = 1024;
 
 const cachedRowBytes = new WeakMap<object, number>();
 
@@ -37,12 +36,27 @@ export function resolveSessionActorResidencyBudgetBytes(): number {
   return hostTierBytes;
 }
 
-function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): number {
+function estimateDeepValueBytes(value: object, seen?: Set<object>): number {
+  const visited = seen ?? new Set<object>();
+  const pending = [value];
+  let total = 0;
+  while (pending.length) {
+    total += estimateValueBytes(pending.pop(), MAX_ESTIMATE_DEPTH - 1, visited, pending);
+  }
+  return total;
+}
+
+function estimateValueBytes(
+  value: unknown,
+  depth: number,
+  seen?: Set<object>,
+  pending?: object[],
+): number {
   if (value === null || value === undefined) {
     return 8;
   }
   if (typeof value === "string") {
-    return 32 + value.length * (/[\u0100-\u{10ffff}]/u.test(value) ? 2 : 1);
+    return 32 + (value.length < 64 ? value.length * 2 : Buffer.byteLength(value, "utf8"));
   }
   const kind = typeof value;
   if (kind === "number" || kind === "boolean" || kind === "bigint" || kind === "symbol") {
@@ -52,7 +66,11 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
     return 64;
   }
   if (depth >= MAX_ESTIMATE_DEPTH) {
-    return DEPTH_CAP_BYTES;
+    if (!pending) {
+      return estimateDeepValueBytes(value, seen);
+    }
+    pending.push(value);
+    return 0;
   }
   if (seen) {
     if (seen.has(value)) {
@@ -69,7 +87,7 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
   if (Array.isArray(value)) {
     let total = 64 + value.length * 8;
     for (const item of value) {
-      total += estimateValueBytes(item, depth + 1, seen);
+      total += estimateValueBytes(item, depth + 1, seen, pending);
     }
     return total;
   }
@@ -78,15 +96,15 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
     for (const [entryKey, entryValue] of value) {
       total +=
         16 +
-        estimateValueBytes(entryKey, depth + 1, seen) +
-        estimateValueBytes(entryValue, depth + 1, seen);
+        estimateValueBytes(entryKey, depth + 1, seen, pending) +
+        estimateValueBytes(entryValue, depth + 1, seen, pending);
     }
     return total;
   }
   if (value instanceof Set) {
     let total = 96;
     for (const entryValue of value) {
-      total += estimateValueBytes(entryValue, depth + 1, seen);
+      total += 16 + estimateValueBytes(entryValue, depth + 1, seen, pending);
     }
     return total;
   }
@@ -97,7 +115,7 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
   let total = 64;
   for (const key in record) {
     if (Object.hasOwn(record, key)) {
-      total += 24 + key.length + estimateValueBytes(record[key], depth + 1, seen);
+      total += 24 + key.length + estimateValueBytes(record[key], depth + 1, seen, pending);
     }
   }
   return total;

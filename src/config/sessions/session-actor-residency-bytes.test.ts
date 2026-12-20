@@ -230,6 +230,22 @@ describe("session actor residency budget and byte estimator", () => {
     expect(residency.get("agent:main:second")).toBe(second);
   });
 
+  it("counts payloads beyond the recursive limit and terminates on deep cycles", () => {
+    const actor = makeActorState("agent:main:deep-cycle");
+    const leaf: Record<string, unknown> = {};
+    let root = leaf;
+    for (let i = 0; i < 10000; i++) {
+      root = { child: root };
+    }
+    Object.assign(actor.hot.entry!, { metadata: root });
+    const empty = estimateSessionActorStoredStateBytes(actor);
+    leaf.payload = new Map([["data", new Set([["x".repeat(2 * MIB), new Uint8Array(1024)]])]]);
+    const full = estimateSessionActorStoredStateBytes(actor);
+    expect(full - empty).toBeGreaterThanOrEqual(2 * MIB + 1024);
+    leaf.parent = root;
+    expect(estimateSessionActorStoredStateBytes(actor) - full).toBeLessThan(128);
+  });
+
   it("bounds deeply nested metadata without misclassifying small actors as oversized", () => {
     let nested: Record<string, unknown> = { leaf: "ok" };
     for (let depth = 0; depth < 30; depth++) {
