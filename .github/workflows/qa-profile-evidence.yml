@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 25c5187b6b08e42dc1efc2f35d6e3b575bac2220 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == a7506427cd6e4113bb3c9589b445268ce2b7c948 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-pr-qualification"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -901,7 +901,7 @@ jobs:
           test -z "$(git ls-files --unmerged)"
           git diff --exit-code --quiet HEAD
           test "$(git ls-files -s -- "$file" | cut -d' ' -f1)" = 100644
-          printf '%s  %s\n' '4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb' "$file" | sha256sum -c - >/dev/null
+          printf '%s  %s\n' 'c754e3a55cdf2bb9ae9f101d105bddced958b11f338aa9a278751a67189180df' "$file" | sha256sum -c - >/dev/null
           sha256sum .github/workflows/qa-profile-evidence.yml "$file" > "$out/harness.sha256"
           cp -- "$file" "$box/candidate.patch"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -975,10 +975,10 @@ jobs:
           out="$RUNNER_TEMP/cc-pr-qualification"
           test "$(git rev-parse HEAD)" = abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5
           git diff --exit-code --quiet HEAD
-          printf '%s  %s\n' '4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb' "$box/candidate.patch" | sha256sum -c - >/dev/null
+          printf '%s  %s\n' 'c754e3a55cdf2bb9ae9f101d105bddced958b11f338aa9a278751a67189180df' "$box/candidate.patch" | sha256sum -c - >/dev/null
           git apply --index --unidiff-zero --binary --whitespace=error "$box/candidate.patch" >/dev/null 2>&1
           tree=$(git write-tree)
-          test "$tree" = 'ba9b9bcb19187c9ee51304542b601f91d462d774'
+          test "$tree" = '6beb7f1ec9ee4228487597064166c22ef71fc223'
           git diff --exit-code --quiet
           git diff --cached --check HEAD >/dev/null
           git diff --no-renames --cached --name-only HEAD > "$box/paths"
@@ -1040,7 +1040,7 @@ jobs:
                   const line=d.labels?.[0]?.span?.line;
                   if(Number.isSafeInteger(line) && line>0 && line<=100000)found.push({file,line,code});
                 }
-                if(found.length===8)break;
+                if(found.length===48)break;
               }
               return found;
             } catch {return [];}
@@ -1197,7 +1197,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-pr-qualification"
           tree=$(git write-tree)
-          test "$tree" = 'ba9b9bcb19187c9ee51304542b601f91d462d774'
+          test "$tree" = '6beb7f1ec9ee4228487597064166c22ef71fc223'
           git diff --exit-code --quiet
           cat > "$box/selectors.json" <<'END_SELECTORS_JSON'
           {
@@ -1420,7 +1420,7 @@ jobs:
           [".github/workflows/qa-profile-evidence.yml","extensions/qa-lab/src/gateway-child-setup.ts","extensions/qa-lab/src/gateway-child.ts","extensions/qa-lab/src/scenario-catalog.test.ts","package.json","pnpm-lock.yaml","qa/scenarios/runtime/cloud-worker-settled-owner-answer.yaml","scripts/lib/openclaw-bun.json","scripts/lib/vitest-isolated-source.mts","scripts/lib/vitest-report-capture.mts","scripts/qa/chaos-claw/healthy-c-owner.mts","scripts/qa/chaos-claw/healthy-readback.py","scripts/qa/chaos-claw/healthy-storage-nomination.test.ts","scripts/qa/chaos-claw/healthy-storage-nomination.ts","scripts/qa/chaos-claw/lineage-simulation.test.ts","scripts/qa/chaos-claw/lineage-simulation.ts","scripts/qa/chaos-claw/mounted-control-turn.ts","scripts/qa/chaos-claw/one-chat-baseline.mts","scripts/qa/chaos-claw/pressure-frontier.ts","scripts/qa/chaos-claw/prospective-storage-admission.ts","scripts/qa/chaos-claw/storage-driver.ts","scripts/qa/chaos-claw/storage-exploration-evidence.mjs","scripts/qa/chaos-claw/storage-exploration-evidence.test.mjs","scripts/qa/chaos-claw/storage-exploration.test.ts","scripts/qa/chaos-claw/storage-gateway-link.ts","scripts/qa/chaos-claw/storage-gateway-preload.mjs","scripts/qa/chaos-claw/storage-gateway-wire.ts","scripts/qa/chaos-claw/storage-io.test.ts","scripts/qa/chaos-claw/storage-io.ts","scripts/qa/chaos-claw/storage-outcome.test.ts","scripts/qa/chaos-claw/storage-outcome.ts","scripts/qa/chaos-claw/storage-replay-boundary.ts","scripts/qa/chaos-claw/storage-replay-comparison.ts","scripts/qa/chaos-claw/surface-study.test-support.ts","scripts/qa/fresh-worker-answer/bootstrap.py","scripts/qa/fresh-worker-answer/checker.mjs","scripts/qa/fresh-worker-answer/fixtures/synthetic-control.json","scripts/qa/fresh-worker-answer/fixtures/synthetic-replacement.json","scripts/qa/fresh-worker-answer/plan.json","scripts/qa/fresh-worker-answer/run-scenario.ts","scripts/qa/fresh-worker-answer/target_adapter.py","scripts/qa/fresh-worker-answer/tests/bootstrap_fixture.py","scripts/qa/fresh-worker-answer/tests/test_bootstrap_cases.py","scripts/qa/fresh-worker-answer/tests/test_review_repairs.py","scripts/qa/fresh-worker-answer/verify.d.mts","scripts/qa/fresh-worker-answer/verify.mjs","scripts/qa/fresh-worker-answer/verify.test.mjs","scripts/qa/fresh-worker-answer/worker/candidate.sha256","scripts/qa/fresh-worker-answer/worker/coordinator.py","scripts/qa/fresh-worker-answer/worker/stream_receipt.py","scripts/qa/fresh-worker-answer/worker/supervisor.py","scripts/run-format.mts","scripts/run-oxlint.mjs","scripts/run-oxlint.mts","scripts/run-tsgo.mjs","scripts/run-tsgo.mts","scripts/run-vitest.mjs","scripts/run-vitest.mts","src/config/sessions/session-actor.worker.ts","src/gateway/gateway-chat-fixture.test-support.ts","src/gateway/server.chat-command-context.test.ts","src/gateway/server.subagent-stop-followup.product.test.ts","src/gateway/session-restart-resume.queue-pair.test-support.ts","src/gateway/session-restart-resume.queued-input.product.test.ts","src/infra/sqlite-append-witness.ts","src/infra/sqlite-store.worker.ts","src/infra/sqlite-worker-broker-reply.ts","test/tsconfig/tsconfig.core.test.shard.json","test/vitest/vitest.extension-config.ts","test/vitest/vitest.extension-qa-paths.mjs","test/vitest/vitest.extension-qa.config.ts"]
           END_REQUIRED_JSON
           cat > "$box/toolbox.json" <<'END_TOOLBOX_JSON'
-          {"probe.ts":"f8dd7e18cd076bb6783fe8abd1d83bb8f0a2996f54426f302096cdb12beea0c2","qualify.mjs":"6b4e9285623e476b029f69a7101b1d77b6495163f8d8d215ed906be92d66f636","reviewed.py":"3a4a7696869911af4d3a87ceee87646cdf0eec95e7fdd76238fbd11cf7120b21","selectors.json":"c23c4261d8138a402a03f44e5cd070bb18401e2cb207c0e81177138646f1f97f"}
+          {"probe.ts":"f8dd7e18cd076bb6783fe8abd1d83bb8f0a2996f54426f302096cdb12beea0c2","qualify.mjs":"94d5d139dab9ceda72bcda9268f9d524ce16e9f102c559e699c44bdcc00e53fa","reviewed.py":"3a4a7696869911af4d3a87ceee87646cdf0eec95e7fdd76238fbd11cf7120b21","selectors.json":"c23c4261d8138a402a03f44e5cd070bb18401e2cb207c0e81177138646f1f97f"}
           END_TOOLBOX_JSON
           python3 -I -S - "$box" "$out" "$tree" <<'MANIFEST'
           from pathlib import Path
@@ -1435,12 +1435,12 @@ jobs:
               blob=subprocess.check_output(["git","show",tree+":"+f]); assert p.read_bytes()==blob
               files[f]=h(blob)
           assert files["scripts/lib/vitest-isolated-source.mts"]=="b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d"
-          spec=dict(base="abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5",tree=tree,patch="4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb",files=files,toolbox=tools)
+          spec=dict(base="abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5",tree=tree,patch="c754e3a55cdf2bb9ae9f101d105bddced958b11f338aa9a278751a67189180df",files=files,toolbox=tools)
           data=(json.dumps(spec,sort_keys=True,separators=(",",":"))+"\n").encode()
           (box/"spec.json").write_bytes(data)
           (out/"inputs.json").write_bytes(data)
           MANIFEST
-          echo "0c68000d9b114870a83390d772f7324173e1731e129f109a88301c6681c783ee  $box/spec.json" | sha256sum -c - >/dev/null
+          echo "ca3a358ea62e9e62aea76f741ecb80afacbf62443a3f69f4a4d607c6a2c4eb3d  $box/spec.json" | sha256sum -c - >/dev/null
       - name: Check only synthetic verifier, worker, routing, imports and statics in one isolated unit
         timeout-minutes: 19
         run: |
@@ -1654,7 +1654,7 @@ jobs:
               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",
               HOSTNAME:"qa-qualification",OPENCLAW_VITEST_RUNTIME:"node"
             };
-            assert(spec.tree==="ba9b9bcb19187c9ee51304542b601f91d462d774" && spec.patch==="4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb");
+            assert(spec.tree==="6beb7f1ec9ee4228487597064166c22ef71fc223" && spec.patch==="c754e3a55cdf2bb9ae9f101d105bddced958b11f338aa9a278751a67189180df");
             fs.writeFileSync(tools+"/environment.json",JSON.stringify(inner),{flag:"wx",mode:0o400});
             const entries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const hostNS=fs.readlinkSync("/proc/self/ns/net");
@@ -1782,7 +1782,7 @@ jobs:
                   must(row["status"] in ("running","pass","timeout","deadline","signal","launcher","nonzero","evidence"))
                   must(type(row["ms"]) is int and 0<=row["ms"]<=1_800_000 and (row["exit"] is None or type(row["exit"]) is int and 0<=row["exit"]<=255))
                   must(type(row["verified"]) is int and row["verified"] in (0,counts[i]))
-                  must(type(row["diagnostics"]) is list and len(row["diagnostics"])<=(48 if row["id"]=="types" else 8))
+                  must(type(row["diagnostics"]) is list and len(row["diagnostics"])<=(48 if row["id"] in ("types","lint") else 8))
                   for item in row["diagnostics"]:
                       if row["id"]=="format":
                           must(set(item)=={"file","code"} and item["file"] in s["formatFiles"] and item["code"]=="format")
