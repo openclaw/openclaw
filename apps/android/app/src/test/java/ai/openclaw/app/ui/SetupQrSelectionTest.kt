@@ -86,6 +86,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.common.internal.BarcodeSource
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -110,6 +111,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
@@ -662,6 +664,40 @@ class SetupQrSelectionTest {
       owner.cancel(login)
     } finally {
       ReflectionHelpers.setField(owner, "profiles", platform)
+    }
+  }
+
+  @Test
+  fun unsupportedWebViewExplainsHowToUpdateBeforeStartingSignIn() {
+    runtime.prepareForGatewaySetup()
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val profiles = BrowserSessionLifecycleTest.Profiles()
+    val unavailable =
+      object : BrowserProfileAccess by profiles {
+        override fun supported(): Boolean = false
+      }
+    val previous = prefs.gatewayRegistry.entries.value
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 8443, true, "/team")
+    val config = GatewayConnectConfig(endpoint.host, endpoint.port, true, "", "", "", endpoint.contextPath)
+    ShadowToast.reset()
+    try {
+      ReflectionHelpers.setField(owner, "profiles", unavailable)
+      var launched = false
+      model.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.PRESERVE), launchBrowser = { launched = true })
+      drainWithMainLooper {
+        withTimeout(5_000) {
+          while (ShadowToast.getTextOfLatestToast() == null) delay(10)
+        }
+      }
+      assertEquals("Update Android System WebView to use browser sign-in.", ShadowToast.getTextOfLatestToast())
+      assertFalse(launched)
+      assertFalse(tlsAttempt.isCompleted)
+      assertTrue(profiles.names().isEmpty())
+      assertEquals(previous, prefs.gatewayRegistry.entries.value)
+    } finally {
+      ReflectionHelpers.setField(owner, "profiles", platform)
+      ShadowToast.reset()
     }
   }
 

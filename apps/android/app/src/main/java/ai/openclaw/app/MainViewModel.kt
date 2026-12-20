@@ -29,6 +29,7 @@ import ai.openclaw.app.chat.SessionWakeDeadline
 import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.runCatchingCancellable
+import ai.openclaw.app.gateway.BrowserProfilesUnavailableException
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.gateway.GatewayProxyCredentials
@@ -949,6 +950,8 @@ class MainViewModel internal constructor(
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
+      } catch (_: BrowserProfilesUnavailableException) {
+        Toast.makeText(nodeApp, nativeString("Update Android System WebView to use browser sign-in."), Toast.LENGTH_LONG).show()
       } catch (_: Exception) {
         reportFailure()
       }

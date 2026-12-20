@@ -22,6 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val PENDING_BROWSER_EPOCH = ""
 
+internal class BrowserProfilesUnavailableException : IllegalStateException("Update Android System WebView to use browser sign-in.")
+
 internal interface BrowserProfileAccess {
   fun supported(): Boolean
 
@@ -46,14 +48,14 @@ private object AndroidBrowserProfileAccess : BrowserProfileAccess {
       val store = ProfileStore.getInstance()
       (if (create) store.getOrCreateProfile(name) else store.getProfile(name))?.cookieManager
     } else {
-      error("Update Android System WebView to use browser sign-in.")
+      throw BrowserProfilesUnavailableException()
     }
 
   override fun names(): Collection<String> =
     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
       ProfileStore.getInstance().allProfileNames
     } else {
-      error("Update Android System WebView to use browser sign-in.")
+      throw BrowserProfilesUnavailableException()
     }
 
   override fun delete(name: String) {
@@ -70,7 +72,7 @@ private object AndroidBrowserProfileAccess : BrowserProfileAccess {
         }
       }
     } else {
-      error("Update Android System WebView to use browser sign-in.")
+      throw BrowserProfilesUnavailableException()
     }
   }
 }
@@ -176,7 +178,7 @@ internal class ReverseProxyBrowserSessions(
     checkMainThread()
     require(target.scheme == "https" && target.username.isEmpty() && target.password.isEmpty())
     require(gatewayProxyDestination(endpoint) == target)
-    check(isSupported()) { "Update Android System WebView to use browser sign-in." }
+    if (!isSupported()) throw BrowserProfilesUnavailableException()
     val origin = target.browserSessionOrigin()
     check(origin !in pendingSignOuts.value) { "Finish signing out before signing in." }
     pendingByOrigin[origin]?.let { cancel(it) }
