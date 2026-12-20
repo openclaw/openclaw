@@ -16,7 +16,7 @@ import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import { loadChatHistory, refreshChatHistoryAfterRetry } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
   flushStoredChatOutbox,
@@ -56,6 +56,7 @@ import { refreshChatSessionListForTarget } from "./chat-session.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { formatConnectError } from "./connect-error.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
+import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import {
   adoptStartedChatRun,
   hasDirectSessionRun,
@@ -252,6 +253,7 @@ export async function sendPreparedChatQueueItem(
       }
 
       const requestConnectionIsCurrent = captureChatConnectionOwner(host);
+      const ownsRetry = (prepared.sendAttempts ?? 0) > 0 && captureOutboxPayloadOwner(host, scope);
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
@@ -372,7 +374,7 @@ export async function sendPreparedChatQueueItem(
             : {}),
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
         });
-        if (!requestConnectionIsCurrent()) {
+        if (!requestConnectionIsCurrent() || (ownsRetry && !ownsRetry())) {
           return "pending";
         }
         if (isTerminalFailureChatSendAck(ack)) {
@@ -519,9 +521,14 @@ export async function sendPreparedChatQueueItem(
             });
             // A failed retirement must not schedule a new pass behind the drain's global stop.
             if (retirement === "retired") {
-              void loadChatHistory(host).then(() =>
-                flushStoredChatOutbox(host, chatOutboxDrainDependencies),
-              );
+              const history =
+                ownsRetry &&
+                ack.runId === runId &&
+                sendingItem.sessionId &&
+                sendingItem.sessionId === host.currentSessionId
+                  ? refreshChatHistoryAfterRetry(host, sendingItem.sessionId, runId, ownsRetry)
+                  : loadChatHistory(host);
+              void history.then(() => flushStoredChatOutbox(host, chatOutboxDrainDependencies));
             }
           } else {
             const setupHeld =

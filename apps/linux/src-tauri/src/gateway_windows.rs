@@ -2724,7 +2724,7 @@ fn close_window(app: &AppHandle, label: &str) {
     }
 }
 
-pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn show_primary(app: &AppHandle, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let available = {
         let state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2737,10 +2737,15 @@ pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
         crate::tray::open_dashboard(app);
         return Ok(());
     }
-    show_primary_route(app, None)
+    present_primary(app, None, focus)
 }
 
-pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Result<(), String> {
+#[cfg(target_os = "linux")]
+pub(crate) fn show_primary_route(app: &AppHandle, target: Option<Url>) -> Result<(), String> {
+    present_primary(app, target, true)
+}
+
+fn present_primary(app: &AppHandle, mut target: Option<Url>, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let (primary, generation, existing) = {
         let mut state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2805,7 +2810,29 @@ pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Re
                 owner.navigate_document(&view, target)?;
             }
         }
-        present_window(&view.window(), "Primary Gateway")?;
+        let window = view.window();
+        if focus || !cfg!(target_os = "linux") {
+            present_window(&window, "Primary Gateway")?;
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::*;
+                let dashboard = window.gtk_window().map_err(|error| error.to_string())?;
+                if window.is_minimized().map_err(|error| error.to_string())? {
+                    dashboard.hide();
+                    dashboard.deiconify();
+                }
+                if !dashboard.is_visible() {
+                    let focus_on_map = dashboard.gets_focus_on_map();
+                    dashboard.set_focus_on_map(false);
+                    dashboard.show();
+                    dashboard.set_focus_on_map(focus_on_map);
+                }
+                if let Some(surface) = dashboard.window() {
+                    surface.raise();
+                }
+            }
+        }
         owner.publish(app);
         Ok(())
     })();

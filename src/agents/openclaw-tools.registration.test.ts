@@ -45,6 +45,12 @@ vi.mock("./openclaw-plugin-tools.js", () => ({
   resolveOpenClawPluginToolsForOptions: () => [],
 }));
 
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+
 type CreateOpenClawToolsOptions = NonNullable<Parameters<typeof createOpenClawTools>[0]>;
 beforeEach(() => setRuntimeConfigSnapshot({}));
 afterEach(() => clearRuntimeConfigSnapshot());
@@ -975,6 +981,27 @@ describe("gateway client capability tool filtering", () => {
       expect(call).not.toHaveBeenCalled();
     }
   });
+
+  it.each([
+    { portals: true, nodes: true },
+    { portals: false, nodes: true },
+    { portals: true, nodes: false },
+    { portals: false, nodes: false },
+  ])(
+    "registers independent Gateway tools with portals=$portals and nodes=$nodes",
+    ({ portals, nodes }) => {
+      Object.assign(switches, { portals, nodes });
+      try {
+        const names = createFastToolNames({ agentSessionKey: "agent:main:main" });
+        expect(names.includes("portal")).toBe(portals);
+        expect(names.includes("nodes")).toBe(nodes);
+        expect(names.includes("mobile_ui")).toBe(nodes);
+        expect(names).toContain("terminal");
+      } finally {
+        Object.assign(switches, { portals: true, nodes: true });
+      }
+    },
+  );
 
   it("omits host UI runtime tools for sandboxed agents", () => {
     expect(hasTool(createOpenClawTools({ agentSessionKey: "agent:main:main" }), "terminal")).toBe(

@@ -671,6 +671,7 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
           }
           previous = selected;
           const events: Array<string | { stream: string; data: Record<string, unknown> }> = [];
+          const executionPhases: string[] = [];
           const rule = `Caller rule ${index}`;
           const result = await runAgentHarnessAttempt({
             ...turn.input,
@@ -686,6 +687,9 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
               harnessRuntime: provider,
               preparedModelProfile: selected,
             }),
+            onExecutionPhase: ({ phase }) => {
+              executionPhases.push(phase);
+            },
             onExecutionStarted: () => {
               events.push("start");
             },
@@ -699,6 +703,11 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
             },
           });
           expect(result.terminal.kind).toBe("ok");
+          expect(executionPhases).toEqual([
+            "context_assembled",
+            "turn_accepted",
+            "assistant_output_started",
+          ]);
           const text = result.assistantTexts.join("");
           const key = result.assistantTranscriptIdempotencyKey;
           assert(key);
