@@ -42,6 +42,7 @@ vi.mock("../../auto-reply/reply/session-event-handoff.js", () => ({
   enqueueSessionEventForHost: mocks.enqueueEvent,
 }));
 
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { systemHandlers } from "./system.js";
 
 const systemEvent = expectDefined(systemHandlers["system-event"], "system-event handler");
@@ -248,11 +249,7 @@ describe("system-event routing", () => {
         { text: "System owner notice.", wake },
         {
           session: { scope: "global" },
-          agents: {
-            ownership: "explicit",
-            defaults: { systemAgent: { agentId: "main" } },
-            entries: { main: {}, molty: {} },
-          },
+          agents: systemAgentRoster("main", { main: {}, molty: {} }),
         },
       );
 

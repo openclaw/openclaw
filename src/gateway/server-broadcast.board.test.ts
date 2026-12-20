@@ -3,6 +3,7 @@ import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { systemAgentRoster } from "../../test/helpers/explicit-agent-roster.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -92,11 +93,7 @@ describe("board and progress event session ownership", () => {
       await withBoardState(async () => {
         const cfg: OpenClawConfig = {
           ...rolePolicyConfig(),
-          agents: {
-            ownership: "explicit",
-            defaults: { systemAgent: { agentId: "main" } },
-            entries: { main: {}, work: {} },
-          },
+          agents: systemAgentRoster("main", { main: {}, work: {} }),
           session: { scope },
           tools: { exec: { mode: "ask" } },
         };
@@ -484,11 +481,7 @@ describe("collaboration event scope guards", () => {
       sessionEventSubscribers,
       isVisible: () => true,
       getConfig: () => ({
-        agents: {
-          ownership: "explicit",
-          defaults: { systemAgent: { agentId: "main" } },
-          entries: { main: {}, work: {} },
-        },
+        agents: systemAgentRoster("main", { main: {}, work: {} }),
       }),
     });
     const recipients = audience.criticalRecipients("global", "main");

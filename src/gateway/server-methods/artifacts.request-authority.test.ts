@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -74,11 +75,7 @@ const sessionKey = "agent:main:artifact-request-authority";
 const runId = "artifact-request-authority-run";
 const managedId = "artifact_managed_image_11111111-1111-4111-8111-111111111111";
 const agentConfig = (agentId: string): OpenClawConfig => ({
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId } },
-    entries: { main: {}, work: {} },
-  },
+  agents: systemAgentRoster(agentId, { main: {}, work: {} }),
 });
 
 async function exercise(

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { sessionStoreRoster } from "../../test/helpers/explicit-agent-roster.js";
 import {
   loadExactSessionEntry as readEntry,
   upsertSessionEntryCore as upsertEntry,
@@ -250,11 +251,7 @@ describe("runDoctorSessionSqlite", () => {
       }
 
       const cfg: OpenClawConfig = {
-        agents: {
-          ownership: "explicit",
-          defaults: { sessionStore: { agentId: "main" } },
-          entries: { main: {}, work: {} },
-        },
+        agents: sessionStoreRoster("main", { main: {}, work: {} }),
         session: { store: storePath },
       };
       const report = await runDoctorSessionSqlite({

@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -452,11 +453,7 @@ describe("cron.list scoped SQLite snapshots", () => {
         },
         {
           config: {
-            agents: {
-              ownership: "explicit",
-              defaults: { systemAgent: { agentId: "main" } },
-              entries: { main: {}, ops: {}, other: {} },
-            },
+            agents: systemAgentRoster("main", { main: {}, ops: {}, other: {} }),
             session: { scope: "global" },
           },
         },

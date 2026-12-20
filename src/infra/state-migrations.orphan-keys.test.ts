@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sessionStoreRoster } from "../../test/helpers/explicit-agent-roster.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
@@ -383,11 +384,7 @@ describe("migrateOrphanedSessionKeys", () => {
       present: { "agent:ops:voice:15550001111": "legacy-voice" },
       absent: ["voice:15550001111"],
       config: {
-        agents: {
-          ownership: "explicit",
-          defaults: { sessionStore: { agentId: "ops" } },
-          entries: { main: {}, ops: {} },
-        },
+        agents: sessionStoreRoster("ops", { main: {}, ops: {} }),
       },
       warnings: 0,
     },

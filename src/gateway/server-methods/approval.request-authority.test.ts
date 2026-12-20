@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
@@ -121,11 +122,7 @@ function configure(
 }
 
 const unrelatedAgentConfig: OpenClawConfig = {
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId: "main" } },
-    entries: { main: {}, other: {} },
-  },
+  agents: systemAgentRoster("main", { main: {}, other: {} }),
 };
 
 it("keeps an exec approval pending when resolved through the plugin adapter", async () => {

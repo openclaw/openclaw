@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sessionStoreRoster } from "../../test/helpers/explicit-agent-roster.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { retainLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
 import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../shared/assistant-error-format.js";
@@ -99,11 +100,7 @@ describe("resolveInitialTuiAgentId", () => {
     vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw");
     const restartConfig: OpenClawConfig = {
       session: { scope: "global", store: "/tmp/shared.sqlite" },
-      agents: {
-        ownership: "explicit",
-        defaults: { sessionStore: { agentId: "ops" } },
-        entries: { main: {}, ops: {} },
-      },
+      agents: sessionStoreRoster("ops", { main: {}, ops: {} }),
     };
 
     for (const initialSessionInput of ["global", undefined]) {

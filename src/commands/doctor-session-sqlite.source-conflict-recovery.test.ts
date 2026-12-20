@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { sessionStoreRoster } from "../../test/helpers/explicit-agent-roster.js";
 import {
   loadExactSessionEntry,
   upsertSessionEntryCore,
@@ -250,11 +251,7 @@ it.each([
 
 it("keeps a truncated shared index until every owner is selected", () =>
   withRetainedSource(async ({ cfg, storePath, scope, readEntry, state, assertReady }) => {
-    cfg.agents = {
-      ownership: "explicit",
-      defaults: { sessionStore: { agentId: "main" } },
-      entries: { main: {}, ops: {} },
-    };
+    cfg.agents = sessionStoreRoster("main", { main: {}, ops: {} });
     const entries = JSON.parse(fs.readFileSync(storePath, "utf8"));
     entries["agent:ops:waiting"] = { sessionId: "legacy-ops", updatedAt: 20 };
     writeJson(storePath, entries);

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sessionStoreRoster } from "../../test/helpers/explicit-agent-roster.js";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
@@ -726,11 +727,7 @@ it("retains disposable coverage through the real migration of a mixed backed-up 
     });
     await state.writeConfig({
       plugins: { enabled: false },
-      agents: {
-        ownership: "explicit",
-        defaults: { sessionStore: { agentId: "main" } },
-        entries: { main: {}, external: { agentDir: externalDir } },
-      },
+      agents: sessionStoreRoster("main", { main: {}, external: { agentDir: externalDir } }),
     });
     await closeStateDatabaseForTest();
     const schemas = await prepareDoctorDatabasePreflight();

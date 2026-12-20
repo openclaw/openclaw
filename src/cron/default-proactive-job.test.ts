@@ -1,5 +1,6 @@
 import { assert, expect, it } from "vitest";
 import { loseFirstCronMutationReply } from "../../test/helpers/cron/runtime-mutation.js";
+import { systemAgentRoster } from "../../test/helpers/explicit-agent-roster.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   writeConfigMachineState,
@@ -22,11 +23,7 @@ import { getCronJobsStoreRevision, loadCronJobsStore, saveCronJobsStore } from "
 import { resolveCronStoreKeyInDatabase } from "./store/paths.js";
 
 const config: OpenClawConfig = {
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId: "main" } },
-    entries: { main: {}, helper: {} },
-  },
+  agents: systemAgentRoster("main", { main: {}, helper: {} }),
 };
 
 const provision = (agent = "main", cfg = config, cadenceMs = 60_000) =>

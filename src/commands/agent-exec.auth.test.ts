@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../test/helpers/explicit-agent-roster.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   ensureAuthProfileStore,
@@ -192,11 +193,7 @@ describe("agent exec stored auth", () => {
     await fs.mkdir(customAgentDir);
     const config = path.join(stateDir, "openclaw.json");
     await writeFixtureJson(config, {
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "beta" } },
-        entries: { alpha: { agentDir: customAgentDir }, beta: {} },
-      },
+      agents: systemAgentRoster("beta", { alpha: { agentDir: customAgentDir }, beta: {} }),
     });
     saveAuthProfileStore(stored, customAgentDir);
     const result = await run(

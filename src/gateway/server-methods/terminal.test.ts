@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -373,11 +374,7 @@ describe("terminal gateway policy", () => {
       const fixture = makeOpts(
         { sessionKey, cols: 80, rows: 24 },
         {
-          agents: {
-            ownership: "explicit",
-            defaults: { systemAgent: { agentId: "research" } },
-            entries: { main: {}, research: {} },
-          },
+          agents: systemAgentRoster("research", { main: {}, research: {} }),
         },
       );
 

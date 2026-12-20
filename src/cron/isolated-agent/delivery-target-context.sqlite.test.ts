@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -10,11 +11,7 @@ import { readCronDeliveryTargetContexts } from "./delivery-target-context.js";
 it("retains each isolated job's owner when a mixed delivery batch resolves global aliases", async () => {
   await withOpenClawTestState({ label: "cron-global-delivery-batch" }, async (state) => {
     const cfg = {
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, ops: {} },
-      },
+      agents: systemAgentRoster("main", { main: {}, ops: {} }),
       session: { scope: "global" },
     } satisfies OpenClawConfig;
     setRuntimeConfigSnapshot(cfg);

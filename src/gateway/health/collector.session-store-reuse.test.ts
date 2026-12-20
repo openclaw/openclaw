@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it as baseIt, vi } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   deleteSessionEntryLifecycle,
@@ -41,11 +42,7 @@ afterEach(async () => {
 
 function sessionConfig(store?: string): OpenClawConfig {
   return {
-    agents: {
-      ownership: "explicit",
-      defaults: { systemAgent: { agentId: "main" } },
-      entries: { main: {}, worker: {} },
-    },
+    agents: systemAgentRoster("main", { main: {}, worker: {} }),
     ...(store ? { session: { store } } : {}),
   };
 }

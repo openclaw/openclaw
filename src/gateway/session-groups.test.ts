@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../test/helpers/explicit-agent-roster.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -48,11 +49,7 @@ describe("session groups catalog", () => {
   let state: OpenClawTestState;
   const cfg = {} as OpenClawConfig;
   const groupCfg: OpenClawConfig = {
-    agents: {
-      ownership: "explicit",
-      defaults: { systemAgent: { agentId: "main" } },
-      entries: { main: {}, other: {} },
-    },
+    agents: systemAgentRoster("main", { main: {}, other: {} }),
   };
   const catalog = () => readSessionGroupCatalog(env);
   const put = (

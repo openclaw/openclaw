@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { prepareEmbeddedRunSession } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -52,11 +53,7 @@ async function route(
 it("preserves exact, padded, case-insensitive, omitted and blank agent selectors", async () => {
   await withOpenClawTestState({ label: "agent-selector-routing" }, async (state) => {
     const cfg: OpenClawConfig = {
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, work: {} },
-      },
+      agents: systemAgentRoster("main", { main: {}, work: {} }),
     };
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
