@@ -86,6 +86,10 @@ const UNAVAILABLE_SEND_PREFIXES = [
   ["OpenClaw's storage worker ran out of memory.", "storage-memory"],
   ["The database connection was lost.", "storage-connection"],
   ["Gateway access policy is unavailable;", "operator-policy"],
+  [
+    "Gateway access policy is unavailable. The operation may have completed; check its status before retrying.",
+    "operator-policy-outcome-unknown",
+  ],
   ["Agent main has not completed startup inspection and preparation.", "agent-startup"],
   ["database locked by another process", "agent-locked"],
   ["StateDatabaseAccessError: Schema lock", "schema-lock"],

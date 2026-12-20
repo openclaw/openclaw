@@ -2103,6 +2103,7 @@ it.each([
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Chat history is rebuilding. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] private chat.send unavailable during gateway startup\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Gateway access policy is unavailable; private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Gateway access policy is unavailable. The operation may have completed; check its status before retrying. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Agent main has not completed startup inspection and preparation. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] OpenClaw couldn't confirm the last update to this conversation. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNKNOWN_CODE] private\n" +
@@ -2639,6 +2640,7 @@ it.each([
                 "app-send-rpc-error:UNAVAILABLE",
                 "app-send-unavailable:history-rebuilding",
                 "app-send-unavailable:operator-policy",
+                "app-send-unavailable:operator-policy-outcome-unknown",
                 "app-send-unavailable:agent-startup",
                 "app-send-unavailable:session-reconciliation",
                 "app-send-unavailable:other",
