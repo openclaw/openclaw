@@ -25,7 +25,7 @@ import {
   resolveGatewayToolCallerSteerNarrowed,
   prepareGatewayToolCallerAssertion,
 } from "../../agents/tools/gateway-caller-context.js";
-import type { BuiltChannelInboundEventContext } from "../../channels/inbound-event/context.js";
+import type { BuiltChannelInboundEventContext } from "../../channels/inbound-event/context.types.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
@@ -93,10 +93,6 @@ import {
 import type { RuntimeMsgContext } from "../templating.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { resolveElevatedPermissions } from "./reply-elevated.js";
-import {
-  captureInboundRequesterOrigin,
-  resolveInboundConversationToolPolicy,
-} from "./reply-tool-authority-inbound.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
@@ -689,7 +685,11 @@ export function readSessionEventInteraction(target: SessionEventTarget) {
   return interaction;
 }
 
-function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: InteractionSender) {
+function interactionSenderPolicyChanged(
+  context: RuntimeMsgContext,
+  refreshed: InteractionSender,
+  inbound: typeof import("./reply-tool-authority-inbound.js"),
+) {
   if (!refreshed.unavailableProfile && context.SenderName === refreshed.senderName) {
     return false;
   }
@@ -707,11 +707,11 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
     const ctx = { ...context, SenderName: senderName };
     return {
       sender: resolveSenderToolPolicy({
-        ...captureInboundRequesterOrigin(ctx),
+        ...inbound.captureInboundRequesterOrigin(ctx),
         config,
         agentId,
       }),
-      conversation: resolveInboundConversationToolPolicy({ ctx, config }),
+      conversation: inbound.resolveInboundConversationToolPolicy({ ctx, config }),
     };
   };
   const current = policies(refreshed.senderName);
@@ -824,13 +824,14 @@ export async function reauthorizeSessionEventInteraction(
   interaction: CapturedSessionEventInteraction,
   admitted: RuntimeMsgContext,
 ) {
+  const inbound = await import("./reply-tool-authority-inbound.js");
   const refreshed = await interaction.reauthorize();
   if (!refreshed) {
     throw new Error("Channel interaction access ended before execution");
   }
   await assertInteractionSenderAdmission(interaction);
   assertInteractionRouteAvailable(refreshed.bindingPluginId);
-  const changed = interactionSenderPolicyChanged(admitted, refreshed);
+  const changed = interactionSenderPolicyChanged(admitted, refreshed, inbound);
   interaction.senderName = refreshed.senderName;
   admitted.SenderName = refreshed.senderName;
   return changed;
