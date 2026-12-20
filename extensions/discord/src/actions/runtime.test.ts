@@ -479,6 +479,7 @@ describe("handleDiscordAction messaging", () => {
     { id: undefined },
     { id: "not-a-cursor" },
     { id: "123456789012345678901" },
+    { id: "18446744073709551616" },
   ])("rejects an incomplete active guild inventory for %o", async (invalid) => {
     const row = { id: "444", guild_id: "111", parent_id: "222", type: ChannelType.PublicThread };
     listThreadsDiscord.mockResolvedValueOnce({
@@ -492,6 +493,65 @@ describe("handleDiscordAction messaging", () => {
     await expect(
       handleMessagingAction("threadList", { guildId: "111", limit: 1 }, {}, cfg),
     ).rejects.toThrow("Discord returned an incomplete thread page. Retry this listing.");
+  });
+
+  it("validates the active inventory past the page without more membership reads", async () => {
+    const row = { guild_id: "111", parent_id: "222", type: ChannelType.PublicThread };
+    listThreadsDiscord.mockResolvedValueOnce({
+      threads: [
+        { ...row, id: "444" },
+        { ...row, id: "333" },
+        { ...row, id: "222", type: ChannelType.PrivateThread },
+        { ...row, id: "111", parent_id: undefined },
+      ],
+      members: [],
+    });
+    const cfg = discordGuildChannelsCfg({ "*": { enabled: true } });
+    await expect(
+      handleMessagingAction("threadList", { guildId: "111", limit: 1 }, {}, cfg, {
+        conversationReadOrigin: "delegated",
+        readContext: {
+          currentChannelProvider: "discord",
+          currentChannelId: "222",
+          requesterAccountId: "default",
+          requesterSenderId: "sender-1",
+        },
+      }),
+    ).rejects.toThrow("incomplete thread page");
+    expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
+    expect(fetchChannelInfoDiscord).not.toHaveBeenCalled();
+  });
+
+  it("rejects an overflowing active cursor before fetching the guild", async () => {
+    await expect(
+      handleMessagingAction("threadList", { guildId: "111", before: "18446744073709551616" }),
+    ).rejects.toThrow("active list cursor");
+    expect(listThreadsDiscord).not.toHaveBeenCalled();
+  });
+
+  it("preserves adjacent active cursors at the unsigned 64-bit limit", async () => {
+    const ids = ["18446744073709551615", "18446744073709551614"];
+    const threads = ids.map((id) => ({
+      id,
+      guild_id: "111",
+      parent_id: "222",
+      type: ChannelType.PublicThread,
+    }));
+    const cfg = discordGuildChannelsCfg({ "*": { enabled: true } });
+    for (const [index, before] of [undefined, ids[0]].entries()) {
+      listThreadsDiscord.mockResolvedValueOnce({ threads, members: [] });
+      const page = await handleMessagingAction(
+        "threadList",
+        { guildId: "111", before, limit: 1 },
+        {},
+        cfg,
+      );
+      expect(page.details).toMatchObject({
+        threads: { threads: [threads[index]] },
+        hasMore: index === 0,
+        ...(index === 0 ? { nextBefore: ids[0] } : {}),
+      });
+    }
   });
 
   it("refuses incomplete parent proof and malformed listings", async () => {

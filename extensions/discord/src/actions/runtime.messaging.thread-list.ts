@@ -54,7 +54,7 @@ export function readDiscordChannelType(value: unknown): number | undefined {
 const INCOMPLETE_THREAD_PAGE = "Discord returned an incomplete thread page. Retry this listing.";
 
 export function isDiscordActiveThreadCursor(value: string): boolean {
-  return /^\d{1,20}$/.test(value);
+  return /^\d{1,20}$/.test(value) && BigInt(value) <= 18_446_744_073_709_551_615n;
 }
 
 export async function projectDiscordThreadPage(params: {
@@ -103,7 +103,11 @@ export async function projectDiscordThreadPage(params: {
       }
       throw new Error(INCOMPLETE_THREAD_PAGE);
     }
-    if (threadIds.has(id) || (before !== undefined && BigInt(id) >= before)) {
+    if (
+      (!archived && more) ||
+      threadIds.has(id) ||
+      (before !== undefined && BigInt(id) >= before)
+    ) {
       continue;
     }
     const channelName = readDiscordChannelStringField(thread, "name");
@@ -134,7 +138,7 @@ export async function projectDiscordThreadPage(params: {
     }
     if (!archived && threads.length === params.limit) {
       more = true;
-      break;
+      continue;
     }
     threads.push(thread);
     threadIds.add(id);
