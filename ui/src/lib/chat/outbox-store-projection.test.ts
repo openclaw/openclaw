@@ -3,6 +3,7 @@ import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as drafts from "./composer-draft-store.runtime.ts";
+import * as draftReads from "./composer-draft-store.ts";
 import {
   openControlUiDatabase,
   requestResult,
@@ -35,7 +36,7 @@ function projection() {
   const reader = createStoredChatOutboxReader();
   const changes = subscribe(reader);
   const host = state();
-  const list = vi.spyOn(drafts, "listDurableChatDraftPresence");
+  const list = vi.spyOn(draftReads, "listDurableChatDraftPresence");
   const read = () => reader.read(host);
   const has = (name: string) => read().hasSessionDraft(key(name));
   const silentLoad = async (count: number, summary: ReturnType<typeof read>) => {
@@ -318,7 +319,7 @@ it("merges revision fences and all tab input kinds while excluding Incognito key
 
 it("does not open IndexedDB without subscribers or a ready recovery owner", async () => {
   const open = vi.spyOn(indexedDB, "open");
-  const list = vi.spyOn(drafts, "listDurableChatDraftPresence");
+  const list = vi.spyOn(draftReads, "listDurableChatDraftPresence");
   const reader = createStoredChatOutboxReader();
   reader.read(state());
   const other = createStoredChatOutboxReader();

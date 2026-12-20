@@ -7,6 +7,10 @@ import type {
   DurableComposerDraftScope,
   writeDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  loadDurableComposerStore,
+  loadExistingComposerStore,
+} from "../../lib/chat/composer-draft-store.ts";
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
 import { generateAttachmentId, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
 
@@ -35,10 +39,6 @@ type RestoredDraft = Pick<
 };
 
 const reportedStorageOwners = new Set<string>();
-
-let durableComposerStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
-export const loadDurableComposerStore = () =>
-  (durableComposerStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
 
 export function durableComposerScopeIdentity(scope: DurableComposerDraftScope): string {
   return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
@@ -105,10 +105,13 @@ export async function hydrateDurableComposerAttachments(
 }
 
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
-  const { writeDurableComposerDraft } = await loadDurableComposerStore();
   const payloadUnavailable = snapshot.storedAttachments === null;
+  const store = await loadDurableComposerStore().catch(() => undefined);
+  if (!store) {
+    return { result: { status: "storage-failed" as const }, payloadUnavailable };
+  }
   const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
-  const result = await writeDurableComposerDraft(
+  const result = await store.writeDurableComposerDraft(
     snapshot.scope,
     {
       revision: snapshot.revision,
@@ -207,15 +210,26 @@ export class DurableChatComposerPersistence {
       );
     };
     this.restoring = (async () => {
-      const { readDurableComposerDraft, prepareDurableComposerRecovery } =
-        await loadDurableComposerStore();
+      const store = await loadExistingComposerStore().catch(() => null);
+      if (store === null) {
+        if (isCurrent()) {
+          this.onStorageError("restore");
+        }
+        return;
+      }
+      if (!store) {
+        if (isCurrent()) {
+          onCurrentWins(0);
+        }
+        return;
+      }
       if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
-        const recovery = await prepareDurableComposerRecovery(baseline.scope);
+        const recovery = await store.prepareDurableComposerRecovery(baseline.scope);
         if (recovery.status === "storage-failed") {
           return;
         }
       }
-      const result = await readDurableComposerDraft(baseline.scope);
+      const result = await store.readDurableComposerDraft(baseline.scope);
       if (result.status === "storage-failed") {
         if (isCurrent()) {
           this.onStorageError("restore");

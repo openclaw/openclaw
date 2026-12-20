@@ -224,6 +224,12 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     ) {
       pendingLayout = yieldAfterLayout(runtime);
     }
+    const persistence = runtime.chatState.composerPersistence;
+    const initialRestore =
+      !initialState?.chatMessage && persistence.durableScope ? persistence.restoring : undefined;
+    const restoringDraft = createMemo(() => initialRestore?.then(() => false) ?? false, {
+      loadingValue: true,
+    });
     if (!pendingLayout) {
       return <PreparedFrame />;
     }
@@ -400,7 +406,12 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(providerReview, readRealtimeTalkConversation, retry()?.retryTimer);
+          return runtime.render(
+            providerReview,
+            readRealtimeTalkConversation,
+            retry()?.retryTimer,
+            restoringDraft(),
+          );
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );

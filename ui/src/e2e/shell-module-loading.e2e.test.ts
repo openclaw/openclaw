@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { createDeferredCore } from "../../../src/shared/deferred.ts";
 import {
+  controlUiSessionUrl,
   installMockGateway,
   startControlUiE2eServer,
   waitForControlUiRoute,
@@ -19,6 +20,7 @@ import {
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 import { cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 import { captureSidebarUiProof } from "./sidebar-customization.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -26,6 +28,7 @@ const suite = createControlUiE2eSuite({
   startServer: () => startControlUiE2eServer(undefined, { source: true }),
   startServerBeforeBrowser: true,
 });
+const draftStore = /\/lib\/chat\/composer-draft-store\.runtime\.ts(?:\?.*)?$/u;
 const shellModule = /\/src\/app\/app-host\.tsx(?:\?.*)?$/u;
 
 function trackDocuments(page: Page) {
@@ -166,6 +169,68 @@ suite.define(() => {
       } finally {
         held.release();
       }
+    });
+  });
+
+  it("opens an empty chat without the draft store and shows saved text while it loads on reload", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const sessionKey = "agent:main:draft-startup";
+      const initial = await holdModuleResponse(page, draftStore);
+      initial.release();
+      const scenario = {
+        sessionKey,
+        sessions: [{ key: sessionKey, kind: "direct" as const, sessionId: "draft-startup" }],
+        historyMessages: [{ role: "assistant", content: "The itinerary is ready.", timestamp: 1 }],
+      };
+      await installMockGateway(page, scenario);
+      const url = controlUiSessionUrl(suite.server.baseUrl, sessionKey);
+      await page.goto(url);
+      await waitForControlUiRoute(page, { routeId: "chat" });
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.waitFor();
+      expect(initial.requests()).toBe(0);
+
+      const draft = "Please check the revised itinerary.";
+      await composer.fill(draft);
+      await waitForCommittedComposerDraft(page, `chat:v3:${sessionKey}\u0000agent:main`, draft, 0);
+      const held = await holdModuleResponse(page, draftStore);
+      try {
+        await page.reload({ waitUntil: "commit" });
+        await held.request;
+        await composer.waitFor();
+        expect(await composer.inputValue()).toBe(draft);
+      } finally {
+        held.release();
+      }
+
+      const fresh = await page.context().newPage();
+      await installMockGateway(fresh, scenario);
+      const pending = await holdModuleResponse(fresh, draftStore);
+      const restored = fresh.locator(".agent-chat__composer-combobox textarea");
+      try {
+        await fresh.goto(url, { waitUntil: "commit" });
+        await pending.request;
+        await fresh.getByText("The itinerary is ready.", { exact: true }).waitFor();
+        expect(await restored.isVisible()).toBe(false);
+      } finally {
+        pending.release();
+      }
+      expect(await restored.inputValue()).toBe(draft);
+    });
+  });
+
+  it("keeps the text and warns when the first New Session draft cannot load storage", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "new");
+      await page.route(draftStore, (route) => route.abort("failed"));
+      const composer = page.locator(".new-session-page__message");
+      await composer.fill("Please check this route.");
+      await page
+        .getByText(/Couldn’t save the previous draft/)
+        .first()
+        .waitFor();
+      expect(await composer.inputValue()).toBe("Please check this route.");
     });
   });
 

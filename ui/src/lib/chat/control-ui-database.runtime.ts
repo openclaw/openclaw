@@ -105,3 +105,13 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
   databasePromise = opening;
   return opening;
 }
+
+export async function hasStoredComposerDrafts(): Promise<boolean> {
+  try {
+    const database = await openControlUiDatabase();
+    const store = database.transaction(STORE_NAME).objectStore(STORE_NAME);
+    return (await requestResult(store.openKeyCursor())) !== null;
+  } catch {
+    return true;
+  }
+}
