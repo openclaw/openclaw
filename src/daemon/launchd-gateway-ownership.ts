@@ -45,7 +45,7 @@ import { resolveGatewayServiceInstallationIdentity } from "./service-installatio
 import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
-function resolveRemovalCommand(
+async function resolveRemovalCommand(
   plist: Record<string, unknown>,
   env: GatewayServiceEnv,
   label: string,
@@ -63,7 +63,23 @@ function resolveRemovalCommand(
     layout?.envFilePath === readOptions.expectedEnvironmentFilePath
       ? { envFile: layout.envFilePath, wrapper }
       : undefined;
-  return { effectiveArgs, readOptions, wrapper, pair };
+  if (wrapper && !isGeneratedLaunchAgentEnvironmentWrapper(await fs.readFile(wrapper, "utf8"))) {
+    throw new Error("Unrecognized LaunchAgent environment wrapper");
+  }
+  const command = await resolveLaunchAgentProgramArguments(
+    { ...plist, ProgramArguments: effectiveArgs },
+    resolveLaunchAgentPlistPath(env),
+    { ...readOptions, requireEffective: true },
+  );
+  const saved = command.environment?.OPENCLAW_WRAPPER?.trim();
+  const configuredWrapper =
+    saved &&
+    path.isAbsolute(saved) &&
+    hasGatewayServiceMarker(command.environment) &&
+    (await fs.realpath(saved)) === (await fs.realpath(command.programArguments[0]!))
+      ? saved
+      : undefined;
+  return { command, pair, configuredWrapper };
 }
 
 function loadedLaunchAgentDefinition(label: string, job: LoadedLaunchAgentState["launchAgent"]) {
@@ -95,7 +111,11 @@ export async function resolveLaunchAgentStatePaths(env: GatewayServiceEnv) {
     if (plist?.Label !== label) {
       continue;
     }
-    const { pair } = resolveRemovalCommand(plist, env, label);
+    const { pair, command, configuredWrapper } = await resolveRemovalCommand(plist, env, label);
+    if (configuredWrapper) {
+      entries.add(configuredWrapper);
+      entries.add(command.programArguments[0]!);
+    }
     if (pair) {
       entries.add(pair.envFile);
       entries.add(pair.wrapper);
@@ -113,7 +133,7 @@ export async function resolveLaunchAgentStatePaths(env: GatewayServiceEnv) {
   }
   if (await fs.lstat(cli.releaseLauncher).catch(ignoreMissingPath)) {
     const { isManagedReleaseLauncher } = await import("../update/launcher.js");
-    if (bin || (await isManagedReleaseLauncher(cli.releaseLauncher, env))) {
+    if (await isManagedReleaseLauncher(cli.releaseLauncher, env)) {
       preserveInstallations.push(path.dirname(cli.releaseLauncher));
     }
   }
@@ -142,40 +162,14 @@ export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
   };
   const verify = async (
     plist: Record<string, unknown>,
-    sourcePath: string,
     inheritedEnvironment: Record<string, string> = {},
   ) => {
     if (plist.Label !== label) {
       throw new Error(failure);
     }
-    const { effectiveArgs, readOptions, wrapper, pair } = resolveRemovalCommand(plist, env, label);
-    if (wrapper && !isGeneratedLaunchAgentEnvironmentWrapper(await fs.readFile(wrapper, "utf8"))) {
-      throw new Error(failure);
-    }
+    const { command, configuredWrapper, pair } = await resolveRemovalCommand(plist, env, label);
     environmentFiles ??= pair;
-    let executable: string | undefined;
-    const command = await resolveLaunchAgentProgramArguments(
-      { ...plist, ProgramArguments: effectiveArgs },
-      sourcePath,
-      {
-        ...readOptions,
-        requireEffective: true,
-        onEffectiveExecutable: (value) => {
-          executable = value;
-        },
-      },
-    );
-    const args = [
-      executable ?? command.programArguments[0] ?? "",
-      ...command.programArguments.slice(1),
-    ];
-    const savedWrapper = command.environment?.OPENCLAW_WRAPPER?.trim();
-    const configuredWrapper = Boolean(
-      savedWrapper &&
-      path.isAbsolute(savedWrapper) &&
-      hasGatewayServiceMarker(command.environment) &&
-      (await fs.realpath(savedWrapper)) === (await fs.realpath(args[0]!)),
-    );
+    const args = command.programArguments;
     const selected = { ...inheritedEnvironment, ...command.environment };
     const standalone =
       !configuredWrapper && selected.BUN_BE_BUN !== "1" && isStandaloneRuntimeExecutable(args[0]);
@@ -339,14 +333,14 @@ export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
       if (!plist) {
         throw new Error(failure);
       }
-      await verify(plist, plistPath);
+      await verify(plist);
     } else if (await fs.lstat(plistPath).catch(ignoreMissingPath)) {
       throw new Error(failure);
     }
     const loaded = await readLoadedLaunchAgentState(env);
     const definition = loadedLaunchAgentDefinition(label, loaded.launchAgent);
-    if (definition && loaded.launchAgent) {
-      await verify(definition, loaded.launchAgent.sourcePath, loaded.command?.environment);
+    if (definition) {
+      await verify(definition, loaded.command?.environment);
     }
     return { loaded, environmentFiles };
   } catch (error) {

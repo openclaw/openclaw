@@ -42,7 +42,11 @@ import {
 } from "../config/sessions/session-cold-storage.test-support.js";
 import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { buildLaunchAgentEnvironmentWrapper } from "../daemon/launchd-env-wrapper.js";
+import {
+  buildLaunchAgentEnvironmentWrapper,
+  LAUNCH_AGENT_ENV_FILE_HEADER,
+} from "../daemon/launchd-env-wrapper.js";
+import * as launchdExec from "../daemon/launchd-exec.js";
 import * as launchdPlist from "../daemon/launchd-plist.js";
 import * as launchdRuntime from "../daemon/launchd-runtime.js";
 import { macosAppCliScripts } from "../daemon/macos-app-cli-scripts.js";
@@ -505,8 +509,14 @@ function runCleanup(
 it.skipIf(process.platform === "win32")(
   "keeps the installed Gateway files during macOS state uninstall",
   async () => {
-    const label = "ai.openclaw.work";
-    const state = await makeState({ OPENCLAW_LAUNCHD_LABEL: label });
+    mockSystemAccountHome();
+    const label = "ai.openclaw.gateway";
+    const state = await createOpenClawTestState({
+      layout: "home",
+      scenario: "minimal",
+      env: { OPENCLAW_PROFILE: undefined, OPENCLAW_LAUNCHD_LABEL: undefined },
+    });
+    testStates.add(state);
     const plist = path.join(state.home, "Library", "LaunchAgents", `${label}.plist`);
     const dir = path.join(state.stateDir, "service-env");
     const env = path.join(dir, `${label}.env`);
@@ -514,61 +524,73 @@ it.skipIf(process.platform === "win32")(
     await fs.mkdir(path.dirname(plist), { recursive: true });
     await fs.mkdir(dir);
     await fs.writeFile(plist, "installed");
-    const programArguments = ["/bin/sh", wrapper, env, "openclaw", "gateway"];
-    const loaded = vi.spyOn(launchdRuntime, "readLoadedLaunchAgentState").mockResolvedValue({
-      installed: false,
-      running: false,
-      loadState: { status: "not-loaded" },
-      env: state.env,
-      command: null,
+    const custom = path.join(dir, "my-wrapper.sh");
+    const programArguments = ["/bin/sh", wrapper, env, custom, "gateway"];
+    vi.spyOn(launchdExec, "execLaunchctl").mockResolvedValue({
+      code: 113,
+      stdout: "",
+      stderr: "Could not find service",
+      termination: "exit",
     });
     const metadata = vi.spyOn(launchdPlist, "decodeLaunchdPlistMetadata");
-    metadata.mockResolvedValue({
+    const definition = {
       Label: label,
       WorkingDirectory: state.stateDir,
       ProgramArguments: programArguments,
-    });
-    await fs.writeFile(env, "export OPENCLAW_SERVICE_KIND='gateway'");
+      EnvironmentVariables: {
+        HOME: state.home,
+        OPENCLAW_STATE_DIR: state.stateDir,
+        OPENCLAW_CONFIG_PATH: state.configPath,
+        OPENCLAW_SERVICE_MARKER: "openclaw",
+        OPENCLAW_SERVICE_KIND: "gateway",
+      },
+    };
+    metadata.mockResolvedValue(definition);
+    const wrapperEnv = `export OPENCLAW_WRAPPER='${custom}'\n`;
+    await fs.writeFile(env, `${LAUNCH_AGENT_ENV_FILE_HEADER}\n${wrapperEnv}`);
     await fs.writeFile(wrapper, buildLaunchAgentEnvironmentWrapper());
+    await fs.writeFile(custom, '#!/bin/sh\nexec openclaw "$@"\n', { mode: 0o755 });
     await fs.writeFile(path.join(dir, "old.env"), "unused");
-    const files = [plist, env, wrapper];
+    const files = [plist, env, wrapper, custom];
     const before = await readFiles(files);
     using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     await runCleanup(true, quietRuntime());
     expect(await readFiles(files)).toEqual(before);
-    expect(await fs.readdir(dir)).toHaveLength(2);
+    expect(await fs.readdir(dir)).toHaveLength(3);
     await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    await fs.writeFile(plist, "direct");
-    metadata.mockResolvedValue({
-      Label: label,
-      WorkingDirectory: state.stateDir,
-      ProgramArguments: ["openclaw", "gateway"],
-    });
-    loaded.mockResolvedValueOnce({
+    metadata.mockResolvedValueOnce({ ...definition, ProgramArguments: ["openclaw", "gateway"] });
+    vi.spyOn(launchdRuntime, "readLoadedLaunchAgentState").mockResolvedValueOnce({
       installed: true,
       running: false,
-      loadState: { status: "loaded" },
       env: state.env,
       command: null,
+      loadState: { status: "loaded" },
       launchAgent: {
         target: `gui/501/${label}`,
         sourcePath: plist,
         program: "/bin/sh",
         programArguments,
-        environment: {},
+        environment: definition.EnvironmentVariables,
       },
     });
     await runCleanup(true, quietRuntime());
-    expect(await readFiles([env, wrapper])).toEqual(before.slice(1));
+    expect(await readFiles(files)).toEqual(before);
 
-    await runCleanup(true, quietRuntime());
-    expect(await fs.readdir(state.stateDir)).toEqual([]);
+    const actual =
+      await vi.importActual<typeof import("../daemon/service.js")>("../daemon/service.js");
+    vi.mocked(resolveGatewayService).mockReturnValueOnce(actual.resolveGatewayService());
+    await uninstallCommand(createNonExitingRuntime(), {
+      service: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    await expect(fs.stat(plist)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readdir(dir)).toEqual(["my-wrapper.sh"]);
 
     const cli = macosAppCliScripts(state.stateDir, "default");
-    const command = state.statePath("bin", "openclaw");
-    await fs.mkdir(path.dirname(command));
-    await fs.writeFile(command, cli.script, { mode: 0o755 });
+    const command = await state.writeText("bin/openclaw", cli.script);
+    await fs.chmod(command, 0o755);
     await fs.mkdir(state.statePath("runtime", "build"), { recursive: true });
     await fs.symlink("build", state.statePath("runtime", "current"));
     await fs.mkdir(cli.packageRoot, { recursive: true });
@@ -584,7 +606,7 @@ it.skipIf(process.platform === "win32")(
     await fs.mkdir(release, { recursive: true });
     await fs.symlink(release, path.join(prefix, "openclaw"));
     const launcher = await writeLauncher(prefix);
-    metadata.mockResolvedValue({ Label: label, ProgramArguments: ["node", launcher, "gateway"] });
+    await fs.unlink(command);
     await runCleanup(true, quietRuntime());
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
     await fs.access(launcher);
