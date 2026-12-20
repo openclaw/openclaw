@@ -51,15 +51,21 @@ export function SettingsTargetArrival(props: {
     const pane = props.pane?.();
     const positions = new WeakMap<NavigationHistoryEntry, number>();
     let page: RouteId | undefined;
-    let fromAppearance = false;
+    let visit: NavigationHistoryEntry | null | undefined;
     const pending = createPendingSettingsTarget(() => root);
     const navigation = globalThis.navigation;
     const stopHistory =
       pane &&
       navigation &&
       listen(navigation, "currententrychange", (event) => {
-        if (event instanceof NavigationCurrentEntryChangeEvent && page && PANE_PAGES.has(page)) {
-          positions.set(event.from, pane.scrollTop);
+        if (
+          visit &&
+          page &&
+          PANE_PAGES.has(page) &&
+          event instanceof NavigationCurrentEntryChangeEvent &&
+          event.from === visit
+        ) {
+          positions.set(visit, pane.scrollTop);
         }
       });
     const observer = new MutationObserver(() => pending.commit());
@@ -69,6 +75,7 @@ export function SettingsTargetArrival(props: {
       const state = props.router.getState();
       const next = state.location;
       if (sameRouteLocation(next, previous)) {
+        visit = navigation?.currentEntry;
         return;
       }
       observer.disconnect();
@@ -78,19 +85,30 @@ export function SettingsTargetArrival(props: {
         return;
       }
       const previousPage = page;
+      const previousVisit = visit;
+      visit = navigation?.currentEntry;
       page = pane ? state.matches[0]?.routeId : undefined;
       previous = next;
       let targetId = decodeTarget(next.hash);
-      if (pane && previousPage && page && previousPage !== page) {
-        const returning = fromAppearance && previousPage === "lobsterdex" && page === "appearance";
-        fromAppearance = previousPage === "appearance" && page === "lobsterdex";
-        if (PANE_PAGES.has(page) && !next.hash && !next.search) {
-          if (returning) {
-            targetId = "appearance.lobsterdex";
-          } else {
-            const entry = navigation?.currentEntry;
-            pending.restore(pane, (entry && positions.get(entry)) ?? 0);
-          }
+      if (
+        pane &&
+        visit &&
+        previousVisit &&
+        previousPage &&
+        page &&
+        previousPage !== page &&
+        PANE_PAGES.has(page) &&
+        !next.hash &&
+        !next.search
+      ) {
+        if (
+          previousPage === "lobsterdex" &&
+          page === "appearance" &&
+          visit.index === previousVisit.index - 1
+        ) {
+          targetId = "appearance.lobsterdex";
+        } else {
+          pending.restore(pane, positions.get(visit) ?? 0);
         }
       }
       if (targetId) {

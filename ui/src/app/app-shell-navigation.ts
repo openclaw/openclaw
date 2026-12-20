@@ -367,6 +367,18 @@ export class ShellNavigationOwner {
       routeId && isRouteId(routeId) ? settingsParentTarget(routeId, location, basePath) : null;
     if (parent) {
       const { routeId: parentRoute, ...parentLocation } = parent;
+      if (routeId === "lobsterdex") {
+        const navigation = globalThis.navigation;
+        const previous = navigation?.entries()[(navigation.currentEntry?.index ?? 0) - 1];
+        if (
+          previous?.sameDocument &&
+          previous.url &&
+          sameRouteLocation(new URL(previous.url), parentLocation)
+        ) {
+          window.history.back();
+          return;
+        }
+      }
       this.navigate(parentRoute, parentLocation);
       return;
     }

@@ -194,12 +194,7 @@ export function readShellView(host: ShellViewHost) {
     floatingHeader && settingsTakeover
       ? settingsParentTarget(activeRoute, host.routeState.location, context.basePath)
       : null;
-  const floatingBack = backTarget
-    ? () => {
-        const { routeId, ...location } = backTarget;
-        host.shellNavigation.navigate(routeId, location);
-      }
-    : undefined;
+  const floatingBack = backTarget ? () => host.shellNavigation.leaveSettingsLevel() : undefined;
   const pageSidebar = sidebarViewForPage(
     activeRoute,
     Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),

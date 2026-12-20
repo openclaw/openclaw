@@ -43,6 +43,10 @@ suite.define(() => {
       await page.goBack();
       await link.waitFor();
       await expect.poll(() => pane.evaluate((element) => element.scrollTop)).toBe(850);
+      await link.click();
+      await expect(page.getByRole("article").first()).toBeInViewport({ ratio: 1 });
+      await page.getByRole("link", { name: "Appearance", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Appearance", level: 1 })).toBeInViewport();
     });
   });
 
