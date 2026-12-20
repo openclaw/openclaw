@@ -410,7 +410,7 @@ async function dispatchSlackMessageWithSetup(
       record: prepared.turn.record,
       botLoopProtection: resolveSlackBotLoopProtection(prepared),
       replyOptions: {
-        readSupplementalContext: prepared.readSupplementalContext,
+        readQueuedThreadStarter: prepared.readQueuedThreadStarter,
         onVisibleWorkSessions: progress.onVisibleWorkSessions,
         groupThreadReplyFormatter: formatSlackGroupThreadReply,
         queuedDeliveryCorrelations: [

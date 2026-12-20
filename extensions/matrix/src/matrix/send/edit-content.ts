@@ -12,10 +12,8 @@ export async function resolveMatrixEditContent(params: {
   client: MatrixClient;
   roomId: string;
   event: MatrixRawEvent | null;
-  assertCurrent?: () => void;
 }): Promise<Record<string, unknown> | undefined> {
-  const { client, roomId, event, assertCurrent } = params;
-  assertCurrent?.();
+  const { client, roomId, event } = params;
   if (!event || event.unsigned?.redacted_because || event.state_key !== undefined) {
     return event?.content;
   }
@@ -36,12 +34,10 @@ export async function resolveMatrixEditContent(params: {
   let from: string | undefined;
   const seenCursors = new Set<string>();
   for (let pageIndex = 0; pageIndex < MAX_EDIT_RELATION_PAGES; pageIndex++) {
-    assertCurrent?.();
     const page = await client.getRelations(roomId, event.event_id, "m.replace", undefined, {
       from,
       limit: EDIT_RELATION_PAGE_SIZE,
     });
-    assertCurrent?.();
     for (const replacement of page.events) {
       const replacementContent = resolveMatrixReplacement(event, replacement);
       if (

@@ -445,7 +445,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
               onSettled: () => draftController.cancelProgressDraft(),
             },
             replyOptions: {
-              readSupplementalContext: inboundContext.readSupplementalContext,
               skillFilter: roomConfig?.skills,
               disableBlockStreaming: !blockStreamingEnabled,
               onPartialReply: draftStream

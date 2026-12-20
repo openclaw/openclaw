@@ -498,11 +498,10 @@ export async function executePreparedReplyRun(
     ),
     groupParticipation:
       groupParticipation && !hasInboundAudio(sessionCtx)
-        ? Object.assign(groupParticipation, {
-            promptComponentByMode: assessedConversationContextByMode,
-          })
+        ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
         : undefined,
     prompt: queuedBody,
+    readQueuedThreadContext: state.readQueuedThreadContext,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,
@@ -728,8 +727,6 @@ export async function executePreparedReplyRun(
         : {}),
     },
   };
-  (followupRun as InternalFollowupRun).readSupplementalContext =
-    state.promptBodies.readSupplementalContext;
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
     bindQueuedMessageRefresh(followupRun, ctx);
   }

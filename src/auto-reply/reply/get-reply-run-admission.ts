@@ -192,6 +192,17 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       prefixedBodyBase = removeDirectiveSpan(prefixedBodyBase, 0, firstToken.length);
     }
   }
+  const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
+  const reusedThreadHistory = ctx.ThreadHistoryBodyForReusedSession;
+  const useTranscriptFilteredHistory =
+    !isNewSession &&
+    reusedThreadHistory !== undefined &&
+    reusedThreadHistory.sessionKey === sessionKey;
+  const threadHistoryBody = normalizeOptionalString(
+    useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
+  );
+  const useStarter = !threadHistoryBody && !useTranscriptFilteredHistory && !isNewSession;
+  const readStarter = useStarter && threadStarterBody && opts?.readQueuedThreadStarter;
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
     !(
@@ -228,10 +239,15 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       }
     }
   };
-  const rebuildPromptBodies = () =>
+  const rebuildPromptBodies = (starter = threadStarterBody) =>
     traceRunPhase("reply.build_prompt_bodies", () =>
       context.buildPromptBodies({
         prefixedBody: prefixedBodyBase,
+        threadContextNote: threadHistoryBody
+          ? `[Thread history - for context]\n${threadHistoryBody}`
+          : useStarter && starter
+            ? `[Thread starter - for context]\n${starter}`
+            : undefined,
         systemEventBlocks: drainedSystemEventBlocks,
         media: opts?.media,
       }),
@@ -619,6 +635,16 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     thinkingCatalog,
     skillsSnapshot,
     promptBodies,
+    readQueuedThreadContext: readStarter
+      ? async (signal: AbortSignal) => {
+          const latest = await readStarter(signal);
+          if (!latest) {
+            return promptBodies.currentInboundContext;
+          }
+          refreshInboundContextAfterAdmissionWait(latest.label);
+          return (await rebuildPromptBodies(latest.body)).currentInboundContext;
+        }
+      : undefined,
     isRoomEvent,
     providedReplyOperation,
     preparedSessionState,

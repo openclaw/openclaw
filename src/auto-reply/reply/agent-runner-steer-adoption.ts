@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import {
   bindWorkerToolPreparation,
   readReplyInputChannel,
@@ -42,10 +41,7 @@ import {
   scheduleFollowupDrainAfterReplyOperationClear,
   type RunReplyAgentParams,
 } from "./agent-runner-core.js";
-import {
-  MessageInjectionTargetUnavailableError,
-  type MessageInjectionRuntimeReason,
-} from "./message-injection-authority.js";
+import type { MessageInjectionRuntimeReason } from "./message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
   reserveSteerCandidate,
@@ -53,11 +49,7 @@ import {
   scheduleFollowupDrain,
   type FollowupRun,
 } from "./queue.js";
-import {
-  consumePendingGroupHistory,
-  preparePendingInboundContext,
-  retainQueuedHistory,
-} from "./queue/ambient-context.js";
+import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted, type QueuedSteeringContext } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -399,14 +391,9 @@ export async function runActiveReplySteer(
     const steerNow = { target: injectionTarget, queueIdentity };
     const context =
       followupRun.currentInboundContext ??
-      (followupRun.refreshQueuedMessage || followupRun.readSupplementalContext
-        ? { text: "" }
-        : undefined);
+      (followupRun.refreshQueuedMessage ? { text: "" } : undefined);
     const steeringContext: QueuedSteeringContext | undefined =
-      context &&
-      (followupRun.refreshQueuedMessage ||
-        followupRun.readSupplementalContext ||
-        followupRun.pendingGroupHistory?.active)
+      context && (followupRun.refreshQueuedMessage || followupRun.pendingGroupHistory?.active)
         ? {
             ...context,
             refreshQueuedMessage: followupRun.refreshQueuedMessage,
@@ -425,15 +412,6 @@ export async function runActiveReplySteer(
           prepareCurrent: async () => {
             await steeringAuthority.prepareCurrent();
             await steeringDelivery.prepareCurrent();
-            assertSourceCurrent();
-            try {
-              await preparePendingInboundContext(followupRun, assertSourceCurrent);
-            } catch (error) {
-              if (isAgentHarnessPreflightError(error)) {
-                throw new MessageInjectionTargetUnavailableError(error.message);
-              }
-              throw error;
-            }
             assertSourceCurrent();
           },
         }),

@@ -35,7 +35,6 @@ import {
 } from "./goal-continuation.js";
 import { entry, fixture, identity, normal, operations } from "./goal-continuation.test-support.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
-import type { InternalFollowupRun } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 
 const children = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
@@ -342,15 +341,12 @@ describe("Goal queue custody", () => {
     expect(await enqueueTurnSuccessor(f.params)).toBe(row.queued);
   });
 
-  it("queues hidden individual work without cloning the source turn's identity, lifecycle, or context reader", async () => {
+  it("queues hidden individual work without cloning the source turn's identity or lifecycle", async () => {
     const f = fixture();
-    const base: InternalFollowupRun = f.params.base;
-    base.currentInboundContext = { text: "Previous external context" };
-    base.readSupplementalContext = async () => ({ text: "Previous external context" });
     f.params.base.sourceTurnId = "accepted-source";
     f.params.base.turnAdoptionLifecycle = { onAdopted: () => {} };
     expect(await enqueueTurnSuccessor(f.params)).toBe(true);
-    const queued: InternalFollowupRun = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     expect(queued.prompt).toContain("Advance");
     expect(queued.goalContinuation).toEqual(identity);
     expect(queued.sourceTurnId).toBeUndefined();
@@ -358,8 +354,6 @@ describe("Goal queue custody", () => {
     expect(queued.disableCollectBatching).toBe(true);
     expect(queued.run.suppressNextUserMessagePersistence).toBe(true);
     expect(queued.run.inputProvenance?.sourceTool).toBe("session_goal_continue");
-    expect(queued.readSupplementalContext).toBeUndefined();
-    expect(queued.currentInboundContext).toBeUndefined();
     expect(vi.mocked(enqueueFollowupRun).mock.calls[0]!.slice(3, 6)).toEqual([
       "message-id",
       f.params.runFollowup,

@@ -4,7 +4,6 @@ import { danger, logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtim
 import {
   asOptionalRecord as asRecord,
   normalizeOptionalString as asString,
-  readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { noteSlackDraftConversationMessage } from "../../draft-message-boundaries.js";
@@ -15,8 +14,7 @@ import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-sc
 import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
-import { editSlackRoomHistory } from "../message-handler/room-history-edits.js";
-import { invalidateSlackThreadStarter, resolveSlackHistoryMessageText } from "../thread.js";
+import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
 import { resolveSlackMessageSubtypeHandler } from "./message-subtype-handlers.js";
 import { authorizeAndResolveSlackSystemEventContext } from "./system-event-context.js";
@@ -161,14 +159,8 @@ export function registerSlackMessageEvents(params: {
           let assistantChangedInbound: SlackMessageEvent | undefined;
           if (source === "message") {
             ctx.rememberSlackChannelType(message.channel, message.channel_type, eventScope);
-            if (
-              event.type === "message" &&
-              (event.subtype === "message_changed" || event.subtype === "message_deleted")
-            ) {
-              const editedTs =
-                event.subtype === "message_changed"
-                  ? (event.message?.ts ?? event.previous_message?.ts)
-                  : event.deleted_ts;
+            if (event.type === "message" && event.subtype === "message_changed") {
+              const editedTs = event.message?.ts ?? event.previous_message?.ts;
               if (editedTs) {
                 invalidateSlackThreadStarter({
                   channelId: message.channel,
@@ -200,35 +192,6 @@ export function registerSlackMessageEvents(params: {
               ? undefined
               : resolveSlackMessageSubtypeHandler(message);
             if (subtypeHandler) {
-              if (event.type === "message" && event.subtype === "message_changed") {
-                const edited = asRecord(event.message);
-                const senderId = asString(edited?.user) ?? asString(edited?.bot_id);
-                const ts = asString(edited?.ts);
-                const revision = asRecord(edited?.edited);
-                const editor = asString(revision?.user);
-                const editedMessage = event.message;
-                if (editedMessage && ts && senderId && (!editor || editor === senderId)) {
-                  await editSlackRoomHistory(
-                    ctx,
-                    eventScope,
-                    message.channel,
-                    ts,
-                    senderId,
-                    () =>
-                      resolveSlackHistoryMessageText(
-                        {
-                          text: typeof edited?.text === "string" ? edited.text : undefined,
-                          blocks: Array.isArray(edited?.blocks) ? edited.blocks : undefined,
-                          attachments:
-                            "attachments" in editedMessage ? editedMessage.attachments : undefined,
-                          files: "files" in editedMessage ? editedMessage.files : undefined,
-                        },
-                        readNonBlankString,
-                      ) ?? (typeof edited?.text === "string" ? "" : undefined),
-                    Number(asString(revision?.ts) ?? event.event_ts),
-                  );
-                }
-              }
               const ingressContext = await authorizeAndResolveSlackSystemEventContext({
                 ctx,
                 senderId: subtypeHandler.senderId,

@@ -262,41 +262,32 @@ export function appendQueuedInboundContext(
   fragments: RuntimeContextFragment[],
 ): void {
   run.currentInboundContext = appendCurrentInboundContext(run.currentInboundContext, fragments);
-  const read = run.readSupplementalContext;
+  const read = run.readQueuedThreadContext;
   if (read) {
-    run.readSupplementalContext = async (admission) =>
-      appendCurrentInboundContext(await read(admission), fragments);
+    run.readQueuedThreadContext = async (signal) =>
+      appendCurrentInboundContext(await read(signal), fragments);
   }
 }
 
-export async function preparePendingInboundContext(
+export async function refreshQueuedThreadContext(
   run: InternalFollowupRun,
-  assertCurrent: () => void,
+  signal: AbortSignal,
 ): Promise<void> {
-  const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
-    run.controllerInput?.source ?? run,
-  ];
-  if (!sources.some((source) => source.readSupplementalContext)) {
-    return;
-  }
+  const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [run];
+  let refreshed = false;
   for (const source of sources) {
-    const read = source.readSupplementalContext;
-    if (!read || isFollowupRunAborted(source) || source.controllerInput?.retirementRequested) {
-      continue;
-    }
-    assertCurrent();
-    const context = await read({ assertCurrent });
-    assertCurrent();
-    if (isFollowupRunAborted(source) || source.controllerInput?.retirementRequested) {
-      continue;
-    }
-    source.currentInboundContext = context;
-    if (source.pendingGroupHistory?.attached) {
-      source.pendingGroupHistory.attached = undefined;
-      attachPendingGroupHistory(source);
+    if (
+      source.currentInboundContext &&
+      source.readQueuedThreadContext &&
+      !isFollowupRunAborted(source)
+    ) {
+      source.currentInboundContext = await source.readQueuedThreadContext(signal);
+      refreshed = true;
     }
   }
-  run.currentInboundContext = collectCurrentInboundContext([...sources]);
+  if (refreshed && run.controllerClaim) {
+    run.currentInboundContext = collectCurrentInboundContext(sources);
+  }
 }
 
 export function consumePendingGroupHistory(

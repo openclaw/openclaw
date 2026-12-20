@@ -23,7 +23,6 @@ import { resolveSlackThreadHistory, type SlackThreadStarter } from "../thread.js
 import { formatSlackUnavailableMedia, resolveSlackUserMentions } from "./prepare-content.js";
 import { createSlackHistoryMediaResolver } from "./prepare-room-history.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
-import { watchSlackRoomHistory } from "./room-history-edits.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
@@ -32,6 +31,11 @@ const SLACK_THREAD_CONTEXT_USER_LOOKUP_CONCURRENCY = 4;
 
 function formatSlackThreadLabelSnippet(text: string): string {
   return truncateUtf16Safe(text.replace(/\s+/g, " "), 80);
+}
+
+export function formatSlackThreadLabel(roomLabel: string, body: string) {
+  const snippet = formatSlackThreadLabelSnippet(body);
+  return `Slack thread ${roomLabel}${snippet ? `: ${snippet}` : ""}`;
 }
 
 type SlackSessionResetFreshness =
@@ -73,12 +77,6 @@ export async function resolveSlackThreadContextData(params: {
   storePath: string;
   sessionKey: string;
   forceInitialHistory?: boolean;
-  sessionContext?: { initial: boolean; missing: boolean; outboundOnly: boolean };
-  retainedHistory?: readonly SlackThreadStarter[];
-  starterMediaContext?: Pick<
-    Parameters<typeof formatSlackUnavailableMedia>[0],
-    "files" | "unavailableMediaCount"
-  >;
   allowFromLower: string[];
   allowNameMatching: boolean;
   contextVisibilityMode: ContextVisibilityMode;
@@ -115,17 +113,14 @@ export async function resolveSlackThreadContextData(params: {
     return new Map(results.flatMap((result) => (result ? [result] : [])));
   };
 
-  let shouldRefreshThreadStarter = false;
   let threadStarterBody: string | undefined;
   let threadHistoryBody: string | undefined;
   let threadHistoryBodyForReusedSession: string | undefined;
   const threadHistoryMedia: SlackMediaResult[] = [];
-  let retainedHistory: SlackThreadStarter[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
-  let starterMediaContext = params.starterMediaContext;
   const threadSessionFreshness =
-    !params.sessionContext && params.isThreadReply && params.threadTs
+    params.isThreadReply && params.threadTs
       ? await (
           params.ctx.channelRuntime as SlackSessionFreshnessRuntime | undefined
         )?.session?.resolveEntryResetFreshnessAsync?.({
@@ -142,51 +137,38 @@ export async function resolveSlackThreadContextData(params: {
       : undefined;
   params.assertHistoryCurrent?.();
   const threadSessionPreviousTimestamp =
-    !params.sessionContext && params.isThreadReply && params.threadTs && !threadSessionFreshness
+    params.isThreadReply && params.threadTs && !threadSessionFreshness
       ? await readSessionUpdatedAtAsync({
           storePath: params.storePath,
           sessionKey: params.sessionKey,
         })
       : undefined;
-  const isMissingThreadSession =
-    params.sessionContext?.missing ??
-    (threadSessionFreshness
-      ? threadSessionFreshness.state === "missing"
-      : threadSessionPreviousTimestamp === undefined);
+  const isMissingThreadSession = threadSessionFreshness
+    ? threadSessionFreshness.state === "missing"
+    : threadSessionPreviousTimestamp === undefined;
   const isOutboundOnlyThreadSession =
-    params.sessionContext?.outboundOnly ??
-    (threadSessionFreshness !== undefined &&
-      threadSessionFreshness.state !== "missing" &&
-      threadSessionFreshness.entry.lastInteractionAt === undefined &&
-      threadSessionFreshness.entry.updatedAt !== 0);
-  const shouldSeedInitialThreadContext =
-    params.sessionContext?.initial ??
-    Boolean(
-      params.isThreadReply &&
-      params.threadTs &&
-      (threadSessionFreshness
-        ? threadSessionFreshness.state !== "fresh" || isOutboundOnlyThreadSession
-        : threadSessionPreviousTimestamp === undefined),
-    );
+    threadSessionFreshness !== undefined &&
+    threadSessionFreshness.state !== "missing" &&
+    threadSessionFreshness.entry.lastInteractionAt === undefined &&
+    threadSessionFreshness.entry.updatedAt !== 0;
+  const shouldSeedInitialThreadContext = Boolean(
+    params.isThreadReply &&
+    params.threadTs &&
+    (threadSessionFreshness
+      ? threadSessionFreshness.state !== "fresh" || isOutboundOnlyThreadSession
+      : threadSessionPreviousTimestamp === undefined),
+  );
   const shouldLoadInitialThreadHistory =
     shouldSeedInitialThreadContext || params.forceInitialHistory === true;
 
   const readThreadContextData = () => ({
-    sessionContext: {
-      initial: shouldSeedInitialThreadContext,
-      missing: isMissingThreadSession,
-      outboundOnly: isOutboundOnlyThreadSession,
-    },
-    shouldRefreshThreadStarter,
     threadStarterBody,
     threadHistoryBody,
     threadHistoryBodyForReusedSession,
     threadHistoryMedia,
-    retainedHistory,
     shouldSeedInitialThreadContext,
     threadLabel,
     threadStarterMedia,
-    starterMediaContext,
   });
 
   if (!params.isThreadReply || !params.threadTs) {
@@ -219,13 +201,9 @@ export async function resolveSlackThreadContextData(params: {
         senderAllowed: starterAllowed,
       }));
 
-  shouldRefreshThreadStarter =
-    includeStarterContext || (starterIsCurrentBot && shouldSeedInitialThreadContext);
-
   if (starter?.text && includeStarterContext) {
     threadStarterBody = starter.text;
-    const snippet = formatSlackThreadLabelSnippet(starter.text);
-    threadLabel = `Slack thread ${params.roomLabel}${snippet ? `: ${snippet}` : ""}`;
+    threadLabel = formatSlackThreadLabel(params.roomLabel, starter.text);
     if (
       shouldSeedInitialThreadContext &&
       !params.effectiveDirectMedia &&
@@ -245,14 +223,14 @@ export async function resolveSlackThreadContextData(params: {
       });
       params.assertHistoryCurrent?.();
       threadStarterMedia = attachmentContent?.media.length ? attachmentContent.media : null;
-      starterMediaContext = attachmentContent ?? undefined;
-    }
-    if (starterMediaContext) {
-      threadStarterBody = formatSlackUnavailableMedia({
-        ...starterMediaContext,
-        body: threadStarterBody,
-        prependUnavailable: true,
-      });
+      if (attachmentContent) {
+        threadStarterBody = formatSlackUnavailableMedia({
+          body: threadStarterBody,
+          files: attachmentContent.files,
+          unavailableMediaCount: attachmentContent.unavailableMediaCount,
+          prependUnavailable: true,
+        });
+      }
     }
   } else {
     threadLabel = `Slack thread ${params.roomLabel}`;
@@ -280,31 +258,9 @@ export async function resolveSlackThreadContextData(params: {
 
   const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
   if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
-    using edits = watchSlackRoomHistory(
-      params.ctx,
-      params.message.channel,
-      params.eventScope,
-      params.abortSignal,
-    );
     const currentBotRootTs = starter?.ts ?? params.threadTs;
-    const retainCurrentBotHistory =
-      params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
-    const includeHistoryAuthor = (entry: SlackThreadStarter) =>
-      !isCurrentBotAuthor(entry) ||
-      retainCurrentBotHistory ||
-      (includeBotStarterAsRootContext && entry.ts === currentBotRootTs);
-    const selectCandidates = (messages: readonly SlackThreadStarter[]) =>
-      edits.select(
-        [...(params.retainedHistory ?? []), ...messages]
-          .filter(includeHistoryAuthor)
-          .map(edits.entryFor),
-      );
-    const clearSelection = () => edits.select([]);
-    params.assertHistoryCurrent?.();
-    selectCandidates([]);
     let historyOmitted = false;
-    let canRetainHistory = false;
-    let threadHistory = await resolveSlackThreadHistory({
+    const threadHistory = await resolveSlackThreadHistory({
       channelId: params.message.channel,
       threadTs: params.threadTs,
       client: params.eventScope?.client ?? params.ctx.app.client,
@@ -312,11 +268,8 @@ export async function resolveSlackThreadContextData(params: {
       limit: threadInitialHistoryLimit,
       excludedMessageIds: params.excludedMessageIds,
       assertCurrent: params.assertHistoryCurrent,
-      onRetained: selectCandidates,
-      onOmission: (reason, recoverable) => {
-        clearSelection();
+      onOmission: (reason) => {
         historyOmitted = true;
-        canRetainHistory = recoverable;
         params.ctx.logger.warn(
           {
             channelId: params.message.channel,
@@ -329,16 +282,7 @@ export async function resolveSlackThreadContextData(params: {
         );
       },
     });
-    params.assertHistoryCurrent?.();
-    if (canRetainHistory && params.retainedHistory) {
-      threadHistory = params.retainedHistory.flatMap((entry) => {
-        if (entry.ts !== currentBotRootTs) {
-          return [entry];
-        }
-        return starter ? [{ ...starter, ts: currentBotRootTs }] : [];
-      });
-    }
-    if (historyOmitted && !includeRoomBotRoot && threadHistory.length === 0) {
+    if (historyOmitted && !includeRoomBotRoot) {
       return readThreadContextData();
     }
 
@@ -363,10 +307,14 @@ export async function resolveSlackThreadContextData(params: {
         : threadHistory;
 
     if (threadHistoryWithRoot.length > 0) {
-      const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(includeHistoryAuthor);
-      if (!historyOmitted) {
-        selectCandidates(threadHistoryWithoutCurrentBot);
-      }
+      const retainCurrentBotHistory =
+        params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
+      const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(
+        (entry) =>
+          !isCurrentBotAuthor(entry) ||
+          retainCurrentBotHistory ||
+          (includeBotStarterAsRootContext && entry.ts === currentBotRootTs),
+      );
       const omittedCurrentBotHistoryCount =
         threadHistoryWithRoot.length - threadHistoryWithoutCurrentBot.length;
 
@@ -398,47 +346,15 @@ export async function resolveSlackThreadContextData(params: {
                 });
               },
             });
-      if (!historyOmitted) {
-        edits.select(visibleThreadHistory.map(edits.entryFor));
-      }
       const historyBody = (entry: SlackThreadStarter) =>
-        entry.ts === currentBotRootTs && threadStarterBody
-          ? threadStarterBody
-          : edits.snapshot(entry).text;
-      const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
-      params.assertHistoryCurrent?.();
-      if (omittedHistoryCount > 0 || omittedCurrentBotHistoryCount > 0) {
-        logVerbose(
-          `slack: omitted ${omittedHistoryCount + omittedCurrentBotHistoryCount} thread message(s) from context (mode=${params.contextVisibilityMode})`,
-        );
-      }
-
-      const resolveHistoryMedia =
-        params.historyLimit !== undefined &&
-        params.ctx.threadHistoryScope === "thread" &&
-        !params.effectiveDirectMedia &&
-        !threadStarterMedia
-          ? createSlackHistoryMediaResolver({
-              ctx: params.ctx,
-              eventScope: params.eventScope,
-              assertCurrent: params.assertHistoryCurrent,
-              abortSignal: params.abortSignal,
-            })
-          : undefined;
-      if (resolveHistoryMedia) {
-        for (const historyMsg of visibleThreadHistory) {
-          if (historyMsg.ts !== currentBotRootTs) {
-            threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
-          }
-        }
-      }
+        entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
       let remainingMessageIds: Set<string | undefined> | undefined;
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
         const history = [];
-        const snapshot = visibleThreadHistory.map((entry) => ({ entry, body: historyBody(entry) }));
-        for (const { entry, body } of snapshot) {
+        for (const entry of visibleThreadHistory) {
+          const body = historyBody(entry);
           const { render } = await resolveSlackUserMentions([body], (id) =>
             params.ctx.resolveUserName(id, params.eventScope),
           );
@@ -456,18 +372,29 @@ export async function resolveSlackThreadContextData(params: {
           history,
         });
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
-        for (const { entry, body } of snapshot) {
-          if (historyBody(entry) !== body) {
-            remainingMessageIds.add(entry.ts);
-          }
-        }
       }
+      const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
       params.assertHistoryCurrent?.();
-      retainedHistory = (
-        canRetainHistory && params.retainedHistory ? params.retainedHistory : visibleThreadHistory
-      ).map(edits.snapshot);
+      if (omittedHistoryCount > 0 || omittedCurrentBotHistoryCount > 0) {
+        logVerbose(
+          `slack: omitted ${omittedHistoryCount + omittedCurrentBotHistoryCount} thread message(s) from context (mode=${params.contextVisibilityMode})`,
+        );
+      }
+
       const historyParts: string[] = [];
       const reusedHistoryParts: string[] = [];
+      const resolveHistoryMedia =
+        params.historyLimit !== undefined &&
+        params.ctx.threadHistoryScope === "thread" &&
+        !params.effectiveDirectMedia &&
+        !threadStarterMedia
+          ? createSlackHistoryMediaResolver({
+              ctx: params.ctx,
+              eventScope: params.eventScope,
+              assertCurrent: params.assertHistoryCurrent,
+              abortSignal: params.abortSignal,
+            })
+          : undefined;
       for (const historyMsg of visibleThreadHistory) {
         const msgUser = historyMsg.userId ? userMap.get(historyMsg.userId) : null;
         const isCurrentBot = isCurrentBotAuthor(historyMsg);
@@ -475,6 +402,9 @@ export async function resolveSlackThreadContextData(params: {
         const msgSenderName = isCurrentBot
           ? "Bot (this assistant)"
           : (msgUser?.name ?? (historyMsg.botId ? `Bot (${historyMsg.botId})` : "Unknown"));
+        if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
+          threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
+        }
         const msgWithId = `${historyBody(historyMsg)}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
         const formatted = formatInboundEnvelope({
           channel: "Slack",

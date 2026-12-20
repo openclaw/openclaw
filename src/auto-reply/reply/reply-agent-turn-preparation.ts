@@ -37,7 +37,7 @@ import {
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
-import { preparePendingInboundContext } from "./queue/ambient-context.js";
+import { refreshQueuedThreadContext } from "./queue/ambient-context.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
@@ -385,6 +385,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
             source.originatingChatType ?? source.run.chatType ?? entry?.chatType,
           ),
         });
+      if (kind === "queued_followup") {
+        await refreshQueuedThreadContext(queued, operation.abortSignal);
+        assertAdmissionCurrent();
+      }
       const currentInboundContext = refreshActiveGoalContext(
         queued.currentInboundContext,
         activeEntry,
@@ -427,7 +431,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           };
         }
         const refreshedInboundContext = refreshActiveGoalContext(
-          turn.queued.currentInboundContext,
+          queued.currentInboundContext,
           entry,
         );
         turn.sendPolicy = resolveTurnSendPolicy(entry, turn.queued);
@@ -465,8 +469,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
       let participation: Awaited<ReturnType<typeof prepareGroupParticipation>> = undefined;
       try {
         await prepareChildSessionPublication(turn.queued.run);
-        await preparePendingInboundContext(turn.queued, assertAdmissionCurrent);
-        assertAdmissionCurrent();
         await params.signalRunStart?.(turn);
         participation = await prepareGroupParticipation({
           run: turn.queued,

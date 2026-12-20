@@ -1,8 +1,5 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
-import type {
-  CurrentInboundPromptContext,
-  SteeringInboundContext,
-} from "../../../agents/internal-runtime-context.js";
+import type { SteeringInboundContext } from "../../../agents/internal-runtime-context.js";
 import type { PreparedCandidateModelProfile } from "../../../agents/model-profile.types.js";
 import type {
   FollowupRun,
@@ -104,9 +101,7 @@ export type QueuedSteeringContext = SteeringInboundContext & {
 
 export type InternalFollowupRun = FollowupRun & {
   queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
-  readSupplementalContext?: (
-    admission: Parameters<NonNullable<GetReplyOptions["readSupplementalContext"]>>[0],
-  ) => Promise<CurrentInboundPromptContext | undefined>;
+  readQueuedThreadContext?: (signal: AbortSignal) => Promise<FollowupRun["currentInboundContext"]>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };

@@ -1,15 +1,6 @@
-import {
-  WebAPIPlatformError,
-  type ConversationsRepliesResponse,
-  type WebClient as SlackWebClient,
-} from "@slack/web-api";
-import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
+import type { ConversationsRepliesResponse, WebClient as SlackWebClient } from "@slack/web-api";
 import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
-import {
-  formatErrorMessage,
-  PlatformMessageNotDispatchedError,
-  readErrorName,
-} from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   normalizeOptionalString,
@@ -25,11 +16,9 @@ import {
   resolveSlackMessageText as resolveSharedSlackMessageText,
 } from "./block-text.js";
 import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
-import { isTransientSlackApiError } from "./transient-api-error.js";
 
 export type SlackThreadStarter = {
   text: string;
-  editedTs?: string;
   userId?: string;
   botId?: string;
   ts?: string;
@@ -44,9 +33,7 @@ const threadStarterCache = createStaleWhileRevalidateCache<SlackThreadStarter | 
   cacheable: (starter) => starter !== null,
 });
 
-function formatSlackFilePlaceholder(
-  files: Parameters<typeof formatSlackFileReferenceList>[0],
-): string {
+function formatSlackFilePlaceholder(files: SlackFile[] | undefined): string {
   return `[attached: ${formatSlackFileReferenceList(files)}]`;
 }
 
@@ -103,12 +90,11 @@ function resolveSlackAttachmentFallbackText(
   return result.length > 0 ? result.join("\n") : undefined;
 }
 
-export function resolveSlackHistoryMessageText(
+function resolveSlackMessageText(
   message: {
     text?: string;
     blocks?: unknown[];
     attachments?: SlackAttachment[];
-    files?: Parameters<typeof formatSlackFileReferenceList>[0];
   },
   readText = normalizeOptionalString,
 ): string | undefined {
@@ -132,14 +118,12 @@ export function resolveSlackHistoryMessageText(
         message.attachments?.filter((attachment) => attachment.is_share === true),
       )
     : undefined;
-  return (
-    resolveSharedSlackMessageText(
-      {
-        text: [renderedText, forwardedText].filter(Boolean).join("\n"),
-        attachments: message.attachments,
-      },
-      { preserveMessageTextWhitespace: true },
-    ) ?? (message.files?.length ? formatSlackFilePlaceholder(message.files) : undefined)
+  return resolveSharedSlackMessageText(
+    {
+      text: [renderedText, forwardedText].filter(Boolean).join("\n"),
+      attachments: message.attachments,
+    },
+    { preserveMessageTextWhitespace: true },
   );
 }
 
@@ -166,7 +150,6 @@ export async function resolveSlackThreadStarter(
   params: SlackThreadStarterKey & {
     client: SlackWebClient;
     refresh?: boolean;
-    required?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<SlackThreadStarter | null> {
@@ -181,13 +164,13 @@ export async function resolveSlackThreadStarter(
           inclusive: true,
         });
         const message = response?.messages?.[0];
-        const text = message ? resolveSlackHistoryMessageText(message) : undefined;
+        const text = message ? resolveSlackMessageText(message) : undefined;
         const files = message?.files?.length ? message.files : undefined;
-        if (!message || !text) {
+        if (!message || (!text && !files)) {
           return null;
         }
         return {
-          text,
+          text: text || formatSlackFilePlaceholder(files),
           userId: message.user,
           botId: message.bot_id,
           ts: message.ts,
@@ -203,34 +186,6 @@ export async function resolveSlackThreadStarter(
     logVerbose(
       `slack thread starter fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
     );
-    if (params.refresh || params.required) {
-      if (
-        readErrorName(err) === "AbortError" ||
-        err instanceof PlatformMessageNotDispatchedError ||
-        err instanceof AgentHarnessPreflightError
-      ) {
-        throw err;
-      }
-      if (!params.required) {
-        return null;
-      }
-      if (
-        err instanceof WebAPIPlatformError &&
-        [
-          "thread_not_found",
-          "channel_not_found",
-          "not_found",
-          "missing_scope",
-          "not_in_channel",
-        ].includes(err.data.error ?? "")
-      ) {
-        return null;
-      }
-      const message = isTransientSlackApiError(err)
-        ? "Slack couldn't refresh this thread's opening message. Please try again."
-        : "Slack couldn't refresh this thread's opening message. The reply could not be prepared.";
-      throw new AgentHarnessPreflightError(message, { cause: err, userMessage: message });
-    }
     return null;
   }
 }
@@ -239,10 +194,9 @@ type SlackRepliesPageMessage = NonNullable<ConversationsRepliesResponse["message
 
 const SLACK_THREAD_HISTORY_MAX_PAGES = 3;
 
-function toSlackHistoryMessage(message: SlackRepliesPageMessage, text: string) {
+function toSlackHistoryMessage(message: SlackRepliesPageMessage, text: string | undefined) {
   return {
-    text,
-    editedTs: message.edited?.ts,
+    text: text ?? formatSlackFilePlaceholder(message.files),
     userId: message.user,
     botId: message.bot_id,
     ts: message.ts,
@@ -259,8 +213,7 @@ export async function resolveSlackThreadHistory(params: {
   limit?: number;
   oldest?: string;
   excludedMessageIds?: ReadonlySet<string>;
-  onRetained?: (messages: readonly SlackThreadStarter[]) => void;
-  onOmission?: (reason: string, recoverable: boolean) => void;
+  onOmission?: (reason: string) => void;
   assertCurrent?: () => void;
 }): Promise<SlackThreadStarter[]> {
   const maxMessages = params.limit ?? 20;
@@ -269,7 +222,7 @@ export async function resolveSlackThreadHistory(params: {
   }
 
   const fetchLimit = 200;
-  const retained: SlackThreadStarter[] = [];
+  const retained: Array<[message: SlackRepliesPageMessage, text: string | undefined]> = [];
   let cursor: string | undefined;
   let pagesFetched = 0;
 
@@ -290,8 +243,8 @@ export async function resolveSlackThreadHistory(params: {
 
       for (const msg of response.messages ?? []) {
         const timestamp = resolveSlackTimestampMs(msg.ts);
-        const text = resolveSlackHistoryMessageText(msg, readNonBlankString);
-        if (!text) {
+        const text = resolveSlackMessageText(msg, readNonBlankString);
+        if (!text && !msg.files?.length) {
           continue;
         }
         if (
@@ -305,10 +258,10 @@ export async function resolveSlackThreadHistory(params: {
         ) {
           continue;
         }
-        if (retained.some((entry) => entry.ts === msg.ts)) {
+        if (retained.some(([entry]) => entry.ts === msg.ts)) {
           continue;
         }
-        retained.push(toSlackHistoryMessage(msg, text));
+        retained.push([msg, text]);
       }
       if (retained.length > maxMessages) {
         retained.splice(0, retained.length - maxMessages);
@@ -316,11 +269,8 @@ export async function resolveSlackThreadHistory(params: {
 
       cursor = normalizeOptionalString(response.response_metadata?.next_cursor);
       if (response.has_more && !cursor) {
-        params.onOmission?.("Slack returned an incomplete thread page without a cursor", true);
+        params.onOmission?.("Slack returned an incomplete thread page without a cursor");
         return [];
-      }
-      if (!cursor || pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES) {
-        params.onRetained?.(retained);
       }
     } while (cursor && pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES);
 
@@ -328,14 +278,14 @@ export async function resolveSlackThreadHistory(params: {
       logVerbose(
         `slack thread history capped channel=${params.channelId} ts=${params.threadTs} pages=${SLACK_THREAD_HISTORY_MAX_PAGES}`,
       );
-      params.onOmission?.("Slack thread exceeds the three-page automatic history budget", true);
+      params.onOmission?.("Slack thread exceeds the three-page automatic history budget");
       return [];
     }
 
-    return retained;
+    return retained.map(([message, text]) => toSlackHistoryMessage(message, text));
   } catch (err) {
     params.assertCurrent?.();
-    params.onOmission?.(formatErrorMessage(err), isTransientSlackApiError(err));
+    params.onOmission?.(formatErrorMessage(err));
     logVerbose(
       `slack thread history fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
     );
@@ -383,8 +333,8 @@ export async function resolveSlackChannelHistory(params: {
         continue;
       }
       seen.add(message.ts);
-      const text = resolveSlackHistoryMessageText(message);
-      if (!text) {
+      const text = resolveSlackMessageText(message);
+      if (!text && !message.files?.length) {
         continue;
       }
       messages.push(toSlackHistoryMessage(message, text));

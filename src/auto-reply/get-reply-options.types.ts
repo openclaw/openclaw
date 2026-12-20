@@ -24,7 +24,6 @@ import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-aut
 import type { FollowupQueueDisposition } from "./reply/queue-policy.js";
 import type { TypingController } from "./reply/typing.js";
 import type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types.js";
-import type { MsgContext } from "./templating.js";
 
 export type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types.js";
 export type { FollowupQueueDisposition } from "./reply/queue-policy.js";
@@ -180,20 +179,10 @@ export type GroupHistorySnapshot = {
 };
 
 export type GetReplyOptions = {
-  readSupplementalContext?: (admission: {
-    assertCurrent: () => void;
-  }) => Promise<
-    Pick<
-      MsgContext,
-      | "InboundHistory"
-      | "ThreadLabel"
-      | "ThreadStarterBody"
-      | "ThreadHistoryBody"
-      | "ThreadHistoryBodyForReusedSession"
-      | "ReplyToBody"
-      | "ReplyToSender"
-    >
-  >;
+  /** Re-read an already visible thread opener when a queued follow-up starts. */
+  readQueuedThreadStarter?: (
+    signal: AbortSignal,
+  ) => Promise<{ body: string; label: string } | undefined>;
   pendingGroupHistory?: {
     owner: symbol;
     key: string;

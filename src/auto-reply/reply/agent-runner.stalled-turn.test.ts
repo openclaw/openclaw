@@ -7,6 +7,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
 } from "../../agents/code-mode.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -40,7 +41,6 @@ import {
   type QueueSettings,
 } from "./queue.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
-import type { InternalFollowupRun } from "./queue/types.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -270,7 +270,7 @@ describe("runReplyAgent stalled turn continuation", () => {
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    const bridgeStarted = createDeferred();
+    const bridgeStarted = createTestCheckpoint();
     const toolSettled = createDeferred<unknown>();
     const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
       bridgeStarted.resolve();
@@ -307,11 +307,7 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     try {
       const stalled = await createStalledRun();
-      await awaitGateBeforeSettlement(
-        bridgeStarted.promise,
-        stalled.run,
-        "Code Mode settled before the bridge started",
-      );
+      await bridgeStarted.waitBefore(stalled.run, "Code Mode settled before the bridge started");
       const startedAt = Date.now();
       const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
       expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(
@@ -405,19 +401,13 @@ describe("runReplyAgent stalled turn continuation", () => {
   });
 
   it.each(["followup", "collect"] as const)(
-    "retains stall guidance through %s context refresh and sends one last-resort notice",
+    "sends one last-resort notice when the claimed %s request also stalls",
     async (mode) => {
       mocks.executeFollowups = true;
       const settled = createDeferred();
       mocks.followupSettled = settled.resolve;
       const stalled = await createStalledRun();
-      const queued: InternalFollowupRun = createQueuedRequest(stalled, {
-        senderId: "traveler",
-        to: "12345",
-      });
-      const readSupplementalContext = vi.fn(async () => ({ text: "Updated thread opener." }));
-      queued.currentInboundContext = { text: "Original thread opener." };
-      queued.readSupplementalContext = readSupplementalContext;
+      const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
       queued.messageId = "msg-double-stall-" + mode;
       expect(
         enqueueFollowupRun(queueKey, queued, { ...settings, mode }, "message-id", undefined, false),
@@ -436,16 +426,6 @@ describe("runReplyAgent stalled turn continuation", () => {
       await settleStalledOwner(stalled);
       await settled.promise;
       expect(drainedRuns).toHaveBeenCalledExactlyOnceWith(queued);
-      expect(readSupplementalContext).toHaveBeenCalledOnce();
-      const admitted: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0] | undefined =
-        executeAgentTurnMock.mock.calls[1]?.[0];
-      expect(admitted?.followupRun.currentInboundContext?.fragments).toEqual([
-        { kind: "conversation-data", text: "Updated thread opener." },
-        { kind: "runtime-instruction", text: STALLED_TURN_GUIDANCE },
-      ]);
-      expect(admitted?.followupRun.currentInboundContext?.text).toBe(
-        `Updated thread opener.\n\n${STALLED_TURN_GUIDANCE}`,
-      );
 
       expect(mocks.routeReply).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({

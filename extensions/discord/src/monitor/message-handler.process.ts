@@ -673,7 +673,6 @@ async function processDiscordMessageWithHistory(
             limit: ctx.historyLimit,
           },
       replyOptions: {
-        readSupplementalContext: processContext.readSupplementalContext,
         pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
         ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),

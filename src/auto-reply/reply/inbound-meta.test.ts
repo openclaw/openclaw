@@ -221,7 +221,6 @@ describe("buildInboundUserContext", () => {
         ChatType: "channel",
         MessageSid: "42",
         ReplyToBody: "Planning the picnic next month.",
-        ThreadStarterBody: "Planning the picnic next month.",
       });
       const previousEntry = previousGoal
         ? createGoalSessionEntry("active", previousGoal)
@@ -240,6 +239,7 @@ describe("buildInboundUserContext", () => {
       }
       const envelope = prepared.buildPromptBodies({
         prefixedBody: prepared.prefixedBodyBase,
+        threadContextNote: "[Thread starter - for context]\nPlanning the picnic next month.",
       });
       const context = refreshActiveGoalContext(
         envelope.currentInboundContext,
