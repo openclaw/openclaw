@@ -31,6 +31,7 @@ import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.gateway.admitBrowserOperator
+import ai.openclaw.app.gateway.browserTestPrefs
 import ai.openclaw.app.gatewayRegistryEntry
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Activity
@@ -154,10 +155,10 @@ class SetupQrSelectionTest {
   fun setUp() {
     app = RuntimeEnvironment.getApplication() as NodeApp
     MlKitContext.initializeIfNeeded(app)
-    prefs = SecurePrefs(app, app.getSharedPreferences("setup-qr-selection", Context.MODE_PRIVATE))
+    prefs = app.browserTestPrefs()
     AndroidScreenshotFixture.configure(AndroidScreenshotScene.Chat)
     runtime =
-      NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture, tlsFingerprintProbe = { host, port ->
+      NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = app.browserSessions, tlsFingerprintProbe = { host, port ->
         // ScreenshotFixture isolates storage but does not suppress explicit connections.
         // Hold the existing external TLS boundary; no DNS, socket, or gateway is contacted.
         tlsAttempt.complete(host to port)
@@ -503,6 +504,33 @@ class SetupQrSelectionTest {
     withBrowserProfiles {
       checkCancelledSignIn("Unsent direct message", "synthetic-direct") { model.signInToGateway(team, it) }
       assertEquals(null, owner.authorization(team))
+    }
+  }
+
+  @Test
+  fun savedBrowserSignInKeepsTheReviewedAddressWhenDiscoveryMoves() {
+    val saved = GatewayEndpoint("discovered-synthetic", "Team", "old.example.test", 443, tlsEnabled = true)
+    val moved = saved.copy(host = "gateway.example.test", port = 8443)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(saved, null))
+    val discovery = ReflectionHelpers.getField<Any>(runtime, "discovery")
+    val nearby = ReflectionHelpers.getField<MutableStateFlow<List<GatewayEndpoint>>>(discovery, "_gateways")
+    nearby.value = listOf(moved)
+    withBrowserProfiles {
+      composeRule.setContent {
+        activity = requireNotNull(LocalActivity.current) as ComponentActivity
+        if (mounted.value) ClawDesignTheme { SettingsDetailScreen(model, SettingsRoute.Gateway, onBack = {}) }
+      }
+      composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      nearby.value = listOf(saved)
+      composeRule.onNodeWithText("old.example.test:443").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("Sign in").assertDoesNotExist()
+      assertNoBrowserLaunch()
+      nearby.value = listOf(moved)
+      composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      composeRule.onNodeWithText("Sign in").performClick()
+      assertEquals(moved, launchedBrowserLogin(8443).endpoint)
     }
   }
 

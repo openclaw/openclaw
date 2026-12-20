@@ -36,6 +36,7 @@ import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxyPrincipal
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gateway.gatewayProxyDestination
@@ -875,14 +876,22 @@ class MainViewModel internal constructor(
     }
   }
 
+  internal fun gatewaySettingsEntry(
+    entry: GatewayRegistryEntry,
+    discovered: List<GatewayEndpoint>,
+  ): GatewayRegistryEntry {
+    if (entry.kind != GatewayRegistryEntryKind.DISCOVERED) return entry
+    val endpoint = runtimeRef.value?.resolveGatewaySwitchEndpoint(entry, discovered) ?: return entry
+    return entry.copy(host = endpoint.host, port = endpoint.port, tls = endpoint.tlsEnabled, contextPath = endpoint.contextPath)
+  }
+
   internal fun signInToGateway(
     endpoint: GatewayEndpoint,
     launchBrowser: LaunchBrowserSignIn,
   ) {
     if (!canBeginQuickGatewayConnection(ensureRuntime())) return
     launchGatewayConnectionOperation(quickSwitch = true) { runtime, operation ->
-      val saved = prefs.gatewayRegistry.entries.value
-      if (saved.none { it.stableId == endpoint.stableId && it.tls }) return@launchGatewayConnectionOperation
+      if (!endpoint.tlsEnabled || !runtime.matchesGatewayProxyEditDestination(endpoint)) return@launchGatewayConnectionOperation showUnavailableGateway(operation)
       withBrowserSignIn(runtime, operation, endpoint, launchBrowser) { selectGateway(endpoint.stableId, runtime, operation) }
     }
   }

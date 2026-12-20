@@ -1624,11 +1624,12 @@ private fun GatewaySettingsScreen(
   val manualHost by viewModel.manualHost.collectAsState()
   val manualPort by viewModel.manualPort.collectAsState()
   val manualTls by viewModel.manualTls.collectAsState()
-  val pairedGateways by viewModel.pairedGateways.collectAsState()
+  val savedGateways by viewModel.pairedGateways.collectAsState()
   val signedInBrowserOrigins by viewModel.signedInBrowserOrigins.collectAsState()
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   val connectedGatewayStableIds by viewModel.connectedGatewayStableIds.collectAsState()
   val discoveredGateways by viewModel.gateways.collectAsState()
+  val pairedGateways = remember(savedGateways, discoveredGateways) { savedGateways.map { viewModel.gatewaySettingsEntry(it, discoveredGateways) } }
   val gatewayAgents by viewModel.gatewayAgents.collectAsState()
   val gatewayDefaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
   val instanceId by viewModel.instanceId.collectAsState()

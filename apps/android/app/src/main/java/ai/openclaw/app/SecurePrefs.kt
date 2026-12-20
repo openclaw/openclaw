@@ -496,15 +496,23 @@ class SecurePrefs(
     setupTlsFingerprint: String? = null,
   ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
 
-  internal fun commitBrowserGatewayCredentials(
+  internal fun commitBrowserSession(
     stableId: String,
-    credentials: GatewayCredentials,
+    profileName: String,
+    epoch: String,
+    replacement: GatewayCredentials? = null,
   ): Boolean =
-    synchronized(gatewayCredentialLock) {
-      val key = gatewayCredentialsKey(stableId)
-      if (!commitSecureStrings(mapOf(key to json.encodeToString(credentials.normalized())))) return@synchronized false
-      gatewayCredentialRevisions[key] = (gatewayCredentialRevisions[key] ?: 0L) + 1L
-      true
+    synchronized(gatewayProxyLock) {
+      if (hasStagedProxyEdit(stableId)) return false
+      val updates = mutableMapOf(browserEpochKey(profileName) to epoch, directGatewayKey(stableId) to null)
+      if (replacement == null) return commitSecureStrings(updates)
+      synchronized(gatewayCredentialLock) {
+        val key = gatewayCredentialsKey(stableId)
+        updates[key] = json.encodeToString(replacement.normalized())
+        if (!commitSecureStrings(updates)) return false
+        gatewayCredentialRevisions[key] = (gatewayCredentialRevisions[key] ?: 0L) + 1L
+        true
+      }
     }
 
   internal fun loadBrowserSessionProfiles(): Map<String, String> =
@@ -520,20 +528,17 @@ class SecurePrefs(
   internal fun saveBrowserSessionProfile(
     origin: String,
     profileName: String?,
-    credentialEpoch: String? = null,
-    admittedGateway: String? = null,
     directGateways: Set<String> = emptySet(),
     pendingSignOut: Boolean = false,
   ): Boolean {
     val key = "gateway.browserProfile.$origin"
-    if (admittedGateway != null && hasStagedProxyEdit(admittedGateway)) return false
     val previous = plainPrefs.getString(key, null)
+    val bindings = mutableMapOf<String, String?>()
+    for (id in directGateways) bindings[directGatewayKey(id)] = "direct"
+    if (!previous.isNullOrEmpty() && previous != profileName) bindings[browserEpochKey(previous)] = null
+    if (bindings.isNotEmpty() && !commitSecureStrings(bindings)) return false
     val updates = mutableMapOf(key to profileName)
     if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
-    for (id in directGateways) updates[directGatewayKey(id)] = "direct"
-    if (!previous.isNullOrEmpty() && previous != profileName) updates["gateway.browserCredentialEpoch.$previous"] = null
-    if (admittedGateway != null) updates[directGatewayKey(admittedGateway)] = null
-    if (!profileName.isNullOrEmpty()) updates["gateway.browserCredentialEpoch.$profileName"] = credentialEpoch ?: profileName
     return commitStrings(plainPrefs, updates)
   }
 
@@ -541,21 +546,23 @@ class SecurePrefs(
 
   internal fun finishBrowserSignOut(origin: String): Boolean = commitStrings(plainPrefs, mapOf("gateway.browserSignOut.$origin" to null))
 
-  internal fun loadBrowserCredentialEpoch(profileName: String): String = plainPrefs.getString("gateway.browserCredentialEpoch.$profileName", null) ?: profileName
+  private fun browserEpochKey(profileName: String): String = "gateway.browserCredentialEpoch.$profileName"
+
+  internal fun loadBrowserCredentialEpoch(profileName: String): String? = securePrefs.getString(browserEpochKey(profileName), null)?.takeIf { it.isNotEmpty() }
 
   private fun directGatewayKey(stableId: String): String = "gateway.browserDirect.${stableId.trim()}"
 
-  internal fun usesDirectGatewayLogin(stableId: String): Boolean = plainPrefs.getString(directGatewayKey(stableId), null) == "direct"
+  internal fun usesDirectGatewayLogin(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "direct"
 
   internal fun usesBrowserIdentity(
     stableId: String,
     pending: Boolean = false,
   ): Boolean = (pending || !usesDirectGatewayLogin(stableId)) && gatewayProxyPrincipal(stableId) == null
 
-  private fun hasStagedProxyEdit(stableId: String): Boolean = plainPrefs.getString(directGatewayKey(stableId), null) == "pending"
+  private fun hasStagedProxyEdit(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "pending"
 
   internal fun discardInterruptedProxyEdits() {
-    for ((key, value) in plainPrefs.all) {
+    for ((key, value) in securePrefs.all) {
       if (key.startsWith("gateway.browserDirect.") && value == "pending") finishBrowserProxyEdit(key.removePrefix("gateway.browserDirect."), activate = false)
     }
   }
@@ -668,8 +675,8 @@ class SecurePrefs(
         }
       val saved =
         when {
-          stageBrowserExit -> commitStrings(plainPrefs, mapOf(directGatewayKey(id) to "pending")) && (record == null || commitGatewayProxyRecord(id, record))
-          record == null && endpoint.tlsEnabled -> commitStrings(plainPrefs, mapOf(directGatewayKey(id) to "direct"))
+          stageBrowserExit -> commitGatewayProxyRecord(id, record, mapOf(directGatewayKey(id) to "pending"))
+          record == null && endpoint.tlsEnabled -> commitSecureStrings(mapOf(directGatewayKey(id) to "direct"))
           else -> commitGatewayProxyRecord(id, record)
         }
       if (saved) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
@@ -682,9 +689,8 @@ class SecurePrefs(
     synchronized(gatewayProxyLock) {
       if (!hasStagedProxyEdit(stableId)) return@synchronized !activate
       val basic = securePrefs.contains(gatewayProxyKey(stableId))
-      if (!activate && basic && !commitGatewayProxyRecord(stableId, null)) return@synchronized false
-      val direct = if (activate && !basic) "direct" else null
-      commitStrings(plainPrefs, mapOf(directGatewayKey(stableId) to direct))
+      val selection = mapOf(directGatewayKey(stableId) to if (activate && !basic) "direct" else null)
+      if (!activate && basic) commitGatewayProxyRecord(stableId, null, selection) else commitSecureStrings(selection)
     }
 
   private fun gatewayProxyRecord(stableId: String): StoredGatewayProxyCredentials? =
@@ -700,9 +706,10 @@ class SecurePrefs(
   private fun commitGatewayProxyRecord(
     stableId: String,
     record: StoredGatewayProxyCredentials?,
+    selection: Map<String, String?> = emptyMap(),
   ): Boolean {
     val key = gatewayProxyKey(stableId)
-    if (!commitSecureStrings(mapOf(key to record?.let { json.encodeToString(it) }))) return false
+    if (!commitSecureStrings(selection + (key to record?.let { json.encodeToString(it) }))) return false
     gatewayProxyRevisions[key] = (gatewayProxyRevisions[key] ?: 0L) + 1L
     return true
   }
@@ -719,7 +726,7 @@ class SecurePrefs(
 
   internal fun clearGatewayProxyCredentials(stableId: String): Boolean =
     synchronized(gatewayProxyLock) {
-      commitGatewayProxyRecord(stableId, null) && (!plainPrefs.contains(directGatewayKey(stableId)) || commitStrings(plainPrefs, mapOf(directGatewayKey(stableId) to null)))
+      commitGatewayProxyRecord(stableId, null, mapOf(directGatewayKey(stableId) to null))
     }
 
   internal fun gatewayProxyAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? =

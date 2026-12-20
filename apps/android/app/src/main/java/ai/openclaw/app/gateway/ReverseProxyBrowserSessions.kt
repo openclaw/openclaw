@@ -19,8 +19,6 @@ import okhttp3.Request
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-private const val PENDING_BROWSER_EPOCH = ""
-
 internal class BrowserProfilesUnavailableException : IllegalStateException("Update Android System WebView to use browser sign-in.")
 
 internal interface BrowserProfileAccess {
@@ -143,14 +141,13 @@ internal class ReverseProxyBrowserSessions(
 
   init {
     checkMainThread()
-    prefs.discardInterruptedProxyEdits()
     val saved = prefs.loadBrowserSessionProfiles()
+    if (saved.isNotEmpty()) prefs.discardInterruptedProxyEdits()
     configuredOrigins.addAll(saved.keys)
     if (isSupported()) {
       for ((origin, profileName) in saved) {
         if (profileName.isEmpty()) continue
-        val epoch = prefs.loadBrowserCredentialEpoch(profileName)
-        if (epoch == PENDING_BROWSER_EPOCH) continue
+        val epoch = prefs.loadBrowserCredentialEpoch(profileName) ?: continue
         profiles.cookies(profileName, false)?.let { sessions[origin] = Session(profileName, it, epoch) }
       }
       removeAbandonedProfiles()
@@ -222,18 +219,15 @@ internal class ReverseProxyBrowserSessions(
     if (!current()) return false
     val stableId = attempt.endpoint.stableId
     attempt.cookies.flush()
+    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName)) { "Could not prepare the browser session securely." }
     attempt.beforeAdmission?.let { prepare ->
-      check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, credentialEpoch = PENDING_BROWSER_EPOCH)) { "Could not prepare the browser session securely." }
       val keepScope = stableId + ".browser." + attempt.profileName + "." + epoch.id
       withContext(Dispatchers.Default) { prepare(keepScope) }
       if (!current()) return false
       attempt.beforeAdmission = null
     }
     val replacement = attempt.replacement
-    if (replacement != null) {
-      check(prefs.commitBrowserGatewayCredentials(stableId, replacement)) { "Could not save the Gateway login securely." }
-    }
-    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, stableId)) { "Could not save the browser session securely." }
+    check(prefs.commitBrowserSession(stableId, attempt.profileName, epoch.id, replacement)) { "Could not save the browser session securely." }
     replacement?.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
     attempt.replacement = null
     pendingByOrigin.remove(origin, attempt)

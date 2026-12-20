@@ -1,6 +1,7 @@
 package ai.openclaw.app.gateway
 
 import ai.openclaw.app.GatewayCredentials
+import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
@@ -26,7 +27,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
+
+internal fun NodeApp.browserTestPrefs(): SecurePrefs =
+  prefs.also {
+    ReflectionHelpers.setField(it, "securePrefsOverride", getSharedPreferences("browser-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+  }
 
 internal fun withBrowserRuntime(
   prefs: SecurePrefs,
@@ -255,6 +262,33 @@ class BrowserSessionLifecycleTest {
   }
 
   @Test
+  fun freshDirectSetupRetiresAnOlderBrowserPairingForTheSameGateway() {
+    val direct = GatewayCredentials(bootstrapToken = "synthetic-fresh")
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    val stale = owner.begin(target, endpoint, GatewayCredentials(bootstrapToken = "synthetic-stale"), prefs.gatewayRegistry.entries.value)
+    stale.cookies.setCookie(target.toString(), "session=synthetic")
+    val browser = checkNotNull(owner.authorization(endpoint))
+    withBrowserRuntime(prefs, owner) { runtime ->
+      drainWithMainLooper {
+        browser.authorizeUpgrade(request)
+        browser.onBootstrapPairing { true }
+        assertTrue(stale.pairing.isCompleted)
+        val operation = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+        val auth = NodeRuntime.GatewayConnectAuth(null, direct.bootstrapToken, null)
+        assertTrue(
+          runtime.configureGatewayAndConnect(endpoint, auth, operation, replaceAuth = true, clearComposer = {}) {
+            prefs.saveGatewayCredentials(endpoint.stableId, direct)
+          },
+        )
+        assertEquals(direct.bootstrapToken, runtime.resolveGatewayConnectAuth(endpoint).bootstrapToken)
+        assertFalse(browser.admitGatewayRole("operator") { true })
+      }
+      assertFalse(owner.isCurrent(stale))
+      assertEquals(null, owner.authorization(endpoint))
+    }
+  }
+
+  @Test
   fun choosingNoneDuringPairingInvalidatesThePendingGrant() {
     withBrowserRuntime(prefs, owner) { runtime ->
       prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
@@ -416,7 +450,6 @@ class BrowserSessionLifecycleTest {
 
   @Test
   fun localSignoutRemainsFailClosedAcrossOwnerRestartWithoutOpeningWebView() {
-    val prefs = SecurePrefs(RuntimeEnvironment.getApplication())
     val target = "https://gateway.example.test:8443/".toHttpUrl()
     val endpoint = GatewayEndpoint.manual(target.host, target.port)
     val owner = ReverseProxyBrowserSessions(prefs)
@@ -454,6 +487,7 @@ class BrowserSessionLifecycleTest {
     val name = "openclaw-proxy-legacy-accepted"
     checkNotNull(backend.cookies(name, true)).setCookie(target.toString(), "session=accepted")
     assertTrue(prefs.saveBrowserSessionProfile(target.browserSessionOrigin(), name))
+    assertTrue(prefs.commitBrowserSession(endpoint.stableId, name, name))
     val grant = checkNotNull(openSessions().authorization(endpoint))
     val legacyScope = endpoint.stableId + ".browser." + name
     assertEquals(legacyScope, grant.deviceCredentialScope(endpoint.stableId))

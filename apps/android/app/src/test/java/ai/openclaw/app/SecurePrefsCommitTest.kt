@@ -122,9 +122,10 @@ class SecurePrefsCommitTest {
   @Test
   fun browserProfileWritePreservesTheSynchronousCommitResult() {
     val (prefs, backing) = plainFixture()
-    assertTrue(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "synthetic-profile", "synthetic-epoch"))
+    assertTrue(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "synthetic-profile"))
+    assertTrue(prefs.commitBrowserSession(endpoint.stableId, "synthetic-profile", "synthetic-epoch"))
     backing.failNextCommit = true
-    assertFalse(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "replacement-profile", "replacement-epoch"))
+    assertFalse(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "replacement-profile"))
     assertEquals("synthetic-profile", prefs.loadBrowserSessionProfiles()["https://gateway.example.test:443"])
     assertEquals("synthetic-epoch", prefs.loadBrowserCredentialEpoch("synthetic-profile"))
   }
@@ -150,6 +151,32 @@ class SecurePrefsCommitTest {
       assertEquals(replacement, prefs.loadGatewayCredentials(endpoint.stableId))
       assertTrue(owner.isAdmitted(login))
     }
+  }
+
+  @Test
+  fun failedFinalProfileWritePreservesPairedCredentialsOnRestart() {
+    val (prefs, secure) = fixture()
+    val plain = CommitControlledPreferences(ReflectionHelpers.getField(prefs, "plainPrefs"))
+    ReflectionHelpers.setField(prefs, "plainPrefs", plain)
+    val id = endpoint.stableId
+    prefs.saveGatewayCredentials(id, original)
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val login = owner.begin(target, endpoint, replacement, listOf(gatewayRegistryEntry(endpoint, null))) {}
+    val epochKey = "gateway.browserCredentialEpoch." + login.profileName
+    plain.rejectActivation = epochKey
+    secure.rejectActivation = epochKey
+    drainWithMainLooper {
+      assertTrue(runCatching { owner.admitBrowserOperator(login, endpoint) }.exceptionOrNull() is IllegalStateException)
+    }
+    assertFalse(owner.isAdmitted(login))
+    val reopened = SecurePrefs(RuntimeEnvironment.getApplication(), secure)
+    val restarted = ReverseProxyBrowserSessions(reopened, backend)
+    assertEquals(original, reopened.loadGatewayCredentials(id))
+    assertNull(restarted.authorization(endpoint))
+    val retry = restarted.begin(target, endpoint, replacement)
+    runBlocking { restarted.admitBrowserOperator(retry, endpoint) }
+    assertTrue(ReverseProxyBrowserSessions(reopened, backend).hasSession(target))
+    assertEquals(replacement, reopened.loadGatewayCredentials(id))
   }
 
   @Test fun failedBasicStorageKeepsTheBrowserDraft() = verifyRejectedBrowserExit(GatewayProxyCredentials("synthetic", "synthetic"))
@@ -221,11 +248,21 @@ class SecurePrefsCommitTest {
   private class CommitControlledPreferences(
     private val delegate: SharedPreferences,
   ) : SharedPreferences by delegate {
+    var rejectActivation: String? = null
     var failNextCommit = false
 
     override fun edit(): SharedPreferences.Editor {
       val editor = delegate.edit()
       return object : SharedPreferences.Editor by editor {
+        override fun putString(
+          key: String?,
+          value: String?,
+        ): SharedPreferences.Editor {
+          if (key == rejectActivation && !value.isNullOrEmpty()) failNextCommit = true
+          editor.putString(key, value)
+          return this
+        }
+
         override fun commit(): Boolean {
           if (!failNextCommit) return editor.commit()
           failNextCommit = false

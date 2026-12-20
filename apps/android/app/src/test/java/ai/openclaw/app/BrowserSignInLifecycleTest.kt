@@ -8,9 +8,9 @@ import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.gateway.admitBrowserOperator
 import ai.openclaw.app.gateway.browserSessionOrigin
+import ai.openclaw.app.gateway.browserTestPrefs
 import ai.openclaw.app.gateway.gatewayProxyDestination
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
@@ -42,7 +42,6 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowWebView
 import org.robolectric.util.ReflectionHelpers
-import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -69,10 +68,10 @@ class BrowserSignInLifecycleTest {
   fun bindRuntimeAndProfiles() {
     BrowserSignInFeatureShadow.supported = true
     BrowserSignInCompatShadow.attached.clear()
-    BrowserSignInProfileStoreShadow.calls = 0
     app = RuntimeEnvironment.getApplication() as NodeApp
+    BrowserSignInProfileStoreShadow.calls = 0
     previousRuntime = app.peekRuntime()
-    val prefs = SecurePrefs(app, app.getSharedPreferences("browser-signin-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    val prefs = app.browserTestPrefs()
     runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     bindNodeRuntimeTestFixture(app, runtime)
     owner = app.browserSessions
@@ -308,7 +307,10 @@ class BrowserSignInProfileStoreShadow {
     @Implementation
     fun getInstance(): ProfileStore {
       calls += 1
-      throw AssertionError("Unsupported profile operation reached AndroidX")
+      if (!BrowserSignInFeatureShadow.supported) throw AssertionError("Unsupported profile operation reached AndroidX")
+      return object : ProfileStore by ReflectionHelpers.createNullProxy(ProfileStore::class.java) {
+        override fun getAllProfileNames(): List<String> = emptyList()
+      }
     }
   }
 }

@@ -22,12 +22,12 @@ import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.gateway.admitBrowserOperator
 import ai.openclaw.app.gateway.browserSessionOrigin
+import ai.openclaw.app.gateway.browserTestPrefs
 import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.gateway.withBrowserRuntime
 import ai.openclaw.app.gatewayRegistryEntry
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
-import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.Role
@@ -643,7 +643,7 @@ class GatewaySettingsScreenTest {
   private fun showGateway(connected: Boolean = false) {
     app = RuntimeEnvironment.getApplication() as NodeApp
     previousRuntime = app.peekRuntime()
-    prefs = SecurePrefs(app, app.getSharedPreferences("gateway-settings-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    prefs = app.browserTestPrefs()
     prefs.setManualHost("127.0.0.1")
     prefs.setManualPort(18789)
     prefs.gatewayRegistry.upsert(

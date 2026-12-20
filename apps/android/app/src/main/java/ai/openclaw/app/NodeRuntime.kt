@@ -3487,16 +3487,22 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private fun resolveGatewaySwitchEndpoint(stableId: String): GatewayEndpoint? {
-    val entry =
-      prefs.gatewayRegistry.entries.value
-        .firstOrNull { it.stableId == stableId } ?: return null
+  private fun resolveGatewaySwitchEndpoint(stableId: String): GatewayEndpoint? =
+    prefs.gatewayRegistry.entries.value
+      .firstOrNull { it.stableId == stableId }
+      ?.let { resolveGatewaySwitchEndpoint(it, gateways.value) }
+
+  internal fun resolveGatewaySwitchEndpoint(
+    entry: GatewayRegistryEntry,
+    discovered: List<GatewayEndpoint>,
+  ): GatewayEndpoint? {
+    val stableId = entry.stableId
     // An accepted target survives a disappearing discovery advertisement.
     return connectedEndpoint?.takeIf { it.stableId == stableId }
       ?: connectingEndpoint?.takeIf { it.stableId == stableId }
       ?: when (entry.kind) {
         GatewayRegistryEntryKind.MANUAL -> manualGatewayEndpoint(entry)
-        GatewayRegistryEntryKind.DISCOVERED -> gateways.value.firstOrNull { it.stableId == stableId }
+        GatewayRegistryEntryKind.DISCOVERED -> discovered.firstOrNull { it.stableId == stableId }
       }
   }
 
@@ -3560,7 +3566,8 @@ class NodeRuntime internal constructor(
     return connectGateway(endpoint, explicitAuth, intent) {
       val stableId = endpoint.stableId
       val leavingBrowser = (changeProxy || !endpoint.tlsEnabled) && hasBrowserAccount(stableId)
-      val changingProxy = changeProxy || leavingBrowser || (!endpoint.tlsEnabled && browserSessions?.isPending(stableId) == true)
+      val retirePending = !endpoint.tlsEnabled || (replaceAuth && operation.browserTarget == null)
+      val changingProxy = changeProxy || leavingBrowser || (retirePending && browserSessions?.isPending(stableId) == true)
       if (changingProxy && (connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId)) {
         drainPrimaryGatewaySessions()
       }
@@ -5533,7 +5540,7 @@ class NodeRuntime internal constructor(
       }
     } == true
 
-  private fun matchesGatewayProxyEditDestination(endpoint: GatewayEndpoint): Boolean {
+  internal fun matchesGatewayProxyEditDestination(endpoint: GatewayEndpoint): Boolean {
     val current = resolveGatewaySwitchEndpoint(endpoint.stableId) ?: return false
     return current.host.equals(endpoint.host, ignoreCase = true) && current.port == endpoint.port &&
       current.contextPath == endpoint.contextPath && current.tlsEnabled == endpoint.tlsEnabled
