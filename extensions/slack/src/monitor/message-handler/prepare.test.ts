@@ -1366,6 +1366,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     { mpim: false, history: "no-usable-history", threadNumber: 670 },
     { mpim: false, history: "unchanged-window", threadNumber: 680 },
     { mpim: false, history: "bot-root", threadNumber: 690 },
+    { mpim: false, history: "bot-root-format-collision", threadNumber: 700 },
   ])(
     "prepares $history context before session reuse is decided (MPIM: $mpim)",
     async ({ mpim, history: historyKind, threadNumber }) => {
@@ -1394,12 +1395,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               },
             },
       );
-      const botRoot = historyKind === "bot-root";
-      const rootText = botRoot
-        ? "Confirmed Saturday 12:30pm meeting with Alice"
-        : mpim
-          ? "starter from mpim"
-          : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
+      const formatCollision = historyKind === "bot-root-format-collision";
+      const botRoot = historyKind === "bot-root" || formatCollision;
+      const rootText = formatCollision
+        ? "*Approved*"
+        : botRoot
+          ? "Confirmed Saturday 12:30pm meeting with Alice"
+          : mpim
+            ? "starter from mpim"
+            : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
       const richReply = historyKind === "rich-preview" ? `  ${"x".repeat(198)}STOP!` : undefined;
       const followUpText = richReply?.trim() ?? (mpim ? "mpim follow-up" : "ask <@U2>");
       const second =
@@ -1437,7 +1441,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           ...target,
           message: {
             role: "assistant",
-            content: [{ type: "text", text: "answered" }],
+            content: [{ type: "text", text: formatCollision ? rootText : "answered" }],
             stopReason: "stop",
             timestamp: now,
           },
@@ -1560,28 +1564,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       phase: undefined,
     },
     {
-      name: "formatted",
-      authoredRoot: "Confirmed **boss** at [meeting](https://example.test/meeting) & 1 < 2",
-      slackRoot: "Confirmed *boss* at <https://example.test/meeting|meeting> &amp; 1 &lt; 2",
-      phase: undefined,
-    },
-    {
-      name: "bare URL",
-      authoredRoot: "See https://example.test/ and https://example.test/docs",
+      name: "formatted root with a link unfurl",
+      authoredRoot:
+        "Confirmed **boss** at [meeting](https://example.test/meeting) & 1 < 2. See https://example.test/ and https://example.test/docs. 🎉 👍🏽 🤔 🤖 👩‍💻 🕵️‍♀",
       slackRoot:
-        "See <https://example.test/> and <https://example.test/docs|https://example.test/docs>",
-      phase: undefined,
-    },
-    {
-      name: "emoji",
-      authoredRoot: "Confirmed 🎉",
-      slackRoot: "Confirmed :tada:",
-      phase: undefined,
-    },
-    {
-      name: "link unfurl",
-      authoredRoot: "See https://example.test/docs",
-      slackRoot: "See <https://example.test/docs>",
+        "Confirmed *boss* at <https://example.test/meeting|meeting> &amp; 1 &lt; 2. See <https://example.test/> and <https://example.test/docs|https://example.test/docs>. :tada: :+1::skin-tone-4: :thinking_face: :robot_face: :female-technologist: :female-detective:",
       phase: undefined,
       attachments: [
         {
@@ -1594,18 +1581,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           image_url: "https://example.test/preview.png",
         },
       ],
-    },
-    {
-      name: "Slack aliases and skin tone",
-      authoredRoot: "Confirmed 👍🏽 🤔 🤖 👩‍💻",
-      slackRoot: "Confirmed :+1::skin-tone-4: :thinking_face: :robot_face: :female-technologist:",
-      phase: undefined,
-    },
-    {
-      name: "minimally qualified emoji",
-      authoredRoot: "Confirmed \u{1F575}\uFE0F\u200D\u2640",
-      slackRoot: "Confirmed :female-detective:",
-      phase: undefined,
     },
     {
       name: "commentary",

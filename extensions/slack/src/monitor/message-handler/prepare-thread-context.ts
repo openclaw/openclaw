@@ -426,7 +426,6 @@ export async function resolveSlackThreadContextData(params: {
             agentId: params.agentId,
             sessionKey: params.sessionKey,
             storePath: params.storePath,
-            assistantText: body,
             contextText: formatHistoryMessage(root, "Bot (this assistant) (assistant)"),
             matchesAssistantText: (text) => {
               const trimmed = text.trim();

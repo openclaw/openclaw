@@ -5,7 +5,7 @@ import {
   readRuntimeContextFragments,
 } from "../../agents/internal-runtime-context.js";
 import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
-import { readModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import {
   extractAssistantTextForPhase,
   prepareAssistantTranscriptText,
@@ -21,7 +21,6 @@ type SessionContextTextCursor = {
 };
 
 export type SessionContextTextPresence = {
-  assistantText: string;
   contextText: string;
   maxBytes: number;
   maxEvents: number;
@@ -54,9 +53,8 @@ export function readSessionContextTextPresence(
     throw new RangeError("Context text presence limits must be positive safe integers");
   }
   const absent = { contextTextPresent: false };
-  const assistantText = normalizeInboundTextNewlines(options.assistantText).trim();
   const contextText = normalizeInboundTextNewlines(options.contextText).trim();
-  if (!assistantText || !contextText) {
+  if (!contextText) {
     return absent;
   }
   const encodedContextText = JSON.stringify(
@@ -125,14 +123,15 @@ export function readSessionContextTextPresence(
             return prepared?.trim() ? [prepared] : [];
           })
         : [];
-    if (
-      assistantTexts.some((text) => normalizeInboundTextNewlines(text).trim() === assistantText)
-    ) {
-      return { contextTextPresent: true };
-    }
-    const projection = readModelPromptProjection(message);
-    if (projection) {
-      const text = normalizeInboundTextNewlines(projection);
+    const projected = projectRecordedModelPrompt(message);
+    if (projected.role === "user") {
+      const text = normalizeInboundTextNewlines(
+        typeof projected.content === "string"
+          ? projected.content
+          : projected.content
+              .flatMap((block) => (block.type === "text" ? [block.text] : []))
+              .join("\n"),
+      );
       if (text.includes(contextText) || text.includes(encodedContextText)) {
         return { contextTextPresent: true };
       }

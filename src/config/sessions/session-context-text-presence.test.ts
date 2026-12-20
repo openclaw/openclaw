@@ -36,7 +36,6 @@ const timestamp = "2026-01-01T00:00:00.000Z";
 const assistantText = 'Assistant root\nwith "exact" content';
 const contextText = `[Example Bot (assistant)] ${assistantText}\n[message id: root channel: example]`;
 const options: SessionContextTextPresence = {
-  assistantText,
   contextText,
   maxBytes: 1024 * 1024,
   maxEvents: 100,
@@ -64,6 +63,12 @@ const reset: SessionTreeEntry = {
   reason: "reset",
 };
 const cleared = [...initial, reset, user("unrelated", "reset")];
+const projectedUser = (content: string, text: string): SessionTreeEntry => ({
+  ...user("projected", "unrelated", content),
+  message: Object.assign(makeAgentUserMessage({ content }), {
+    __openclaw: { modelPromptProjection: { version: 1, text } },
+  }),
+});
 const context: SessionTreeEntry = {
   type: "custom_message",
   id: "context",
@@ -93,6 +98,7 @@ const cases: Array<{
   present: boolean;
   fenceEntryId?: string;
   paging?: boolean;
+  matchText?: string;
   options?: Partial<SessionContextTextPresence>;
 }> = [
   { name: "original assistant", events: [...initial, user("reply", "root")], present: true },
@@ -133,7 +139,7 @@ const cases: Array<{
         message: makeAgentAssistantMessage({ content: [{ type: "text", text: "Newer answer" }] }),
       },
     ],
-    options: { assistantText: "Rendered root" },
+    matchText: "Rendered root",
     paging: true,
     present: false,
   },
@@ -173,35 +179,33 @@ const cases: Array<{
     name: "native prompt projection",
     events: [
       ...cleared,
-      {
-        type: "message",
-        id: "projected",
-        parentId: "unrelated",
-        timestamp,
-        message: Object.assign(makeAgentUserMessage({ content: "A reply" }), {
-          __openclaw: {
-            modelPromptProjection: {
-              version: 1,
-              text: projectRuntimeContextFragments([
-                { kind: "conversation-data", text: contextText },
-              ]),
-            },
-          },
-        }),
-      },
+      projectedUser(
+        "A reply",
+        projectRuntimeContextFragments([{ kind: "conversation-data", text: contextText }]),
+      ),
     ],
     present: true,
   },
   {
-    name: "ordinary user quote",
+    name: "root envelope in user context",
     events: [...cleared, user("quoted", "unrelated", contextText)],
+    present: true,
+  },
+  {
+    name: "partial root envelope",
+    events: [...cleared, user("quoted", "unrelated", assistantText)],
+    present: false,
+  },
+  {
+    name: "projection replaces canonical root quote",
+    events: [...cleared, projectedUser(contextText, "Unrelated model-visible text")],
     present: false,
   },
   {
     name: "edited root",
     events: [...cleared, context],
+    matchText: 'with "exact" content',
     options: {
-      assistantText: 'with "exact" content',
       contextText: contextText.replace(assistantText, 'with "exact" content'),
     },
     present: false,
@@ -243,80 +247,86 @@ async function expectCandidatePages(
 }
 
 describe.each(["sqlite", "memory"] as const)("%s context text presence", (backend) => {
-  it.each(cases)("$name", ({ events, present, fenceEntryId, paging, options: override }) =>
-    withOpenClawTestState({ label: "context-presence" }, async (state) => {
-      const incognito = backend === "memory";
-      const scope = {
-        agentId: "main",
-        env: state.env,
-        sessionId: "context-presence",
-        sessionKey: "agent:main:dashboard:context-presence",
-        storePath: incognito
-          ? resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: state.env })
-          : state.statePath("transcript.sqlite"),
-      };
-      const created = await createSessionEntryWithTranscript(scope, () => ({
-        ok: true,
-        entry: {
-          sessionId: scope.sessionId,
-          updatedAt: 1,
-          ...(incognito ? { incognito: true as const } : {}),
-        },
-        transcriptEvents: [
-          { type: "session", id: scope.sessionId, version: 3, timestamp },
-          ...events,
-        ],
-      }));
-      expect(created.ok).toBe(true);
-      let admission: TranscriptTurnAdmission | undefined;
-      if (fenceEntryId) {
-        const anchor = await readActiveTranscriptEntryAnchorAsync({
-          ...scope,
-          entryId: fenceEntryId,
-        });
-        assert(anchor);
-        admission = { ...anchor, logicalTurnId: "turn", role: "user" };
-      }
-      const reader = runWithSessionTranscriptReadFence(admission, () =>
-        prepareSessionTranscriptHydration(scope),
-      );
-      const read = (page: SessionContextTextPresence) =>
-        reader.readMaintenance({
-          operation: "context-text-presence",
-          ...page,
-        });
-      const request = { ...options, ...override };
-      expect((await read(request)).contextTextPresent).toBe(present);
-      if (paging) {
-        await expectCandidatePages(read, request);
-      }
-    }),
+  it.each(cases)(
+    "$name",
+    ({ events, present, fenceEntryId, paging, matchText = assistantText, options: override }) =>
+      withOpenClawTestState({ label: "context-presence" }, async (state) => {
+        const incognito = backend === "memory";
+        const scope = {
+          agentId: "main",
+          env: state.env,
+          sessionId: "context-presence",
+          sessionKey: "agent:main:dashboard:context-presence",
+          storePath: incognito
+            ? resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: state.env })
+            : state.statePath("transcript.sqlite"),
+        };
+        const created = await createSessionEntryWithTranscript(scope, () => ({
+          ok: true,
+          entry: {
+            sessionId: scope.sessionId,
+            updatedAt: 1,
+            ...(incognito ? { incognito: true as const } : {}),
+          },
+          transcriptEvents: [
+            { type: "session", id: scope.sessionId, version: 3, timestamp },
+            ...events,
+          ],
+        }));
+        expect(created.ok).toBe(true);
+        let admission: TranscriptTurnAdmission | undefined;
+        if (fenceEntryId) {
+          const anchor = await readActiveTranscriptEntryAnchorAsync({
+            ...scope,
+            entryId: fenceEntryId,
+          });
+          assert(anchor);
+          admission = { ...anchor, logicalTurnId: "turn", role: "user" };
+        }
+        const reader = runWithSessionTranscriptReadFence(admission, () =>
+          prepareSessionTranscriptHydration(scope),
+        );
+        const read = (page: SessionContextTextPresence) =>
+          reader.readMaintenance({
+            operation: "context-text-presence",
+            ...page,
+          });
+        const request = { ...options, ...override };
+        let facts = await read(request);
+        while (facts.contextTextCandidates && facts.version) {
+          if (facts.contextTextCandidates.texts.includes(matchText)) {
+            break;
+          }
+          facts = await read({
+            ...request,
+            cursor: { ...facts.contextTextCandidates.cursor, version: facts.version },
+          });
+        }
+        expect(
+          facts.contextTextPresent ||
+            facts.contextTextCandidates?.texts.includes(matchText) === true,
+        ).toBe(present);
+        if (paging) {
+          await expectCandidatePages(read, request);
+        }
+      }),
   );
 });
 
-it("stops payload acquisition at a match, an oversized entry or a candidate page", () => {
+it("stops payload acquisition at an oversized entry or a candidate page", () => {
   const newest: ContextEntry = { ...root, seq: 1 };
   const older: ContextEntry = { ...root, id: "older", seq: 0 };
   const read = vi.fn((entry: ContextEntry, maxBytes: number) =>
     maxBytes < 10 ? undefined : { event: entry, bytes: 10 },
   );
-  expect(readSessionContextTextPresence([newest, older], read, options).contextTextPresent).toBe(
-    true,
-  );
+  expect(
+    readSessionContextTextPresence([newest, older], read, options).contextTextCandidates?.texts,
+  ).toEqual([assistantText]);
   expect(read).toHaveBeenCalledTimes(1);
   read.mockClear();
   expect(
     readSessionContextTextPresence([newest, older], read, { ...options, maxBytes: 9 })
       .contextTextPresent,
-  ).toBe(false);
-  expect(read).toHaveBeenCalledTimes(1);
-  read.mockClear();
-  expect(
-    readSessionContextTextPresence([newest, older], read, {
-      ...options,
-      assistantText: "different",
-      maxEvents: 1,
-    }).contextTextPresent,
   ).toBe(false);
   expect(read).toHaveBeenCalledTimes(1);
 });
@@ -341,9 +351,9 @@ it("does not acquire older SQLite payloads after a match or an exhausted byte bu
       seq: 1,
     });
     const request = { operation: "context-text-presence" as const, ...options };
-    expect(readSessionTranscriptMaintenance(database, scope, request).contextTextPresent).toBe(
-      true,
-    );
+    expect(
+      readSessionTranscriptMaintenance(database, scope, request).contextTextCandidates?.texts,
+    ).toEqual([assistantText]);
     expect(
       readSessionTranscriptMaintenance(database, scope, {
         ...request,
@@ -356,10 +366,7 @@ it("resumes by canonical context entry identity rather than raw sequence order",
   const newest: ContextEntry = { ...root, id: "placed", seq: 1 };
   const older: ContextEntry = { ...root, id: "older", seq: 7 };
   const read = vi.fn((entry: ContextEntry) => ({ event: entry, bytes: 10 }));
-  const request = {
-    ...options,
-    assistantText: "Rendered root",
-  };
+  const request = { ...options };
   const first = readSessionContextTextPresence([newest, older], read, request);
   assert(first.contextTextCandidates);
   const second = readSessionContextTextPresence([newest, older], read, {
@@ -393,7 +400,6 @@ it("matches transported assistant text locally across bounded owner pages", () =
     expect(
       await hasSessionTranscriptContextText({
         ...scope,
-        assistantText: "Rendered root",
         contextText,
         matchesAssistantText,
       }),
@@ -402,7 +408,11 @@ it("matches transported assistant text locally across bounded owner pages", () =
       "Newer answer",
       assistantText,
     ]);
-    expect(await hasSessionTranscriptContextText({ ...scope, assistantText, contextText })).toBe(
-      true,
-    );
+    expect(
+      await hasSessionTranscriptContextText({
+        ...scope,
+        contextText,
+        matchesAssistantText: () => false,
+      }),
+    ).toBe(false);
   }));

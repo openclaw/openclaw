@@ -209,14 +209,12 @@ export async function hasSessionTranscriptContextText(params: {
   agentId: string;
   sessionKey: string;
   storePath?: string;
-  assistantText: string;
   contextText: string;
-  matchesAssistantText?: (text: string) => boolean;
+  matchesAssistantText: (text: string) => boolean;
 }): Promise<boolean> {
   const matchesAssistantText = params.matchesAssistantText;
   const request: SessionContextTextPresence & { operation: "context-text-presence" } = {
     operation: "context-text-presence",
-    assistantText: params.assistantText,
     contextText: params.contextText,
     maxBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
     maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
@@ -234,7 +232,7 @@ export async function hasSessionTranscriptContextText(params: {
         if (!candidates || !facts.version) {
           return false;
         }
-        const matched = matchesAssistantText ? candidates.texts.some(matchesAssistantText) : false;
+        const matched = candidates.texts.some(matchesAssistantText);
         assertCurrent();
         if (matched) {
           return true;
