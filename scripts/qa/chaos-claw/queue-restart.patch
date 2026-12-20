@@ -9,10 +9,14 @@ index 9f140c1e40970032b3e20e0dc8ebd85467ea6b46..e7eb55ebe775291efe53227799c76e8e
 +      observeBeforeClose?.();
 diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef746000da6
+index 0000000000000000000000000000000000000000..5993ac5e0a869563560e6bb58fb0bf6e4bf8baa2
 --- /dev/null
 +++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
-@@ -0,0 +1,809 @@
+@@ -0,0 +1,869 @@
++import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
++import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
++import { findSessionControllerOperationByRunId, resolveActiveReplyOperationForSessionId } from "../sessions/session-controller.queries.js";
++import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
 +import { arch } from "node:os";
 +import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 +import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
@@ -163,10 +167,43 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +type InputDisposition = ReturnType<typeof normalizedWait> & {
 +  alias: (typeof aliases)[number]; state: string; cause: string; consumed: boolean;
 +};
-+function settled(ds: readonly InputDisposition[]) {
++// The old controller is gone after restart. Capture exactly A's live claim at
++// the cut. Neither a later wait timeout nor a committed input is a terminal result.
++type Interruption = { run: string; input: string; session: string; code: string;
++  restartSignal: boolean; retired: boolean; ownerSettled: boolean };
++function captureMixedA(pre: Snap, physical: string) {
++  const a = pre.rows[0]!, op = findSessionControllerOperationByRunId(a.run);
++  need(op && op === resolveActiveReplyOperationForSessionId(physical) && op.key === target.sessionKey &&
++    op.sessionId === physical && op.agentId === target.agentId && !op.abortSignal.aborted && !op.result &&
++    !op.admissionRetired && !findSessionControllerOperationByRunId(pre.rows[1]!.run), "mixed_owner");
++  const claim = getSessionControllerEntryForOperation(op).mailbox?.claim;
++  need(claim && claim.operation === op && !claim.released && !claim.releaseRequested &&
++    claim.inputs.length === 1 && claim.inputs[0]!.protocolRunId === a.run &&
++    getRpcSourceForSignal(a.run,claim.inputs[0]!.abortSignal)?.adapter.kind === "chat-send", "mixed_claim");
++  let ownerSettled = false;
++  void op.ownerSettlement.then(() => { ownerSettled = true; }, () => {});
++  return (): Interruption => ({
++    run: hash(a.run), input: hash(a.id), session: hash(physical),
++    code: op.result?.kind === "aborted" && op.result.code === "aborted_for_restart" ? op.result.code : "other",
++    restartSignal: op.abortSignal.aborted && isAgentRunRestartAbortReason(op.abortSignal.reason),
++    retired: op.admissionRetired && op.sessionId === physical && op.key === target.sessionKey &&
++      !findSessionControllerOperationByRunId(a.run),
++    ownerSettled,
++  });
++}
++function boundAbort(pre: Snap, retained: string, proof?: Interruption) {
++  const a = pre.rows[0]!;
++  return Boolean(proof && retained === a.id && proof.run === hash(a.run) &&
++    proof.input === hash(a.id) && proof.session === hash(a.physical) &&
++    proof.code === "aborted_for_restart" && proof.restartSignal && proof.retired && proof.ownerSettled);
++}
++function settled(ds: readonly InputDisposition[], mixed = false) {
 +  return ds.length === aliases.length && ds.every((d,i) => d.alias === aliases[i] &&
-+    !d.pendingError && !d.yielded && (d.status === "ok" || d.status === "error" || (d.status === "timeout" && d.ended)) &&
-+    d.outcome !== "pending" && d.outcome !== "unknown" && d.cause === "none" &&
++    !d.pendingError && !d.yielded && d.cause === "none" &&
++    (mixed ? (i === 0 ? d.status === "timeout" && !d.ended && d.outcome === "unknown" :
++      d.status === "ok" && d.outcome === "completed") :
++      (d.status === "ok" || d.status === "error" || (d.status === "timeout" && d.ended)) &&
++      d.outcome !== "pending" && d.outcome !== "unknown") &&
 +    (d.state === "absent" || (d.state === "queued" && d.consumed)));
 +}
 +type Removal = "absent" | "retained" | "unverified";
@@ -175,8 +212,9 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +  try { await lstat(path); return "retained"; }
 +  catch (error) { return obj(error).code === "ENOENT" ? "absent" : "unverified"; }
 +}
-+function check(pre: Snap, final: Snap, receipts: Receipt[], p: Inputs, retainedA: string, ds: readonly InputDisposition[]) {
-+  if (!settled(ds)) { return "not_settled"; }
++function check(pre: Snap, final: Snap, receipts: Receipt[], p: Inputs, retainedA: string, ds: readonly InputDisposition[], proof?: Interruption) {
++  if (retainedA && pre.rows[0]?.id !== retainedA) { return "input_binding"; }
++  if ((retainedA ? !boundAbort(pre,retainedA,proof) : Boolean(proof)) || !settled(ds,Boolean(retainedA))) { return "not_settled"; }
 +  const [a,b] = pre.rows;
 +  if (!a || !b || a.seq >= b.seq) { return "queue_order"; }
 +  const commits = [a,b].map((r) => occurrences(final,r.run));
@@ -199,21 +237,22 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +  return retainedA && first.id !== retainedA ? "a_replaced" : "exact";
 +}
 +function choose(receipt: string) {
-+  // The prior clean-restart study reached the mixed cut but did not settle.
-+  // Count the attempted passage, never a successful transition or an outcome.
-+  const prior = { id: "finish-predecessor", group: "schedule", state: "two-accepted" };
-+  const input: DecisionInput = { seed, step: 1, remaining: 1, state: prior.state, history: [prior], witnesses: [],
++  // Both schedules were attempted. Neither prior observation proved settlement.
++  const history = ["finish-predecessor","restart-now"].map((id) => ({
++    id, group: "schedule", state: "two-accepted",
++  }));
++  const input: DecisionInput = { seed, step: 2, remaining: 1, state: "two-accepted", history, witnesses: [],
 +    supports: [{ fact: "checkpoint", members: ["prefix"], receipt }],
 +    menu: armIds.map((id) => ({ id, group: "schedule", cost: 1, safe: true, observes: "checkpoint" })) };
 +  const live = rankForward(input);
 +  const without = rankForward({ ...input, supports: [] });
 +  const expected = armIds.map((id) => ({
-+    id, tries: Number(id === prior.id), tie: seal([seed,input.step,input.state,id]),
++    id, tries: history.filter((entry) => entry.id === id).length, tie: seal([seed,input.step,input.state,id]),
 +  })).sort((a,b) => a.tries - b.tries || a.tie.localeCompare(b.tie));
 +  need(live.chosen === expected[0]!.id && live.chosen === without.chosen &&
 +    live.ranks.every((r,i) => r.id === expected[i]?.id && r.operandTries === expected[i]?.tries &&
-+      r.classTries === 1 && r.transitions === 0 && r.tie === expected[i]?.tie), "decision_check");
-+  return { chosen: expected[0]!.id, ranks: live.ranks, receipt, priorAttempt: prior.id,
++      r.classTries === history.length && r.transitions === 0 && r.tie === expected[i]?.tie), "decision_check");
++  return { chosen: expected[0]!.id, ranks: live.ranks, receipt, priorAttempts: history.map((entry) => entry.id),
 +    eligibleArms: 2, qualifiedArmsWithoutPrefix: 0,
 +    frozenMenuWinnerChanged: false };
 +}
@@ -441,24 +480,34 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +  need(invalid.every((current) => classify(current) === undefined), "sender_marker_controls");
 +}
 +
-+function controls(pre: Snap, s: Snap, r: Receipt[], p: Inputs, anchor: string, ds: readonly InputDisposition[]) {
++function controls(pre: Snap, s: Snap, r: Receipt[], p: Inputs, anchor: string, ds: readonly InputDisposition[], proof?: Interruption) {
 +  const ar = r.find((v) => v.run === p.runs[0])!, br = r.find((v) => v.run === p.runs[1])!;
 +  const a = occurrences(s,p.runs[0]!)[0]!;
 +  // Alter only the accepted ID; a consistent event and receipt are not enough.
 +  const replaced = check({ ...pre, rows: pre.rows.map((row,i) =>
-+    i === 0 ? { ...row, id: "checker-substituted" } : row) },s,r,p,anchor,ds);
++    i === 0 ? { ...row, id: "checker-substituted" } : row) },s,r,p,anchor,ds,proof);
 +  need(replaced === "input_binding","checker_controls");
-+  const missing = check(pre,s,r.filter((v) => v !== br),p,anchor,ds);
++  const missing = check(pre,s,r.filter((v) => v !== br),p,anchor,ds,proof);
 +  const swapped = check(pre,s,r.map((v) => v === ar ? { ...v, consumed: br.consumed } :
-+    v === br ? { ...v, consumed: ar.consumed } : v),p,anchor,ds);
-+  const duplicate = check(pre,{ ...s, nodes: [...s.nodes,{ ...a, id: "checker-copy", seq: s.nodes.at(-1)!.seq + 1 }] },r,p,anchor,ds);
++    v === br ? { ...v, consumed: ar.consumed } : v),p,anchor,ds,proof);
++  const duplicate = check(pre,{ ...s, nodes: [...s.nodes,{ ...a, id: "checker-copy", seq: s.nodes.at(-1)!.seq + 1 }] },r,p,anchor,ds,proof);
 +  need(missing === "receipt_binding" && swapped === "receipt_binding" && duplicate === "occurrence_count","checker_controls");
 +  const replaceBWait = (status: string) => ds.map((d) =>
 +    d.alias === "B" ? { ...d, ...normalizedWait({ status }) } : d);
-+  const pendingB = check(pre,s,r,p,anchor,replaceBWait("pending"));
-+  const bareTimeoutB = check(pre,s,r,p,anchor,replaceBWait("timeout"));
++  const pendingB = check(pre,s,r,p,anchor,replaceBWait("pending"),proof);
++  const bareTimeoutB = check(pre,s,r,p,anchor,replaceBWait("timeout"),proof);
 +  need(pendingB === "not_settled" && bareTimeoutB === "not_settled","wait_controls");
-+  return { missing, swapped, duplicate, pendingB, bareTimeoutB, replaced };
++  const base = { missing, swapped, duplicate, pendingB, bareTimeoutB, replaced };
++  if (!anchor) { return base; }
++  need(proof,"mixed_owner");
++  const rejected = (copy?: Interruption) => check(pre,s,r,p,anchor,ds,copy) === "not_settled";
++  const negatives = [rejected(), rejected({ ...proof, run: hash(p.runs[1]!) }),
++    rejected({ ...proof, input: hash(pre.rows[1]!.id) }), rejected({ ...proof, code: "other" }),
++    rejected({ ...proof, retired: false }), rejected({ ...proof, ownerSettled: false }),
++    rejected({ ...proof, restartSignal: false }), rejected({ ...proof, session: hash("wrong-session") })];
++  need(negatives.every(Boolean),"wait_controls");
++  return { ...base, negatives };
++
 +}
 +export async function queueCleanCase(signal: AbortSignal) {
 +  const output = process.env.CC_QUEUE_REPORT;
@@ -487,6 +536,7 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +      outerRoot = state.root;
 +      const p = packet(tag), entered = createDeferred<void>(), arrival = createDeferred<ServerResponse>();
 +      let waitingRoot = false;
++      let heldA: ServerResponse | undefined, readAbort: ReturnType<typeof captureMixedA> | undefined;
 +      let root: ServerResponse | undefined, arm: Arm | undefined, retainedA = "";
 +      let pre: Snap | undefined, file = "", physical = "", principal = "", mixedWindow = false, mixedWatch = true;
 +      const samePending = (s: Snap, i: number) => {
@@ -542,7 +592,10 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +          }
 +          if (mixedWindow && !response.writableEnded && !response.destroyed && marker === "A") {
 +            mixedWindow = false;
++            heldA = response;
 +            arrival.resolve(response);
++            // Keep A in flight through the witnessed cut, as for the predecessor.
++            return undefined;
 +          }
 +          return "Fixture response complete.";
 +        },
@@ -666,6 +719,10 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +              const a = occurrences(close,p.runs[0]!);
 +              need(retainedA && a.length === 1 && a[0]!.id === retainedA && samePending(close,1),"mixed_at_close");
 +            }
++            if (arm === "finish-predecessor") {
++              need(heldA && !heldA.writableEnded && !heldA.destroyed, "mixed_window");
++              readAbort = captureMixedA(pre!,physical);
++            }
 +            result.close = { queued: arm === "restart-now" ? 2 : 1, retained: retainedA ? hash(retainedA) : "",
 +              checked: true };
 +            result.restartCount = 1;
@@ -707,11 +764,14 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +          });
 +          if (dispositions.some((r)=>r.cause !== "none")) { throw new Gate("terminal_cause"); }
 +          const inactive = obj(h.sessionInfo).hasActiveRun === false && !h.inFlightRun;
-+          const accounted = settled(dispositions);
-+          const fingerprint = seal([s.nodes,receipts,s.rows,dispositions]);
++          const proof = readAbort?.();
++          if (proof) { result.interruption = proof; }
++          const accounted = retainedA ? boundAbort(pre,retainedA,proof) && settled(dispositions,true) :
++            !proof && settled(dispositions);
++          const fingerprint = seal([s.nodes,receipts,s.rows,dispositions,proof]);
 +          if (inactive && accounted && fingerprint === previous) {
 +            delete result.lastRead;
-+            const verdict=check(pre,s,receipts,p,retainedA,dispositions);
++            const verdict=check(pre,s,receipts,p,retainedA,dispositions,proof);
 +            result.final=p.runs.map((id,i)=>({alias:aliases[i], events:occurrences(s,id).map((n)=>({
 +              id:hash(n.id),parent:hash(n.parent),seq:n.seq,content:hash(n.text) })),
 +              receipt:receipts.filter((r)=>r.run===id).map((r)=>({ consumed:r.state==="consumed",event:r.consumed ? hash(r.consumed) : "" })) }));
@@ -719,11 +779,11 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +            result.resumeMarkerInProvider=fixture.requests.some((body) => body.includes("The Gateway restarted while you were working."));
 +            result.rootResumeUserRows=s.nodes.filter((n)=>n.role==="user" && n.text.includes("The Gateway restarted while you were working.")).length;
 +            result.check=verdict;
-+            if (verdict === "exact") { result.checkerControls=controls(pre,s,receipts,p,retainedA,dispositions); }
++            if (verdict === "exact") { result.checkerControls=controls(pre,s,receipts,p,retainedA,dispositions,proof); }
 +            need(fixture.errors.length === 0,"provider_error");
 +            const [first,second] = p.runs.map((id)=>occurrences(s,id));
 +            const group = (id: string) => first!.some((n)=>n.id===id) ? "A" : second!.some((n)=>n.id===id) ? "B" : "other";
-+            const logical = { verdict, arm:arm ?? "control", dispositions, byInput:p.runs.map((id,i)=>({
++            const logical = { verdict, arm:arm ?? "control", dispositions, ...(proof ? { operationA: proof.code } : {}), byInput:p.runs.map((id,i)=>({
 +              count:occurrences(s,id).length, bytes:occurrences(s,id).map((n)=>n.text===pre!.rows[i]!.text),
 +              receipts:receipts.filter((r)=>r.run===id).map((r)=>[r.state==="consumed",group(r.consumed)]),
 +            })), fifo:first!.length===1 && second!.length===1 && first![0]!.seq < second![0]!.seq,
@@ -812,7 +872,7 @@ index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef7
 +    need(equal(first.logical.dispositions,again.logical.dispositions),"disposition_diverged");
 +    need(equal(first.logical,again.logical),"outcome_diverged");
 +    report.outcome=again.verdict!=="exact" ? "reproduced_checker_mismatch" :
-+      again.logical.dispositions.every((d)=>d.outcome==="completed") ? "bounded_consistency" : "bounded_consistency_terminal_non_success";
++      !again.logical.operationA && again.logical.dispositions.every((d)=>d.outcome==="completed") ? "bounded_consistency" : "bounded_consistency_terminal_non_success";
 +    report.stage="finished"; await save();
 +  } catch (err) {
 +    report.outcome="inconclusive";
