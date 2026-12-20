@@ -975,33 +975,45 @@ becomes available independently of other plugins that are still loading. A
 disconnected view waits for the Gateway connection before checking availability.
 Widgets show initialization failures with a Retry action.
 
-Registrations and replacement selections made during activation publish
-together after initialization succeeds. Disposing a registration before that
-point also cancels its pending selection. Invalid selections reject the new
-activation without retiring the preceding working UI.
+### Remember a page and view
 
-If **Customize UI** already shows the view you want, select **Keep on reload**
-beside it. Changing the selection also records your choice for this connection.
-Once you confirm a choice, plugin defaults cannot switch you to another
-view, even on reload.
+Save defaults in your plugin, not in browser storage. In the backend, open
+`api.runtime.state.openKeyedStoreV2({ namespace: "ui-choices", retention: "retained" })`.
+The [store](/plugins/sdk-runtime/state-and-system) belongs to this plugin and Gateway.
 
-After activation, the selected plugin can return its own surface to
-**Built-in** by calling `host.ui.selectReplacement(surface, null)` from the
-plugin host or the mounted view. Reserve this call for recovery.
+Register `fixture.preferences.get` and `fixture.preferences.save` with
+`profileAccess: "required"` and `operator.read` and `operator.write` respectively.
+Use only `client.authenticatedUserProfile.profileId` as the key. Return
+`(await store.lookup(key)) ?? {}` on read. On explicit save, validate both IDs
+against your contributions and call `await store.register(key, { page, composer },
+{ assertCurrent: assertHandlerCurrent })`. Delete the key on reset. Never accept
+a profile ID, URL, or another plugin's view from the browser.
 
-- If you chose or confirmed the plugin view, **Built-in** becomes your choice
-  for this connection. You can change it in **Customize UI**.
-- If the plugin selected the view by default and you never confirmed it,
-  **Built-in** appears temporarily. The plugin can select its default again
-  on reload.
+After registering your page and replacement in `activate(host)`:
 
-The first recovery account can become available after you choose a view.
-The choice carries over when the same plugin registers the same view for
-that surface from the same source. Removing the plugin, unregistering the
-view, or switching between bundled and Gateway-served assets clears that
-plugin choice. If the new activation lacks access to its assets, choose
-the view again after access returns. Reconnecting or changing accounts
-clears all choices, including **Built-in**.
+```ts
+const saved = await host.request<{ page?: string; composer?: string }>("fixture.preferences.get");
+if (saved.composer === "compact") {
+  host.ui.selectReplacement("composer", "compact");
+}
+if (saved.page === "proof") {
+  host.navigation.openPage({ id: "proof" }, { replace: true });
+}
+```
+
+During activation, `replace: true` suggests a registered plugin page only for
+a fresh bare root. Links, setup and user navigation win. After activation,
+`openPage` navigates normally. Failed initialization publishes nothing.
+
+**Customize UI → Keep on reload** confirms the current selection. Explicit
+choices override plugin defaults. Selecting **Built-in** survives reconnects
+within the same verified account in this tab. Reconnecting otherwise clears
+choices and runs `activate` again. To stop restoring a default on future visits,
+clear it in the plugin.
+
+A plugin can recover its own surface with `host.ui.selectReplacement(surface, null)`.
+This confirms **Built-in** only if the user confirmed the plugin view. Changes
+to the registered view, source, asset access or account can clear a choice.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new

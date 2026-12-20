@@ -241,7 +241,7 @@ it("funds transfers only from pins removed at verified rename destinations", () 
   write(caller, comparison.repeat(5));
   write(unchanged, comparison.repeat(3));
   write(owner, "export {};\n");
-  write(baseline, `${caller}\t10\n${unchanged}\t6\n`);
+  write(baseline, `${caller}\t10\n${unchanged}\t6\nsrc/feature/deleted.ts\t4\n`);
   git("init");
   git("add", ".");
   git("commit", "-m", "fixture");
