@@ -58,9 +58,11 @@ function isNvidiaDegradedFunctionError(
     /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
   )?.[1];
   const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
+  const response = safeParseJsonRecord(errorBody ?? "");
   return (
     typeof detail === "string" &&
-    safeParseJsonRecord(errorBody ?? "")?.detail === detail &&
+    response?.detail === detail &&
+    (response?.param === undefined || response.param === null) &&
     /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
   );
 }
