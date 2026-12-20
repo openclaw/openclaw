@@ -91,7 +91,7 @@ internal class ReverseProxyBrowserSessions(
     val previouslyConfigured: Boolean,
     @Volatile internal var replacement: GatewayCredentials?,
     internal var onCancelled: ((String) -> Unit)?,
-    internal var beforeAdmission: (suspend (String) -> Unit)?,
+    internal var prepareCleanup: (suspend (String) -> suspend () -> Unit)?,
   ) {
     val origin = target.browserSessionOrigin()
     val pairing = CompletableDeferred<Unit>()
@@ -131,7 +131,7 @@ internal class ReverseProxyBrowserSessions(
   val pendingSignOuts = _pendingSignOuts.asStateFlow()
 
   private fun publishSessions() {
-    _signedInOrigins.value = sessions.keys.toSet()
+    _signedInOrigins.value = sessions.filterValues { it.live }.keys
     _pendingSignOuts.value = configuredOrigins.filterTo(mutableSetOf(), prefs::hasPendingBrowserSignOut)
   }
 
@@ -148,7 +148,8 @@ internal class ReverseProxyBrowserSessions(
       for ((origin, profileName) in saved) {
         if (profileName.isEmpty()) continue
         val epoch = prefs.loadBrowserCredentialEpoch(profileName) ?: continue
-        profiles.cookies(profileName, false)?.let { sessions[origin] = Session(profileName, it, epoch) }
+        val cookies = profiles.cookies(profileName, false) ?: continue
+        sessions[origin] = Session(profileName, cookies, epoch).apply { live = prefs.pendingBrowserCleanup(profileName) == null }
       }
       removeAbandonedProfiles()
     }
@@ -157,7 +158,27 @@ internal class ReverseProxyBrowserSessions(
 
   fun isSupported(): Boolean = profiles.supported()
 
-  fun hasSession(target: HttpUrl): Boolean = sessions.containsKey(target.browserSessionOrigin())
+  fun hasSession(target: HttpUrl): Boolean = sessions[target.browserSessionOrigin()]?.live == true
+
+  fun interruptedCleanups(): Set<String> = pendingSignOuts.value + sessions.filterValues { !it.live }.keys
+
+  suspend fun resumeAdmission(
+    target: HttpUrl,
+    cleanup: suspend (String, String) -> Unit,
+  ): Boolean {
+    val origin = target.browserSessionOrigin()
+    val session = sessions[origin]?.takeUnless { it.live } ?: return false
+    val id = prefs.pendingBrowserCleanup(session.profileName) ?: return false
+    cleanup(id, id + ".browser." + session.profileName + "." + session.credentialEpoch)
+    withContext(Dispatchers.Main.immediate) {
+      if (sessions[origin] === session) {
+        prefs.finishBrowserCleanup(session.profileName)
+        session.live = true
+        publishSessions()
+      }
+    }
+    return true
+  }
 
   fun hasConfiguredOrigins(): Boolean = configuredOrigins.isNotEmpty()
 
@@ -173,15 +194,15 @@ internal class ReverseProxyBrowserSessions(
     replacement: GatewayCredentials? = null,
     existingGateways: List<GatewayRegistryEntry> = emptyList(),
     onCancelled: ((String) -> Unit)? = null,
-    beforeAdmission: (suspend (String) -> Unit)? = null,
+    prepareCleanup: (suspend (String) -> suspend () -> Unit)? = null,
   ): Attempt {
     checkMainThread()
     require(target.scheme == "https" && target.username.isEmpty() && target.password.isEmpty())
     require(gatewayProxyDestination(endpoint) == target)
     if (!isSupported()) throw BrowserProfilesUnavailableException()
     val origin = target.browserSessionOrigin()
-    check(origin !in pendingSignOuts.value) { "Finish signing out before signing in." }
     pendingByOrigin[origin]?.let { cancel(it) }
+    check(origin !in pendingSignOuts.value && sessions[origin]?.live != false) { "Finish account cleanup before signing in." }
     val previouslyConfigured = origin in configuredOrigins
     val direct =
       if (previouslyConfigured) {
@@ -194,7 +215,7 @@ internal class ReverseProxyBrowserSessions(
     publishSessions()
     configuredOrigins.add(origin)
     val name = "openclaw-proxy-" + UUID.randomUUID().toString()
-    val attempt = Attempt(target, endpoint, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured, replacement, onCancelled, beforeAdmission)
+    val attempt = Attempt(target, endpoint, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured, replacement, onCancelled, prepareCleanup)
     attempts[name] = attempt
     pendingByOrigin[origin] = attempt
     return attempt
@@ -220,14 +241,23 @@ internal class ReverseProxyBrowserSessions(
     val stableId = attempt.endpoint.stableId
     attempt.cookies.flush()
     check(prefs.saveBrowserSessionProfile(origin, attempt.profileName)) { "Could not prepare the browser session securely." }
-    attempt.beforeAdmission?.let { prepare ->
-      val keepScope = stableId + ".browser." + attempt.profileName + "." + epoch.id
-      withContext(Dispatchers.Default) { prepare(keepScope) }
-      if (!current()) return false
-      attempt.beforeAdmission = null
-    }
+    val cleanup =
+      attempt.prepareCleanup?.let { prepare ->
+        val keepScope = stableId + ".browser." + attempt.profileName + "." + epoch.id
+        withContext(Dispatchers.Default) { prepare(keepScope) }
+      }
+    if (!current()) return false
     val replacement = attempt.replacement
-    check(prefs.commitBrowserSession(stableId, attempt.profileName, epoch.id, replacement)) { "Could not save the browser session securely." }
+    check(prefs.commitBrowserSession(stableId, attempt.profileName, epoch.id, replacement, pendingCleanup = cleanup != null)) { "Could not save the browser session securely." }
+    if (cleanup != null) {
+      withContext(Dispatchers.Default) { cleanup() }
+      if (!current()) {
+        if (pendingByOrigin[origin] === attempt) cancel(attempt, restoreDirect = false)
+        return false
+      }
+      prefs.finishBrowserCleanup(attempt.profileName)
+      attempt.prepareCleanup = null
+    }
     replacement?.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
     attempt.replacement = null
     pendingByOrigin.remove(origin, attempt)
@@ -249,13 +279,18 @@ internal class ReverseProxyBrowserSessions(
   ) {
     checkMainThread()
     attempts.remove(attempt.profileName, attempt)
-    attempt.beforeAdmission = null
+    attempt.prepareCleanup = null
     attempt.replacement = null
     val origin = attempt.origin
     if (pendingByOrigin.remove(origin, attempt)) {
       attempt.onCancelled?.invoke(attempt.profileName)
       attempt.onCancelled = null
-      if (restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) configuredOrigins.remove(origin)
+      if (prefs.pendingBrowserCleanup(attempt.profileName) != null) {
+        check(prefs.saveBrowserSessionProfile(origin, "", pendingSignOut = true))
+        publishSessions()
+      } else if (restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) {
+        configuredOrigins.remove(origin)
+      }
     }
     if (attempt.admission.complete(false)) deleteProfile(attempt.profileName, attempt.cookies)
   }

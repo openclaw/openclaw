@@ -929,7 +929,7 @@ class MainViewModel internal constructor(
         val target = gatewayProxyDestination(endpoint)
         val login =
           sessions.begin(target, endpoint, replacement, prefs.gatewayRegistry.entries.value, runtime::cancelBrowserCredentialEpoch) { keepScope ->
-            runtime.clearBrowserAccount(target, keepScope, ::clearChatComposerGateway)
+            runtime.browserAccountCleanup(target, endpoint.stableId, keepScope, ::clearChatComposerGateway)
           }
         operation.browserTarget = target
         val admitted =

@@ -4664,6 +4664,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.d38a158a7b128a4e","source":"Call end"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.96eb51a38ed9706c","source":"Camera"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.e91fafc87c4d7fd4","source":"Cancel"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.23e90ae2e633e19e","source":"Change login"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.327c4471e01d4527","source":"Channel"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.d780c259bc6d0713","source":"Chat tool calls waiting in the active thread remain visible here."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.c614d71c4d3a44a1","source":"Check"},

@@ -12,8 +12,10 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.RoboCookieManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -143,6 +145,37 @@ class BrowserSessionLifecycleTest {
     val restarted = openSessions()
     assertFalse(restarted.hasSession(target))
     assertEquals(null, restarted.authorization(endpoint))
+  }
+
+  @Test
+  fun interruptedVerifiedSignInResumesCleanupBeforePublishingTheBrowserProfile() {
+    val id = endpoint.stableId
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    val store = DeviceAuthStore(prefs)
+    assertTrue(store.saveToken(id, "device", "operator", "previous"))
+    val replacement = GatewayCredentials(token = "verified")
+    val login =
+      owner.begin(target, endpoint, replacement, prefs.gatewayRegistry.entries.value) { scope ->
+        {
+          assertTrue(store.saveToken(scope, "device", "operator", "fresh"))
+          error("Cleanup interrupted")
+        }
+      }
+    drainWithMainLooper {
+      assertEquals("Cleanup interrupted", runCatching { owner.admitBrowserOperator(login, endpoint) }.exceptionOrNull()?.message)
+    }
+    assertEquals(replacement, prefs.loadGatewayCredentials(id))
+    val restored = openSessions()
+    assertFalse(restored.hasSession(target))
+    assertThrows(GatewayExternalAuthorizationException::class.java) { checkNotNull(restored.authorization(endpoint)).requireCurrent(request) }
+    withBrowserRuntime(prefs, restored) {
+      drainWithMainLooper { withTimeout(5_000) { restored.signedInOrigins.first { target.browserSessionOrigin() in it } } }
+      val active = checkNotNull(restored.authorization(endpoint))
+      assertNull(store.loadToken(id, "device", "operator"))
+      assertEquals("fresh", store.loadToken(active.deviceCredentialScope(id), "device", "operator"))
+      assertEquals("session=synthetic", active.authorizeHttp(request).header("Cookie"))
+      assertTrue(openSessions().hasSession(target))
+    }
   }
 
   @Test fun failedCleanupCannotEnableDirectLogin() = checkInterruptedProxyEdit(null)
@@ -347,7 +380,7 @@ class BrowserSessionLifecycleTest {
         assertTrue(store.saveToken(entry.stableId, "device", "operator", "synthetic-direct"))
       }
       assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(basic, GatewayProxyCredentials("synthetic", "synthetic")))
-      val login = owner.begin(target, endpoint) { keep -> runtime.clearBrowserAccount(target, keep) { cleared.add(it) } }
+      val login = owner.begin(target, endpoint) { keep -> runtime.browserAccountCleanup(target, endpoint.stableId, keep) { cleared.add(it) } }
       login.cookies.setCookie(target.toString(), "session=synthetic")
       val grant = checkNotNull(owner.authorization(endpoint))
       val scope = grant.deviceCredentialScope(endpoint.stableId)

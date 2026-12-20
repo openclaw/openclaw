@@ -515,7 +515,9 @@ class SetupQrSelectionTest {
     val discovery = ReflectionHelpers.getField<Any>(runtime, "discovery")
     val nearby = ReflectionHelpers.getField<MutableStateFlow<List<GatewayEndpoint>>>(discovery, "_gateways")
     nearby.value = listOf(moved)
-    withBrowserProfiles {
+    val draft = ChatComposerOwner(saved.stableId, "main", "main")
+    model.chatComposerState.textDrafts[draft] = "Previous account"
+    withBrowserProfiles(signOut = canonicalDestination(moved)) {
       composeRule.setContent {
         activity = requireNotNull(LocalActivity.current) as ComponentActivity
         if (mounted.value) ClawDesignTheme { SettingsDetailScreen(model, SettingsRoute.Gateway, onBack = {}) }
@@ -530,7 +532,11 @@ class SetupQrSelectionTest {
       composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
       composeRule.onNodeWithText("Sign in").performClick()
-      assertEquals(moved, launchedBrowserLogin(8443).endpoint)
+      val login = launchedBrowserLogin(8443)
+      assertEquals(moved, login.endpoint)
+      assertEquals("Previous account", model.chatComposerState.textDrafts[draft])
+      drainWithMainLooper { owner.admitBrowserOperator(login, moved) }
+      assertEquals("", model.chatComposerState.textDrafts[draft])
     }
   }
 

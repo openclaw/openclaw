@@ -41,7 +41,7 @@ class GatewayBrowserAdmissionTest {
   @After fun closeGateway() = peer.close()
 
   private fun begin(cookie: String) =
-    owner.begin(gatewayProxyDestination(peer.endpoint)) { accepts.incrementAndGet() }.also {
+    owner.begin(gatewayProxyDestination(peer.endpoint)) { { accepts.incrementAndGet() } }.also {
       it.cookies.setCookie(it.target.toString(), cookie)
     }
 

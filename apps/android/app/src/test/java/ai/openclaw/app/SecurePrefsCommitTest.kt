@@ -136,7 +136,7 @@ class SecurePrefsCommitTest {
     prefs.saveGatewayCredentials(endpoint.stableId, original)
     val owner = ReverseProxyBrowserSessions(prefs, backend)
     var retirements = 0
-    val login = owner.begin(target, endpoint, replacement) { retirements++ }
+    val login = owner.begin(target, endpoint, replacement) { { retirements++ } }
     login.cookies.setCookie(target.toString(), "session=synthetic")
     val grant = checkNotNull(owner.authorization(endpoint))
     drainWithMainLooper {
@@ -160,15 +160,27 @@ class SecurePrefsCommitTest {
     ReflectionHelpers.setField(prefs, "plainPrefs", plain)
     val id = endpoint.stableId
     prefs.saveGatewayCredentials(id, original)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    val tokens = DeviceAuthStore(prefs)
+    assertTrue(tokens.saveToken(id, "device", "operator", "synthetic-direct"))
     val owner = ReverseProxyBrowserSessions(prefs, backend)
-    val login = owner.begin(target, endpoint, replacement, listOf(gatewayRegistryEntry(endpoint, null))) {}
-    val epochKey = "gateway.browserCredentialEpoch." + login.profileName
-    plain.rejectActivation = epochKey
-    secure.rejectActivation = epochKey
-    drainWithMainLooper {
-      assertTrue(runCatching { owner.admitBrowserOperator(login, endpoint) }.exceptionOrNull() is IllegalStateException)
+    withBrowserRuntime(prefs, owner) { runtime ->
+      var draft = "Unsent"
+      val login =
+        owner.begin(target, endpoint, replacement, prefs.gatewayRegistry.entries.value) { keep ->
+          runtime.browserAccountCleanup(target, id, keep) { draft = "" }
+        }
+      val epochKey = "gateway.browserCredentialEpoch." + login.profileName
+      plain.rejectActivation = epochKey
+      secure.rejectActivation = epochKey
+      drainWithMainLooper {
+        assertTrue(runCatching { owner.admitBrowserOperator(login, endpoint) }.exceptionOrNull() is IllegalStateException)
+      }
+      assertFalse(owner.isAdmitted(login))
+      assertEquals("Unsent", draft)
+      assertEquals("synthetic-direct", tokens.loadToken(id, "device", "operator"))
+      owner.cancel(login)
     }
-    assertFalse(owner.isAdmitted(login))
     val reopened = SecurePrefs(RuntimeEnvironment.getApplication(), secure)
     val restarted = ReverseProxyBrowserSessions(reopened, backend)
     assertEquals(original, reopened.loadGatewayCredentials(id))

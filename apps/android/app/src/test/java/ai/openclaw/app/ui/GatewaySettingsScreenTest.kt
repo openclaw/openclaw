@@ -43,6 +43,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -201,6 +202,13 @@ class GatewaySettingsScreenTest {
       val otherProfile = app.prefs.loadBrowserSessionProfiles()[other.browserSessionOrigin()]
       composeRule.onNodeWithText("Sign in with browser").performScrollTo()
       capture("saved-browser-signout")
+      composeRule.onNodeWithText("Change login").performScrollTo().performClick()
+      composeRule.onNodeWithText("None").performClick()
+      composeRule.onNodeWithText("Change proxy login?").assertIsDisplayed()
+      composeRule.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Change proxy login?")))).performClick()
+      composeRule.onNodeWithText("Cancel").performClick()
+      assertTrue(owner.hasSession(target))
+      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
       composeRule.onNodeWithText("Proxy authentication: Browser sign-in").assertIsDisplayed()
       composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
       composeRule.onNodeWithText("Replace browser sign-in?").assertIsDisplayed()

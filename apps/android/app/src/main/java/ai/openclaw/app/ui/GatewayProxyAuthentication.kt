@@ -199,7 +199,9 @@ internal fun GatewayProxyCredentialDialog(
       }
     },
     actions = {
-      if (configured) TextButton(enabled = !saving, onClick = onRemove) { Text(nativeString("Remove")) }
+      if (configured || leavingBrowser) {
+        TextButton(enabled = !saving, onClick = confirmBrowserExit(leavingBrowser, onRemove)) { Text(if (leavingBrowser) nativeString("None") else nativeString("Remove")) }
+      }
       TextButton(enabled = !saving, onClick = onCancel) { Text(nativeString("Cancel")) }
     },
   )

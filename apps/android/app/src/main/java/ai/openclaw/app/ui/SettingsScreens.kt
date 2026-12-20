@@ -1964,12 +1964,10 @@ private fun GatewaySettingsScreen(
             color = ClawTheme.colors.textMuted,
           )
           FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            if (!browserSignedIn) {
-              TextButton(onClick = {
-                proxySaveFailure = null
-                pendingProxyStableId = entry.stableId
-              }) { Text(nativeString("Edit")) }
-            }
+            TextButton(onClick = {
+              proxySaveFailure = null
+              pendingProxyStableId = entry.stableId
+            }) { Text(if (browserSignedIn) nativeString("Change login") else nativeString("Edit")) }
             TextButton(onClick = { pendingRenameStableId = entry.stableId }) { Text(nativeString("Rename")) }
             TextButton(onClick = { pendingForgetStableId = entry.stableId }) { Text(nativeString("Forget")) }
           }

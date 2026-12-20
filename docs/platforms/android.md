@@ -166,8 +166,8 @@ openclaw gateway call node.list --params "{}"
 **Settings → Gateway** lists paired Gateways with a checkmark beside the focused one. Each switch keeps a non-focused Gateway's operator session connected while the app is in the foreground. The focused Gateway alone owns the node session and device capabilities.
 
 - Credentials, device tokens, TLS trust, chat history, and queued messages are stored per Gateway. Queued messages go only to the Gateway they were written for.
-- **Forget** removes credentials, device tokens, the TLS pin, and cached chats. Browser sign-in is shared across the same HTTPS host and port. Select **None** or **HTTP Basic** to exclude one Gateway. Forgetting the last participating Gateway removes the profile.
-- Canceling a first browser sign-in keeps your direct pairing and drafts. Signing out or confirming a different account clears local chats, drafts, and grants for participating Gateways. Canceling a replacement never restores the previous browser login.
+- **Forget** removes credentials, device tokens, the TLS pin, and cached chats. Gateways on the same HTTPS host and port share browser sign-in. **Change login** switches one Gateway to **None** or HTTP Basic. Forgetting the last participant removes the profile.
+- Canceling a first sign-in preserves pairing and drafts. Signing out or changing accounts clears local chats, drafts, and grants for participating Gateways. Cleanup resumes after restart. Canceling a replacement never restores revoked access.
 - **Add Gateway** opens the QR scanner, setup-code entry, or manual URL without disconnecting the current Gateway. **Manage Gateways** lets you **Rename** a Gateway on this phone or replace its setup.
 - If a previously trusted Gateway presents an untrusted certificate, Android warns that the connection may be intercepted. Verify the fingerprint on the Gateway host before accepting.
 - Drafts stay with their Gateway and session when you switch away and back.

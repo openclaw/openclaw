@@ -3055,7 +3055,7 @@ class NodeRuntime internal constructor(
   }
 
   init {
-    for (origin in browserSessions?.pendingSignOuts?.value.orEmpty()) {
+    for (origin in browserSessions?.interruptedCleanups().orEmpty()) {
       val target = origin.toHttpUrlOrNull() ?: continue
       scope.launch {
         try {
@@ -5365,12 +5365,13 @@ class NodeRuntime internal constructor(
   ) {
     val owner = checkNotNull(browserSessions)
     gatewaySwitchMutex.withLock {
+      if (retry && owner.resumeAdmission(target) { id, scope -> browserAccountCleanup(target, id, scope, clearComposer).invoke() }) return@withLock
       if (target.browserSessionOrigin() !in owner.pendingSignOuts.value) {
         if (retry) return@withLock
         withContext(Dispatchers.Main.immediate) { owner.signOut(target, pendingCleanup = true) }
       }
       drainBrowserConnections(target, operation = null)
-      clearBrowserAccount(target, null, clearComposer)
+      browserAccountCleanup(target, null, null, clearComposer).invoke()
       withContext(Dispatchers.Main.immediate) { owner.finishSignOut(target) }
     }
   }
@@ -5401,17 +5402,18 @@ class NodeRuntime internal constructor(
 
   private fun usesBrowserIdentity(stableId: String): Boolean = prefs.usesBrowserIdentity(stableId, browserSessions?.isPending(stableId) == true)
 
-  internal suspend fun clearBrowserAccount(
+  internal fun browserAccountCleanup(
     target: okhttp3.HttpUrl,
+    selected: String?,
     keepScope: String?,
     clearComposer: suspend (String) -> Unit,
-  ) {
+  ): suspend () -> Unit {
     val origin = target.browserSessionOrigin()
-    for (entry in prefs.gatewayRegistry.entries.value) {
-      val stableId = entry.stableId
-      if (entry.browserOrigin() != origin || !usesBrowserIdentity(stableId)) continue
-      clearBrowserGatewayData(stableId, keepScope, clearComposer)
-    }
+    val ids =
+      prefs.gatewayRegistry.entries.value.mapNotNull { entry ->
+        entry.stableId.takeIf { it == selected || (entry.browserOrigin() == origin && usesBrowserIdentity(it)) }
+      }
+    return { for (id in ids) clearBrowserGatewayData(id, keepScope, clearComposer) }
   }
 
   private suspend fun clearBrowserGatewayData(

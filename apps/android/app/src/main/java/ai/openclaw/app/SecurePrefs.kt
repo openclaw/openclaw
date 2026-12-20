@@ -501,10 +501,12 @@ class SecurePrefs(
     profileName: String,
     epoch: String,
     replacement: GatewayCredentials? = null,
+    pendingCleanup: Boolean = false,
   ): Boolean =
     synchronized(gatewayProxyLock) {
       if (hasStagedProxyEdit(stableId)) return false
       val updates = mutableMapOf(browserEpochKey(profileName) to epoch, directGatewayKey(stableId) to null)
+      if (pendingCleanup) updates[browserCleanupKey(profileName)] = stableId
       if (replacement == null) return commitSecureStrings(updates)
       synchronized(gatewayCredentialLock) {
         val key = gatewayCredentialsKey(stableId)
@@ -535,7 +537,10 @@ class SecurePrefs(
     val previous = plainPrefs.getString(key, null)
     val bindings = mutableMapOf<String, String?>()
     for (id in directGateways) bindings[directGatewayKey(id)] = "direct"
-    if (!previous.isNullOrEmpty() && previous != profileName) bindings[browserEpochKey(previous)] = null
+    if (!previous.isNullOrEmpty() && previous != profileName) {
+      bindings[browserEpochKey(previous)] = null
+      bindings[browserCleanupKey(previous)] = null
+    }
     if (bindings.isNotEmpty() && !commitSecureStrings(bindings)) return false
     val updates = mutableMapOf(key to profileName)
     if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
@@ -549,6 +554,14 @@ class SecurePrefs(
   private fun browserEpochKey(profileName: String): String = "gateway.browserCredentialEpoch.$profileName"
 
   internal fun loadBrowserCredentialEpoch(profileName: String): String? = securePrefs.getString(browserEpochKey(profileName), null)?.takeIf { it.isNotEmpty() }
+
+  private fun browserCleanupKey(profileName: String): String = "gateway.browserCleanup.$profileName"
+
+  internal fun pendingBrowserCleanup(profileName: String): String? = securePrefs.getString(browserCleanupKey(profileName), null)
+
+  internal fun finishBrowserCleanup(profileName: String) {
+    check(commitSecureStrings(mapOf(browserCleanupKey(profileName) to null))) { "Could not finish browser sign-in securely." }
+  }
 
   private fun directGatewayKey(stableId: String): String = "gateway.browserDirect.${stableId.trim()}"
 
