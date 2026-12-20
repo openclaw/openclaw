@@ -409,6 +409,15 @@ it("streams split indented code framing as visible text", () => {
   );
 });
 
+it("streams indented code framing after a leading marker as visible text", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["<|thought|>\n\n  ", "  <chan", "nel|>NO_", "REPLY"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(
+    chunks.join(""),
+  );
+});
+
 it("releases split model framing when visible text follows", () => {
   const accumulator = createStreamingDirectiveAccumulator();
   expect(accumulator.consume("<chan")).toBeNull();

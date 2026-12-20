@@ -10,6 +10,7 @@ import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-tex
 import {
   isModelFramedSilentReplyText,
   stripMixedSilentReplyTokens,
+  stripTrailingSilentReplyLine,
 } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
@@ -61,19 +62,17 @@ export function filterAgentRunTerminalPayloadsForPresentation(params: {
   });
 }
 
-const TRAILING_SILENT_REPLY_LINE = /[\r\n]\s*NO_REPLY\s*$/iu;
-
 export function prepareAgentRunReplyText(rawText: string): string | undefined {
   if (isModelFramedSilentReplyText(rawText)) {
     return undefined;
   }
-  return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(TRAILING_SILENT_REPLY_LINE, "");
+  return stripMixedSilentReplyTokens(rawText) ?? stripTrailingSilentReplyLine(rawText);
 }
 
 export function endsWithSilentReplyLine(rawText: string | undefined): boolean {
   return (
     rawText !== undefined &&
-    (isModelFramedSilentReplyText(rawText) || TRAILING_SILENT_REPLY_LINE.test(rawText))
+    (isModelFramedSilentReplyText(rawText) || stripTrailingSilentReplyLine(rawText) !== rawText)
   );
 }
 
