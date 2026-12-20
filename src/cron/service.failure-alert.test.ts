@@ -868,7 +868,41 @@ describe("CronService failure alerts", () => {
       ),
   );
 
+  it.each([1, 99])(
+    "keeps the alert's inline topic when the report overrides it with %i",
+    (threadId) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const route = { channel: "telegram", to: "-100123:topic:42", accountId: "bot" };
+        const job = await addJob("Topic report", {
+          delivery: { ...createTelegramDelivery(), ...route, threadId },
+          failureAlert: route,
+        });
+        const failed = { status: "ok", delivered: false, deliveryError: "topic closed" } as const;
+        const firstAt = Date.now();
+        await runJob(job, 1, failed);
+        expect(sendCronFailureAlert).toHaveBeenCalledWith(
+          expect.objectContaining({ ...route, threadId: undefined }),
+        );
+        expect(cron.getJob(job.id)?.state.lastFailureAlertAtMs).toBe(firstAt);
+        vi.setSystemTime(firstAt + 1_000);
+        await runJob(job, 1, { ...failed, deliveryError: "chat not found" });
+        expect(cron.getJob(job.id)?.state.lastFailureAlertAtMs).toBe(firstAt);
+      }),
+  );
+
   it.each([
+    {
+      name: "an inherited target with an overridden inline topic",
+      delivery: { to: "-100123:topic:42", threadId: 99 },
+      failureAlert: { accountId: "bot" },
+      alerts: 0,
+    },
+    {
+      name: "an inline topic matching the report override",
+      delivery: { to: "-100123:topic:42", threadId: 42 },
+      failureAlert: { to: "-100123:topic:42", accountId: "bot" },
+      alerts: 0,
+    },
     {
       name: "encoded topic",
       delivery: { to: "-100123:topic:42" },

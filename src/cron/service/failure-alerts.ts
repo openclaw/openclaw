@@ -109,9 +109,10 @@ function resolveFailureAlertChannel(channel: unknown, to?: string): CronMessageC
 function matchFailureAlertTarget(
   channel: CronMessageChannel,
   primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
-  to: string | undefined,
+  configuredTo: string | undefined,
   threadId: string | number | undefined,
 ) {
+  const to = configuredTo ?? primary.to;
   if (to === primary.to && threadId === primary.threadId) {
     return "conversation";
   }
@@ -123,9 +124,11 @@ function matchFailureAlertTarget(
     right: { to, threadId, transport: true },
   };
   let configuredMatch: boolean | undefined;
+  let recipientMatch: "recipient" | "distinct-thread" = "recipient";
   try {
     const transport:
       | {
+          hasConfiguredDeliveryThread?: (to: string) => boolean;
           configuredDeliveryTargetsMatch?: (
             params: Pick<Parameters<typeof deliveryRoutesShareConversation>[0], "left" | "right">,
           ) => boolean | undefined;
@@ -135,19 +138,31 @@ function matchFailureAlertTarget(
       artifactBasename: "thread-binding-api.js",
     });
     configuredMatch = transport?.configuredDeliveryTargetsMatch?.(routes);
+    // The same address may name a topic that only the report overrides.
+    // Keep account inheritance, but don't replace the alert's own topic.
+    if (
+      configuredMatch === false &&
+      configuredTo &&
+      transport?.hasConfiguredDeliveryThread?.(configuredTo)
+    ) {
+      recipientMatch = "distinct-thread";
+    }
   } catch {
     configuredMatch = undefined;
   }
   try {
-    if (configuredMatch || deliveryRoutesShareConversation({ channel, ...routes })) {
+    if (
+      configuredMatch ||
+      (recipientMatch === "recipient" && deliveryRoutesShareConversation({ channel, ...routes }))
+    ) {
       return "conversation";
     }
     const recipient = normalizeTargetForProvider(channel, to) ?? to;
     return recipient === (normalizeTargetForProvider(channel, primary.to) ?? primary.to)
-      ? "recipient"
+      ? recipientMatch
       : undefined;
   } catch {
-    return to === primary.to ? "recipient" : undefined;
+    return to === primary.to ? recipientMatch : undefined;
   }
 }
 
@@ -308,13 +323,12 @@ export function resolveFailureAlert(
       : (resolveFailureAlertChannel(route?.channel, route?.to) ?? "last");
   const routeUsesPrimaryChannel =
     mode === "announce" && primaryAnnounceRoute !== undefined && channel === primaryChannel;
-  const to =
-    normalizeOptionalString(route?.to) ??
-    (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
+  const configuredTo = normalizeOptionalString(route?.to);
+  const to = configuredTo ?? (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
   const explicitThread =
     mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
   const match = routeUsesPrimaryChannel
-    ? matchFailureAlertTarget(channel, primaryAnnounceRoute, to, explicitThread)
+    ? matchFailureAlertTarget(channel, primaryAnnounceRoute, configuredTo, explicitThread)
     : undefined;
   const accountId =
     normalizeOptionalString(route?.accountId) ??
@@ -322,6 +336,7 @@ export function resolveFailureAlert(
   const sameAccount = accountId === primaryAnnounceRoute?.accountId;
   const primaryThreadFallbackMatches =
     match &&
+    match !== "distinct-thread" &&
     sameAccount &&
     (alternateRoute === null ||
       !failureDestination ||

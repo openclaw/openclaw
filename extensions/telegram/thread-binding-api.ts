@@ -18,6 +18,11 @@ type Fact = Readonly<{
   threadScope?: string;
 }>;
 
+export function hasConfiguredDeliveryThread(to: string): boolean {
+  const target = parseTelegramTarget(normalizeTelegramOutboundTarget(to));
+  return target.messageThreadId !== undefined || target.directMessagesTopicId !== undefined;
+}
+
 export function configuredDeliveryTargetsMatch(params: {
   left: Route & { to: string };
   right: Route & { to: string };
