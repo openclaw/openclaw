@@ -78,9 +78,6 @@ predicate allowedRawSocketClientCall(Expr call) {
   // substituting route uses the managed https client, not a raw socket.
   allowedOwnerScope(call, "src/secrets/egress-proxy/proxy-server.ts", "startSecretEgressProxyServer")
   or
-  allowedOwnerScope(call, "extensions/codex/src/app-server/transport-websocket.ts",
-    "connectCodexAppServerUnixSocket")
-  or
   allowedOwnerScope(call, "extensions/irc/src/client.ts", "connectIrcClient")
   or
   allowedOwnerScope(call, "extensions/qa-lab/src/lab-server-capture.ts", "probeTcpReachability")
