@@ -24,8 +24,8 @@ import {
 // mock-isolation: Exercise real assembly without loading external plugins or credentials.
 vi.mock("./openclaw-plugin-tools.js", () => ({ resolveOpenClawPluginToolsForOptions: () => [] }));
 const { resolveProviders, resolveProvidersAsync } = vi.hoisted(() => {
-  const resolveProviders = vi.fn<() => ReturnType<typeof createWebSearchTestProvider>[]>(() => []);
-  return { resolveProviders, resolveProvidersAsync: vi.fn(async () => resolveProviders()) };
+  const sync = vi.fn<() => ReturnType<typeof createWebSearchTestProvider>[]>(() => []);
+  return { resolveProviders: sync, resolveProvidersAsync: vi.fn(async () => sync()) };
 });
 // mock-isolation: Only fixture providers participate in tool availability, not host credentials.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
