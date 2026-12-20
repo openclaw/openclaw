@@ -23,7 +23,7 @@ const OPENAI_TOOL_CALL_ID_RE = /^call_[A-Za-z0-9_-]+$/;
 
 const STRICT9_LEN = 9;
 
-function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"): string {
+export function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"): string {
   if (!id) {
     return mode === "strict9" ? "defaultid" : "defaulttoolid";
   }

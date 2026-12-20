@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
-import type { StreamFn } from "../../runtime/index.js";
+import type { AgentMessage, StreamFn } from "../../runtime/index.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { sanitizeToolCallIdsForCloudCodeAssist } from "../../tool-call-id.js";
 import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 
 const model = makeProviderModelFixture({
@@ -81,4 +82,35 @@ describe.each(["result", "stream"])("unavailable-tool loop guard via %s", (mode)
       ]);
     }
   });
+});
+
+it("gives a reused provider id the same replay id live and after reload", async () => {
+  const assistantCall = () =>
+    makeAgentAssistantMessage({
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "call_0", name: "cache_probe", arguments: {} }],
+    });
+  const stored = [assistantCall()];
+  const loaded = sanitizeToolCallIdsForCloudCodeAssist(stored, "strict").filter(
+    (message): message is ReturnType<typeof assistantCall> => message.role === "assistant",
+  );
+  const wrapped = wrapStreamFnTrimToolCallNames(
+    () => {
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "done", reason: "toolUse", message: assistantCall() });
+      stream.end();
+      return stream;
+    },
+    new Set(["cache_probe"]),
+    undefined,
+    "strict",
+  );
+  const reply = await (await wrapped(model, { messages: loaded })).result();
+  const replayedId = (messages: AgentMessage[]) => {
+    const last = sanitizeToolCallIdsForCloudCodeAssist(messages, "strict").at(-1);
+    const call = last?.role === "assistant" ? last.content[0] : undefined;
+    return call?.type === "toolCall" ? call.id : undefined;
+  };
+
+  expect(replayedId([...loaded, reply])).toBe(replayedId([...stored, reply]));
 });
