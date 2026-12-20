@@ -15,7 +15,10 @@ import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   FailoverError,
 } from "../../agents/failover/error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  GENERIC_RUN_FAILURE_SUMMARY,
+} from "../../agents/failover/user-copy.js";
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
@@ -1708,6 +1711,7 @@ describe("runReplyAgent admission and cleanup", () => {
     {
       label: "legacy void in a group chat",
       callbackResult: undefined,
+      expectedText: GENERIC_RUN_FAILURE_SUMMARY,
       sessionCtx: {
         ChatType: "group" as const,
         SessionKey: "agent:test:telegram:group:-100123",
@@ -1715,7 +1719,7 @@ describe("runReplyAgent admission and cleanup", () => {
     },
   ])(
     "preserves $label through terminal failure with block streaming disabled",
-    async ({ callbackResult, sessionCtx }) => {
+    async ({ callbackResult, sessionCtx, expectedText = GENERIC_EXTERNAL_RUN_FAILURE_TEXT }) => {
       const accounting = await import("./agent-runner-result-accounting.js");
       const persistSpy = vi
         .spyOn(accounting, "accountAgentTurn")
@@ -1742,7 +1746,7 @@ describe("runReplyAgent admission and cleanup", () => {
           const result = await run();
           const payload = Array.isArray(result) ? result[0] : result;
           expect(payload).toMatchObject({
-            text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+            text: expectedText,
             isError: true,
           });
         }

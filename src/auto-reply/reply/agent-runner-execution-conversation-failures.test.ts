@@ -1,12 +1,14 @@
 import { assert, expect, it } from "vitest";
-import { PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE } from "../../agents/failover/user-copy.js";
+import {
+  GENERIC_RUN_FAILURE_SUMMARY,
+  PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE,
+} from "../../agents/failover/user-copy.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import {
   setupAgentRunnerExecutionTestState,
   getExecuteAgentTurnForTest,
   createFollowupRun,
   createMinimalRunAgentTurnParams,
-  GENERIC_RUN_FAILURE_TEXT,
   NON_DIRECT_FAILURE_SURFACE_CASES,
   createNonDirectFailureSessionCtx,
 } from "./agent-runner-execution.test-support.js";
@@ -51,7 +53,7 @@ it.each([NON_DIRECT_FAILURE_SURFACE_CASES[0]])(
     );
 
     assert(result.kind === "final");
-    expect(result.payload).toMatchObject({ text: GENERIC_RUN_FAILURE_TEXT, isError: true });
+    expect(result.payload).toMatchObject({ text: GENERIC_RUN_FAILURE_SUMMARY, isError: true });
     expect(result.payload.text).not.toContain("openai/gpt-5.5");
   },
 );
