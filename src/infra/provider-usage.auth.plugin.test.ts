@@ -362,11 +362,12 @@ describe("provider usage auth boundary", () => {
       );
     },
   );
-  it.each(["cooling", "two bindings", "literal fallback"])(
+  it.each(["cooling", "two bindings", "literal fallback", "selected binding", "env first"])(
     "keeps saved accounts in separate provider rotations (%s)",
     async (mode) => {
       const cooling = mode === "cooling";
-      const literal = mode === "literal fallback";
+      const literal = mode !== "two bindings" && !cooling;
+      const selected = mode === "selected binding" || mode === "env first";
       const first = "minimax:api";
       const bound = "minimax-portal:manual";
       const active = "minimax-portal:active";
@@ -375,7 +376,7 @@ describe("provider usage auth boundary", () => {
           [first]: {
             type: "api_key",
             provider: "minimax",
-            ...(!cooling
+            ...(!cooling && !selected
               ? { keyRef: { source: "env", provider: "default", id: "MINIMAX_TEST_KEY" } }
               : { key: "first-key" }),
           },
@@ -400,7 +401,10 @@ describe("provider usage auth boundary", () => {
       let candidates: string[] | undefined;
       let legacy: string | undefined;
       resolvePlugin.mockImplementationOnce(async ({ context }) => {
-        const options = { providerIds: ["minimax", "minimax-portal"] };
+        const options = {
+          providerIds: ["minimax", "minimax-portal"],
+          envDirect: mode === "env first" ? ["explicit-key"] : [],
+        };
         candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.(options);
         legacy = context.resolveApiKeyFromConfigAndStore(options);
         return { handled: true };
@@ -425,9 +429,13 @@ describe("provider usage auth boundary", () => {
         store,
       });
       expect(candidates).toEqual(
-        cooling
-          ? ["first-key", "active-key", "bound-key"]
-          : [literal ? "portal-key" : "bound-key", "active-key"],
+        mode === "env first"
+          ? ["explicit-key", "first-key", "active-key"]
+          : selected
+            ? ["first-key", "portal-key", "active-key"]
+            : cooling
+              ? ["first-key", "active-key", "bound-key"]
+              : [literal ? "portal-key" : "bound-key", "active-key"],
       );
       expect(legacy).toBe(candidates?.[0]);
       expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual(

@@ -72,80 +72,73 @@ async function resolveUsageAuthStore(state: UsageAuthState): Promise<AuthStore> 
   return state.store;
 }
 
-function resolveProviderApiKeyCandidate(
-  params: ProviderApiKeyCandidatesParams,
-  boundProviders?: ReadonlySet<string>,
-): string | undefined {
-  params.state.signal?.throwIfAborted();
-  const envDirect = params.envDirect?.map(normalizeSecretInput).find(Boolean);
-  if (envDirect) {
-    return envDirect;
-  }
-
-  for (const providerId of params.providerIds) {
-    const envKey = resolveEnvApiKey(providerId, params.state.env)?.apiKey;
-    if (envKey) {
-      return envKey;
-    }
-    // A saved profile is resolved in its own rotation. Keep looking for a direct key.
-    if (boundProviders?.has(normalizeProviderId(providerId))) {
-      continue;
-    }
-    const key = resolveUsableCustomProviderApiKey({
-      cfg: params.state.cfg,
-      provider: providerId,
-      env: params.state.env,
-    })?.apiKey;
-    if (key) {
-      return key;
-    }
-  }
-  return undefined;
-}
-
 type ProviderApiKeyCandidatesParams = {
   state: UsageAuthState;
   providerIds: string[];
   envDirect?: Array<string | undefined>;
 };
 
-function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams) {
-  const store = params.state.allowAuthProfileStore ? params.state.store : undefined;
-  if (!store) {
-    const candidate = resolveProviderApiKeyCandidate(params);
-    return { candidates: candidate ? [candidate] : [] };
-  }
-  const { cfg } = params.state;
-  const boundProviders = new Set<string>();
-  const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) => {
-    const order = resolveAuthProfileOrder({ cfg, store, provider });
-    const reference = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
-    if (reference.kind !== "profile" && reference.kind !== "profile-incompatible") {
-      return order;
+type UsageKeyCandidate = string | { profileId: string; store: AuthStore };
+
+function prepareProviderApiKeyCandidates(
+  params: ProviderApiKeyCandidatesParams,
+): UsageKeyCandidate[] {
+  const { cfg, env, signal, allowAuthProfileStore } = params.state;
+  signal?.throwIfAborted();
+  const store = allowAuthProfileStore ? params.state.store : undefined;
+  const profiles = new Set<string>();
+  let direct = params.envDirect?.map(normalizeSecretInput).find(Boolean);
+  let directIndex = 0;
+  for (const providerId of params.providerIds) {
+    direct ??= resolveEnvApiKey(providerId, env)?.apiKey;
+    const reference =
+      store && resolveProviderEntryApiKeyProfileReference({ cfg, provider: providerId, store });
+    if (reference?.kind !== "profile" && reference?.kind !== "profile-incompatible") {
+      direct ??= resolveUsableCustomProviderApiKey({ cfg, provider: providerId, env })?.apiKey;
     }
-    boundProviders.add(provider);
-    if (reference.kind === "profile-incompatible") {
-      return order;
+    if (!store) {
+      if (direct) {
+        break;
+      }
+      continue;
     }
-    const { profileId } = reference;
+
+    const provider = normalizeProviderId(providerId);
+    let order = resolveAuthProfileOrder({ cfg, store, provider });
     // Usage endpoints still require provider ownership when inference URLs match.
-    if (!resolveAuthProfileEligibility({ cfg, provider, store, profileId }).eligible) {
-      return order;
+    if (
+      reference?.kind === "profile" &&
+      resolveAuthProfileEligibility({ cfg, provider, store, profileId: reference.profileId })
+        .eligible
+    ) {
+      const { profileId } = reference;
+      const unavailableUntil = (id: string) =>
+        resolveProfileUnusableUntil(readAuthProfileUsageStats(store, id) ?? {}) ?? 0;
+      const until = unavailableUntil(profileId);
+      if (until > Date.now()) {
+        // Keep cooling accounts in recovery order within their own provider.
+        const index = order.findIndex((id) => unavailableUntil(id) >= until);
+        order = order.toSpliced(index < 0 ? order.length : index, 0, profileId);
+      } else {
+        profiles.add(profileId);
+        // An earlier configured binding outranks a later direct key. If it
+        // cannot resolve, both plugin callbacks continue with that key.
+        if (!direct) {
+          directIndex = profiles.size;
+        }
+      }
     }
-    // Insert the binding within its provider, first when healthy or by recovery
-    // time when cooling. Different providers have independent rotations.
-    const unavailableUntil = (id: string) =>
-      resolveProfileUnusableUntil(readAuthProfileUsageStats(store, id) ?? {}) ?? 0;
-    const until = unavailableUntil(profileId);
-    const index = until > Date.now() ? order.findIndex((id) => unavailableUntil(id) >= until) : 0;
-    return order.toSpliced(index < 0 ? order.length : index, 0, profileId);
-  });
-  const candidate = resolveProviderApiKeyCandidate(params, boundProviders);
-  return {
-    candidates: candidate ? [candidate] : [],
-    store,
-    profileIds: dedupeProfileIds(profileIds),
-  };
+    for (const id of order) {
+      profiles.add(id);
+    }
+  }
+  const candidates: UsageKeyCandidate[] = store
+    ? Array.from(profiles, (profileId) => ({ profileId, store }))
+    : [];
+  if (direct) {
+    candidates.splice(directIndex, 0, direct);
+  }
+  return candidates;
 }
 
 function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
@@ -162,14 +155,17 @@ function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
       allowKeychainPrompt: false,
     });
   }
-  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
-  if (!store) {
-    return candidates;
-  }
-  const credentials = profileIds
-    .map((id) => store.profiles[id])
-    .filter((profile) => profile?.type === "api_key" || profile?.type === "token");
-  for (const credential of credentials) {
+  const candidates: string[] = [];
+  for (const candidate of prepareProviderApiKeyCandidates(params)) {
+    if (typeof candidate === "string") {
+      candidates.push(candidate);
+      continue;
+    }
+    const { store, profileId } = candidate;
+    const credential = store.profiles[profileId];
+    if (!credential || (credential.type !== "api_key" && credential.type !== "token")) {
+      continue;
+    }
     const value = normalizeSecretInput(
       credential.type === "api_key" ? credential.key : credential.token,
     );
@@ -186,11 +182,13 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
   if (params.state.allowAuthProfileStore) {
     await resolveUsageAuthStore(params.state);
   }
-  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
-  if (!store) {
-    return candidates;
-  }
-  for (const profileId of profileIds) {
+  const candidates: string[] = [];
+  for (const candidate of prepareProviderApiKeyCandidates(params)) {
+    if (typeof candidate === "string") {
+      candidates.push(candidate);
+      continue;
+    }
+    const { store, profileId } = candidate;
     const credential = store.profiles[profileId];
     if (!credential || (credential.type !== "api_key" && credential.type !== "token")) {
       continue;
@@ -380,12 +378,11 @@ export async function resolveProviderAuths(params: {
         // behavior if manifest discovery is unavailable in a constrained environment.
       }
       const credentialProviderIds = [...providerIds];
-      let hasDirectCredentialSource = Boolean(
-        resolveProviderApiKeyCandidate({
+      let hasDirectCredentialSource =
+        prepareProviderApiKeyCandidates({
           state: directCredentialState,
           providerIds: credentialProviderIds,
-        }),
-      );
+        }).length > 0;
       if (!hasDirectCredentialSource) {
         const candidates = resolveProviderAuthEnvVarCandidatesCore({
           config: directCredentialState.cfg,
