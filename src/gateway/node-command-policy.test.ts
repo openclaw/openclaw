@@ -5,7 +5,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
@@ -295,13 +295,7 @@ describe("gateway/node-command-policy", () => {
 
   it("preserves registered node command order, opt-in policy, and registry replacement", () => {
     const builder = createTestPluginRegistry();
-    const record = createPluginRecord({
-      id: "remote",
-      source: "/plugins/remote/index.ts",
-      origin: "global",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("remote", "/plugins/remote/index.ts", "global");
     const api = builder.createApi(record, { config: {} });
     const handle = async () => {
       throw new Error("collecting node command metadata must not invoke a handler");

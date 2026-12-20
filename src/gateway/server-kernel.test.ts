@@ -6,7 +6,7 @@ import * as subagentRegistry from "../agents/subagents/registry/subagent-registr
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
 import * as deviceIdentity from "../infra/device-identity-async.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -69,15 +69,7 @@ function blockedSidecar(once = true) {
 function createRegisteredChannel(plugin: ChannelPlugin) {
   const source = "gateway-kernel-test";
   const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source }]);
-  registry.plugins.push(
-    createPluginRecord({
-      id: plugin.id,
-      source,
-      origin: "bundled",
-      enabled: true,
-      configSchema: false,
-    }),
-  );
+  registry.plugins.push(createEnabledPluginRecord(plugin.id, source, "bundled"));
   return registry;
 }
 

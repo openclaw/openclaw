@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { afterAll, afterEach, beforeAll, beforeEach, assert, expect, it, vi } from "vitest";
 import { createSubsystemLogger, getChildLogger } from "../plugin-sdk/logging-core.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { createPluginRegistry } from "../plugins/registry.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { startPluginServices } from "../plugins/services.test-support.js";
@@ -54,13 +54,7 @@ async function logFromPlugin(
     runtime: createPluginRuntime(),
     activateGlobalSideEffects: false,
   });
-  const record = createPluginRecord({
-    id: "jsonl-proof",
-    source: import.meta.url,
-    origin: "global",
-    enabled: true,
-    configSchema: false,
-  });
+  const record = createEnabledPluginRecord("jsonl-proof", import.meta.url, "global");
   host.registry.plugins.push(record);
   const api = host.createApi(record, { config: {} });
   api.registerService({

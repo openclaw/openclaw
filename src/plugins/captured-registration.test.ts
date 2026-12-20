@@ -4,20 +4,14 @@ import {
   capturePluginRegistration,
   createCapturedPluginRegistration,
 } from "./captured-registration.js";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import { resolvePluginCapabilityCatalogContext } from "./loader-runtime-load.js";
 import { createPluginRegistry } from "./registry.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import type { AnyAgentTool, OpenClawPluginApi } from "./types.js";
 
 function registrationRecord(id: string) {
-  return createPluginRecord({
-    id,
-    source: "/fixture/index.js",
-    origin: "global",
-    enabled: true,
-    configSchema: false,
-  });
+  return createEnabledPluginRecord(id, "/fixture/index.js", "global");
 }
 
 describe("captured plugin registration", () => {

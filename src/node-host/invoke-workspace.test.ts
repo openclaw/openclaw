@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { GatewayClient } from "../gateway/client.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import type {
@@ -165,13 +165,7 @@ describe("node workspace invocation ownership", () => {
     );
     const registry = createEmptyPluginRegistry();
     registry.plugins = [
-      createPluginRecord({
-        id: "workspace-plugin",
-        source: "test",
-        origin: "bundled",
-        enabled: true,
-        configSchema: true,
-      }),
+      createEnabledPluginRecord("workspace-plugin", "test", "bundled", { configSchema: true }),
     ];
     registry.nodeHostCommands = [
       {
@@ -232,13 +226,7 @@ describe("node workspace invocation ownership", () => {
       let retainedAcquire: OpenClawPluginNodeHostCommandContext["acquireManagedWorkspaceAsync"];
       const registry = createEmptyPluginRegistry();
       registry.plugins = [
-        createPluginRecord({
-          id: "workspace-plugin",
-          source: "test",
-          origin: "bundled",
-          enabled: true,
-          configSchema: true,
-        }),
+        createEnabledPluginRecord("workspace-plugin", "test", "bundled", { configSchema: true }),
       ];
       registry.nodeHostCommands = [
         {

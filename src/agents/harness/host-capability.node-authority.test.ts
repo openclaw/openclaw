@@ -11,7 +11,7 @@ import {
   resetAgentRunRegistryForTest,
   rotateAgentRunRegistryLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
-import { createPluginRecord } from "../../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../../plugins/loader-records.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
@@ -82,13 +82,7 @@ it.each(["durable", "incognito"])(
           let placementActive = true;
           const registry = createEmptyPluginRegistry();
           registry.plugins.push(
-            createPluginRecord({
-              id: "fixture",
-              source: "fixture",
-              origin: "bundled",
-              enabled: true,
-              configSchema: true,
-            }),
+            createEnabledPluginRecord("fixture", "fixture", "bundled", { configSchema: true }),
           );
           setActivePluginRegistry(registry);
           const context = {} as GatewayRequestContext;

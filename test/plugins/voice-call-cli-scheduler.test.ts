@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import voiceCallPlugin from "../../extensions/voice-call/index.js";
 import { createPluginRuntimeMock } from "../../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { LegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
-import { createPluginRecord } from "../../src/plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../../src/plugins/loader-records.test-support.js";
 import { getPluginInstance } from "../../src/plugins/plugin-instance-scope.js";
 import { createRuntimeTestRegistry } from "../../src/plugins/registry-runtime.test-helpers.js";
 import type { PluginServiceSchedulerV1 } from "../../src/plugins/service-scheduler.types.js";
@@ -67,13 +67,7 @@ it.each([
   const host = new LegacyPluginSdkResourceHost();
   host.bindScheduler(root);
   const builder = createRuntimeTestRegistry(createPluginRuntimeMock());
-  const record = createPluginRecord({
-    id: "voice-call",
-    source: "test",
-    origin: "bundled",
-    enabled: true,
-    configSchema: true,
-  });
+  const record = createEnabledPluginRecord("voice-call", "test", "bundled", { configSchema: true });
   const api = builder.createApi(record, { config: {}, pluginConfig: scenario.config });
   const instance = getPluginInstance(record)!;
   const program = new Command();

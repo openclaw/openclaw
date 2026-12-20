@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import type { prepareMemoryRuntimeReload } from "./memory-runtime.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 
@@ -51,13 +51,7 @@ it.each(["legacy", "provider"] as const)(
   async (runtimeKind) => {
     state.closeMemory.mockClear();
     const registry = createEmptyPluginRegistry();
-    const record = createPluginRecord({
-      id: "memory-preload",
-      source: "fixture",
-      origin: "config",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("memory-preload", "fixture", "config");
     registry.plugins.push(record);
     registry.memoryCapabilities.push({
       pluginId: record.id,

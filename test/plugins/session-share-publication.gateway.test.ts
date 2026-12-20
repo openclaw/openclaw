@@ -29,7 +29,7 @@ import {
 import { approveDevicePairing } from "../../src/infra/device-pairing-approval.js";
 import { rotateDeviceToken } from "../../src/infra/device-pairing-tokens.js";
 import { requestDevicePairing } from "../../src/infra/device-pairing.js";
-import { createPluginRecord } from "../../src/plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../../src/plugins/loader-records.test-support.js";
 import { createRuntimeTestRegistry } from "../../src/plugins/registry-runtime.test-helpers.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
@@ -130,13 +130,7 @@ it.each([false, true])(
     const registry = createRuntimeTestRegistry(runtime);
     sessionShare.register(
       registry.createApi(
-        createPluginRecord({
-          id: "session-share",
-          source: "/plugins/session-share/index.js",
-          origin: "bundled",
-          enabled: true,
-          configSchema: false,
-        }),
+        createEnabledPluginRecord("session-share", "/plugins/session-share/index.js", "bundled"),
         { config: cfg },
       ),
     );

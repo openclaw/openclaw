@@ -9,7 +9,7 @@ import { expect, it, vi } from "vitest";
 import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import {
@@ -266,13 +266,7 @@ it("closes memory and channel transports after the requesting plugin scope ends"
   const stopped: string[] = [];
   const hooks: string[] = [];
   for (const id of channelIds) {
-    const record = createPluginRecord({
-      id,
-      source: "fixture",
-      origin: "config",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord(id, "fixture", "config");
     memory.registry.plugins.push(record);
     const api = memory.createApi(record, { config: fixture.config });
     api.on("gateway_stop", async () => {

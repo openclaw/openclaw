@@ -9,7 +9,7 @@ import {
 } from "../agents/github-tool-identity.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { NodeWorkerWorkspaceRuntime } from "../node-host/node-worker-workspace.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
@@ -78,13 +78,7 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
     const client = { ...identifiedClient(owner.id), connId: "repository-creator-connection" };
     client.connect.scopes = ["operator.admin"];
     const builder = createTestPluginRegistry();
-    const record = createPluginRecord({
-      id: "repository-policy",
-      source: "fixture",
-      origin: "workspace",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("repository-policy", "fixture", "workspace");
     record.contracts = { repositoryIntegrations: ["repository"] };
     builder.registry.plugins.push(record);
     let policyCurrent = true;

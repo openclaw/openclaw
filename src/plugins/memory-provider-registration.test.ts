@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import type { MemoryProviderHandle } from "./memory-provider-runtime-types.js";
 import { getActiveMemoryProviderCore } from "./memory-runtime.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
@@ -8,13 +8,7 @@ import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.
 
 it("acquires a registered record-only provider and fences its lease when the registry closes", async () => {
   const registry = createTestPluginRegistry();
-  const record = createPluginRecord({
-    id: "record-memory",
-    source: "fixture",
-    origin: "config",
-    enabled: true,
-    configSchema: false,
-  });
+  const record = createEnabledPluginRecord("record-memory", "fixture", "config");
   record.kind = "memory";
   record.memorySlotSelected = true;
   registry.registry.plugins.push(record);

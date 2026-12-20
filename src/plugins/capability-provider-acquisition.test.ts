@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { retainPreparedPluginRegistry } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { acquirePluginCapabilityProviders } from "./capability-provider-acquisition.js";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
   getPluginRegistryLifetime,
@@ -19,13 +19,7 @@ it.each([{ custody: "borrowed" }, { custody: "owned" }] as const)(
   async ({ custody }) => {
     const owner = createTestPluginRegistry();
     const registry = owner.registry;
-    const record = createPluginRecord({
-      id: "custody-captions",
-      source: import.meta.url,
-      origin: "bundled",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("custody-captions", import.meta.url, "bundled");
     registry.plugins.push(record);
     owner.createApi(record, { config: {} }).registerTranscriptSourceProvider({
       id: record.id,

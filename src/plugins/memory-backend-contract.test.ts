@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import { createLegacyBackendProviderRuntime } from "./memory-backend-legacy.js";
 import { isMemoryBackendRequested, slotOwnerRequestsMemoryBackends } from "./memory-backend.js";
 import { createMemoryBackendAccess, settleMemoryProviderOpen } from "./memory-provider-open.js";
@@ -248,13 +248,7 @@ describe("legacy backends", () => {
 
   it("warns and skips a backend with neither runtime", () => {
     const fixture = createTestPluginRegistry();
-    const record = createPluginRecord({
-      id: "empty",
-      source: "fixture",
-      origin: "config",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("empty", "fixture", "config");
     record.kind = "memory";
     record.memoryBackend = true;
     fixture.registry.plugins.push(record);

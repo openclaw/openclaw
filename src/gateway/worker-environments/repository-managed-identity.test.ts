@@ -6,7 +6,7 @@ import { clearGitHubCredentialVerificationCache } from "../../agents/github-oaut
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
-import { createPluginRecord } from "../../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../../plugins/loader-records.test-support.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -109,13 +109,7 @@ for (const kind of ["pat", "oauth", "native"] as const) {
     const profile = ensureProfileForEmail("managed-policy@example.invalid");
     support.testState.releaseTurnOwners.push((await prepareUserProfileCatalog()).release);
     const builder = createTestPluginRegistry();
-    const record = createPluginRecord({
-      id: "repository-policy",
-      source: "synthetic-policy",
-      origin: "workspace",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("repository-policy", "synthetic-policy", "workspace");
     record.contracts = { repositoryIntegrations: ["repository"] };
     builder.registry.plugins.push(record);
     const api = builder.createApi(record, { config });
