@@ -152,59 +152,50 @@ Closing and reopening require an explicit selection. OpenClaw skips parsers
 for `thread-create` and `topic-create` (parent chat) and for `thread-list` and
 `download-file` (no inheritance).
 
-Standalone send and poll calls omit a blank optional thread ID. In a
-delivery action, the channel parser sees the caller's explicit value first.
-Reject an invalid native parent here to prevent an unintended top-level
-post or inherited reply. If the parser returns `undefined`, OpenClaw discards
-blank input before inheritance. Returning a blank delivery ID is an error.
+Standalone sends and polls omit blank IDs. Action parsers see explicit
+input first. Reject invalid native parents to prevent accidental posts.
+Returning `undefined` drops blank input before inheritance. Returning a
+blank ID fails.
 
 Return the effective ID or `undefined`. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
-IDs for explicit controls. Telegram accepts positive, safe integer topic IDs.
-Use digits for the topic in a chat-qualified ID. A standalone topic string
-can also start with a plus sign, as in `+77`. Decimal and exponent strings
-are rejected because a native action and the transport could disagree.
+control IDs. Telegram requires positive safe integers. Use digits in
+chat-qualified IDs. Standalone strings allow a leading plus (`+77`).
+Decimal and exponent strings are invalid.
 
-Chat-scoped parsers can return a function that validates the resolved
-recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
-and a single `to` target. Return a nonempty string or a safe integer.
-Standalone sends and polls check the supplied thread ID against the resolved
-recipient too. Core delivery reuses the selected ID for that recipient.
-If the outbound adapter rewrites a directory ID for delivery, implement
-`messaging.normalizeTarget` so both forms return the same nonempty address.
-A different recipient or thread stops the send before dispatch.
-For a check that requires a live lookup, return local guidance from
-`threading.getThreadPreviewWarning({ to, threadId })`. The hook receives the
-resolved recipient and the selected ID. It also works with opaque IDs that
-need no parser. Send and poll previews
-include this text in `payload.warning` and the CLI output. Telegram warns when
-a username still needs to match a chat-qualified topic. Use the numeric
-chat ID to verify it offline.
-To check a thread against a live recipient before writing a buffered upload,
-implement `threading.prepareThreadUpload`. This runs on the sending host after
-account and input validation. Previews and forwarded buffers skip the check.
-Throw to stop delivery before a file is written. Return `undefined` if the
-adapter needs no extra context. To reuse a verified recipient, return a
-function that runs the supplied delivery once in that request's context.
-Keep the authorized target and session intact. Never keep a lookup for a
-later request or retry.
+With `threading.resolveCurrentChannelId` and one `to` target, return a
+callback to validate the resolved recipient. Return a nonempty string
+or safe integer. Standalone sends and polls also check the recipient.
+Delivery reuses the selected ID. Recipient or thread changes stop dispatch.
+If the adapter rewrites directory IDs, use `messaging.normalizeTarget`
+to map both forms to the same nonempty address.
 
-The Gateway validates the selected ID against its own resolved destination.
-If your parser requires a chat-qualified address such as `room:7`, set
-`scopedThreadId` on the callback to that address. The Gateway passes it
-back to the parser to check the chat. Without this property, your parser
-must accept the ID returned by the callback. The Gateway never replays
-a thread hint that the parser discarded.
-An invalid selection cannot fall through to an inherited thread.
-Direct Gateway actions also check the ID against the native recipient.
-They preserve plugin-specific addresses and implicit destinations. For a
-directory name, use the message runner or pass the resolved recipient to
-`message.action` directly. A plugin can map its own address fields through
-`messageActionTargetAliases.poll.resolveDeliveryTarget` before thread selection.
+`threading.getThreadPreviewWarning({ to, threadId })` receives the resolved
+recipient and selected ID, even without a parser. Return offline guidance
+for send and poll previews in `payload.warning` and CLI output. Telegram
+warns when matching a username requires a lookup. Use numeric chat IDs
+for offline verification.
+
+`threading.prepareThreadUpload` checks the recipient on the sending host
+after account and input validation. Previews and forwarding skip it.
+Throw before staging to reject the upload. Return `undefined` or a function
+that runs delivery once with the verified recipient. Preserve authorization
+and session scope. Never reuse lookups across requests or retries.
+
+The Gateway revalidates the selected ID against its own destination. If
+your parser requires `room:7`, set the callback's `scopedThreadId` to that
+address. Otherwise accept the callback's returned ID. Discarded hints stay
+discarded. Invalid selections block inheritance.
+
+Direct Gateway actions preserve native and implicit destinations. For
+directory names, use the message runner or pass the resolved recipient to
+`message.action`. Map native address fields before selection with
+`messageActionTargetAliases.poll.resolveDeliveryTarget`.
 
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.
-The account ID can be unset. The inherited thread determines binding,
+Return `undefined` or the empty string for no automatic selection. A whitespace-only
+ID is invalid. The account ID can be unset. The inherited thread determines binding,
 policy and delivery, including scheduled posts. The directory lookup uses
 the original account. Posting limits apply to the selected sender and topic.
 Set `topLevel: true` or `threadId: null` to suppress inheritance.

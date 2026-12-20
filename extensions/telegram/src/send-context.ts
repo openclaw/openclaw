@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { AbortController as TelegramAbortController } from "abort-controller";
 import { type ApiClientOptions, Bot, HttpError } from "grammy";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
@@ -185,6 +186,24 @@ function resolveToken(explicit: string | undefined, params: { accountId: string;
   return params.token.trim();
 }
 
+export async function withTelegramApiSignal<T>(
+  signal: AbortSignal | undefined,
+  request: (...args: [Parameters<TelegramApi["getChat"]>[1]?]) => Promise<T>,
+): Promise<T> {
+  if (!signal) {
+    return request();
+  }
+  signal.throwIfAborted();
+  const controller = new TelegramAbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await request(controller.signal);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 async function resolveChatId(
   to: string,
   params: { api: TelegramApiOverride; verbose?: boolean; signal?: AbortSignal },
@@ -203,9 +222,9 @@ async function resolveChatId(
     );
   }
   try {
-    const chat = params.signal
-      ? await getChat.call(params.api, lookupTarget, params.signal)
-      : await getChat.call(params.api, lookupTarget);
+    const chat = await withTelegramApiSignal(params.signal, (...signalArgs) =>
+      getChat.call(params.api, lookupTarget, ...signalArgs),
+    );
     const resolved = normalizeTelegramChatId(String(chat?.id ?? ""));
     if (!resolved) {
       throw new Error(`resolved chat id is not numeric (${String(chat?.id ?? "")})`);

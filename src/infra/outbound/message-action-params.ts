@@ -456,14 +456,14 @@ export async function hydrateAttachmentParamsForAction(params: {
     applySendMediaPrecedence(args, params.extraParamKeys);
     const rawBuffer = readToolStringParam(args, "buffer", { trim: false });
     if (!rawBuffer) {
-      return;
+      return undefined;
     }
     const normalized = normalizeBase64Payload({
       base64: rawBuffer,
       contentType: readAttachmentContentType(args),
     });
     if (!normalized.base64) {
-      return;
+      return undefined;
     }
     const filename =
       readToolStringParam(args, "filename") ??
@@ -534,7 +534,7 @@ export async function hydrateAttachmentParamsForAction(params: {
     params.action !== "reply" &&
     !shouldHydrateUploadFile
   ) {
-    return;
+    return undefined;
   }
   const forceDocument =
     readBooleanParam(params.args, "forceDocument") ??
@@ -631,6 +631,7 @@ export async function hydrateAttachmentParamsForAction(params: {
       contentType: normalized.contentType,
     });
   }
+  return undefined;
 }
 
 export function parseJsonMessageParam(params: Record<string, unknown>, key: string): void {

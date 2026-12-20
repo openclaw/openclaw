@@ -1,4 +1,3 @@
-import { AbortController as TelegramAbortController } from "abort-controller";
 import type { ReactionType, ReactionTypeEmoji } from "grammy/types";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -8,6 +7,7 @@ import {
   isTelegramMessageAlreadyDeletedError,
   isTelegramMessageDeleteNoopError,
   withTelegramApiContext,
+  withTelegramApiSignal,
   type TelegramApi,
 } from "./send-context.js";
 import type {
@@ -66,23 +66,13 @@ export async function sendTypingTelegram(
     chatType: target.chatType,
   });
   const threadSpec = targetThread ?? optionThread;
-  const apiAbort = opts.signal ? new TelegramAbortController() : undefined;
-  const abort = () => apiAbort?.abort();
-  if (opts.signal?.aborted) {
-    abort();
-  } else {
-    opts.signal?.addEventListener("abort", abort, { once: true });
-  }
-  try {
-    return await withTelegramMessageAction(
+  return withTelegramApiSignal(opts.signal, (...signalArgs) =>
+    withTelegramMessageAction(
       to,
       undefined,
       opts,
       async ({ api, chatId, request }): Promise<{ ok: true }> => {
         const threadParams = buildTypingThreadParams(threadSpec?.id);
-        const signalArgs: [Parameters<TelegramApi["sendChatAction"]>[3]?] = apiAbort
-          ? [apiAbort.signal]
-          : [];
         await request(
           () =>
             api.sendChatAction(
@@ -97,10 +87,8 @@ export async function sendTypingTelegram(
       },
       isRecoverableTelegramNetworkError,
       "internal",
-    );
-  } finally {
-    opts.signal?.removeEventListener("abort", abort);
-  }
+    ),
+  );
 }
 
 export async function reactMessageTelegram(

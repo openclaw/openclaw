@@ -45,7 +45,7 @@ export function resolveAndApplyOutboundThreadId(
     toolContext: context.toolContext,
     replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
   });
-  if (plugin && inherited !== undefined) {
+  if (plugin && inherited !== undefined && inherited !== "") {
     // Inheritance can run after explicit input validation. Check it before
     // the resolved ID can select another account or reach a preview or send.
     threadId = applyMessageThreadId(actionParams, inherited, context.delivery !== false, plugin);

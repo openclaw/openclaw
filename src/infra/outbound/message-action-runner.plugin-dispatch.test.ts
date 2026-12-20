@@ -835,16 +835,20 @@ describe("runMessageAction plugin dispatch", () => {
     expectUncalled(resolveAutoThreadId, handleAction, mocks.callGatewayLeastPrivilege);
   });
 
-  it.each(["send", "poll", "thread-reply", "gateway"] as const)(
-    "keeps an empty automatic thread decision through %s dispatch",
-    async (mode) => {
+  it.each(
+    (["send", "poll", "thread-reply", "gateway"] as const).flatMap((mode) =>
+      [undefined, ""].map((empty) => ({ mode, empty })),
+    ),
+  )(
+    "keeps an empty automatic thread decision through $mode dispatch ($empty)",
+    async ({ mode, empty }) => {
       const channel = "threadchat";
       const action = mode === "gateway" ? "send" : mode;
       const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
         jsonResult({ ok: true }),
       );
       const resolveAutoThreadId = vi.fn(({ accountId }: { accountId?: string | null }) =>
-        accountId ? "77" : undefined,
+        accountId ? "77" : empty,
       );
       setTestPlugin(
         createActionPlugin(channel, {

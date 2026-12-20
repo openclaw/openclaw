@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
@@ -583,7 +584,8 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     const prepare = telegramPlugin.threading!.prepareThreadUpload!;
     const to = "@builds_forum";
     const threadId = "-100123:topic:77";
-    const target = { cfg, to, threadId };
+    const { signal } = new AbortController();
+    const target = { cfg, to, threadId, signal };
     const deliver = () => sendPayload({ text: "Ready" }, { to, threadId });
     expect(await prepare({ ...target, to: "-100123" })).toBeUndefined();
     expect(await prepare({ ...target, threadId: "77" })).toBeUndefined();
@@ -592,10 +594,12 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
     await expect(prepare(target)).rejects.toThrow(/belongs to another chat/);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
     expectMethods("getChat");
     chatId = -100123;
     const run = await prepare(target);
     assert(run);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
     chatId = -100456;
     await run(deliver);
     expectMethods("getChat", "getChat", "sendMessage");

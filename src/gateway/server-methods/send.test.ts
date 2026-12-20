@@ -775,7 +775,7 @@ describe("gateway send conversation ownership", () => {
     });
   });
 
-  it.each([undefined, "77"])(
+  it.each([undefined, "", "77"])(
     "keeps the automatic thread decision %s from account reservation through Gateway dispatch",
     async (initial) => {
       const resolveAutoThreadId = vi.fn(({ accountId }: { accountId?: string | null }) =>
@@ -799,7 +799,7 @@ describe("gateway send conversation ownership", () => {
       expect(resolveAutoThreadId.mock.calls[0]?.[0].accountId).toBeUndefined();
       const dispatched = lastDispatchChannelMessageActionCall();
       expect(dispatched?.accountId).toBe(initial ? "builds" : "default");
-      expect(dispatched?.params.threadId).toBe(initial);
+      expect(dispatched?.params.threadId).toBe(initial || undefined);
       if (!initial) {
         expect(dispatched?.params.replyTo).toBe("123");
       }
