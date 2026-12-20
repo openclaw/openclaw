@@ -576,7 +576,7 @@ export async function createForumTopicTelegram(
           "Telegram did not confirm topic creation. Check the topic in Telegram before taking further action.",
         );
       }
-      await persistTarget();
+      await persistTarget({ chatId: normalizedChatId, messageThreadId: topicId });
 
       let warning: string | undefined;
       await recordTopicCreation(

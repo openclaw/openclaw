@@ -4,6 +4,7 @@ import {
   createMessageReceiptFromOutboundResults,
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import {
   recordOutboundMessageForPromptContext,
@@ -47,7 +48,7 @@ type PreparedTelegramOutbound = {
     Parameters<typeof recordOutboundMessageForPromptContext>[0],
     "contextThread" | "successfulSendThread"
   >;
-  persistTarget: () => Promise<void>;
+  persistTarget: Awaited<ReturnType<typeof resolveTelegramChatTarget>>["persist"];
   threadParams: ReturnType<typeof buildTelegramThreadReplyParams>;
   request: ReturnType<typeof createTelegramRequestWithDiag>;
 };
@@ -69,7 +70,7 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
     const { cfg } = context;
     const rawTarget = String(to);
     const { chatId, persist } = await resolveTelegramChatTarget(context, {
-      lookupTarget: parseTelegramTarget(rawTarget).chatId,
+      target: parseTelegramTarget(rawTarget),
       persistTarget: rawTarget,
       verbose: opts.verbose,
       gatewayClientScopes: opts.gatewayClientScopes,
@@ -80,17 +81,34 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
       verbose: opts.verbose,
       shouldRetry,
     });
+    const messageId = messageIdInput === undefined ? undefined : normalizeMessageId(messageIdInput);
     // Idempotent no-ops can return ok after a rejected delete or edit.
     // Only a successful Telegram request confirms a new destination.
     const request: typeof runRequest = async (fn, label, options) => {
       const result = await runRequest(fn, label, options);
-      await persist();
+      if (result === true) {
+        await persist({
+          chatId,
+          messageThreadId: opts.topicTarget ? messageId : undefined,
+        });
+      } else if (isRecord(result) && isRecord(result.chat)) {
+        const inbox = result.direct_messages_topic;
+        await persist({
+          chatId: String(result.chat.id),
+          messageThreadId:
+            result.is_topic_message === true && typeof result.message_thread_id === "number"
+              ? result.message_thread_id
+              : undefined,
+          directMessagesTopicId:
+            isRecord(inbox) && typeof inbox.topic_id === "number" ? inbox.topic_id : undefined,
+        });
+      }
       return result;
     };
     return operation({
       ...context,
       chatId,
-      ...(messageIdInput !== undefined ? { messageId: normalizeMessageId(messageIdInput) } : {}),
+      ...(messageId !== undefined ? { messageId } : {}),
       request: writeback === "skip" ? runRequest : request,
     } as TelegramMessageActionContext<TMessageId>);
   });
@@ -168,6 +186,7 @@ export async function reportTelegramProviderDelivery(
   },
 ): Promise<TelegramSendResult> {
   const delivery = buildTelegramProviderDeliveryResult(params);
+  const confirmedChatId = String(params.message.chat?.id ?? "");
   params.onPrepared?.(delivery);
   let mismatch: Error | undefined;
   try {
@@ -188,7 +207,13 @@ export async function reportTelegramProviderDelivery(
     await params.onDeliveryResult?.(delivery);
   } finally {
     if (!mismatch) {
-      await params.persistTarget?.();
+      const thread = params.successfulSendThread;
+      await params.persistTarget?.({
+        chatId: confirmedChatId,
+        ...(thread?.scope === "direct-messages"
+          ? { directMessagesTopicId: thread.id }
+          : { messageThreadId: thread?.id }),
+      });
     }
   }
   if (mismatch) {
@@ -226,7 +251,7 @@ export async function prepareTelegramOutbound(params: {
       })
     : undefined;
   const { chatId, persist } = await resolveTelegramChatTarget(params.context, {
-    lookupTarget: target.chatId,
+    target,
     persistTarget: rawTarget,
     verbose: params.opts.verbose,
     gatewayClientScopes: params.opts.gatewayClientScopes,

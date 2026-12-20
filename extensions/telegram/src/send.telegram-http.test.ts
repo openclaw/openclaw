@@ -761,6 +761,122 @@ describe("Telegram physical send acceptance over HTTP", () => {
   );
 
   it.each([
+    ["thread override", "@fixture:topic:77", -100123, 88, false],
+    ["wrong chat", "@fixture:topic:77", -100456, 77, false],
+    ["inbox override", "@fixture:topic:77", -100123, 77, true],
+    ["inbox override ID", "@fixture:direct-topic:77", -100123, 88, true],
+  ] as const)("keeps the named topic after a send with %s", async (_, to, chatId, id, inbox) => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat"
+        ? { id: -100123, type: "supergroup" }
+        : {
+            message_id: 5,
+            chat: { id: chatId, type: "supergroup" },
+            ...(inbox ? { direct_messages_topic: { topic_id: id } } : { message_thread_id: id }),
+          };
+    const delivered = await sendMessageTelegram(to, "Builds", {
+      cfg,
+      api: bot.api,
+      ...(inbox ? { directMessagesTopicId: id } : { messageThreadId: id }),
+    });
+    expect(delivered.chatId).toBe(String(chatId));
+    expect(delivered.receipt?.parts[0]?.threadId).toBe(String(id));
+    expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
+    expect(requests[1]?.fields).toMatchObject({
+      chat_id: "-100123",
+      [inbox ? "direct_messages_topic_id" : "message_thread_id"]: id,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "createForumTopic",
+    "editForumTopic",
+    "setMessageReaction",
+    "deleteMessage",
+    "editMessageText",
+  ] as const)(
+    "keeps the named topic after %s confirms only the chat or a different topic",
+    async (method) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (operation) => {
+        if (operation === "getChat") {
+          return { id: -100123, type: "supergroup" };
+        }
+        if (operation === "createForumTopic") {
+          return { message_thread_id: 88, name: "Builds", icon_color: 7322096 };
+        }
+        if (operation === "editMessageText") {
+          return {
+            message_id: 321,
+            chat: { id: -100123, type: "supergroup" },
+            is_topic_message: true,
+            message_thread_id: 88,
+          };
+        }
+        return undefined;
+      };
+      const opts = { cfg, api: bot.api };
+      const to = "@fixture:topic:77";
+      switch (method) {
+        case "createForumTopic":
+          await createForumTopicTelegram(to, "Builds", opts);
+          break;
+        case "editForumTopic":
+          await editForumTopicTelegram(to, 88, { ...opts, name: "Builds" });
+          break;
+        case "setMessageReaction":
+          await reactMessageTelegram(to, 321, "👍", opts);
+          break;
+        case "deleteMessage":
+          await deleteMessageTelegram(to, 321, opts);
+          break;
+        case "editMessageText":
+          await editMessageTelegram(to, 321, "Builds", opts);
+          break;
+      }
+      expect(requests.map((request) => request.method)).toEqual(["getChat", method]);
+      expect(read).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+    },
+  );
+
+  it("saves matching forum and inbox destinations only in their own namespaces", async () => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) => {
+      if (method === "getChat") {
+        return { id: -100123, type: "supergroup" };
+      }
+      if (method === "sendMessage") {
+        return {
+          message_id: 5,
+          chat: { id: -100123, type: "supergroup" },
+          direct_messages_topic: { topic_id: 77 },
+        };
+      }
+      if (method === "editMessageText") {
+        return {
+          message_id: 321,
+          chat: { id: -100123, type: "supergroup" },
+          is_topic_message: true,
+          message_thread_id: 77,
+        };
+      }
+      return undefined;
+    };
+    const opts = { cfg, api: bot.api };
+    await editForumTopicTelegram("@fixture:topic:77", 77, { ...opts, name: "Builds" });
+    expect(read).toHaveBeenCalledTimes(1);
+    await editMessageTelegram("@fixture:topic:77", 321, "Builds", opts);
+    expect(read).toHaveBeenCalledTimes(2);
+    await sendMessageTelegram("@fixture:direct-topic:77", "Builds", opts);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
     "veto",
     "abort",
     "invalid reaction",
@@ -805,8 +921,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
       },
     };
     const action = deleting
-      ? deleteMessageTelegram("@fixture:topic:77", 321, options)
-      : reactMessageTelegram("@fixture:topic:77", 321, "👍", options);
+      ? deleteMessageTelegram("@fixture", 321, options)
+      : reactMessageTelegram("@fixture", 321, "👍", options);
     const confirmed = decision === "allowed" || decision === "deleted";
     const accepted = confirmed || decision === "already deleted";
     if (decision === "veto" || decision === "abort") {

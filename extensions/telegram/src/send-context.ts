@@ -40,6 +40,7 @@ import {
   normalizeTelegramChatId,
   normalizeTelegramLookupTarget,
   TELEGRAM_INVALID_TOPIC_ID_MESSAGE,
+  type TelegramTarget,
 } from "./targets.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { isTelegramTopicBotCurrent } from "./token.js";
@@ -223,7 +224,7 @@ async function resolveChatId(
 export async function resolveTelegramChatTarget(
   context: Pick<TelegramApiContext, "account" | "api">,
   params: {
-    lookupTarget: string;
+    target: TelegramTarget;
     persistTarget: string;
     verbose?: boolean;
     gatewayClientScopes?: readonly string[];
@@ -235,7 +236,8 @@ export async function resolveTelegramChatTarget(
   const options = context.api.options;
   const apiRoot = options?.apiRoot;
   const canPersist = options && !options.buildUrl && options.environment !== "test";
-  const chatId = await resolveChatId(params.lookupTarget, {
+  const { target } = params;
+  const chatId = await resolveChatId(target.chatId, {
     api: context.api,
     verbose: params.verbose,
   });
@@ -244,8 +246,15 @@ export async function resolveTelegramChatTarget(
   let writeback: Promise<void> | undefined;
   return {
     chatId,
-    persist: () => {
-      if (!canPersist) {
+    persist: (confirmed: Omit<TelegramTarget, "chatType">) => {
+      if (
+        !canPersist ||
+        confirmed.chatId !== chatId ||
+        (target.messageThreadId !== undefined &&
+          target.messageThreadId !== confirmed.messageThreadId) ||
+        (target.directMessagesTopicId !== undefined &&
+          target.directMessagesTopicId !== confirmed.directMessagesTopicId)
+      ) {
         return Promise.resolve();
       }
       writeback ??= maybePersistResolvedTelegramTarget({
