@@ -163,6 +163,9 @@ describe("chat transcript entry lifecycle", () => {
       "Second input",
     ]);
     expect(pendingBubbles[0]).toBe(firstBubble);
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(live.childElementCount).toBe(2);
+    const secondAnnouncement = live.lastElementChild;
     expect(pendingBubbles.map((bubble) => bubble.getAttribute("aria-busy"))).toEqual([
       "true",
       "true",
@@ -177,10 +180,13 @@ describe("chat transcript entry lifecycle", () => {
     const [confirmedFirst, confirmedSecond] = view.props.messages;
     view.set({ messages: [confirmedFirst], queue: [second] });
     expect(firstBubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(1);
+    expect(live.firstElementChild).toBe(secondAnnouncement);
     expect(pendingBubbles[1]?.getAttribute("aria-busy")).toBe("true");
     view.set({ messages: [confirmedFirst, confirmedSecond], queue: [] });
     const settledBubbles = bubbles(view.container).filter((bubble) => bubble.dataset.messageText);
     expect(settledBubbles).toHaveLength(2);
+    expect(live.childElementCount).toBe(0);
     expect(settledBubbles.every((bubble) => !bubble.hasAttribute("aria-busy"))).toBe(true);
     settledBubbles.forEach((bubble, index) => expect(bubble).toBe(pendingBubbles[index]));
   });

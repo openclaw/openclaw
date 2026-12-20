@@ -66,6 +66,8 @@ suite.define(() => {
         await correction.waitFor();
         const pending = page.locator('.chat-group.user .chat-bubble[aria-busy="true"]');
         await expect.poll(() => pending.count()).toBe(1);
+        const announcements = page.locator(".chat-delivery-announcement > span");
+        await expect.poll(() => announcements.count()).toBe(1);
         const firstBubble = await pending.elementHandle();
         const second = "Keep the examples short.";
         await gateway.deferNext("chat.send");
@@ -112,6 +114,7 @@ suite.define(() => {
           .toBe(2);
         expect(await firstBubble?.evaluate((bubble) => bubble.isConnected)).toBe(true);
         expect(await pending.count()).toBe(2);
+        await expect.poll(() => announcements.count()).toBe(2);
         expect(await correction.count()).toBe(1);
         expect(await page.getByText(second, { exact: true }).count()).toBe(1);
         const waitingGroups = page.locator(".chat-group.user", {
