@@ -1,6 +1,9 @@
-import { throwCollectedErrors } from "../../../infra/error-graph-internal.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { notifyListeners, registerListener } from "../../../shared/listeners.js";
+import {
+  buildSafeLifecycleErrorMeta,
+  subagentRegistryLog,
+} from "./subagent-registry-lifecycle-log.js";
 
 let revision = 0;
 type Publication = {
@@ -49,8 +52,11 @@ export function publishSubagentRunChanges(
 ): void {
   revision++;
   const event = { runIds, sessionKeys: keys };
-  const failures: unknown[] = [];
-  const failed = (error: unknown) => failures.push(error);
+  const failed = (error: unknown) =>
+    subagentRegistryLog.warn(
+      "Subagent registry notification failed",
+      buildSafeLifecycleErrorMeta(error),
+    );
   notifyListeners(listeners.projection, event, failed);
   const sessionNotifications: Array<() => void> = [];
   if (!keys?.length) {
@@ -65,5 +71,4 @@ export function publishSubagentRunChanges(
   if (source === "persistence") {
     notifyListeners(listeners.persistence, event, failed);
   }
-  throwCollectedErrors(failures, "Subagent registry notification failed");
 }

@@ -805,19 +805,16 @@ function installRestoredSubagentRegistryRows(
       }
       const failures: unknown[] = [];
       notifyListeners(callbacks, undefined, (error) => failures.push(error));
-      try {
-        publishSubagentRunsAfterAtomicStore(
-          runs,
-          full ? undefined : runIds,
-          context.admission.databasePath,
-        )();
-        for (const write of pending) {
-          pendingWrites.delete(write);
-        }
-      } catch (error) {
-        failures.push(error);
-      }
       throwCollectedErrors(failures, "Subagent registry readback publication failed");
+      const notify = publishSubagentRunsAfterAtomicStore(
+        runs,
+        full ? undefined : runIds,
+        context.admission.databasePath,
+      );
+      for (const write of pending) {
+        pendingWrites.delete(write);
+      }
+      notify();
     },
   };
 }

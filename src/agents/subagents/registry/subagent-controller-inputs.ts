@@ -1,9 +1,14 @@
+import { getRuntimeConfig } from "../../../config/config.js";
 import {
   abortSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   sessionControllerMailboxes,
 } from "../../../sessions/session-controller.mailbox.js";
-import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
+import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
+import {
+  matchesSubagentChildSessionOwner,
+  resolveRecordedRequester,
+} from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
@@ -27,7 +32,20 @@ export const subagentLateExecCompletionRunId = (entry: SubagentRunRecord) =>
 export const isSubagentCompletionSourceId = (sourceTurnId: string | undefined): boolean =>
   sourceTurnId?.startsWith(SUBAGENT_COMPLETION_SOURCE_PREFIX) === true;
 
-function* subagentControllerInputs(entry: SubagentRunRecord) {
+function resolveControllerRequesterAgentId(entry: SubagentRunRecord) {
+  // Recorded ownership does not need the ambient config used by retained bare keys.
+  return (
+    resolveRecordedRequester(entry) ?? resolveSubagentRequesterAgentId(getRuntimeConfig(), entry)
+  );
+}
+
+function* subagentControllerInputs(
+  entry: SubagentRunRecord,
+  requesterAgentId = resolveControllerRequesterAgentId(entry),
+) {
+  if (!requesterAgentId) {
+    return;
+  }
   const completionId = subagentCompletionSourceId(entry);
   const correctionId = subagentLateExecCompletionSourceId(entry);
   const wake = entry.requesterSettleWake;
@@ -50,7 +68,7 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
         !sourceTarget ||
         !sourceTarget.aliases.some((alias) =>
           matchesSubagentChildSessionOwner(
-            { childSessionKey: entry.requesterSessionKey, childAgentId: entry.requesterAgentId },
+            { childSessionKey: entry.requesterSessionKey, childAgentId: requesterAgentId },
             alias,
             sourceTarget.agentId,
           ),
@@ -60,10 +78,10 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
       }
       const batchIds = belongsToBatch
         ? [entry.requesterAgentId, sourceTarget.agentId].map(
-            (requesterAgentId) =>
+            (batchRequesterAgentId) =>
               buildRequesterSettleWakeIdentity({
                 requesterSessionKey: entry.requesterSessionKey,
-                requesterAgentId,
+                requesterAgentId: batchRequesterAgentId,
                 batchRunIds: batchRunIds!,
                 rearmGeneration: wake?.rearmGeneration,
                 pause,
@@ -89,13 +107,17 @@ export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
 
 export function captureSubagentControllerInputWithdrawal(entry: SubagentRunRecord) {
+  const requesterAgentId = resolveControllerRequesterAgentId(entry);
+  if (!requesterAgentId) {
+    return undefined;
+  }
   const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
   const release = () => {
     for (const hold of holds.splice(0)) {
       hold.release();
     }
   };
-  for (const input of subagentControllerInputs(entry)) {
+  for (const input of subagentControllerInputs(entry, requesterAgentId)) {
     if (input.claim || input.injection || input.withdrawalHolds) {
       release();
       return undefined;

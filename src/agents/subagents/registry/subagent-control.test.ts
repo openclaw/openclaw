@@ -2,6 +2,7 @@
 import { mockSessionReplacementForStore } from "./subagent-control.leaf-mocks.test-support.js";
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture, useSubagentControlSessionStores } from "./subagent-control.test-support.js";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -660,69 +661,93 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
-  it.each([false, true])(
-    "respects a canonical requester mailbox alias (claimed=%s)",
-    async (claimed) => {
-      const previous = getRuntimeConfig();
-      setRuntimeConfigSnapshot({
-        ...previous,
-        agents: { ...previous.agents, ownership: "explicit", entries: { main: {}, research: {} } },
-        session: { ...previous.session, mainKey: "work" },
-      });
-      replaceSessionEntrySync(
-        { agentId: "research", sessionKey: "agent:research:work" },
-        {
-          sessionId: "alias-requester",
-          lifecycleRevision: "alias-revision",
-          updatedAt: Date.now(),
+  it.each(
+    ["explicit", "legacy", "configured", "unresolved"].flatMap((owner) =>
+      [false, true].map((claimed) => ({ owner, claimed })),
+    ),
+  )("respects a $owner requester mailbox alias (claimed=$claimed)", async ({ owner, claimed }) => {
+    const previous = getRuntimeConfig();
+    const requesterKey = owner === "explicit" ? "work" : "main";
+    const requesterStorePath =
+      owner === "configured" ? path.join(fixture.stateDir, "shared", "sessions.json") : undefined;
+    setRuntimeConfigSnapshot({
+      ...previous,
+      agents: {
+        ...previous.agents,
+        ownership: "explicit",
+        entries: { main: {}, research: {} },
+        defaults: {
+          ...previous.agents?.defaults,
+          systemAgent: owner === "legacy" ? { agentId: "research" } : undefined,
+          sessionStore: owner === "configured" ? { agentId: "research" } : undefined,
         },
+      },
+      session: {
+        ...previous.session,
+        mainKey: requesterKey,
+        store: requesterStorePath,
+      },
+    });
+    replaceSessionEntrySync(
+      {
+        agentId: "research",
+        sessionKey: `agent:research:${requesterKey}`,
+        storePath: requesterStorePath,
+      },
+      {
+        sessionId: "alias-requester",
+        lifecycleRevision: "alias-revision",
+        updatedAt: Date.now(),
+      },
+    );
+    const requester = await loadRequesterSessionEntry(requesterKey, "research");
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("canonical-requester-alias", {
+      ...adminOwner,
+      requesterSessionKey: requesterKey,
+      requesterAgentId: owner === "explicit" ? "research" : undefined,
+      requesterStorePath: requester.physicalStorePath ?? requester.storePath,
+      endedAt,
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "completed", capturedAt: endedAt },
+      delivery: { status: "pending" },
+    });
+    const input = await reserveSubagentCompletionControllerSource(run, undefined, { requester });
+    if (!input) {
+      throw new Error("Expected the canonical requester reservation");
+    }
+    const claim = claimed ? tryClaimSessionControllerTask(input) : undefined;
+    try {
+      expect(input.mailbox.key).toBe(`agent:research:${requesterKey}`);
+      expect(input.target?.aliases).toContain(requesterKey);
+      expect(hasSubagentControllerInput(run)).toBe(owner !== "unresolved");
+      const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+      const retired = !claimed && owner !== "unresolved";
+      if (claimed) {
+        expect(claim).toBeDefined();
+        expect(input.claim).toBe(claim);
+      }
+      if (retired) {
+        expect(result).toMatchObject({ continuationRetired: true });
+      } else {
+        expect(result).not.toHaveProperty("continuationRetired");
+      }
+      expect(input.abortSignal.aborted).toBe(retired);
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+        retired ? "not_required" : "pending",
       );
-      const requester = await loadRequesterSessionEntry("work", "research");
-      const endedAt = Date.now() - 1_000;
-      const { run, storePath, childSessionKey } = await storedRun("canonical-requester-alias", {
-        ...adminOwner,
-        requesterSessionKey: "work",
-        requesterAgentId: "research",
-        requesterStorePath: requester.physicalStorePath ?? requester.storePath,
-        endedAt,
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-        completion: { required: true, resultText: "completed", capturedAt: endedAt },
-        delivery: { status: "pending" },
-      });
-      const input = await reserveSubagentCompletionControllerSource(run, undefined, { requester });
-      if (!input) {
-        throw new Error("Expected the canonical requester reservation");
+      expect(subagentRuns.get(run.runId)?.completion?.resultText).toBe("completed");
+    } finally {
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
       }
-      const claim = claimed ? tryClaimSessionControllerTask(input) : undefined;
-      try {
-        expect(input.mailbox.key).toBe("agent:research:work");
-        expect(input.target?.aliases).toContain("work");
-        expect(hasSubagentControllerInput(run)).toBe(true);
-        const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
-        if (claimed) {
-          expect(claim).toBeDefined();
-          expect(input.claim).toBe(claim);
-          expect(result).not.toHaveProperty("continuationRetired");
-        } else {
-          expect(result).toMatchObject({ continuationRetired: true });
-        }
-        expect(input.abortSignal.aborted).toBe(!claimed);
-        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
-          claimed ? "pending" : "not_required",
-        );
-        expect(subagentRuns.get(run.runId)?.completion?.resultText).toBe("completed");
-      } finally {
-        if (claim) {
-          releaseSessionControllerClaim(claim);
-          await claim.settlement.promise;
-        }
-        retireSessionControllerInput(input);
-        await input.settlement.promise;
-      }
-    },
-  );
+      retireSessionControllerInput(input);
+      await input.settlement.promise;
+    }
+  });
 
   it.each([
     "before write",
@@ -1009,7 +1034,7 @@ describe("killSubagentRunAdmin", () => {
         }
         await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 10_000 });
         if (fault === "readback publication") {
-          await vi.waitFor(() => expect(recoveredPublications).toBeGreaterThanOrEqual(2), {
+          await vi.waitFor(() => expect(recoveredPublications).toBe(1), {
             timeout: 15_000,
           });
           expect(persistenceNotified).toBe(true);

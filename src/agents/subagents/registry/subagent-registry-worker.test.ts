@@ -899,11 +899,9 @@ it.each(["projection", "persistence"] as const)(
       }
     });
     try {
-      await expect(
-        change("collector-observer", {
-          execution: { status: "running", startedAt: 2 },
-        }),
-      ).rejects.toMatchObject({ outcome: "committed", publication: "published" });
+      await change("collector-observer", {
+        execution: { status: "running", startedAt: 2 },
+      });
       expect(stored("collector-observer")?.execution.status).toBe("running");
       expect(observed).toHaveBeenCalledExactlyOnceWith({
         sessionKey: "global",

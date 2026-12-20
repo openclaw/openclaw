@@ -30,12 +30,14 @@ import {
   resolveRequesterDeliveryOutcome,
 } from "./subagent-delivery-state.js";
 import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
+import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
   runDetachedCleanupAttempt,
   runWithSubagentCleanupWorkAdmission,
   isSubagentCompletionDeliveryAllowed,
+  scheduleResumeSubagentRun,
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import {
@@ -58,10 +60,7 @@ import { hasRequesterCompletionCohort } from "./subagent-requester-settle-identi
 import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
-import {
-  deleteSubagentSessionForCleanup,
-  isSubagentSessionIdleForCleanup,
-} from "./subagent-session-cleanup.js";
+import { deleteSubagentSessionForCleanup } from "./subagent-session-cleanup.js";
 
 type RunSubagentAnnounceFlow =
   (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
@@ -241,16 +240,34 @@ export const startSubagentAnnounceCleanupFlow = (
           const sessionId = childAuthority.sessionIdentity.sessionId;
           const deletionCurrent = () =>
             childSessionEffectsAllowed() && !isSessionRunActive(sessionId);
-          const prepareDeletion = async () =>
-            (await prepareChildSessionEffects()) &&
-            isSubagentSessionIdleForCleanup({
-              sessionId,
-              isCurrent: deletionCurrent,
-              countPendingDescendants: () =>
-                params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent),
-            });
+          const prepareDeletion = async () => {
+            if (!(await prepareChildSessionEffects()) || isSessionRunActive(sessionId)) {
+              return false;
+            }
+            const pending = await params.countPendingDescendantRuns(
+              entry.childSessionKey,
+              assertCurrent,
+            );
+            return deletionCurrent() && pending === 0;
+          };
           if (!(await prepareDeletion())) {
-            return;
+            if (childSessionEffectsAllowed()) {
+              await commit(
+                (draft) => {
+                  draft.cleanupHandled = false;
+                },
+                () => params.resumedRuns.delete(runtimeKey),
+              );
+              scheduleResumeSubagentRun(
+                context,
+                entry,
+                resolveAnnounceRetryDelayMs(1),
+                cleanupGeneration,
+                stateContext,
+              );
+              return false;
+            }
+            return true;
           }
           await commit((draft) => {
             draft.deleteCleanupDispatchedAt ??= Date.now();
@@ -281,10 +298,13 @@ export const startSubagentAnnounceCleanupFlow = (
         }
       }
     }
+    return true;
   };
   if (!checkDescendants && alreadyDelivered()) {
     runCleanup(async () => {
-      await cleanupChildSession();
+      if (!(await cleanupChildSession())) {
+        return;
+      }
       await finalizeDelivered();
     });
     return true;
@@ -315,11 +335,15 @@ export const startSubagentAnnounceCleanupFlow = (
         return;
       }
       if (checkDescendants && alreadyDelivered()) {
-        await cleanupChildSession();
+        if (!(await cleanupChildSession())) {
+          return;
+        }
         await finalizeDelivered();
         return;
       }
-      await cleanupChildSession();
+      if (!(await cleanupChildSession())) {
+        return;
+      }
       assertPersistenceCurrent();
       if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
         await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);

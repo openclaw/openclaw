@@ -1,9 +1,7 @@
-import { throwCollectedErrors } from "../../../infra/error-graph-internal.js";
 import {
   emitSessionLifecycleEvent,
   type SessionLifecycleEvent,
 } from "../../../sessions/session-lifecycle-events.js";
-import { notifyListeners } from "../../../shared/listeners.js";
 import { getActiveOpenClawStateDatabaseReadSnapshot } from "../../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import {
@@ -183,16 +181,8 @@ export function publishSubagentRunsAfterAtomicStore(
   const keys = rememberPersistedSubagentRunsSnapshot(runs, changedRunIds, databasePath);
   const events = updateCommittedSwarmNotifications(runs, changedRunIds);
   return () => {
-    const failures: unknown[] = [];
-    notifyListeners(
-      [
-        () => publishSubagentRunChanges(keys, changedRunIds, "persistence"),
-        ...events.map((event) => () => emitSessionLifecycleEvent(event)),
-      ],
-      undefined,
-      (error) => failures.push(error),
-    );
-    throwCollectedErrors(failures, "Subagent registry lifecycle publication failed");
+    publishSubagentRunChanges(keys, changedRunIds, "persistence");
+    events.forEach(emitSessionLifecycleEvent);
   };
 }
 

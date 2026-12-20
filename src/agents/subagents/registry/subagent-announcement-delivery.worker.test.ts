@@ -11,6 +11,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import * as sessionControllerQueries from "../../../sessions/session-controller.queries.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
@@ -40,6 +41,7 @@ import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
 } from "./subagent-control-native.test-support.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import * as registryPersistence from "./subagent-registry-persistence.js";
@@ -454,6 +456,16 @@ it.each(["idle", "active child", "pending descendant"] as const)(
     });
     let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
     let descendant: Awaited<ReturnType<typeof registerCompletion>> | undefined;
+    const busyChildChecked = createDeferred();
+    const isActive = sessionControllerQueries.isSessionRunActive;
+    using activity = vi.spyOn(sessionControllerQueries, "isSessionRunActive");
+    activity.mockImplementation((sessionId) => {
+      const active = isActive(sessionId);
+      if (active && sessionId === `${run.runId}-session`) {
+        busyChildChecked.resolve();
+      }
+      return active;
+    });
     const completed = createDeferred<unknown>();
     let deleteDispatchedAt: number | undefined;
     const gateway = fixture.gateway.getMockImplementation()!;
@@ -470,14 +482,19 @@ it.each(["idle", "active child", "pending descendant"] as const)(
     const restore = registryPersistence.restoreUncertainSubagentWrites;
     let heldReadback = false;
     using readback = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
-    readback.mockImplementation((...args) => {
-      if (heldReadback) {
-        return restore(...args);
-      }
-      heldReadback = true;
-      readbackEntered.resolve();
-      return releaseReadback.promise.then(() => restore(...args) ?? 0);
-    });
+    readback.mockImplementation((runs, runReadback) =>
+      restore(runs, async (read) => {
+        const gatedReadback = async () => {
+          if (!heldReadback) {
+            heldReadback = true;
+            readbackEntered.resolve();
+            await releaseReadback.promise;
+          }
+          return read();
+        };
+        return runReadback ? runReadback(gatedReadback) : gatedReadback();
+      }),
+    );
     let deliveryAllowed: (() => boolean) | undefined;
     fixture.announce.mockImplementation(async (params) => {
       deliveryAllowed = params.isCompletionDeliveryAllowed;
@@ -546,6 +563,26 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       await vi.waitFor(() => expect(currentRun(run.runId)?.delivery?.status).toBe("delivered"), {
         timeout: 10_000,
       });
+      if (mode !== "idle") {
+        if (activeChild) {
+          await busyChildChecked.promise;
+        }
+        await fixture.settle();
+        expect(currentRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
+        expect(storedAnnouncement(run.runId)).toBeDefined();
+        expect(
+          fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
+        ).toBe(false);
+        if (activeChild) {
+          await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+          activeChild = undefined;
+        }
+        if (descendant) {
+          completeRegistered(descendant);
+          descendant = undefined;
+        }
+        resumeSubagentRun(run.runId);
+      }
       await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), {
         timeout: 30_000,
       });
@@ -554,16 +591,14 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       const deletions = fixture.gateway.mock.calls
         .map(([request]) => request)
         .filter((request) => request.method === "sessions.delete");
-      expect(deletions).toHaveLength(mode === "idle" ? 1 : 0);
-      if (mode === "idle") {
-        expect(deletions[0]?.params).toMatchObject({
-          key: run.childSessionKey,
-          deleteTranscript: true,
-          expectedSessionId: expect.any(String),
-          expectedLifecycleRevision: expect.any(String),
-        });
-        expect(deleteDispatchedAt).toBeTypeOf("number");
-      }
+      expect(deletions).toHaveLength(1);
+      expect(deletions[0]?.params).toMatchObject({
+        key: run.childSessionKey,
+        deleteTranscript: true,
+        expectedSessionId: expect.any(String),
+        expectedLifecycleRevision: expect.any(String),
+      });
+      expect(deleteDispatchedAt).toBeTypeOf("number");
       expect(turns.start).toHaveBeenCalledOnce();
       expect(fixture.announce).toHaveBeenCalledOnce();
     } finally {
@@ -581,6 +616,38 @@ it.each(["idle", "active child", "pending descendant"] as const)(
     }
   },
 );
+
+it("continues announced cleanup after a persistence observer fails", async () => {
+  const run = await registerCompletion("cleanup-observer-failure");
+  fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
+  let failed = false;
+  const stop = subscribeSubagentRunChanges("persistence", ({ runIds }) => {
+    if (!failed && runIds?.includes(run.runId) && currentRun(run.runId)?.cleanupHandled) {
+      failed = true;
+      throw new Error("cleanup observer failed");
+    }
+  });
+  using log = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+  try {
+    completeRegistered(run);
+    await vi.waitFor(() => expect(fixture.announce).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(storedAnnouncement(run.runId)?.cleanupCompletedAt).toBeTypeOf("number"),
+    );
+    await fixture.settle();
+    expect(failed).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      "Subagent registry notification failed",
+      expect.objectContaining({ message: "cleanup observer failed" }),
+    );
+    resumeSubagentRun(run.runId);
+    await fixture.settle();
+    expect(fixture.announce).toHaveBeenCalledOnce();
+    expect(turns.start).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+  }
+});
 
 it("refuses an old registered wake after its descendant read outlives a successor", async () => {
   await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
@@ -823,26 +890,32 @@ it("keeps history settlement separate from announcement after an unknown registr
   }
 });
 
-it("withdraws a history reply when Stop occurs during requester lookup", async () => {
-  const run = await registerCompletion("history-lookup-stop");
-  await updateRun(run.runId, (entry) => {
-    entry.execution = {
-      ...entry.execution,
-      status: "terminal",
-      endedAt: Date.now(),
-      outcome: { status: "ok" },
-    };
-    entry.delivery = { status: "pending", generation: 1 };
-    entry.requesterSettleWake = { status: "pending", attemptCount: 0, rearmGeneration: 1 };
-    entry.completion = { required: true, resultText: "withdrawn result", capturedAt: Date.now() };
-  });
-  const entered = createDeferred();
-  const release = createDeferred();
-  const originalRead = sessionEntryRead.readSessionEntryReadOnlyInWorker;
-  let held = false;
-  const read = vi
-    .spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker")
-    .mockImplementation(async (scope) => {
+it.each(["known", "lost"] as const)(
+  "withdraws a history reply when Stop occurs during requester lookup (%s receipt)",
+  async (receipt) => {
+    const run = await registerCompletion("history-lookup-stop");
+    await updateRun(run.runId, (entry) => {
+      entry.execution = {
+        ...entry.execution,
+        status: "terminal",
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      };
+      entry.delivery = { status: "pending", generation: 1 };
+      entry.requesterSettleWake =
+        receipt === "known"
+          ? { status: "pending", attemptCount: 0, rearmGeneration: 1 }
+          : undefined;
+      entry.completion = { required: true, resultText: "withdrawn result", capturedAt: Date.now() };
+    });
+    const entered = createDeferred();
+    const release = createDeferred();
+    const readbackEntered = createDeferred();
+    const releaseReadback = createDeferred();
+    const originalRead = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+    let held = false;
+    using read = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+    read.mockImplementation(async (scope) => {
       const result = await originalRead(scope);
       if (!held && scope.sessionKey === "agent:main:main") {
         held = true;
@@ -851,26 +924,92 @@ it("withdraws a history reply when Stop occurs during requester lookup", async (
       }
       return result;
     });
-  const settling = settleSubagentCompletionInHistory({ subagent: currentRun(run.runId)! });
-  try {
-    await entered.promise;
-    await retireSubagentObligations(currentRun(run.runId)!, () => {}, { requesterNotified: true });
-    release.resolve();
-    expect(await settling).toBe(false);
-    const report = await readLatestSessionTranscriptReport(
-      {
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        sessionId: "synthetic-requester-session",
-        storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
-      },
-      ["subagent-completion", "subagent-completion-notice"],
+    const restore = registryPersistence.restoreUncertainSubagentWrites;
+    using readback = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
+    readback.mockImplementation((runs, runReadback) =>
+      restore(runs, async (restoreRows) => {
+        const gatedReadback = async () => {
+          readbackEntered.resolve();
+          await releaseReadback.promise;
+          return restoreRows();
+        };
+        return runReadback ? runReadback(gatedReadback) : gatedReadback();
+      }),
     );
-    expect(report).toMatchObject({ ok: true, value: undefined });
-    expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("pending");
-  } finally {
-    release.resolve();
-    await settling.catch(() => {});
-    read.mockRestore();
-  }
-});
+    let lost = false;
+    using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+    worker.mockImplementation((context, operation, options) =>
+      withUnreadableReceipt(
+        runWorker,
+        context,
+        operation,
+        options,
+        (command) =>
+          receipt === "lost" &&
+          !lost &&
+          isSubagentRegistryWriteCommand(command) &&
+          command.input.values.some(
+            (row) =>
+              row.run_id === run.runId &&
+              rowToSubagentRunRecord(row)?.delivery?.status === "not_required",
+          ),
+        () => {
+          lost = true;
+        },
+      ),
+    );
+    const settling = settleSubagentCompletionInHistory({ subagent: currentRun(run.runId)! });
+    void settling.catch(() => {});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "synthetic-requester-session",
+      storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
+    };
+    try {
+      await entered.promise;
+      const retiring = retireSubagentObligations(currentRun(run.runId)!, () => {}, {
+        requesterNotified: true,
+        retirePendingDelivery: receipt === "lost",
+      });
+      if (receipt === "lost") {
+        await expect(retiring).rejects.toMatchObject({ outcome: "committed" });
+        await readbackEntered.promise;
+      } else {
+        await retiring;
+      }
+      release.resolve();
+      if (receipt === "lost") {
+        await expect(settling).rejects.toThrow();
+      } else {
+        expect(await settling).toBe(false);
+      }
+      const report = await readLatestSessionTranscriptReport(target, [
+        "subagent-completion",
+        "subagent-completion-notice",
+      ]);
+      expect(report).toMatchObject({ ok: true, value: undefined });
+      if (receipt === "lost") {
+        expect(currentRun(run.runId)?.delivery?.status).toBe("pending");
+        releaseReadback.resolve();
+        await fixture.settle();
+        expect(await settleSubagentCompletionInHistory({ subagent: currentRun(run.runId)! })).toBe(
+          false,
+        );
+        expect(
+          await readLatestSessionTranscriptReport(target, [
+            "subagent-completion",
+            "subagent-completion-notice",
+          ]),
+        ).toMatchObject({ ok: true, value: undefined });
+      } else {
+        expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("pending");
+      }
+    } finally {
+      release.resolve();
+      releaseReadback.resolve();
+      await settling.catch(() => {});
+      await fixture.settle();
+    }
+  },
+);
