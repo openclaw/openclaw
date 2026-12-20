@@ -1,0 +1,318 @@
+diff --git a/packages/llm-core/src/utils/event-stream-lineage.test.ts b/packages/llm-core/src/utils/event-stream-lineage.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b256954d02a50a13c9be648c63c1f564bf52b544
+--- /dev/null
++++ b/packages/llm-core/src/utils/event-stream-lineage.test.ts
+@@ -0,0 +1,312 @@
++import { createHash } from "node:crypto";
++import { rename, writeFile } from "node:fs/promises";
++import { isAbsolute } from "node:path";
++import { isDeepStrictEqual as equal } from "node:util";
++import { expect, it } from "vitest";
++import {
++  rankForward,
++  structuralCuts,
++  verifyAblation,
++  type DecisionInput,
++} from "../../../../scripts/qa/chaos-claw/lineage-planner.ts";
++import type { AssistantMessage, AssistantMessageEvent } from "../types.js";
++import { appendTextDeltaToAssistantMessage } from "./assistant-message-events.js";
++import { assistantStream } from "./stream.test-support.js";
++
++const seed = "assistant-pull-lineage-v1";
++const shared = ["producer-ledger", "stock-queue", "mandatory-drain"];
++const pieces = ["Sun", "lit", " café", "!", "Next", " line."];
++const block = [0, 0, 0, 0, 1, 1];
++const checkpoint = [2, 3, 4];
++const bit = (i: number) => 1 << i;
++const atom = (i: number) => "pull-" + i;
++const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
++const seal = (value: unknown) => sha(JSON.stringify(value));
++const encoded = (s: string) => Buffer.from(s, "utf8");
++const words = (index: number) => pieces.filter((_, i) => block[i] === index).join("");
++const content = (...texts: string[]) => texts.map((text) => ({ type: "text" as const, text }));
++
++function producer(message: AssistantMessage): AssistantMessageEvent[] {
++  const snapshot = (...texts: string[]) => ({ ...structuredClone(message), content: content(...texts) });
++  const delta = (i: number): AssistantMessageEvent => ({
++    type: "text_delta", contentIndex: block[i]!, delta: pieces[i]!,
++  });
++  return [
++    { type: "start", partial: snapshot() },
++    { type: "text_start", contentIndex: 0, partial: snapshot("") },
++    delta(0), delta(1), delta(2), delta(3),
++    { type: "text_end", contentIndex: 0, content: words(0), partial: snapshot(words(0)) },
++    { type: "text_start", contentIndex: 1, partial: snapshot(words(0), "") },
++    delta(4), delta(5),
++    { type: "text_end", contentIndex: 1, content: words(1), partial: snapshot(words(0), words(1)) },
++    { type: "done", reason: "stop", message: structuredClone(message) },
++  ];
++}
++
++type Span = { lo: number; hi: number };
++type Pull = {
++  number: number; after: number; site: string; kind: string; index: number;
++  bytes: number; digest: string; span: Span | null; progress: string | null; unmatched: number[];
++};
++function matchBytes(bytes: Buffer): Span | null {
++  const matches: Span[] = [];
++  for (let lo = 0; lo < pieces.length; lo++) {
++    for (let hi = lo; hi < pieces.length && block[lo] === block[hi]; hi++) {
++      if (bytes.equals(encoded(pieces.slice(lo, hi + 1).join("")))) { matches.push({ lo, hi }); }
++    }
++  }
++  return matches.length === 1 ? matches[0] : null;
++}
++async function observe(mask: number) {
++  const { message, stream } = assistantStream(content(words(0), words(1)));
++  const ledger = producer(message);
++  const producerReceipt = seal(ledger);
++  const expected = structuredClone(ledger);
++  const terminal = structuredClone(message);
++  const iterator = stream[Symbol.asyncIterator]();
++  const pulls: Pull[] = [];
++  const bytesByIndex: [Buffer, Buffer] = [Buffer.alloc(0), Buffer.alloc(0)];
++  const order: number[] = [];
++  let progress: AssistantMessage = { ...structuredClone(message), content: [] };
++  let progressOK = true, controlsOK = true, ownershipOK = true, doneOK = false;
++  const pending: Promise<boolean>[] = [];
++  const issue = (after: number, site: string) => {
++    const number = pending.length;
++    const record = (kind: string, index = -1, bytes = 0, digest = "", span: Span | null = null, state: string | null = null, unmatched: number[] = []) =>
++      pulls.push({ number, after, site, kind, index, bytes, digest, span, progress: state, unmatched });
++    const next = iterator.next().then((received) => {
++      if (received.done) { record("eof"); return true; }
++      const e = received.value;
++      if (e.type !== "text_delta") {
++        const at = expected.findIndex((entry) => equal(entry, e));
++        order.push(at);
++        if (at < 0) { controlsOK = false; }
++        if (e.type === "done") { doneOK = equal(e.message, terminal); }
++        if ("partial" in e && e.partial) { progress = structuredClone(e.partial); }
++        record(e.type, "contentIndex" in e ? e.contentIndex : -1, 0, seal(e));
++        return false;
++      }
++      const b = encoded(e.delta);
++      const span = matchBytes(b);
++      if (span) {
++        for (let i = span.lo; i <= span.hi; i++) { order.push(i < 4 ? i + 2 : i + 4); }
++      } else { order.push(-1); }
++      const index = e.contentIndex;
++      if (!span || index !== block[span.lo] || e.partial !== undefined) { ownershipOK = false; }
++      if (index === 0 || index === 1) {
++        bytesByIndex[index] = Buffer.concat([bytesByIndex[index], b]);
++        progress = appendTextDeltaToAssistantMessage(progress, index, e.delta);
++        const expectedProgress = bytesByIndex.slice(0, index === 0 && !bytesByIndex[1].length ? 1 : 2)
++          .map((bytes) => ({ type: "text", text: bytes.toString("utf8") }));
++        if (!equal(progress.content, expectedProgress)) { progressOK = false; }
++      } else { progressOK = false; }
++      record(e.type, index, b.length, sha(b), span, seal(progress.content), span ? [] : [...b.subarray(0, 96)]);
++      return false;
++    }, () => { record("rejected"); return true; });
++    pending.push(next);
++    return next;
++  };
++  for (const [at, event] of ledger.entries()) {
++    stream.push(event);
++    if (at < 2) { void issue(at, "header"); }
++    const i = checkpoint.indexOf(at);
++    if (i >= 0 && !(mask & bit(i))) { void issue(at, atom(i)); }
++    // The same microtask boundary follows every producer event under every mask.
++    await Promise.resolve();
++  }
++  stream.end();
++  await Promise.all(pending);
++  for (let i = 0; i <= ledger.length; i++) {
++    if (await issue(ledger.length, "drain")) { break; }
++  }
++  const final = await stream.result().then((value) => ({ ok: equal(value, terminal), digest: seal(value) }),
++    () => ({ ok: false, digest: "rejected" }));
++  const eofOK = pulls.at(-1)?.kind === "eof" && pulls.filter((p) => p.kind === "eof").length === 1 &&
++    pulls.every((p, i) => p.number === i && p.kind !== "rejected");
++  const sequenceOK = equal(order, expected.map((_, i) => i));
++  const bytesOK = bytesByIndex.every((b, i) => b.equals(encoded(words(i))));
++  const unchanged = seal(ledger) === producerReceipt;
++  const checks = { bytesOK, sequenceOK, ownershipOK, progressOK, controlsOK, doneOK,
++    resultOK: final.ok, eofOK, unchanged };
++  const trace = { mask, producerReceipt, pulls, order, checks, resultDigest: final.digest,
++    bytes: bytesByIndex.map((b) => ({ length: b.length, digest: sha(b) })) };
++  return { ...trace, receipt: seal(trace), healthy: Object.values(checks).every(Boolean) };
++}
++type Trace = Awaited<ReturnType<typeof observe>>;
++type Boundary = { pull: number; checkpoint: number; left: Span; right: Span };
++function derive(t: Trace) {
++  const boundaries: Boundary[] = [];
++  for (const [i, left] of t.pulls.entries()) {
++    const right = t.pulls[i + 1];
++    const leftSpan = left.span, rightSpan = right?.span;
++    if (!right || !leftSpan || !rightSpan || left.index !== right.index || leftSpan.hi + 1 !== rightSpan.lo) { continue; }
++    const cp = checkpoint.indexOf(left.after);
++    if (cp >= 0 && left.site === atom(cp) && cp === leftSpan.hi) {
++      boundaries.push({ pull: left.number, checkpoint: cp, left: leftSpan, right: rightSpan });
++    }
++  }
++  return { mask: t.mask, receipt: t.receipt, boundaries,
++    signature: t.pulls.filter((p) => p.kind === "text_delta").map((p) => [p.index, p.span]),
++    members: [...shared, ...boundaries.map((b) => atom(b.checkpoint))] };
++}
++type Route = ReturnType<typeof derive>;
++function offers(baseMasks: readonly number[], evidence: readonly Route[], tried: ReadonlySet<number>) {
++  const structure = structuralCuts(evidence.map((r) => r.members), false);
++  const candidates = new Map<number, { bases: { mask: number; cut: string[] }[];
++    challenges: { receipt: string; boundaries: Boundary[] }[] }>();
++  for (const cut of structure.cuts) {
++    if (cut.some((x) => shared.includes(x))) { continue; }
++    const cutMask = checkpoint.reduce((m, _, i) => cut.includes(atom(i)) ? m | bit(i) : m, 0);
++    for (const base of baseMasks) {
++      const mask = base | cutMask;
++      if (tried.has(mask)) { continue; }
++      const challenges = evidence.map((r) => ({
++        receipt: r.receipt, boundaries: r.boundaries.filter((b) => {
++          if (!(mask & bit(b.checkpoint))) { return false; }
++          for (let i = b.left.lo; i < b.right.hi; i++) {
++            if (!(mask & bit(i))) { return false; }
++          }
++          return true;
++        }),
++      }));
++      if (challenges.some((c) => !c.boundaries.length)) { continue; }
++      const candidate = candidates.get(mask) ?? { bases: [], challenges };
++      candidate.bases.push({ mask: base, cut });
++      candidates.set(mask, candidate);
++    }
++  }
++  const rows = [...candidates].toSorted(([a], [b]) => a - b).map(([mask, c]) => ({ mask, ...c }));
++  return { baseMasks: [...baseMasks], triedMasks: [...tried], structure, rows, menu: rows.map(({ mask }) => ({
++    id: "mask-" + mask, group: "early-read", cost: 1, safe: true, observes: "delivery",
++  })) };
++}
++function predicted(t: Trace, b: Boundary) {
++  return t.pulls.some((p) => p.index === block[b.left.lo] && p.span &&
++    p.span.lo <= b.left.lo && p.span.hi >= b.right.hi);
++}
++function independentWinner(input: DecisionInput) {
++  // All offers have the same class, state and unit cost; no offered mask has been tried.
++  // A shared mandatory atom gives width one for every nonempty support family.
++  // No evidence bonus is then possible. The documented hash tie break is decisive.
++  return input.menu.map((offer) => ({ id: offer.id,
++    tie: sha(JSON.stringify([input.seed, input.step, input.state, offer.id])) }))
++    .sort((a, b) => a.tie < b.tie ? -1 : a.tie > b.tie ? 1 : a.id < b.id ? -1 : 1)[0]?.id;
++}
++
++async function campaign(locked?: number[]) {
++  const traces: Trace[] = [];
++  const decisions: Array<{
++    input: DecisionInput; routes: Route[]; offers: ReturnType<typeof offers>;
++    ranking: ReturnType<typeof rankForward>; independent: string | undefined;
++    negative: { attempted: string; rejected: boolean } | null;
++    ablation: {
++      withheld: string; fixed: ReturnType<typeof rankForward>; verified: boolean;
++      rebuilt: ReturnType<typeof offers>; rebuiltWinner: string | null;
++      eligibilityChanged: boolean; fixedWinnerChanged: boolean; selectedDifferently: boolean;
++    };
++    evaluated?: { receipt: string; checks: { source: string; boundary: Boundary; joined: boolean }[] };
++  }> = [];
++  const history: DecisionInput["history"][number][] = [];
++  const witnesses: DecisionInput["witnesses"][number][] = [];
++  const tried = new Set<number>();
++  let mask = 0, stop = "budget";
++  for (let step = 0; step < 8; step++) {
++    if (locked && locked[step] !== mask) { stop = "replay_plan_mismatch"; break; }
++    if (tried.has(mask)) { throw new Error("repeated mask"); }
++    const t = await observe(mask);
++    traces.push(t); tried.add(mask);
++    const decision = decisions.at(-1);
++    const challenge = decision?.offers.rows.find((r) => r.mask === mask)?.challenges ?? [];
++    if (decision) {
++      decision.evaluated = { receipt: t.receipt, checks: challenge.flatMap((c) => c.boundaries.map((b) =>
++        ({ source: c.receipt, boundary: b, joined: predicted(t, b) }))) };
++    }
++    const action = { id: "mask-" + mask, group: step ? "early-read" : "reference", state: "fixed" };
++    history.push(action);
++    witnesses.push({ ...action, receipt: t.receipt, transition: seal(derive(t).signature),
++      inspected: challenge.map((c) => c.receipt) });
++    if (!t.healthy) { stop = "oracle_mismatch"; break; }
++    if (step === 7) { break; }
++    const routes = traces.map(derive);
++    const baseMasks = traces.map((trace) => trace.mask);
++    const offered = offers(baseMasks, routes, tried);
++    if (!offered.menu.length) { stop = "no_evidenced_cut"; break; }
++    const input: DecisionInput = {
++      seed, step: history.length, state: "fixed", remaining: 8 - history.length,
++      history: [...history], witnesses: [...witnesses], menu: offered.menu,
++      supports: routes.map((r) => ({ fact: "delivery", members: r.members, receipt: r.receipt })),
++    };
++    const live = rankForward(input);
++    const independent = independentWinner(input);
++    const verifyWinner = (claimed: ReturnType<typeof rankForward>) => equal(rankForward(input), claimed) &&
++      claimed.chosen === independent && claimed.chosen === claimed.ranks[0]?.id;
++    const other = offered.menu.find((o) => o.id !== live.chosen);
++    const negative = other ? { attempted: other.id, rejected: !verifyWinner(rankForward(input, other.id)) } : null;
++    const without = { ...input, supports: input.supports.filter((s) => s.receipt !== t.receipt) };
++    const fixed = rankForward(without);
++    const rebuilt = offers(baseMasks, routes.filter((r) => r.receipt !== t.receipt), tried);
++    const counter = { ...without, menu: rebuilt.menu };
++    const rebuiltWinner = rebuilt.menu.length ? rankForward(counter).chosen : null;
++    const verified = verifyAblation(input, t.receipt, live, fixed);
++    decisions.push({ routes, input, offers: offered, ranking: live, independent, negative,
++      ablation: { withheld: t.receipt, fixed, verified, rebuilt, rebuiltWinner,
++        eligibilityChanged: !equal(rebuilt.menu, offered.menu),
++        fixedWinnerChanged: fixed.chosen !== live.chosen,
++        selectedDifferently: step > 0 && rebuiltWinner !== null && rebuiltWinner !== live.chosen } });
++    if (!verifyWinner(live) || !verified || negative?.rejected === false ||
++        fixed.chosen !== independentWinner(without) ||
++        (rebuiltWinner !== null && rebuiltWinner !== independentWinner(counter))) {
++      stop = "decision_check_failed"; break;
++    }
++    mask = offered.rows.find((row) => "mask-" + row.mask === live.chosen)!.mask;
++  }
++  const healthy = traces.filter((t) => t.healthy);
++  return { traces, decisions, stop,
++    closing: offers(healthy.map((t) => t.mask), healthy.map(derive), tried) };
++}
++
++it("checks fixed assistant reply delivery from witnessed pulls", async () => {
++  const path = process.env.CC_DELIVERY_REPORT;
++  if (!path || !isAbsolute(path)) { throw new Error("absolute report required"); }
++  const live = await campaign();
++  const { message } = assistantStream(content(words(0), words(1)));
++  const authored = producer(message);
++  const ledger = authored.map((e, at) => ({
++    at, kind: e.type, index: "contentIndex" in e ? e.contentIndex : -1, digest: seal(e),
++  }));
++  const plan = { version: 1, seed, ledger, producerReceipt: seal(authored), checkpoints: checkpoint,
++    pieces, block, shared };
++  const write = async (value: unknown, first: boolean) => {
++    const data = Buffer.from(JSON.stringify(value) + "\n");
++    if (data.length > 500_000) { throw new Error("report budget exceeded"); }
++    if (first) { await writeFile(path, data, { flag: "wx", mode: 0o600 }); }
++    else {
++      await writeFile(path + ".next", data, { flag: "wx", mode: 0o600 });
++      await rename(path + ".next", path);
++    }
++  };
++  await write({ ...plan, live, classification: "awaiting_replay" }, true);
++  const replay = await campaign(live.traces.map((t) => t.mask));
++  const identical = equal(replay, live);
++  const failures = live.traces.filter((t) => !t.healthy);
++  const decisionOK = live.stop !== "decision_check_failed" &&
++    live.decisions.length > 0 && live.decisions.some((d) => d.negative?.rejected);
++  const changedChoice = live.decisions.some((d) => d.evaluated && d.ablation.selectedDifferently);
++  const fixedLedger = [...live.traces, ...replay.traces].every((t) => t.producerReceipt === plan.producerReceipt);
++  const mismatch = failures.length > 0;
++  const classification = !fixedLedger ? "incomplete" : !identical ? "replay_diverged" :
++    mismatch ? "reproduced_oracle_mismatch" : !decisionOK ? "incomplete" :
++    changedChoice ? "consistent_evidence_changed_selection" : "ordinary_consistency";
++  const report = {
++    ...plan, fixedLedger,
++    live, replay: { identical, receipts: replay.traces.map((t) => ({ mask: t.mask, receipt: t.receipt })),
++      decisionDigest: seal(replay.decisions), stop: replay.stop,
++      ...(identical ? {} : { differingTraces: replay.traces, choices: replay.decisions.map((d) => d.ranking.chosen) }) },
++    classification,
++  };
++  await write(report, false);
++  expect(fixedLedger, "identical producer ledger").toBe(true);
++  expect(identical, "fresh-state replay").toBe(true);
++  expect(mismatch, "persisted oracle evidence").toBe(false);
++  expect(decisionOK, "no qualified inspection or invalid decision").toBe(true);
++});
