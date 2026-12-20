@@ -95,9 +95,7 @@ describe("resolveServingPackageFrontend", () => {
   });
 
   it("ignores a pnpm global package that forwards to another release", async () => {
-    const { result, roots } = await resolveWithForwardingFrontends(["bun", "pnpm"], {
-      pnpmForwards: false,
-    });
-    expect(result).toEqual({ manager: "bun", frontend: roots.bun });
+    const { result } = await resolveWithForwardingFrontends(["pnpm"], { pnpmForwards: false });
+    expect(result).toBeUndefined();
   });
 });

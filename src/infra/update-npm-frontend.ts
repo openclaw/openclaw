@@ -10,12 +10,9 @@ import {
 import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
 import { realpathOrResolve } from "./path-existence.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
-import {
-  globalPackageManagerProbeOptions,
-  type GlobalInstallManager,
-} from "./update-global-env.js";
-import { listActivePnpmIsolatedGlobalPackages } from "./update-global.js";
-import { probeNpmGlobalPrefix, readPackageManagerProbeValue } from "./update-npm-prefix.js";
+import type { GlobalInstallManager } from "./update-global-env.js";
+import { listActivePnpmIsolatedGlobalPackages, resolveGlobalRoot } from "./update-global.js";
+import { probeNpmGlobalPrefix } from "./update-npm-prefix.js";
 
 export function readPackageForwardingLauncher(root: string) {
   return fs
@@ -46,12 +43,9 @@ export async function resolveServingPackageFrontend(
   if ((await readPackageForwardingLauncher(bunFrontend)) === launcher) {
     return { manager: "bun", frontend: bunFrontend };
   }
-  const pnpm = await runCommand(
-    ["pnpm", "root", "-g"],
-    globalPackageManagerProbeOptions(timeoutMs),
-  ).catch(() => null);
-  const globalRoot = pnpm?.code === 0 ? readPackageManagerProbeValue(pnpm.stdout) : "";
-  if (!path.isAbsolute(globalRoot)) {
+  const pnpm = { manager: "pnpm", command: "pnpm" } as const;
+  const globalRoot = await resolveGlobalRoot(pnpm, runCommand, timeoutMs);
+  if (!globalRoot || !path.isAbsolute(globalRoot)) {
     return undefined;
   }
   for (const frontend of [
