@@ -252,8 +252,6 @@ it("commits the exact prepared rewrite without rereading its payload or generati
 it("hands deferred transcript reconciliation back with the committed rewrite", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = fixture();
-    // Past the synchronous rebuild byte cutoff, reconciliation is deferred. The
-    // worker must report it pending instead of scheduling host work itself.
     expect(
       appendTranscriptMessageSync(f.scope, {
         eventId: "large",
@@ -288,9 +286,7 @@ it("hands deferred transcript reconciliation back with the committed rewrite", a
       expect(result.projectionNeedsReconcile).toBe(true);
       expect(
         f.database.db
-          .prepare(
-            "SELECT needs_rebuild FROM session_transcript_index_state WHERE session_id = ?",
-          )
+          .prepare("SELECT needs_rebuild FROM session_transcript_index_state WHERE session_id = ?")
           .get(f.scope.sessionId)?.needs_rebuild,
       ).toBe(1);
     } finally {
