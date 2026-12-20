@@ -1,10 +1,10 @@
 diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
-index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd0bc9c1c5 100644
+index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee8471bce5ead 100644
 --- a/src/gateway/server.subagent-stop-followup.product.test.ts
 +++ b/src/gateway/server.subagent-stop-followup.product.test.ts
 @@ -0,0 +1,11 @@
 +import { createHash } from "node:crypto";
-+import { writeFile, rename } from "node:fs/promises";
++import { lstat, writeFile, rename } from "node:fs/promises";
 +import { isAbsolute, relative, sep } from "node:path";
 +import { setTimeout as batchDelay } from "node:timers/promises";
 +import { isDeepStrictEqual as equal } from "node:util";
@@ -14,7 +14,9 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +import { owesRequesterCompletion } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 +import { listSessionPendingInputs, loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 +import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
-@@ -837,0 +849,421 @@ it("retires a yielded parent's wait without stopping its only interactive child"
+@@ -17,0 +29 @@ import {
++  prepareSubagentRunsByRunIds,
+@@ -837,0 +850,589 @@ it("retires a yielded parent's wait without stopping its only interactive child"
 +
 +type BatchArm = "success" | "terminal-error" | "exact-stop";
 +const settleArms = ["terminal-error", "exact-stop"] as const;
@@ -28,15 +30,78 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +function fact(ok: unknown, label: string): asserts ok {
 +  if (!ok) { throw new MissingBatchFact(label); }
 +}
-+async function witness<T>(signal: AbortSignal, label: string, read: () => T | undefined | Promise<T | undefined>) {
++async function witness<T>(signal: AbortSignal, label: string, read: (deadline: number) => T | undefined | Promise<T | undefined>, timeoutLabel?: () => string) {
 +  const end = performance.now() + 30_000;
 +  do {
 +    signal.throwIfAborted();
-+    const value = await read();
++    const value = await read(end);
++    if (timeoutLabel && performance.now() >= end) { break; }
 +    if (value !== undefined) { return value; }
 +    await batchDelay(30, undefined, { signal });
 +  } while (performance.now() < end);
-+  throw new MissingBatchFact(label);
++  throw new MissingBatchFact(timeoutLabel?.() ?? label);
++}
++type ProofState = "unread" | "stale" | "missing" | "nonterminal" | "omitted" | "no_result" |
++  "read_error" | "deadline" | "identity_conflict" | "disposition_conflict" | "bytes_conflict" | "exact";
++type ProofView = { state: ProofState; lastFull: ProofState; copies: boolean };
++type ProofSample = "missing" | "nonterminal" | "omitted" | "no_result" |
++  "identity_conflict" | "disposition_conflict" | "bytes_conflict" | "exact";
++const conflict = (s: ProofState) => s === "identity_conflict" || s === "disposition_conflict" || s === "bytes_conflict";
++function sampleSuccess(r: SubagentRunRecord | undefined, kid: ChildReceipt, parent: string, answer: string): ProofSample {
++  if (!r) { return "missing"; }
++  if (r.runId !== kid.runId || r.childSessionKey !== kid.sessionKey || r.requesterSessionKey !== parent) { return "identity_conflict"; }
++  if (r.execution.status !== "terminal" || !r.execution.outcome || !r.endedReason) { return "nonterminal"; }
++  if (r.execution.outcome.status !== "ok" || r.endedReason !== "subagent-complete") { return "disposition_conflict"; }
++  const text = r.completion?.resultText;
++  if (text === undefined) { return "omitted"; }
++  if (text === null) { return "no_result"; }
++  return text === answer ? "exact" : "bytes_conflict";
++}
++function nextProof(prior: ProofState, sample: ProofSample, full: boolean): ProofState {
++  if (conflict(prior)) { return prior; }
++  if (conflict(sample)) { return sample; }
++  if (prior === "exact") {
++    if (sample === "nonterminal") { return "disposition_conflict"; }
++    if (sample === "no_result") { return "bytes_conflict"; }
++    return prior; // A later absent row or omitted field is not contradictory content.
++  }
++  return full ? sample : prior; // Resident snapshots never establish result bytes.
++}
++function checkSuccessCopies(r: SubagentRunRecord, kid: ChildReceipt, other: ChildReceipt, parent: string, answer: string) {
++  const sample = (copy: SubagentRunRecord | undefined) => sampleSuccess(copy, kid, parent, answer);
++  const exact = sample(r);
++  const omitted = sample({ ...r, completion: undefined });
++  const swapped = sample({ ...r, runId: other.runId });
++  const different = sample({ ...r, completion: { ...r.completion!, resultText: answer + "!" } });
++  fact(exact === "exact" && nextProof("unread", exact, false) === "unread" &&
++    nextProof("unread", exact, true) === "exact" && nextProof("unread", omitted, true) === "omitted" &&
++    nextProof("exact", omitted, false) === "exact" && nextProof("exact", sample(undefined), true) === "exact" &&
++    swapped === "identity_conflict" && sample({ ...r, childSessionKey: other.sessionKey }) === "identity_conflict" &&
++    sample({ ...r, requesterSessionKey: kid.sessionKey }) === "identity_conflict" &&
++    sample({ ...r, endedReason: "subagent-error" }) === "disposition_conflict" &&
++    nextProof("exact", swapped, true) === "identity_conflict" &&
++    nextProof("exact", different, false) === "bytes_conflict" && nextProof(different, exact, true) === "bytes_conflict" &&
++    nextProof("exact", sample({ ...r, completion: { ...r.completion!, resultText: null } }), true) === "bytes_conflict",
++    "child_result_copy_control");
++}
++
++type CloseState = "not_acquired" | "opening" | "owned" | "released" | "failed";
++function childTrialOwners() {
++  const slots: Record<"model" | "state" | "client" | "server" | "subscription" | "responseA" | "responseB" | "registry", CloseState> = {
++    model:"not_acquired", state:"not_acquired", client:"not_acquired", server:"not_acquired",
++    subscription:"not_acquired", responseA:"not_acquired", responseB:"not_acquired", registry:"owned",
++  };
++  const release = async (key: keyof typeof slots, cleanup: () => unknown) => {
++    try {
++      fact(slots[key] === "owned", "trial_cleanup_unconfirmed");
++      await cleanup();
++      slots[key] = "released";
++    } catch {
++      slots[key] = "failed";
++      throw new MissingBatchFact("trial_cleanup_unconfirmed");
++    }
++  };
++  return { slots, release };
 +}
 +type BatchPair = [ChildReceipt, ChildReceipt];
 +type BatchInput = { id: string; source: string; findings: { run: string; session: string; outcome: string }[];
@@ -167,10 +232,12 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +  };
 +  const physicals = new Set<string>();
 +  let verifiedControl = "";
-+  const run = async (kind: "control" | "choice" | "replay", history: DecisionInput["history"], expected?: BatchArm) => {
++  const run = async (kind: "control" | "choice" | "replay", history: DecisionInput["history"], expected: BatchArm | undefined,
++    owners: ReturnType<typeof childTrialOwners>, data: Record<string, unknown>) => {
 +    const label = "child-settlement-" + report.trials.length;
-+    const parentKey = "agent:main:" + label, tag = kind + "-" + history.length;
-+    const data: Record<string, unknown> = { tag, closed: false };
++    const parentKey = "agent:main:" + label;
++    const proofs: { A: ProofView; B: ProofView } = { A:{state:"unread",lastFull:"unread",copies:false}, B:{state:"unread",lastFull:"unread",copies:false} };
++    data.resultProof = proofs;
 +    report.trials.push(data); report.stage = "setup"; await save();
 +    const held: Array<ServerResponse | undefined> = [], calls = [0,0];
 +    const preparedError = [{ type: "response.failed", sequence_number: 1,
@@ -181,6 +248,15 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +      fact(open(i), "request_not_open");
 +      writeOpenAiResponsesText(held[i]!, { text: childAnswers[i]!, messageId: "message-" + i, responseId: "response-" + i });
 +    };
++    const releaseHeld = async (i: number) => {
++      const key = i === 0 ? "responseA" : "responseB";
++      if (owners.slots[key] !== "owned") { return; }
++      await owners.release(key, () => {
++        if (open(i)) { success(i); } // Original teardown only, never a result witness.
++        fact(held[i] && (held[i]!.destroyed || held[i]!.writableEnded), "trial_cleanup_unconfirmed");
++      });
++    };
++    owners.slots.model = "opening";
 +    const model = await startScriptedModel(async (body, _req, res, seq) => {
 +      if (body.includes(parentPrompt)) {
 +        const { spawn, pause, reply } = modelActions(res, seq);
@@ -203,12 +279,18 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +      calls[i] = calls[i]! + 1;
 +      if (calls[i] !== 1) { invalid = true; return false; }
 +      held[i] = res;
++      owners.slots[i === 0 ? "responseA" : "responseB"] = "owned";
 +      return true;
 +    });
++    owners.slots.model = "owned";
 +    return await runQaGatewayFixture(async () => {
++      owners.slots.state = "opening";
 +      const fixture = await createSubagentStopFixture(label, model.url);
++      owners.slots.state = "owned";
 +      return await runQaGatewayFixture(async () => {
++        owners.slots.client = owners.slots.server = "opening";
 +        const gw = await fixture.start();
++        owners.slots.client = owners.slots.server = "owned";
 +        return await runQaGatewayFixture(async () => {
 +          await gw.server.startupSettled;
 +          report.stage = "accepted";
@@ -221,7 +303,10 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +          fact(physical && !physicals.has(physical), "physical_parent"); physicals.add(physical);
 +          const member = (i: number) => {
 +            const k = pair[i]!, row = getSubagentRunByRunId(k.runId);
-+            if (row) { fact(row.childSessionKey === k.sessionKey && row.requesterSessionKey === parentKey, "registry_owner"); }
++            if (row && (row.runId !== k.runId || row.childSessionKey !== k.sessionKey || row.requesterSessionKey !== parentKey)) {
++              (i === 0 ? proofs.A : proofs.B).state = "identity_conflict";
++              throw new MissingBatchFact("registry_owner");
++            }
 +            return row;
 +          };
 +          const ids = pair.map((k) => k.runId).sort();
@@ -244,33 +329,86 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +          type End = { status: string; reason: string; owed: boolean; result: boolean; errorBound: boolean; confirmed: boolean };
 +          const ends: Array<End | undefined> = [];
 +          let consumedA = false;
++          const wantsProof = [true,false];
++          const proofAt = (i: number) => i === 0 ? proofs.A : proofs.B;
++          const sound = () => fact(!conflict(proofs.A.state) && !conflict(proofs.B.state), "child_result_conflict");
++          const fullResult = async (i: number, deadline: number, refresh = false) => {
++            sound();
++            const k = pair[i]!, p = proofAt(i);
++            if (!refresh && p.state === "exact" && p.copies) { return true; }
++            const inTime = () => {
++              signal.throwIfAborted();
++              if (performance.now() >= deadline) {
++                p.lastFull = "deadline";
++                throw new MissingBatchFact("child_result_deadline");
++              }
++            };
++            inTime();
++            const full = await (async () => {
++              try {
++                const view = await prepareSubagentRunsByRunIds([k.runId]);
++                return view.consume((rows) => {
++                  const row = rows.get(k.runId);
++                  const sample = sampleSuccess(row, k, parentKey, childAnswers[i]!);
++                  if (row && sample === "exact" && !p.copies) {
++                    checkSuccessCopies(row, k, pair[1-i]!, parentKey, childAnswers[i]!);
++                  }
++                  return sample;
++                });
++              } catch (err) {
++                if (err instanceof MissingBatchFact) { throw err; }
++                p.lastFull = "read_error";
++                throw new MissingBatchFact("child_result_read");
++              }
++            })();
++            inTime(); sound();
++            if (!full.ready) { p.lastFull = "stale"; return false; }
++            const sample = full.value;
++            p.lastFull = sample;
++            p.state = nextProof(p.state, sample, true);
++            sound();
++            if (sample === "exact") { p.copies = true; }
++            return p.state === "exact" && p.copies;
++          };
 +          const capture = () => {
 +            for (const i of [0,1]) {
 +              const r = member(i);
++              if (wantsProof[i]) {
++                const p = proofAt(i);
++                p.state = nextProof(p.state, sampleSuccess(r, pair[i]!, parentKey, childAnswers[i]!), false);
++              }
 +              if (!r) { continue; }
 +              if (i === 0 && r.delivery?.requesterDelivery?.state === "consumed") { consumedA = true; }
 +              if (r.execution.status === "terminal" && r.endedReason && r.execution.outcome) {
 +                ends[i] = { status: r.execution.outcome.status, reason: r.endedReason,
 +                  owed: owesRequesterCompletion(r),
 +                  errorBound: (r.execution.outcome.error ?? "").includes("Blue task rejected."),
-+                  confirmed: !r.killReconciliation && !r.killIntent, result: r.completion?.resultText === childAnswers[i] };
++                  confirmed: !r.killReconciliation && !r.killIntent,
++                  result: wantsProof[i] ? proofAt(i).state === "exact" && proofAt(i).copies :
++                    ends[i]?.result === true || r.completion?.resultText === childAnswers[i] };
 +              }
 +            }
 +          };
++          owners.slots.subscription = "opening";
 +          const unsubscribe = subscribeSubagentRunChanges("persistence", capture);
++          owners.slots.subscription = "owned";
 +          try {
 +            report.stage = "a_consumed"; data.batch = { physical:digest(physical), members:ids.map(digest), generation }; await save(); success(0);
-+            const initial = await witness(signal, "a_consumed_b_outstanding", async () => {
++            const initial = await witness(signal, "a_consumed_b_outstanding", async (deadline) => {
 +              fact(!invalid && open(1), "b_not_waiting");
 +              capture();
-+              if (!parentSawA || !consumedA || !ends[0]?.result || ends[0]?.status !== "ok" || ends[0]?.reason !== "subagent-complete") { return undefined; }
++              sound();
++              if (!ends[0] || ends[0].status !== "ok" || ends[0].reason !== "subagent-complete" ||
++                  !(await fullResult(0,deadline))) { return undefined; }
++              ends[0].result = true;
++              if (!parentSawA || !consumedA) { return undefined; }
 +              const rows = await read(), initial = rows[0];
 +              if (!initial || rows.length !== 1 || initial.findings.length !== 1 || !initial.amber ||
 +                  initial.findings[0]!.run !== pair[0].runId || initial.findings[0]!.session !== pair[0].sessionKey ||
 +                  initial.findings[0]!.outcome !== "ok" || initial.blue || !open(1) ||
 +                  member(1)?.execution.status !== "running" || !owesRequesterCompletion(member(1)!)) { return undefined; }
 +              return initial;
-+            });
++            }, () => ends[0]?.status === "ok" && proofs.A.state !== "exact" ? "a_result_not_confirmed" : "a_consumed_b_outstanding");
 +            // Only A was settled when this row was witnessed; B was still running.
 +            fact(initial.source === pair[0].sessionKey, "original_source_unwitnessed");
 +            const prefix = { physical:digest(physical), batch:ids.map(digest), generation, aEvent:digest(initial.id),
@@ -283,7 +421,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +            Object.assign(data, { prefix, arm, ...(decision ? {decision} : {}) });
 +            report.stage = "decision"; await save();
 +            fact(open(1) && calls[1] === 1 && member(1)?.execution.status === "running", "b_changed");
-+            if (arm === "success") { success(1); }
++            if (arm === "success") { wantsProof[1] = true; success(1); }
 +            else if (arm === "terminal-error") { writeOpenAiResponsesSse(held[1]!, preparedError); }
 +            else {
 +              const ack = await gw.client.request<{ok:boolean; status:string; abortedRunId?:string}>("sessions.abort",
@@ -292,21 +430,33 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +            }
 +            data.operation = { errorSent:arm==="terminal-error", stopAcknowledged:arm==="exact-stop", controlReply:arm==="success" };
 +            report.stage = "child_terminal";
-+            const end = await witness(signal, "child_terminal", () => { fact(!invalid && calls[1] === 1, "b_retried"); capture(); return ends[1]; });
++            const end = await witness(signal, "child_terminal", async (deadline) => {
++              fact(!invalid && calls[1] === 1, "b_retried"); capture(); sound();
++              if (!ends[1]) { return undefined; }
++              if (arm === "success") {
++                if (!(await fullResult(1,deadline))) { return undefined; }
++                ends[1].result = true;
++              }
++              return ends[1];
++            }, () => arm === "success" && ends[1]?.status === "ok" ? "b_result_not_confirmed" : "child_terminal");
 +            data.child = { status:end.status, reason:end.reason, owed:end.owed, errorBound:end.errorBound, result:end.result, requests:calls[1] }; await save();
 +            const dispositionOK = arm === "success" ? end.status === "ok" && end.reason === "subagent-complete" :
 +              arm === "terminal-error" ? end.status === "error" && end.reason === "subagent-error" && end.owed && end.errorBound :
 +              end.status === "error" && end.reason === "subagent-killed" && !end.owed;
 +            fact(dispositionOK, "child_disposition");
 +            report.stage = "settle";
-+            await witness(signal, "cohort_settlement", () => {
-+              fact(!invalid, "b_retried");
-+              return pair.every((k) => {
++            await witness(signal, "cohort_settlement", async (deadline) => {
++              fact(!invalid, "b_retried"); sound();
++              if (!pair.every((k) => {
 +                const r=getSubagentRunByRunId(k.runId);
 +                return !r || (r.execution.status === "terminal" && !r.killReconciliation && !r.requesterSettleWake &&
 +                  !["pending","in_progress","suspended"].includes(r.delivery?.status ?? ""));
-+              }) ? true : undefined;
-+            });
++              })) { return undefined; }
++              // Re-read the accepted owners after settlement, inside this same window.
++              // An omitted payload cannot erase an earlier full witness; conflicting facts can.
++              if (!(await fullResult(0,deadline,true)) || (arm === "success" && !(await fullResult(1,deadline,true)))) { return undefined; }
++              return true;
++            }, () => "cohort_settlement");
 +            fact((await waitForGatewayActiveWork(20_000)).drained, "gateway_drain");
 +            const pending = async () => {
 +              const page = await listSessionPendingInputs({ agentId:"main", sessionKey:parentKey, sessionId:physical }, { limit:100 });
@@ -320,10 +470,12 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +            data.pending = { descendantsAndQueuedInputs: durablePending, registryAndMailbox: wakes - durablePending };
 +            const again = await read();
 +            fact(equal(rows,again) && wakes === batchPending(pair) + await pending() && !invalid && calls.every((v) => v === 1), "unstable_census");
-+            capture();
++            capture(); sound();
++            fact(proofs.A.state === "exact" && proofs.A.copies && ends[0]?.result === true, "a_result_not_confirmed");
 +            fact(ends[1]?.status === end.status && ends[1]?.reason === end.reason, "terminal_changed");
 +            if (arm === "exact-stop") { fact(ends[1]!.confirmed && !open(1), "kill_not_confirmed"); }
-+            if (arm === "success") { fact(ends[1]!.result, "b_result_not_confirmed"); }
++            if (arm === "success") { fact(proofs.B.state === "exact" && proofs.B.copies && ends[1]!.result, "b_result_not_confirmed"); }
++            else { fact(!ends[1]!.result, "b_result_incompatible"); }
 +            if (arm === "exact-stop" && !bName && rows.slice(1).some((r) =>
 +              !r.findings.some((f) => f.run === pair[1].runId && f.session === pair[1].sessionKey))) {
 +              throw new MissingBatchFact("notice_identity_unavailable");
@@ -401,18 +553,36 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd
 +              } else { fact(arm==="exact-stop","checker_missing_b_base"); }
 +              data.checks=checks;
 +            }
++            sound();
 +            return logical;
-+          } finally { unsubscribe(); }
-+        }, () => {
-+          for (let i=0;i<held.length;i++) { if (open(i)) { success(i); } }
-+        }, () => disconnectGatewayClient(gw.client), () => gw.server.close({reason:"child settlement fixture complete"}));
-+      }, () => fixture.state.cleanup());
-+    }, () => model.close()).finally(async () => { await resetSubagentRegistryForTests({persist:false}); });
++          } finally { await owners.release("subscription", unsubscribe); }
++        }, () => releaseHeld(0), () => releaseHeld(1),
++          () => owners.release("client", () => disconnectGatewayClient(gw.client)),
++          () => owners.release("server", () => gw.server.close({reason:"child settlement fixture complete"})));
++      }, () => owners.release("state", async () => {
++        await fixture.state.cleanup();
++        const removed = await lstat(fixture.state.root).then(() => false,
++          (e: NodeJS.ErrnoException) => e.code === "ENOENT");
++        fact(removed, "trial_cleanup_unconfirmed");
++      }));
++    }, () => releaseHeld(0), () => releaseHeld(1), () => owners.release("model", () => model.close()));
 +  };
 +  const history: DecisionInput["history"][number][] = [];
 +  const attempt = async (kind: "control" | "choice" | "replay", expected?: BatchArm) => {
-+    const outcome = await run(kind,history,expected);
-+    report.trials.at(-1)!.closed = true; await save(); return outcome;
++    const owners = childTrialOwners();
++    const data: Record<string, unknown> = { tag:kind + "-" + history.length, closed:false, cleanup:owners.slots };
++    try {
++      const outcome = await runQaGatewayFixture(() => run(kind,history,expected,owners,data),
++        () => owners.release("registry", () => resetSubagentRegistryForTests({persist:false})));
++      fact(Object.values(owners.slots).every((state) => state === "released"), "trial_cleanup_unconfirmed");
++      return outcome;
++    } finally {
++      const closed = owners.slots.registry === "released" &&
++        Object.values(owners.slots).every((state) => state === "released" || state === "not_acquired");
++      data.closed = closed;
++      await save();
++      fact(closed, "trial_cleanup_unconfirmed");
++    }
 +  };
 +  await save();
 +  try {
