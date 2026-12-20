@@ -495,19 +495,22 @@ describe("Slack interaction lifecycle", () => {
     "unavailable",
     "Grid",
   ] as const;
-  const boundModals = modalBindingCases.flatMap((state) => [
-    { state, fork: true },
-    { state, fork: false },
-  ]);
-  it.each(boundModals)("routes modal $state (fork $fork)", async ({ state, fork }) => {
+  const boundModals = modalBindingCases.flatMap((state) =>
+    ["fork", "ordinary", "channel", "group"].map((kind) => ({ state, kind })),
+  );
+  it.each(boundModals)("routes modal $state ($kind)", async ({ state, kind }) => {
     const service = getSessionBindingService();
+    const fork = kind === "fork";
+    const room = kind === "group" ? "G1" : "C1";
     const sessionKey = fork
       ? "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57"
-      : "agent:ops:main";
+      : kind === "ordinary"
+        ? "agent:ops:main"
+        : `agent:ops:subagent:slack:${kind}:${room.toLowerCase()}`;
     const conversation = {
       channel: "slack",
       accountId: state === "other account" ? "other" : "default",
-      parentConversationId: state === "other room" ? "C2" : "C1",
+      parentConversationId: state === "other room" ? "C2" : room,
       conversationId: "200.100",
     };
     const binding = {
@@ -532,7 +535,7 @@ describe("Slack interaction lifecycle", () => {
               bindingId: "other",
               conversation: {
                 ...conversation,
-                parentConversationId: state === "ambiguous rooms" ? "C2" : "C1",
+                parentConversationId: state === "ambiguous rooms" ? "C2" : room,
                 conversationId: "201.100",
               },
             },
@@ -550,7 +553,8 @@ describe("Slack interaction lifecycle", () => {
     let allowed = state !== "room denied";
     const { getViewHandler, resolveSessionKey } = setupInteractions({
       dmEnabled: false,
-      isChannelAllowed: ({ channelId }) => allowed && channelId === "C1",
+      resolveChannelName: async () => ({ type: kind === "group" ? "group" : "channel" }),
+      isChannelAllowed: ({ channelId }) => allowed && channelId === room,
       installationIdentity:
         state === "Grid" ? { kind: "enterprise", enterpriseId: "E1" } : undefined,
     });
@@ -565,7 +569,7 @@ describe("Slack interaction lifecycle", () => {
           private_metadata: JSON.stringify({
             userId: state === "other user" ? "U456" : "U123",
             sessionKey,
-            channelId: sessionOnly ? undefined : "C1",
+            channelId: sessionOnly ? undefined : room,
           }),
         },
       },
@@ -574,7 +578,7 @@ describe("Slack interaction lifecycle", () => {
     if (state === "Grid") {
       expect(listed).not.toHaveBeenCalled();
     }
-    if (state !== "active" && !(state === "session only" && fork)) {
+    if (state !== "active" && !(state === "session only" && kind !== "ordinary")) {
       expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
       expect(captureInteraction).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();
@@ -584,7 +588,7 @@ describe("Slack interaction lifecycle", () => {
       expect.objectContaining({
         conversation: expect.objectContaining({
           threadId: "200.100",
-          parentConversationId: "C1",
+          parentConversationId: room,
         }),
       }),
     );
@@ -595,7 +599,7 @@ describe("Slack interaction lifecycle", () => {
       expect.objectContaining({
         context: expect.objectContaining({
           SenderId: "U123",
-          ChatId: "C1",
+          ChatId: room,
           ChatType: "channel",
           MessageThreadId: "200.100",
         }),
@@ -604,7 +608,7 @@ describe("Slack interaction lifecycle", () => {
     expect(enqueueSessionEventMock).toHaveBeenCalledOnce();
     expect(enqueueSessionEventMock.mock.calls[0]?.[1]).toMatchObject({
       sessionKey,
-      deliveryContext: { to: sessionOnly ? undefined : "channel:C1", threadId: "200.100" },
+      deliveryContext: { to: sessionOnly ? undefined : `channel:${room}`, threadId: "200.100" },
     });
     const source = captureInteraction.mock.calls[0]?.[2];
     await expect(source?.reauthorize()).resolves.toBeTruthy();
@@ -615,6 +619,46 @@ describe("Slack interaction lifecycle", () => {
     await expect(source?.reauthorize()).resolves.toBe(false);
     expect(touched).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { conflict: "room", peer: "channel:c2", channelType: "channel" },
+    { conflict: "team", peer: "group:team:t22222222:channel:c1", channelType: "group" },
+    { conflict: "DM", peer: "channel:c1", channelType: "im" },
+  ])(
+    "rejects a wrapped modal with conflicting $conflict before authorization",
+    async ({ peer, channelType }) => {
+      const teamId = "T11111111";
+      const sessionKey = `agent:ops:subagent:slack:${peer}`;
+      const resolveChannelName = vi.fn(async () => ({ type: "channel" as const }));
+      const { ctx, getViewHandler, resolveSessionKey } = setupInteractions({
+        installationIdentity: { kind: "workspace", teamId },
+        resolveChannelName,
+      });
+      Object.assign(ctx, { teamId });
+      resolveSessionKey.mockResolvedValue({ agentId: "ops", sessionKey });
+      await getViewHandler()({
+        ack,
+        body: {
+          user: { id: "U123" },
+          view: {
+            callback_id: "openclaw:routing_form",
+            private_metadata: JSON.stringify({
+              userId: "U123",
+              sessionKey,
+              channelId: "C1",
+              channelType,
+            }),
+          },
+        },
+      });
+      expect(ack).toHaveBeenCalledOnce();
+      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+      expect(captureInteraction).not.toHaveBeenCalled();
+      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expect(resolveChannelName).not.toHaveBeenCalled();
+      expect(resolveSessionKey).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     "unassigned room",

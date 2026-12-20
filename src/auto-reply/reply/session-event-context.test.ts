@@ -328,6 +328,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const peer = "agent:main:slack:direct:u2";
       const modal = "agent:main:slack:channel:c99";
       const wrappedModal = "agent:main:subagent:slack:channel:c99";
+      const wrappedGroup = "agent:main:subagent:slack:group:c99";
       const modalThread = "1712345678.123456";
       const threadedModal = `${modal}:thread:${modalThread}`;
       const fork = "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57";
@@ -381,6 +382,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         peer,
         modal,
         wrappedModal,
+        wrappedGroup,
         threadedModal,
         fork,
         "agent:main:slack:channel:c1",
@@ -659,16 +661,26 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           requested = sessionKey,
           sessionOnly,
           parent,
+          retry,
         }: {
           requested?: string;
           sessionOnly?: boolean;
           parent?: "plugin" | "inactive" | "unassigned";
+          retry?: boolean;
         } = {},
       ) => {
         const channelId = sessionOnly ? undefined : "C99";
         const expectedThread = parent === "inactive" ? undefined : modalThread;
         enqueue.mockClear();
         const previous = config;
+        const dispatched = attempts.length;
+        const started = starts.length;
+        if (sessionOnly) {
+          config = {
+            ...config,
+            channels: { slack: { ...config.channels?.slack, dm: { enabled: false } } },
+          };
+        }
         if (parent === "unassigned") {
           config = {
             ...config,
@@ -678,6 +690,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               entries: { ...config.agents?.entries, ops: {} },
             },
           };
+        }
+        if (config !== previous) {
           setRuntimeConfigSnapshot(config);
         }
         const form = instance.run(() =>
@@ -716,7 +730,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 channel,
                 accountId,
                 conversationId: modalThread,
-                parentConversationId: channelId,
+                parentConversationId: "C99",
               },
             });
             bindingIds.push(binding.bindingId);
@@ -725,6 +739,20 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           using finalReply = vi
             .spyOn(routedReplies, "routePreparedReply")
             .mockResolvedValue({ ok: true, delivered: true });
+          if (retry) {
+            beforeShortcutStart = () => {
+              if (attempts.length !== dispatched + 1) {
+                return;
+              }
+              const updated = structuredClone(config);
+              const room = updated.channels?.slack?.channels?.["team:T1:channel:C99"];
+              if (!room?.toolsBySender) {
+                throw new Error("Missing Slack room sender policy");
+              }
+              room.toolsBySender["channel:slack:U900"] = { deny: ["write"] };
+              setRuntimeConfigSnapshot(updated);
+            };
+          }
           await instance.run(form.receive);
           expect(captured).toHaveBeenCalledExactlyOnceWith(
             expect.anything(),
@@ -771,7 +799,20 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             delivered: Boolean(channelId),
             summary: "Received",
           });
-          expect(starts.at(-1)).toMatchObject({ sender: "U900", roomPolicy: ["exec"] });
+          expect(starts).toHaveLength(started + 1);
+          if (retry) {
+            expect(attempts.slice(dispatched)).toMatchObject([
+              { sender: "U900", roomPolicy: ["exec"] },
+              { sender: "U900", roomPolicy: ["write"] },
+            ]);
+            expect(starts.at(-1)).toMatchObject({
+              sender: "U900",
+              roomPolicy: ["write"],
+              tools: ["read", "edit", "web_search"],
+            });
+          } else {
+            expect(starts.at(-1)).toMatchObject({ sender: "U900", roomPolicy: ["exec"] });
+          }
           const turn = boundary.mock.calls.at(-1)?.[0].ctx;
           if (turn?.SessionKey !== sessionKey) {
             throw new Error("Missing dispatched Slack modal");
@@ -841,7 +882,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             expect(finalReply).not.toHaveBeenCalled();
           }
         } finally {
-          if (parent === "unassigned") {
+          beforeShortcutStart = undefined;
+          if (config !== previous || retry) {
             config = previous;
             setRuntimeConfigSnapshot(config);
           }
@@ -858,6 +900,11 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       });
       await expectModal(fork);
       await expectModal(wrappedModal);
+      await expectModal(wrappedModal, { sessionOnly: true });
+      await expectModal(wrappedGroup, {
+        sessionOnly: true,
+        requested: "agent:main:subagent:slack:group:team:T1:channel:C99",
+      });
       await expectModal(main);
       await expectModal(main, { parent: "plugin" });
       await expectModal(main, { parent: "unassigned" });
@@ -887,6 +934,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           createMockPluginRegistry([{ hookName: "inbound_claim", pluginId, handler: claim }]),
         );
         await expectModal(modal, { parent: "plugin" });
+        await expectModal(wrappedGroup, { parent: "plugin", retry: true });
         for (const stage of ["capture", "thread", "unclaimed", "start", "retry"]) {
           const threadTs = stage === "thread" ? "1712345678.222222" : undefined;
           const before = starts.length;

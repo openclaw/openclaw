@@ -57,7 +57,7 @@ function resolveSlackModalSession(sessionKey: string, teamId: string) {
   if (!threadId && route && /^fork:[^:]+$/.test(route)) {
     return { isFork: true };
   }
-  const peer = route && /^slack:(?:channel|group):(.+)$/i.exec(route)?.[1];
+  const peer = route && /^(?:subagent:)?slack:(?:channel|group):(.+)$/i.exec(route)?.[1];
   if (!peer) {
     return { threadId };
   }
