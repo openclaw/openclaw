@@ -37,10 +37,13 @@ function leg() {
     Record<string, unknown>,
     Record<string, unknown>
   >();
+  const consuming = Promise.withResolvers<void>();
   const writer = writable.getWriter();
   const reader = readable.getReader();
   return {
+    consuming: consuming.promise,
     async *receive() {
+      consuming.resolve();
       for (;;) {
         const { done, value } = await reader.read();
         if (done) return;
@@ -90,6 +93,7 @@ describe("Google Duplex WebRTC Talk", () => {
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -178,6 +182,90 @@ describe("Google Duplex WebRTC Talk", () => {
     await next.emit({ event_type: "interaction.completed" });
     await stopped;
     expect(callbacks.onTalkEvent).toHaveBeenLastCalledWith({ type: "session.closed" });
+  });
+
+  it.each(["draining", "fresh"])(
+    "stops the %s peer in a handoff and waits for its terminal acknowledgement",
+    async (phase) => {
+      const { transport, mic } = await setup();
+      const first = leg();
+      const next = leg();
+      sdk.connect.mockResolvedValueOnce(first);
+      if (phase === "fresh") sdk.connect.mockResolvedValueOnce(next);
+      const starting = transport.start();
+      await first.emit({ event_type: "interaction.connected" });
+      await starting;
+      await first.emit({ event_type: "interaction.requires_reconnection" });
+      const current = phase === "fresh" ? next : first;
+      if (phase === "fresh") {
+        await first.drain();
+        await next.consuming;
+      }
+      const stopped = transport.stop();
+      expect(mic.track.stop).toHaveBeenCalledOnce();
+      expect(current.complete).toHaveBeenCalledOnce();
+      await current.emit({ event_type: "interaction.completed" });
+      await stopped;
+      expect(current.cancel).not.toHaveBeenCalled();
+      expect(sdk.connect).toHaveBeenCalledTimes(phase === "fresh" ? 2 : 1);
+    },
+  );
+
+  it("interrupts an in-flight handoff without declaring an unacknowledged Stop successful", async () => {
+    const { transport, mic } = await setup();
+    const first = leg();
+    const next = leg();
+    const signaling = Promise.withResolvers<typeof next>();
+    sdk.connect.mockResolvedValueOnce(first).mockReturnValueOnce(signaling.promise);
+    const starting = transport.start();
+    await first.emit({ event_type: "interaction.connected" });
+    await starting;
+    await first.emit({ event_type: "interaction.requires_reconnection" });
+    await first.drain();
+    await vi.waitFor(() => expect(sdk.connect).toHaveBeenCalledTimes(2));
+    await expect(transport.stop()).rejects.toThrow("stopped during reconnection");
+    expect(mic.track.stop).toHaveBeenCalledOnce();
+    expect(sdk.close).toHaveBeenCalledOnce();
+    signaling.resolve(next);
+    await vi.waitFor(() => expect(next.detach).toHaveBeenCalledOnce());
+  });
+
+  it("bounds acknowledgement on a replacement peer", async () => {
+    vi.useFakeTimers();
+    const { transport, mic, callbacks } = await setup();
+    const first = leg();
+    const next = leg();
+    sdk.connect.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+    const starting = transport.start();
+    await first.emit({ event_type: "interaction.connected" });
+    await starting;
+    await first.emit({ event_type: "interaction.requires_reconnection" });
+    await first.drain();
+    await next.consuming;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mic.track.stop).toHaveBeenCalledOnce();
+    expect(next.cancel).toHaveBeenCalledOnce();
+    expect(callbacks.onStatus).toHaveBeenCalledWith(
+      "error",
+      expect.stringContaining("did not acknowledge"),
+    );
+  });
+
+  it("reports a missing completion and cancels once", async () => {
+    vi.useFakeTimers();
+    const { transport, callbacks } = await setup();
+    const first = leg();
+    sdk.connect.mockResolvedValueOnce(first);
+    const starting = transport.start();
+    await first.emit({ event_type: "interaction.connected" });
+    await starting;
+    const stopped = transport.stop();
+    const failed = expect(stopped).rejects.toThrow("did not acknowledge completion");
+    callbacks.onTalkEvent.mockImplementation(() => expect(transport.stop()).toBe(stopped));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await failed;
+    expect(first.cancel).toHaveBeenCalledOnce();
+    expect(callbacks.onTalkEvent).toHaveBeenCalledExactlyOnceWith({ type: "session.closed" });
   });
 
   it.each([401, 429])(

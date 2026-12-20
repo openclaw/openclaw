@@ -54,7 +54,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
   private rtc?: InteractionWebRTCTransport;
   private audio?: HTMLAudioElement;
   private meter?: RealtimeTalkMediaStreamMeter;
-  private readonly abort = new AbortController();
+  private ackTimer?: ReturnType<typeof globalThis.setTimeout>;
   private readonly camera: RealtimeTalkCameraOwner;
   private readonly tools: GoogleLiveToolOwner;
   private readonly frames = new RealtimeTalkCameraFramePublisher({
@@ -143,22 +143,11 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       return ai.interactions.connect(
         id,
         { transport: rtc, api_version: "v1beta" },
-        {
-          timeout_ms: CONNECT_MS,
-          fetch_options: { signal: this.abort.signal },
-        },
+        { timeout_ms: CONNECT_MS },
       );
     };
     void this.consume();
-    const timer = globalThis.setTimeout(
-      () => this.fail("Gemini Live Duplex did not acknowledge the browser connection"),
-      CONNECT_MS,
-    );
-    try {
-      return await this.firstReady.promise;
-    } finally {
-      globalThis.clearTimeout(timer);
-    }
+    return this.firstReady.promise;
   }
 
   activate(): void {
@@ -191,6 +180,10 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
           return;
         }
         this.connection = connection;
+        this.ackTimer = globalThis.setTimeout(
+          () => this.fail("Gemini Live Duplex did not acknowledge the browser connection"),
+          CONNECT_MS,
+        );
         let reconnect = false;
         let drainTimeout: ReturnType<typeof globalThis.setTimeout> | undefined;
         try {
@@ -199,6 +192,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
             if (!event) continue;
             switch (event.event_type) {
               case "interaction.connected":
+                globalThis.clearTimeout(this.ackTimer);
                 if (!this.closing) {
                   this.firstReady.resolve("ready");
                   this.nextConnection?.resolve(connection);
@@ -250,8 +244,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
             }
           }
         } finally {
+          globalThis.clearTimeout(this.ackTimer);
           globalThis.clearTimeout(drainTimeout);
-          if (reconnect) connection.detach();
+          if (reconnect && !this.closing) connection.detach();
         }
         this.connection = undefined;
         if (!reconnect || this.closing) {
@@ -334,7 +329,13 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
   }
 
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): Promise<void> {
-    return (this.closeTask ??= this.finish(options));
+    if (!this.closeTask) {
+      // session.closed may synchronously ask this same transport to retire.
+      const close = Promise.withResolvers<void>();
+      this.closeTask = close.promise;
+      void this.finish(options).then(close.resolve, close.reject);
+    }
+    return this.closeTask;
   }
 
   private async finish(
@@ -343,14 +344,21 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     this.closing = true;
     this.firstReady.resolve("cancelled");
     this.nextConnection?.resolve(undefined);
-    this.abort.abort();
+    globalThis.clearTimeout(this.ackTimer);
     this.ctx.input.stop();
     this.camera.release();
     this.meter?.stop();
     this.tools.release(options?.disposition);
     this.audio?.pause();
     this.audio?.remove();
-    const connection = this.nextConnection ? undefined : this.connection;
+    // An attached peer can still acknowledge completion while draining or before its attach event.
+    // When SDP is in flight, stop it immediately and let the Gateway revoke the interaction token.
+    const connection = this.connection;
+    if (this.nextConnection && !connection && options?.disposition !== "abort") {
+      this.failure ??= new Error(
+        "Gemini Live Duplex stopped during reconnection before acknowledging completion",
+      );
+    }
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
     try {
       if (connection && !this.completed) {

@@ -2,6 +2,7 @@ import { PassThrough } from "node:stream";
 import { ApiError, APIWebSocketError } from "@google/genai";
 import { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM } from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cancelGoogleDuplexBrowserSession } from "./realtime-voice-duplex.js";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
 import { GOOGLE_LIVE_DUPLEX_MODEL } from "./realtime-voice-metadata.js";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
@@ -11,7 +12,7 @@ const { interactions, bidiConnect } = vi.hoisted(() => ({
     create: vi.fn(),
     connect: vi.fn(),
     cancel: vi.fn(),
-    authTokens: { create: vi.fn() },
+    authTokens: { create: vi.fn(), delete: vi.fn() },
   },
   bidiConnect: vi.fn(),
 }));
@@ -319,7 +320,7 @@ describe("Google Live Duplex relay", () => {
     await expect(bridge.close()).rejects.toThrow("output.audio.append");
   });
 
-  it("cancels the interaction if the scoped token cannot be issued", async () => {
+  it("reports the mint error without using the background cancellation endpoint", async () => {
     const { providerConfig } = setup();
     interactions.authTokens.create.mockRejectedValue(
       new ApiError({ status: 403, message: "private upstream" }),
@@ -327,11 +328,8 @@ describe("Google Live Duplex relay", () => {
     await expect(
       createLazyGoogleRealtimeVoiceProvider().createBrowserSession?.({ providerConfig }),
     ).rejects.toThrow("Gemini Live Duplex connection failed (HTTP 403)");
-    expect(interactions.cancel).toHaveBeenCalledWith(
-      "test-interaction",
-      { api_version: "v1beta" },
-      expect.anything(),
-    );
+    expect(interactions.cancel).not.toHaveBeenCalled();
+    expect(interactions.authTokens.delete).not.toHaveBeenCalled();
   });
 
   it("uses a scoped WebRTC token while the relay keeps its audio-only contract", async () => {
@@ -365,5 +363,15 @@ describe("Google Live Duplex relay", () => {
       expect.anything(),
     );
     expect(JSON.stringify(session)).not.toContain("test-key");
+    if (!session) throw new Error("expected a browser session");
+    await cancelGoogleDuplexBrowserSession(session);
+    await cancelGoogleDuplexBrowserSession(session);
+    expect(interactions.authTokens.delete).toHaveBeenCalledExactlyOnceWith(
+      "test-interaction",
+      session.clientSecret,
+      { api_version: "v1beta" },
+      expect.anything(),
+    );
+    expect(interactions.cancel).not.toHaveBeenCalled();
   });
 });

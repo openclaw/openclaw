@@ -80,7 +80,8 @@ function duplexInteractionParams(config: InteractionConfig, transport: "websocke
   } satisfies Parameters<GoogleGenAIClient["interactions"]["create"]>[0];
 }
 
-// Gateway cleanup owns the original interaction when a browser closes or never receives its token.
+// The browser completes the connected interaction. The Gateway owns the issued token and revokes it
+// on close, including when the browser never receives it. Idle Duplex interactions expire after 60s.
 const browserSessions = new WeakMap<RealtimeVoiceBrowserSession, () => Promise<unknown>>();
 
 export async function cancelGoogleDuplexBrowserSession(
@@ -105,12 +106,11 @@ export async function createGoogleDuplexBrowserSession(
     throw new Error("Gemini Live Duplex 1 supports low, medium, or high thinking.");
   }
   const { interactions } = createGoogleGenAI({ apiKey, apiVersion: API_VERSION });
-  let id: string | undefined;
   try {
     const interaction = await interactions.create(duplexInteractionParams(config, "webrtc"), {
       timeout_ms: CONNECT_MS,
     });
-    id = interaction.id;
+    const id = interaction.id;
     if (!id) {
       throw new DuplexError("Gemini Live Duplex did not return an interaction ID");
     }
@@ -133,20 +133,18 @@ export async function createGoogleDuplexBrowserSession(
       voice: config.voice ?? "Fola",
       ...(Number.isFinite(expiresAt) ? { expiresAt } : {}),
     };
-    const interactionId = id;
     browserSessions.set(session, () =>
-      interactions.cancel(interactionId, { api_version: API_VERSION }, { timeout_ms: COMPLETE_MS }),
+      interactions.authTokens.delete(
+        id,
+        session.clientSecret,
+        { api_version: API_VERSION },
+        { timeout_ms: COMPLETE_MS },
+      ),
     );
     return session;
   } catch (cause) {
-    if (id) {
-      // A failed mint cannot be cleaned up by a browser that never received the interaction.
-      try {
-        await interactions.cancel(id, { api_version: API_VERSION }, { timeout_ms: COMPLETE_MS });
-      } catch (cleanupError) {
-        throw safeDuplexError(cleanupError);
-      }
-    }
+    // Live Interactions are in-memory. Before a token is issued there is nothing to revoke;
+    // the background Interactions REST cancel endpoint does not accept these sessions.
     throw safeDuplexError(cause);
   }
 }

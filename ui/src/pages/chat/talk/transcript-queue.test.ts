@@ -92,6 +92,25 @@ it("persists the retiring transport's final words before closing its logical voi
   ]);
 });
 
+it("settles a rejected provider stop only after the logical session is closed", async () => {
+  transportMock.drainsOnStop = true;
+  const closing = createDeferred();
+  const request = queueRequest("voice-failed-drain", async (method) => {
+    if (method === "talk.client.close") await closing.promise;
+  });
+  const { session } = await start(request, {});
+  transportMock.stop.mockRejectedValueOnce(new Error("missing provider acknowledgement"));
+  const settled = vi.fn();
+  const stopped = session.stop().catch(settled);
+  await vi.waitFor(() => expect(calls(request, "talk.client.close")).toHaveLength(1));
+  expect(settled).not.toHaveBeenCalled();
+  closing.resolve();
+  await stopped;
+  expect(settled).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: "missing provider acknowledgement" }),
+  );
+});
+
 it("does not admit normalized-empty finals into a stalled transcript queue", async () => {
   const firstTranscript = createDeferred();
   const transcriptEntryIds: string[] = [];

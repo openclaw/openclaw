@@ -446,11 +446,12 @@ export class RealtimeTalkSession {
     } finally {
       try {
         const stopped = Promise.resolve(transport?.stop(options));
-        completions.push(stopped);
-        if (detached && drain) {
-          // Keep only this retiring writer open until its final provider acknowledgement.
-          completions.push(stopped.finally(() => this.closeLogicalVoiceSession(detached)));
-        }
+        // Keep only this retiring writer open until its last provider event, including failed stops.
+        completions.push(
+          detached && drain
+            ? stopped.finally(() => this.closeLogicalVoiceSession(detached))
+            : stopped,
+        );
       } finally {
         if (detached && !drain) {
           completions.push(this.closeLogicalVoiceSession(detached));
