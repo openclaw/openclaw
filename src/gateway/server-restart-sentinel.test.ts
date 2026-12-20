@@ -889,6 +889,40 @@ describe("scheduleRestartSentinelWake", () => {
     }
   });
 
+  it.each(["permanent", "transient"])(
+    "handles a %s restart notice admission failure before clearing the revision",
+    async (mode) => {
+      const admission = await import("../infra/outbound/deferred-delivery-admission.js");
+      const admit = vi.spyOn(admission, "admitLiveOutboundDelivery");
+      if (mode === "permanent") {
+        admit.mockResolvedValueOnce({
+          status: "permanent_rejection",
+          reason: "unavailable account",
+        });
+        mocks.clearSentinel.mockResolvedValueOnce(false);
+      } else {
+        admit.mockRejectedValueOnce(new Error("temporary preparation failure"));
+      }
+      await wakeRestartSentinel();
+      expect(admit).toHaveBeenCalledOnce();
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      if (mode === "permanent") {
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          expect.stringContaining("lifecycle notice skipped: unavailable account"),
+          expect.anything(),
+        );
+        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+      } else {
+        expect(mocks.clearSentinel).not.toHaveBeenCalled();
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          "startup task failed",
+          expect.objectContaining({ reason: "temporary preparation failure" }),
+        );
+      }
+    },
+  );
+
   it("stops delivery when guarded sentinel consumption fails", async () => {
     mocks.clearSentinel.mockRejectedValueOnce(new Error("database locked"));
 

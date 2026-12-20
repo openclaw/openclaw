@@ -126,6 +126,9 @@ export async function sendGatewayLifecycleNotice(
           params.deliveryIntentId,
           context,
         );
+        if (queued.rejectionReason !== undefined) {
+          log.warn(`update.run notice skipped: ${queued.rejectionReason}`);
+        }
         if (!queued.created) {
           return;
         }
@@ -150,7 +153,38 @@ export async function sendGatewayLifecycleNotice(
   return delivered;
 }
 
-type RestartSentinelNoticeEnqueueResult = { id: string; created: boolean };
+type RestartSentinelNoticeEnqueueResult = {
+  id: string;
+  created: boolean;
+  rejectionReason?: string;
+};
+
+export async function findGatewayLifecycleNoticeOwner(
+  id: string,
+  context: DeliveryQueueStateContext,
+): Promise<{ status: string; rejectionReason?: string } | null> {
+  const owner = await findDeliveryIntentOwner(id, undefined, context);
+  if (owner?.namespace !== "preparing") {
+    return owner;
+  }
+  if (owner.status === "pending") {
+    return null;
+  }
+  return owner.status === "completed"
+    ? { status: "skipped", rejectionReason: "notice previously rejected before publication" }
+    : owner;
+}
+
+async function existingNotice(
+  id: string,
+  context: DeliveryQueueStateContext,
+): Promise<RestartSentinelNoticeEnqueueResult> {
+  const owner = await findGatewayLifecycleNoticeOwner(id, context);
+  if (!owner) {
+    throw new Error("Restart sentinel notice has an active producer without durable custody");
+  }
+  return { id, created: false, rejectionReason: owner.rejectionReason };
+}
 
 const activeRestartNoticeEnqueues = new Map<string, Promise<RestartSentinelNoticeEnqueueResult>>();
 
@@ -176,8 +210,7 @@ async function enqueueGatewayLifecycleNotice(
 ): Promise<RestartSentinelNoticeEnqueueResult> {
   const active = activeRestartNoticeEnqueues.get(deliveryIntentId);
   if (active) {
-    await active;
-    return { id: deliveryIntentId, created: false };
+    return { ...(await active), created: false };
   }
   return await getOrCreatePromise(
     activeRestartNoticeEnqueues,
@@ -204,18 +237,12 @@ async function enqueueRestartSentinelNoticeOwned(
     if (preparation.status === "claimed") {
       return preparation.value;
     }
-    if (await findDeliveryIntentOwner(deliveryIntentId, undefined, context)) {
-      return { id: deliveryIntentId, created: false };
-    }
-    throw new Error(`Restart sentinel notice has an active producer without durable custody`);
+    return existingNotice(deliveryIntentId, context);
   });
   if (claim.status === "claimed") {
     return claim.value;
   }
-  if (await findDeliveryIntentOwner(deliveryIntentId, undefined, context)) {
-    return { id: deliveryIntentId, created: false };
-  }
-  throw new Error(`Restart sentinel notice has an active producer without durable custody`);
+  return existingNotice(deliveryIntentId, context);
 }
 
 async function enqueueRestartSentinelNoticeClaimed(
@@ -245,7 +272,7 @@ async function enqueueRestartSentinelNoticeClaimed(
     context.workerContext.admission.assertCurrent(),
   );
   if (liveAdmission.status === "permanent_rejection") {
-    throw new Error(liveAdmission.reason);
+    return { id: deliveryIntentId, created: false, rejectionReason: liveAdmission.reason };
   }
   const preparedBatch = await prepareOutboundPayloadBatch(delivery, {
     liveAdmission,

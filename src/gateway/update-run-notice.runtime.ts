@@ -11,7 +11,6 @@ import {
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-state-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { findDeliveryIntentOwner } from "../infra/outbound/delivery-queue-storage.js";
 import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
@@ -24,7 +23,10 @@ import {
   recordUpdateRunVerificationAsync as recordUpdateRunVerification,
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
+import {
+  findGatewayLifecycleNoticeOwner,
+  sendGatewayLifecycleNotice,
+} from "./server-restart-sentinel-notice.js";
 import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   authorizeUpdateRunNoticeTarget,
@@ -121,10 +123,25 @@ export async function createUpdateRunNotifier(
         return { delivered: false, owned: false };
       }
       const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
+      const skipNotice = async (reason: string) => {
+        if (kind === "finished") {
+          await recordUpdateRunNoticeSkipped(run.runId, reason, env);
+        }
+        if (kind !== "finished") {
+          await recordNoticeStep("skipped", reason);
+        }
+        return {
+          delivered: false,
+          owned: kind === "finished",
+          ...(kind === "ack" ? { skipped: true } : {}),
+        };
+      };
       if (kind === "finished") {
-        const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);
+        const custody = await findGatewayLifecycleNoticeOwner(deliveryIntentId, context);
         if (custody) {
-          return { delivered: false, owned: true };
+          return custody.rejectionReason !== undefined
+            ? skipNotice(custody.rejectionReason)
+            : { delivered: false, owned: true };
         }
       }
       if (kind === "ack" && currentTarget.kind === "route") {
@@ -138,17 +155,7 @@ export async function createUpdateRunNotifier(
         );
       }
       if (currentTarget.kind === "none") {
-        if (kind === "finished") {
-          await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
-        }
-        if (kind !== "finished") {
-          await recordNoticeStep("skipped", currentTarget.reason);
-        }
-        return {
-          delivered: false,
-          owned: kind === "finished",
-          ...(kind === "ack" ? { skipped: true } : {}),
-        };
+        return skipNotice(currentTarget.reason);
       }
       let delivered: boolean;
       if (currentTarget.kind === "route") {
@@ -185,8 +192,11 @@ export async function createUpdateRunNotifier(
       }
       const custody =
         currentTarget.kind === "route"
-          ? await findDeliveryIntentOwner(deliveryIntentId, undefined, context)
+          ? await findGatewayLifecycleNoticeOwner(deliveryIntentId, context)
           : null;
+      if (custody?.rejectionReason !== undefined) {
+        return skipNotice(custody.rejectionReason);
+      }
       const owned =
         delivered ||
         custody?.status === "pending" ||

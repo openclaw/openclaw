@@ -557,8 +557,9 @@ describe("restart sentinel notice recovery", () => {
   ])("retains the live thread owner through a $kind notice", async ({ kind, owner }) => {
     useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
     let endpoint = owner;
+    const prepareDeliveryThreadOwner = vi.fn(() => endpoint);
     const admit = vi.fn<NonNullable<ChannelMessageDurableFinalAdapter["admitDeferredDelivery"]>>(
-      () => ({ status: "allowed", deliveryThreadOwnerId: endpoint }),
+      () => ({ status: "allowed", prepareDeliveryThreadOwner }),
     );
     mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
       durableFinal: { admitDeferredDelivery: admit },
@@ -602,28 +603,97 @@ describe("restart sentinel notice recovery", () => {
       threadId: notice.threadId,
       phase: "live",
     });
+    expect(prepareDeliveryThreadOwner).toHaveBeenCalledOnce();
     expect(hooks.runMessageSending).toHaveBeenCalledOnce();
     const expected = { deliveryBindingsApplied: true, deliveryThreadOwnerId: owner };
     expect(observed).toMatchObject([expected, expected]);
   });
 
-  it("refuses a rejected notice before modifiers or queue publication", async () => {
+  it("settles a rejected notice before modifiers or queue publication", async () => {
     hooks.hasHooks.mockImplementation((name) => name === "message_sending");
+    const reject = vi.fn(() => ({
+      status: "permanent_rejection" as const,
+      reason: "unavailable account",
+    }));
     mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
-      durableFinal: {
-        admitDeferredDelivery: () => ({
-          status: "permanent_rejection",
-          reason: "unavailable account",
-        }),
-      },
+      durableFinal: { admitDeferredDelivery: reject },
     });
     const deliveryIntentId = "rejected-notice";
-    await expect(
-      enqueueRestartSentinelNotice({ ...noticeRequest(), deliveryIntentId }),
-    ).rejects.toThrow("unavailable account");
+    const notice = { ...noticeRequest(), deliveryIntentId };
+    const [first, waiting] = await Promise.all([
+      enqueueRestartSentinelNotice(notice),
+      enqueueRestartSentinelNotice(notice),
+    ]);
+    expect(first).toEqual({
+      id: deliveryIntentId,
+      created: false,
+      rejectionReason: "unavailable account",
+    });
+    expect(waiting).toEqual(first);
+    expect(reject).toHaveBeenCalledOnce();
+    expect(await queue.findDeliveryIntentOwner(deliveryIntentId)).toMatchObject({
+      namespace: "preparing",
+      status: "completed",
+    });
+    mocks.resolveOutboundChannelMessageAdapter.mockReset();
+    expect(await enqueueRestartSentinelNotice(notice)).toMatchObject({
+      id: deliveryIntentId,
+      created: false,
+      rejectionReason: expect.any(String),
+    });
     expect(hooks.runMessageSending).not.toHaveBeenCalled();
     expect(await queue.loadPendingDelivery(deliveryIntentId)).toBeNull();
+    expect(sendBatch).not.toHaveBeenCalled();
   });
+
+  it.each(["permanent", "transient"])(
+    "settles a %s update notice decision across gateway starts",
+    async (mode) => {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+      const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+      const run = runs.createUpdateRun({
+        trigger: "chat",
+        origin: {
+          deliveryContext: { channel: "matrix", to: "@owner:example.org", accountId: "default" },
+        },
+      });
+      runs.recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      const finished = runs.finishUpdateRun(run.runId, { status: "succeeded" });
+      const id = `update-run-finished:${run.runId}`;
+      const rejected = mode === "permanent";
+      mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => {
+            if (rejected) {
+              return { status: "permanent_rejection", reason: "account unavailable" };
+            }
+            throw new Error("temporary preparation failure");
+          },
+        },
+      });
+      const notify = await createUpdateRunNotifier(finished, () => cfg, {});
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: rejected });
+      expect(await queue.findDeliveryIntentOwner(id)).toMatchObject({
+        namespace: "preparing",
+        status: rejected ? "completed" : "pending",
+      });
+      expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
+        rejected ? false : undefined,
+      );
+      expect(sendBatch).not.toHaveBeenCalled();
+      mocks.resolveOutboundChannelMessageAdapter.mockReset();
+      sendBatch.mockImplementation(async (request) => {
+        await markAttempt(request);
+        return { status: "sent", results: [{ channel: "matrix", messageId: "notice" }] };
+      });
+      const restored = runs.getUpdateRun(run.runId)!;
+      const next = await createUpdateRunNotifier(restored, () => cfg, {});
+      expect(await next(restored, "finished")).toEqual({ delivered: !rejected, owned: true });
+      expect(sendBatch).toHaveBeenCalledTimes(rejected ? 0 : 1);
+      expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(!rejected);
+    },
+  );
 
   it("serializes stable notice preparation before modifiers can run twice", async () => {
     hooks.hasHooks.mockImplementation((name?: string) => name === "message_sending");

@@ -138,7 +138,10 @@ export async function prepareStructuredOutboundPayloadBatch(
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
   const threadOwnerId = params.transcriptRoute?.threadOwnerId;
-  const deliveryThreadOwnerId = options?.liveAdmission?.deliveryThreadOwnerId;
+  const deliveryThreadOwnerId =
+    threadOwnerId === undefined
+      ? options?.liveAdmission?.prepareDeliveryThreadOwner?.()
+      : undefined;
   const reply = normalizeOutboundReplyFacts(params);
   const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
   const createPlan = options?.admittedReasoning

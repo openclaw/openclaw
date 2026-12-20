@@ -275,22 +275,29 @@ export const telegramDurableFinalPolicy = {
       const target = parseTelegramTarget(to);
       const thread = resolveTelegramDeliveryThread(target, parseTelegramThreadId(threadId));
       if (thread.scope === "dm" || thread.scope === "forum") {
-        const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
-        const endpoint = telegramApiEndpointId(mergeTelegramAccountConfig(cfg, account).apiRoot);
-        if (thread.scope === "forum") {
-          return {
-            status: "allowed",
-            deliveryThreadOwnerId: telegramTopicOwnerId("forum", endpoint) ?? null,
-          };
-        }
-        const owner = telegramTopicOwnerId(
-          "dm",
-          endpoint,
-          resolveTelegramAccountBotId(cfg, account, "inspect"),
-        );
-        if (owner) {
-          return { status: "allowed", deliveryThreadOwnerId: owner };
-        }
+        return {
+          status: "allowed",
+          prepareDeliveryThreadOwner: () => {
+            const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
+            const endpoint = telegramApiEndpointId(
+              mergeTelegramAccountConfig(cfg, account).apiRoot,
+            );
+            if (thread.scope === "forum") {
+              return telegramTopicOwnerId("forum", endpoint) ?? null;
+            }
+            const owner = telegramTopicOwnerId(
+              "dm",
+              endpoint,
+              resolveTelegramAccountBotId(cfg, account, "inspect"),
+            );
+            if (!owner) {
+              throw new Error(
+                "Cannot verify the Telegram bot for this private topic. Restore the account credential and retry.",
+              );
+            }
+            return owner;
+          },
+        };
       }
     }
     if (

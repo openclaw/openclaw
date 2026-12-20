@@ -732,6 +732,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     it.each([
       ["public forum", "-1001:topic:89", null],
       ["ordinary group", "-1001", undefined],
+      ["ordinary private chat", "123", undefined],
       ["channel inbox", "-1001:direct-topic:89", undefined],
     ] as const)("selects the delivery owner for a %s", (_, to, owner) => {
       const admission = telegramDurableFinalPolicy.admitDeferredDelivery({
@@ -740,10 +741,57 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         to,
         phase: "live",
       });
-      expect(admission).toStrictEqual({
-        status: "allowed",
-        ...(owner !== undefined && { deliveryThreadOwnerId: owner }),
+      expect(admission.status).toBe("allowed");
+      if (owner === undefined) {
+        expect(admission).toStrictEqual({ status: "allowed" });
+      } else {
+        assert("prepareDeliveryThreadOwner" in admission && admission.prepareDeliveryThreadOwner);
+        expect(admission.prepareDeliveryThreadOwner()).toBe(owner);
+      }
+    });
+
+    it.each([
+      ["embedded", "123:topic:89", undefined],
+      ["split", "123", 89],
+    ] as const)("refuses to prepare an unverified private topic (%s)", async (_, to, threadId) => {
+      const tokenFile = path.join(
+        mediaDir,
+        "unavailable-" + (threadId ? "split" : "embedded") + ".bot",
+      );
+      actionCfg.channels = { telegram: { apiRoot: cfg.channels.telegram.apiRoot, tokenFile } };
+      const registry = telegramRegistry();
+      const rewrite = vi.fn(() => ({ payload: { text: "Ready" } }));
+      addTestHook({
+        registry,
+        pluginId: "edit",
+        hookName: "reply_payload_sending",
+        handler: rewrite,
       });
+      initializeGlobalHookRunner(registry);
+      const result = await sendDurableMessageBatch({
+        cfg: actionCfg,
+        channel: "telegram",
+        accountId: "default",
+        to,
+        threadId,
+        replyPayloadSendingHook: {
+          kind: "final",
+          channel: "telegram",
+          context: { channelId: "telegram", accountId: "default", conversationId: to },
+        },
+        payloads: [{ text: "Private" }],
+      });
+      expect(result).toMatchObject({
+        status: "failed",
+        error: expect.objectContaining({
+          message: expect.stringContaining("Cannot verify the Telegram bot"),
+        }),
+      });
+      expect(rewrite).not.toHaveBeenCalled();
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      await fs.writeFile(tokenFile, "654321:replacement", { mode: 0o600 });
+      await drainRecap();
+      expect(requests).toEqual([]);
     });
 
     it.each([

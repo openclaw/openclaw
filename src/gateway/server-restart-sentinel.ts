@@ -283,10 +283,13 @@ async function loadRestartSentinelStartupTask(params: {
       threadId: sessionKey ? payload.threadId : undefined,
     });
     queueContext.admission.assertCurrent();
-    if (target.kind === "none") {
-      await recordUpdateRunNoticeSkipped(updateRunId, target.reason, env);
+    const skipNotice = async (reason: string) => {
+      await recordUpdateRunNoticeSkipped(updateRunId, reason, env);
       await clearRestartSentinelIfRevision(sentinelRevision, env);
       return { status: "ran" as const };
+    };
+    if (target.kind === "none") {
+      return skipNotice(target.reason);
     }
     const noticeMessage = updateRun
       ? (renderUpdateRunNotice(
@@ -338,6 +341,9 @@ async function loadRestartSentinelStartupTask(params: {
         },
         noticeContext,
       );
+      if (queuedNotice.rejectionReason !== undefined) {
+        return skipNotice(queuedNotice.rejectionReason);
+      }
       noticeQueueId = queuedNotice.id;
       noticeQueueCreated = queuedNotice.created;
     }

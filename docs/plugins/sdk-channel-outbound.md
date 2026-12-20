@@ -602,6 +602,13 @@ other asynchronous I/O. Contract tests should exercise both phases and both
 result variants through `ChannelMessageDurableFinalAdapter` from
 `openclaw/plugin-sdk/channel-outbound`.
 
+When a thread belongs to a particular bot or endpoint, an allowed live result
+can return `prepareDeliveryThreadOwner`. Core runs this callback during fresh
+batch preparation only when the route has no owner. Resolve the configured
+identity there, before message hooks. Return a non-secret ID, or `null` for
+a verified default endpoint. Throw if identity is required and unavailable.
+Recovery uses the saved owner without calling this callback again.
+
 ## Compatibility dispatch
 
 Assemble inbound reply dispatch through `dispatchChannelInboundReply(...)`
