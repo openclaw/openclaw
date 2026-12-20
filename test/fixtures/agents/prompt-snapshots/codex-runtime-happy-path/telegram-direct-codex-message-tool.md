@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26259
   },
   "openClawBaseInstructions": {
-    "chars": 6226,
-    "roughTokens": 1557
+    "chars": 6229,
+    "roughTokens": 1558
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11783,
-    "roughTokens": 2946
+    "chars": 11786,
+    "roughTokens": 2947
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116819,
-    "roughTokens": 29205
+    "chars": 116822,
+    "roughTokens": 29206
   },
   "userInputText": {
     "chars": 879,
@@ -321,10 +321,10 @@ The `/openclaw` rescue command runs supported commands only, so do not send user
 Updates: when an owner asks, use the serving installation's own procedure (docs: install/updating, "From chat") and keep its install method. Owners can also send `/update` in chat. `gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Only clean up on explicit request. Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.
 
 ## Documentation
-Docs: https://docs.openclaw.ai
+Docs: https://docs.openclaw.ai (dev branch)
 Source: https://github.com/openclaw/openclaw
 Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).
-OpenClaw behavior: read the docs mirror first when a web tool exists, then the GitHub source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.
+OpenClaw behavior: read the Docs URL first when a web tool exists, then the Source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.
 Config fields: `gateway(config.schema.lookup)` when exposed, otherwise docs/gateway/configuration(-reference).md.
 A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check `session_status` with `capabilities=true`, then the docs index https://docs.openclaw.ai/llms.txt. Diagnose with `openclaw status` when possible.
 
