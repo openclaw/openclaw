@@ -166,6 +166,17 @@ function PeoplePicker(props: {
   );
 }
 
+function usePickerDetail(people: () => readonly RoleProfile[]) {
+  const byName = createMemo(() => Map.groupBy(people(), profileLabel));
+  return (profile: RoleProfile, detail: string) => {
+    const login = profile.githubIdentity?.login;
+    const label = profileLabel(profile);
+    return login && login !== label && (byName().get(label)?.length ?? 0) > 1
+      ? "@" + login + " · " + detail
+      : detail;
+  };
+}
+
 function selection() {
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   return {
@@ -308,6 +319,7 @@ function DuplicateRoleDialog(props: DialogProps) {
   const definition = () =>
     props.roles.catalog().roles.find((role) => role.name === props.role)?.definition;
   const people = () => props.roles.people().get(props.role) ?? [];
+  const detail = usePickerDetail(people);
   const move = selection();
   return (
     <Frame
@@ -341,7 +353,7 @@ function DuplicateRoleDialog(props: DialogProps) {
             people={people()}
             selected={move.selected()}
             disabled={() => false}
-            detail={() => props.role}
+            detail={(profile) => detail(profile, props.role)}
             onToggle={move.toggle}
           />
           <p class="roles-hint">{t("rolesPage.moveHint")}</p>
@@ -545,6 +557,7 @@ function MakePermanentDialog(
 
 function AssignPeopleDialog(props: DialogProps) {
   const [query, setQuery] = createSignal("");
+  const detail = usePickerDetail(() => props.roles.profiles());
   const picked = selection();
   const people = createMemo(() => {
     const needle = query().trim().toLowerCase();
@@ -594,9 +607,12 @@ function AssignPeopleDialog(props: DialogProps) {
         selected={picked.selected()}
         disabled={(profile) => profile.effectiveRole === props.role}
         detail={(profile) =>
-          profile.effectiveRole === props.role
-            ? t("rolesPage.alreadyHasRole", { role: props.role })
-            : (profile.effectiveRole ?? "") + " → " + props.role
+          detail(
+            profile,
+            profile.effectiveRole === props.role
+              ? t("rolesPage.alreadyHasRole", { role: props.role })
+              : (profile.effectiveRole ?? "") + " → " + props.role,
+          )
         }
         onToggle={picked.toggle}
       />
@@ -701,6 +717,7 @@ function DeleteRoleDialog(props: DialogProps) {
 
 function EnableDefaultDialog(props: DialogProps) {
   const plan = createMemo(() => planAdminRole(props.roles.catalog()));
+  const detail = usePickerDetail(() => props.roles.profiles());
   const self = () => props.roles.selfProfileId();
   const isAdmin = (profile: RoleProfile) => profile.effectiveRole === plan()?.name;
   const picked = selection();
@@ -787,11 +804,14 @@ function EnableDefaultDialog(props: DialogProps) {
               selected={picked.selected()}
               disabled={(profile) => isAdmin(profile) || profile.id === self()}
               detail={(profile) =>
-                isAdmin(profile)
-                  ? t("rolesPage.alreadyHasRole", { role: admin().name })
-                  : profile.id === self()
-                    ? t("rolesPage.enableDefaultYou", { role: admin().name })
-                    : (profile.effectiveRole ?? props.role) + " → " + admin().name
+                detail(
+                  profile,
+                  isAdmin(profile)
+                    ? t("rolesPage.alreadyHasRole", { role: admin().name })
+                    : profile.id === self()
+                      ? t("rolesPage.enableDefaultYou", { role: admin().name })
+                      : (profile.effectiveRole ?? props.role) + " → " + admin().name,
+                )
               }
               onToggle={picked.toggle}
             />

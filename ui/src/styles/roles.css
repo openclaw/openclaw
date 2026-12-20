@@ -369,6 +369,14 @@
   color: var(--text-strong);
 }
 
+.settings-page .roles-picker__row {
+  overflow-wrap: anywhere;
+}
+
+.settings-page .roles-picker__name {
+  flex-basis: auto;
+}
+
 @media (max-width: 640px) {
   .roles-summary,
   .roles-presets {

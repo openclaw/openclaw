@@ -5,7 +5,7 @@ import { SettingsDrafts } from "../../lib/config/settings-drafts.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { profilesByRole, readRoleCatalog, type RoleDefinition } from "./role-catalog.ts";
-import { RoleDialogs } from "./role-dialogs.tsx";
+import { RoleDialogs, type RoleDialog } from "./role-dialogs.tsx";
 import type { RoleProfile, RolesState } from "./use-roles.ts";
 
 registerEnglishCatalog(registerRolesEnglish);
@@ -15,11 +15,11 @@ function unexpectedRequest(): never {
   throw new Error("The dialog must not write before submit");
 }
 
-it("offers a retry when people can't be read instead of loading forever", () => {
+function mountDialog(dialog: RoleDialog) {
   const [people, setPeople] = createSignal<readonly RoleProfile[] | null>(null);
   const reloadPeople = vi.fn(async () => {});
   const writer: RoleDefinition = { sessions: { others: "none" }, agents: "*", scopes: [] };
-  const { container } = mountSolid(() => {
+  const view = mountSolid(() => {
     const drafts = new SettingsDrafts<RoleDefinition>(noop);
     const profiles = createMemo<readonly RoleProfile[]>(() => people() ?? []);
     const roles: RolesState = {
@@ -46,21 +46,55 @@ it("offers a retry when people can't be read instead of loading forever", () => 
       patch: unexpectedRequest,
       assign: unexpectedRequest,
     };
-    return (
-      <RoleDialogs
-        roles={roles}
-        dialog={{
-          kind: "make-permanent",
-          person: "carol",
-          tools: ["write"],
-          clear: unexpectedRequest,
-        }}
-        onClose={noop}
-        onOpen={noop}
-      />
-    );
+    return <RoleDialogs roles={roles} dialog={dialog} onClose={noop} onOpen={noop} />;
   });
   flush();
+  return { ...view, setPeople, reloadPeople };
+}
+
+it("keeps same-name accounts identifiable through role selection and search", () => {
+  const view = mountDialog({ kind: "assign", role: "writer" });
+  view.setPeople(
+    ["jordan-design", "jordan-infra", "maya"].map((login) => ({
+      id: "profile-" + login,
+      displayName: login === "maya" ? "Maya Chen" : "Jordan Lee",
+      avatarMime: null,
+      mergedInto: null,
+      createdAt: 1,
+      updatedAt: 1,
+      emails: [],
+      githubIdentity: {
+        login,
+        profileUrl: "https://example.test/" + login,
+        avatarUrl: "https://example.test/avatar/" + login,
+      },
+      hasAvatar: false,
+      effectiveRole: "reader",
+    })),
+  );
+  flush();
+  const search = view.getByRole<HTMLInputElement>("searchbox");
+  const filter = (value: string) => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+  };
+  filter("jordan-infra");
+  view.getByRole("checkbox", { name: /Jordan Lee.*@jordan-infra/ }).click();
+  flush();
+  filter("");
+  expect(view.getByRole("checkbox", { name: /@jordan-infra/, checked: true })).toBeDefined();
+  expect(view.getByRole("checkbox", { name: /@jordan-design/, checked: false })).toBeDefined();
+  expect(view.getByRole("checkbox", { name: /^Maya Chen\s*reader → writer$/ })).toBeDefined();
+});
+
+it("offers a retry when people can't be read instead of loading forever", () => {
+  const { container, setPeople, reloadPeople } = mountDialog({
+    kind: "make-permanent",
+    person: "carol",
+    tools: ["write"],
+    clear: unexpectedRequest,
+  });
   const text = () => container.textContent ?? "";
   const submit = () =>
     Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
