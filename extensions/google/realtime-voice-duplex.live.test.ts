@@ -37,8 +37,8 @@ it.runIf(isLiveTestEnabled() && Boolean(apiKey))(
         errors.push(new Error("Unexpected Gemini Live Duplex tool call"));
         return;
       }
-      void Promise.resolve(bridge.submitToolResult(callId, { meeting_code: code })).catch(
-        (error: Error) => errors.push(error),
+      void Promise.resolve(bridge.submitToolResult(callId, { meeting_code: code })).catch(() =>
+        errors.push(new Error("Gemini Live Duplex tool result could not be sent")),
       );
     });
     const bridge: RealtimeVoiceBridge = buildGoogleRealtimeVoiceProvider().createBridge({
@@ -78,8 +78,9 @@ it.runIf(isLiveTestEnabled() && Boolean(apiKey))(
       bridge.sendAudio(speech.audioBuffer);
       await vi.waitFor(
         () => {
-          if (errors.length) {
-            throw errors[0];
+          const error = errors.at(0);
+          if (error) {
+            throw error;
           }
           expect({ heard, answered, audible }).toEqual({
             heard: true,

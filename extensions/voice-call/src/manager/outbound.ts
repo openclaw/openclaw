@@ -167,8 +167,6 @@ export async function initiateCall(
 
   ctx.pendingCallAdmissions.add(callId);
   try {
-    // Reserve capacity during lookup, but reject unsupported speech before persisting or dialing.
-    // Notify announcements belong to the carrier and never need this model capability.
     const hasOpening = Boolean(initialMessage?.trim());
     if (
       mode === "conversation" &&

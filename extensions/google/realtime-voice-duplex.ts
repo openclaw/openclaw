@@ -288,7 +288,9 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       .catch((cause: unknown) => this.fail(safeDuplexError(cause)));
   }
 
-  private receive(event: GoogleDuplexEvent): void {
+  private receive(
+    event: Extract<GoogleDuplexEvent, { event_type: `output.${string}` | "function_call" }>,
+  ): void {
     switch (event.event_type) {
       case "output.audio.append": {
         const data = event.data && canonicalizeGoogleProviderBase64(event.data);
