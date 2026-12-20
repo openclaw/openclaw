@@ -150,14 +150,16 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           await page.evaluate(() => {
             document.body.insertAdjacentHTML(
               "beforeend",
-              '<input name="shipping" value="123 Main St"><input name="otp" value="654321">',
+              '<input name="passengerName" value="Test traveler"><input name="shipping" value="123 Main St"><input name="otp" value="654321">',
             );
           });
           await page.locator("[name=pass]").fill("secret-pw");
+          await page.locator("[name=pass]").evaluate((input) => input.setAttribute("type", "text"));
           await clearLoginInputs(login.tab);
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
           expect(await page.locator("[name=otp]").inputValue()).toBe("");
           expect(await page.locator("[name=shipping]").inputValue()).toBe("123 Main St");
+          expect(await page.locator("[name=passengerName]").inputValue()).toBe("Test traveler");
 
           await page.goto(`http://127.0.0.1:${port}/login`);
           expect(await submit()).toEqual({ readyToCheck: true });

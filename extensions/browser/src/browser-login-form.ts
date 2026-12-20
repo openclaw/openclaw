@@ -13,6 +13,7 @@ import {
   withPageNavigationRequestGuard,
 } from "./browser/pw-session.js";
 import { stopTraceForPrivateEntry } from "./browser/pw-tools-core.trace.js";
+import { SNAPSHOT_FIELD_POLICY } from "./browser/sensitive-field-values.js";
 
 const logger = createSubsystemLogger("browser");
 
@@ -25,8 +26,7 @@ const submissionSchema = z.strictObject({
 const POST_LOGIN_BLOCKER_SELECTOR =
   'input[type="password"]:visible, input[autocomplete~="one-time-code"]:visible, input[name="otp" i]:visible, input[name="code" i]:visible, input[name="totp" i]:visible, [role="alert"]:visible';
 
-const SENSITIVE_INPUT_SELECTOR =
-  'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[autocomplete~="one-time-code"], input[name*="pass" i], input[name="totp" i], input[name="otp" i], input[name="code" i]:is([type="tel"],[type="number"],[inputmode="numeric"],[maxlength])';
+const SENSITIVE_INPUT_SELECTOR = `input[type="password"], input[${SNAPSHOT_FIELD_POLICY.passwordMarker}], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[autocomplete~="one-time-code"], input[name="pass" i], input[name*="password" i], input[name*="passwd" i], input[name*="passcode" i], input[name*="passphrase" i], input[name="totp" i], input[name="otp" i], input[name="code" i]:is([type="tel"],[type="number"],[inputmode="numeric"],[maxlength])`;
 
 function interactWithLoginForm(params: {
   origin: string;
