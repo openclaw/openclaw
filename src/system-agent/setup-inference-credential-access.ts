@@ -22,6 +22,7 @@ import type {
   AuthProfileCredential,
   PreparedAuthProfileStoreOwner,
 } from "../agents/auth-profiles/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { isMissingSecretRefResolutionError } from "../secrets/resolve-errors.js";
 import {
@@ -29,22 +30,19 @@ import {
   throwIfSetupInferenceCancelled,
   type ActivateSetupInferenceResult,
   type StageContext,
-  type StagedCandidate,
 } from "./setup-inference-core.js";
 export type SetupCredentialActivationReceipt = {
   rollback: () => Promise<void>;
   assertCurrent: () => void;
 };
 
-export async function withPreparedSetupCredentialAccess(
+export async function withPreparedSetupCredentialAccess<T>(
   ctx: StageContext,
-  staged: StagedCandidate,
+  config: OpenClawConfig,
   profileId: string,
-  verify: (runtimeCredential?: SetupRuntimeCredential) => Promise<ActivateSetupInferenceResult>,
-  failure: (
-    result: Extract<ActivateSetupInferenceResult, { ok: false }>,
-  ) => ActivateSetupInferenceResult,
-): Promise<ActivateSetupInferenceResult> {
+  verify: (runtimeCredential?: SetupRuntimeCredential) => Promise<T>,
+  failure: (result: Extract<ActivateSetupInferenceResult, { ok: false }>) => T,
+): Promise<T> {
   const { params } = ctx;
   const access = { profileId, agentDir: ctx.agentDir, signal: params.signal };
   return await withSetupCredentialAccess(access, async () => {
@@ -57,7 +55,7 @@ export async function withPreparedSetupCredentialAccess(
         : credential?.type === "token"
           ? (credential.tokenRef ?? credential.token)
           : undefined;
-    const ref = parseSecretRef(refInput, staged.config.secrets?.defaults);
+    const ref = parseSecretRef(refInput, config.secrets?.defaults);
     if (!credential || !ref) {
       return await verify();
     }
@@ -74,7 +72,7 @@ export async function withPreparedSetupCredentialAccess(
     let prepared: Awaited<ReturnType<typeof prepareSecretsRuntimeSnapshot>>;
     try {
       prepared = await prepareSecretsRuntimeSnapshot({
-        config: staged.config,
+        config,
         agentDirs: [ctx.agentDir],
         includeConfigRefs: false,
         loadAuthStore: () => ({ version: 1, profiles: { [profileId]: structuredClone(source) } }),

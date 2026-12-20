@@ -162,6 +162,8 @@ provider-local `id` (no `llmman/` prefix).
 If discovery fails, OpenClaw keeps the last successful list. A successful empty
 response clears it.
 
+When you save a key before any model is pulled, the key is kept and the check reports that the server has no model yet. Pull one from the **Pull a model** section in **Settings > Models**, or run `llmman pull <model>`, then use **Test access**. A rejected listing keeps the key and asks you to check the key and any request authentication configured for llmman.
+
 | Behavior     | Detail                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Model ids    | Short (`qwen3.8`, `qwen3.5:9b`), Hugging Face (`unsloth/Qwen3.5-0.8B-GGUF`), or fully qualified (`docker.io/ai/qwen3.8:latest`)             |

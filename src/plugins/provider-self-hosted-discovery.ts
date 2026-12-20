@@ -620,6 +620,18 @@ export async function discoverOpenAICompatibleLocalModels(
   return models;
 }
 
+export function isSelfHostedDiscoverySkippedByConfig(
+  config: OpenClawConfig,
+  providerId: string,
+): boolean {
+  return (
+    resolveMergedModelProviderEntry(config, providerId) !== undefined &&
+    !parseConfiguredModelVisibilityEntries({ cfg: config }).providerWildcards.has(
+      normalizeProviderId(providerId),
+    )
+  );
+}
+
 export type SelfHostedModelListingStatus = "ready" | "failed";
 
 export async function discoverOpenAICompatibleSelfHostedProvider<
@@ -634,14 +646,11 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
   }) => Promise<T>;
   listing?: () => SelfHostedModelListingStatus | undefined;
 }): Promise<{ provider: T & { apiKey: string }; outcomes?: ProviderCatalogOutcome[] } | null> {
+  if (isSelfHostedDiscoverySkippedByConfig(params.ctx.config, params.providerId)) {
+    return null;
+  }
   const configuredEntry = resolveMergedModelProviderEntry(params.ctx.config, params.providerId);
   const configuredBaseUrl = normalizeOptionalString(configuredEntry?.providerConfig.baseUrl);
-  if (configuredEntry) {
-    const visibility = parseConfiguredModelVisibilityEntries({ cfg: params.ctx.config });
-    if (!visibility.providerWildcards.has(normalizeProviderId(params.providerId))) {
-      return null;
-    }
-  }
   const { apiKey, discoveryApiKey } = params.ctx.resolveProviderApiKey(params.providerId);
   if (!apiKey) {
     return null;

@@ -4,9 +4,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { loadSelectedProviderAccountCatalog } from "../agents/models-config.providers.catalog-context.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
+import { buildProbeCandidateMap, selectProbeModel } from "../commands/models/list.probe.models.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUtilityModelSeparationError } from "../config/utility-model-separation-migration.js";
@@ -22,6 +26,7 @@ import {
 } from "../plugins/provider-auth-choices.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
+import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
@@ -43,6 +48,7 @@ import {
   throwIfSetupInferenceCancelled,
   waitForProviderAuth,
 } from "./setup-inference-core.js";
+import { withPreparedSetupCredentialAccess } from "./setup-inference-credential-access.js";
 import { prepareCustomSetupCredentials } from "./setup-inference-custom.js";
 import {
   mergeSavedSetupInferenceConfig,
@@ -305,6 +311,119 @@ async function stagePreparedCandidate(
   };
 }
 
+function configuredSetupModelRefs(cfg: OpenClawConfig, agentId: string, provider: string) {
+  const declared = Object.entries(cfg.models?.providers ?? {})
+    .filter(([id]) => normalizeProviderId(id) === provider)
+    .flatMap(([, entry]) => (entry.models ?? []).map((model) => `${provider}/${model.id}`));
+  const allowed = Object.keys(cfg.agents?.defaults?.models ?? {}).filter(
+    (ref) => !ref.endsWith("/*"),
+  );
+  return [resolveAgentEffectiveModelPrimary(cfg, agentId) ?? "", ...declared, ...allowed];
+}
+
+async function selectSavedCredentialModel(
+  ctx: StageContext,
+  params: {
+    profileId: string;
+    credential: AuthProfileCredential;
+    plugin: ProviderPlugin;
+    provider: string;
+    label: string;
+  },
+): Promise<{ modelRef: string } | StageFailure> {
+  const provider = normalizeProviderId(params.provider);
+  const candidates = buildProbeCandidateMap(
+    configuredSetupModelRefs(ctx.cfg, ctx.routeAgentId, provider),
+  );
+  const toRef = (model: { provider: string; model: string }) => `${model.provider}/${model.model}`;
+  const configured = selectProbeModel({ provider, candidates, catalog: [] });
+  if (configured) {
+    return { modelRef: toRef(configured) };
+  }
+  return await withPreparedSetupCredentialAccess<{ modelRef: string } | StageFailure>(
+    ctx,
+    ctx.cfg,
+    params.profileId,
+    async (runtimeCredential) => {
+      const authStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir);
+      const saved = runtimeCredential?.materialized ?? params.credential;
+      let rows: readonly ModelDefinitionConfig[] = [];
+      let outcomes: readonly ProviderCatalogOutcome[] = [];
+      let failed = false;
+      try {
+        outcomes = await loadSelectedProviderAccountCatalog({
+          provider: params.plugin,
+          providerId: provider,
+          profileId: params.profileId,
+          authStore: {
+            ...authStore,
+            profiles: { ...authStore.profiles, [params.profileId]: saved },
+          },
+          config: ctx.cfg,
+          agentDir: ctx.agentDir,
+          workspaceDir: ctx.workspace,
+          refresh: true,
+          isCurrent: () => !ctx.params.signal?.aborted,
+          assertCurrent: () => throwIfSetupInferenceCancelled(ctx.params),
+          onUnscopedFailure: () => {
+            failed = true;
+          },
+          onProviders: (providers) => {
+            rows = providers[provider]?.models ?? [];
+          },
+        });
+      } catch {
+        throwIfSetupInferenceCancelled(ctx.params);
+        failed = true;
+      }
+      throwIfSetupInferenceCancelled(ctx.params);
+      const selected = selectProbeModel({
+        provider,
+        candidates,
+        catalog: rows
+          .filter(
+            (model) =>
+              model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
+          )
+          .map(({ id }) => ({ provider, id })),
+        config: ctx.cfg,
+        profile: params.credential,
+      });
+      if (selected) {
+        return { modelRef: toRef(selected) };
+      }
+      const own = outcomes.filter(
+        (outcome) =>
+          normalizeProviderId(outcome.provider) === provider &&
+          outcome.profileId === params.profileId,
+      );
+      const docsPath = params.plugin.docsPath;
+      const docs = docsPath
+        ? ` See https://docs.openclaw.ai${docsPath.startsWith("/") ? "" : "/"}${docsPath}.`
+        : "";
+      if (own.some((outcome) => outcome.status === "auth-rejected")) {
+        return {
+          error: `${params.label} rejected the model list request. Your key is saved. Check the key and any request authentication configured for ${params.label}.`,
+        };
+      }
+      const { isSelfHostedDiscoverySkippedByConfig } =
+        await import("../plugins/provider-self-hosted-discovery.js");
+      if (!failed && own.length === 0 && isSelfHostedDiscoverySkippedByConfig(ctx.cfg, provider)) {
+        return {
+          error: `OpenClaw found no declared model for ${params.label} and model discovery is off for it. Declare a model for the provider or turn on model discovery.${docs}`,
+        };
+      }
+      if (!own.some((outcome) => outcome.status === "ready")) {
+        return {
+          error: `OpenClaw could not list models from ${params.label}. Check that its server is running and reachable.`,
+        };
+      }
+      return { error: `${params.label} has no model available yet. Add one on its server.${docs}` };
+    },
+    ({ status, error }) => ({ status, error }),
+  );
+}
+
 export async function stageSavedAuthCandidate(
   ctx: StageContext,
   profileId: string,
@@ -343,7 +462,22 @@ export async function stageSavedAuthCandidate(
           "Choose this provider's endpoint and model again. Your saved sign-in is still available.",
       };
     }
-    const modelRef = saved?.modelRef ?? loaded?.method.starterModel;
+    let modelRef = saved?.modelRef ?? loaded?.method.starterModel;
+    let autoSelected = false;
+    if (!modelRef && loaded && !ctx.params.modelRef?.trim()) {
+      const selected = await selectSavedCredentialModel(ctx, {
+        profileId,
+        credential,
+        plugin: loaded.provider,
+        provider: choice?.providerId ?? loaded.provider.id,
+        label: loaded.provider.label,
+      });
+      if ("error" in selected) {
+        return selected;
+      }
+      modelRef = selected.modelRef;
+      autoSelected = true;
+    }
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
       ? validateConfigObjectRaw(
@@ -368,7 +502,7 @@ export async function stageSavedAuthCandidate(
       }
     }
     ctx.effects.credentialsSaved = true;
-    return await stagePreparedCandidate(ctx, {
+    const staged = await stagePreparedCandidate(ctx, {
       result: { profiles: [{ profileId, credential }], defaultModel: modelRef },
       config,
       credentialState: "saved",
@@ -378,6 +512,7 @@ export async function stageSavedAuthCandidate(
       agentRuntimeId: saved?.agentRuntimeId,
       pendingPluginInstalls: config.plugins?.installs,
     });
+    return autoSelected && !("error" in staged) ? { ...staged, autoSelectedModel: true } : staged;
   };
   return choice
     ? withSetupProviderAuthMethod({ ...ctx, choice, activation: ctx.params }, materialize)

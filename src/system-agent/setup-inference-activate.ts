@@ -329,7 +329,7 @@ async function activateCandidate(
   }
   return await withPreparedSetupCredentialAccess(
     ctx,
-    staged,
+    staged.config,
     staged.authProfileId,
     verify,
     failure,
@@ -518,6 +518,14 @@ async function verifyAndActivateCandidate(
         describeClaudeCliAuthFailure(route.runConfig, error, params.signal),
       );
       return failure({ ...verification, ...diagnosis });
+    }
+    if (staged.autoSelectedModel && verification.status === "auth") {
+      return failure({
+        ok: false,
+        status: "unavailable",
+        error:
+          "The connection check was rejected for the model OpenClaw picked. Your key is saved. Check the key and any request authentication configured for this provider.",
+      });
     }
     return failure(verification);
   }
