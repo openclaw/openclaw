@@ -389,7 +389,9 @@ function resolveConfiguredOpenRouterCompatFreeRef(
   return null;
 }
 
-function resolveConfiguredOpenRouterCompatAlias(params: ParseModelRefParams): ModelRef | null {
+export function resolveConfiguredOpenRouterCompatAlias(
+  params: ParseModelRefParams,
+): ModelRef | null {
   const normalized = normalizeLowercaseStringOrEmpty(params.raw);
   if (normalized === "openrouter:auto") {
     return normalizeModelRef("openrouter", "auto", params);
