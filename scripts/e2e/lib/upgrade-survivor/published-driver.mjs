@@ -164,6 +164,7 @@ function describeLinkedRoot() {
 
 async function run(name, command, args, allowFailure = false, commandEnv = env) {
   const started = Date.now();
+  const elapsedStart = performance.now();
   const diagnostic = name === "recorded-run" || name === "stop-service";
   const deadline = diagnostic ? cellDeadline - 5_000 : workDeadline;
   const cap = name === "recorded-run" ? 20_000 : name === "stop-service" ? 5_000 : Infinity;
@@ -207,10 +208,11 @@ async function run(name, command, args, allowFailure = false, commandEnv = env) 
     fs.closeSync(err);
   }
   const exitCode = failure?.code === "ETIMEDOUT" ? 124 : result.exitCode || 1;
-  console.log(`${name}: exit=${result.status} durationMs=${Date.now() - started}`);
+  const durationMs = Math.round(performance.now() - elapsedStart);
+  console.log(`${name}: exit=${result.status} durationMs=${durationMs}`);
   writeJson(`${name}-exit`, {
     ...result,
-    durationMs: Date.now() - started,
+    durationMs,
     error: failure ? String(failure) : undefined,
     code: failure?.code,
     processTreeState: hasUnjoinedWork(failure) ? "unjoined" : "terminated",
