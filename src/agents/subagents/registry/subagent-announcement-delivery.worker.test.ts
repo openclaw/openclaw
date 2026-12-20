@@ -448,7 +448,7 @@ it.each([
   },
 );
 
-it.each(["idle", "active child", "pending descendant"] as const)(
+it.each(["idle", "active child", "pending descendant", "late descendant"] as const)(
   "recovers a delivered announcement after its committed native receipt is unreadable (%s)",
   async (mode) => {
     const run = await registerCompletion("uncertain-announcement-receipt", {
@@ -467,12 +467,21 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       return active;
     });
     const completed = createDeferred<unknown>();
+    const deletePrepared = createDeferred();
+    const releaseDelete = createDeferred();
+    const deletions: Array<(typeof fixture.gateway.mock.calls)[number][0]> = [];
     let deleteDispatchedAt: number | undefined;
     const gateway = fixture.gateway.getMockImplementation()!;
     fixture.gateway.mockImplementation(async (request) => {
       if (request.method === "sessions.delete") {
+        await request.prepareDispatchCurrent?.();
+        if (mode === "late descendant" && !descendant) {
+          deletePrepared.resolve();
+          await releaseDelete.promise;
+        }
         deleteDispatchedAt = storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt;
         request.assertDispatchCurrent?.();
+        deletions.push(request);
         return {};
       }
       return gateway(request);
@@ -563,6 +572,18 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       await vi.waitFor(() => expect(currentRun(run.runId)?.delivery?.status).toBe("delivered"), {
         timeout: 10_000,
       });
+      if (mode === "late descendant") {
+        await withTestTimeout(
+          deletePrepared.promise,
+          30_000,
+          "delete did not reach its effect check",
+        );
+        descendant = await registerCompletion("late-pending-descendant", {
+          requesterSessionKey: run.childSessionKey,
+          expectsCompletionMessage: false,
+        });
+        releaseDelete.resolve();
+      }
       if (mode !== "idle") {
         if (activeChild) {
           await busyChildChecked.promise;
@@ -570,9 +591,7 @@ it.each(["idle", "active child", "pending descendant"] as const)(
         await fixture.settle();
         expect(currentRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
         expect(storedAnnouncement(run.runId)).toBeDefined();
-        expect(
-          fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
-        ).toBe(false);
+        expect(deletions).toHaveLength(0);
         if (activeChild) {
           await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
           activeChild = undefined;
@@ -588,9 +607,6 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       });
       await fixture.settle();
       expect(storedAnnouncement(run.runId)).toBeUndefined();
-      const deletions = fixture.gateway.mock.calls
-        .map(([request]) => request)
-        .filter((request) => request.method === "sessions.delete");
       expect(deletions).toHaveLength(1);
       expect(deletions[0]?.params).toMatchObject({
         key: run.childSessionKey,
@@ -603,6 +619,7 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       expect(fixture.announce).toHaveBeenCalledOnce();
     } finally {
       releaseReadback.resolve();
+      releaseDelete.resolve();
       worker.mockRestore();
       if (activeChild) {
         await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
@@ -613,6 +630,78 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       await fixture.settle();
       await closeOpenClawStateDatabaseAsync();
       await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    }
+  },
+);
+
+it.each([false, true])(
+  "preserves child yield after a pre-dispatch deletion deferral (prior marker=%s)",
+  async (priorMarker) => {
+    const run = await registerCompletion("deferred-child-delete", { cleanup: "delete" });
+    const marker = priorMarker ? 123 : undefined;
+    await updateRun(run.runId, (entry) => {
+      entry.execution = {
+        ...entry.execution,
+        status: "terminal",
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      };
+      entry.delivery = { status: "delivered", deliveredAt: Date.now() };
+      entry.deleteCleanupDispatchedAt = marker;
+    });
+    const active = createEmbeddedRunHandle();
+    const { ready, release, worker } = holdAnnouncementCommand(
+      (command) =>
+        !priorMarker &&
+        isSubagentRegistryWriteCommand(command) &&
+        command.input.values.some(
+          (row) =>
+            row.run_id === run.runId &&
+            rowToSubagentRunRecord(row)?.deleteCleanupDispatchedAt !== undefined,
+        ),
+    );
+    let attached = false;
+    const gateway = fixture.gateway.getMockImplementation()!;
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method === "sessions.delete") {
+        await request.prepareDispatchCurrent?.();
+        request.assertDispatchCurrent?.();
+        return {};
+      }
+      return gateway(request);
+    });
+    try {
+      if (priorMarker) {
+        attachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey);
+        attached = true;
+      }
+      resumeSubagentRun(run.runId);
+      if (!priorMarker) {
+        await withTestTimeout(ready.promise, 10_000, "deletion marker did not reach the worker");
+        attachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey);
+        attached = true;
+        release.resolve();
+      }
+      await vi.waitFor(
+        () => expect(storedAnnouncement(run.runId)).toMatchObject({ cleanupHandled: false }),
+        { timeout: 10_000 },
+      );
+      await fixture.settle();
+      expect(storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt).toBe(marker);
+      await updateRun(run.runId, (entry) => {
+        expect(markSubagentRunPausedAfterYield({ entry, endedAt: Date.now() })).toBe(!priorMarker);
+      });
+      if (!priorMarker) {
+        expect(storedAnnouncement(run.runId)?.pauseReason).toBe("sessions_yield");
+      }
+      expect(fixture.announce).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      worker.mockRestore();
+      if (attached) {
+        await detachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey);
+      }
+      await fixture.settle();
     }
   },
 );

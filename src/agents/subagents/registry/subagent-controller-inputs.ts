@@ -111,6 +111,34 @@ export function captureSubagentControllerInputWithdrawal(entry: SubagentRunRecor
   if (!requesterAgentId) {
     return undefined;
   }
+  if (!resolveRecordedRequester(entry)) {
+    const completionId = subagentCompletionSourceId(entry);
+    for (const mailbox of sessionControllerMailboxes()) {
+      for (const input of mailbox.entries) {
+        const target = input.target ?? mailbox.owner.target;
+        if (
+          input.sourceTurnId === completionId &&
+          input.phase !== "consumed" &&
+          !input.abortSignal.aborted &&
+          !input.retirementRequested &&
+          !input.custody.cancellationRetired &&
+          target &&
+          target.agentId !== requesterAgentId &&
+          (!entry.requesterStorePath ||
+            (target.physicalStorePath ?? target.storeScope) === entry.requesterStorePath) &&
+          target.aliases.some((alias) =>
+            matchesSubagentChildSessionOwner(
+              { childSessionKey: entry.requesterSessionKey, childAgentId: target.agentId },
+              alias,
+              target.agentId,
+            ),
+          )
+        ) {
+          return undefined;
+        }
+      }
+    }
+  }
   const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
   const release = () => {
     for (const hold of holds.splice(0)) {

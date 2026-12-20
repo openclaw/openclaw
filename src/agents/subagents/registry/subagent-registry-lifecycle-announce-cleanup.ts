@@ -54,6 +54,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
 } from "./subagent-registry-persistence.js";
+import { buildSubagentSessionListReadIndex } from "./subagent-registry-read.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { observeSubagentRequesterDelivery } from "./subagent-requester-delivery.js";
 import { hasRequesterCompletionCohort } from "./subagent-requester-settle-identity.js";
@@ -226,6 +227,25 @@ export const startSubagentAnnounceCleanupFlow = (
     }
     return childSessionEffectsAllowed();
   };
+  const deferChildDeletion = async (insertedMarker?: number) => {
+    await commit(
+      (draft) => {
+        draft.cleanupHandled = false;
+        if (insertedMarker !== undefined && draft.deleteCleanupDispatchedAt === insertedMarker) {
+          draft.deleteCleanupDispatchedAt = undefined;
+        }
+      },
+      () => params.resumedRuns.delete(runtimeKey),
+    );
+    scheduleResumeSubagentRun(
+      context,
+      entry,
+      resolveAnnounceRetryDelayMs(1),
+      cleanupGeneration,
+      stateContext,
+    );
+    return false;
+  };
   const cleanupChildSession = async () => {
     if (cleanup === "delete" && (await prepareChildSessionEffects())) {
       const currentSession = await loadSessionEntryByKey(
@@ -239,7 +259,11 @@ export const startSubagentAnnounceCleanupFlow = (
         } else {
           const sessionId = childAuthority.sessionIdentity.sessionId;
           const deletionCurrent = () =>
-            childSessionEffectsAllowed() && !isSessionRunActive(sessionId);
+            childSessionEffectsAllowed() &&
+            !isSessionRunActive(sessionId) &&
+            buildSubagentSessionListReadIndex(Date.now(), [
+              entry.childSessionKey,
+            ]).countPendingDescendantRuns(entry.childSessionKey) === 0;
           const prepareDeletion = async () => {
             if (!(await prepareChildSessionEffects()) || isSessionRunActive(sessionId)) {
               return false;
@@ -252,25 +276,16 @@ export const startSubagentAnnounceCleanupFlow = (
           };
           if (!(await prepareDeletion())) {
             if (childSessionEffectsAllowed()) {
-              await commit(
-                (draft) => {
-                  draft.cleanupHandled = false;
-                },
-                () => params.resumedRuns.delete(runtimeKey),
-              );
-              scheduleResumeSubagentRun(
-                context,
-                entry,
-                resolveAnnounceRetryDelayMs(1),
-                cleanupGeneration,
-                stateContext,
-              );
-              return false;
+              return deferChildDeletion();
             }
             return true;
           }
+          let insertedMarker: number | undefined;
           await commit((draft) => {
-            draft.deleteCleanupDispatchedAt ??= Date.now();
+            if (draft.deleteCleanupDispatchedAt === undefined) {
+              insertedMarker = Date.now();
+              draft.deleteCleanupDispatchedAt = insertedMarker;
+            }
           });
           const sessionCleanup = await deleteSubagentSessionForCleanup({
             callGateway: params.callGateway,
@@ -289,6 +304,9 @@ export const startSubagentAnnounceCleanupFlow = (
                 childSessionKey: entry.childSessionKey,
               }),
           });
+          if (sessionCleanup === "deferred") {
+            return deferChildDeletion(insertedMarker);
+          }
           if (sessionCleanup === "failed") {
             throw new Error("subagent session cleanup did not complete");
           }

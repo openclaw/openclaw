@@ -24,7 +24,8 @@ type CallGateway = (options: {
   prepareDispatchCurrent?: () => Promise<void>;
   assertDispatchCurrent?: () => void;
 }) => Promise<unknown>;
-type SubagentSessionCleanupOutcome = "deleted" | "changed" | "failed";
+type SubagentSessionCleanupOutcome = "deleted" | "changed" | "deferred" | "failed";
+class SubagentSessionCleanupDeferredError extends Error {}
 
 export async function deleteSubagentSessionForCleanup(params: {
   callGateway: CallGateway;
@@ -62,12 +63,15 @@ export async function deleteSubagentSessionForCleanup(params: {
   const prepareDispatchCurrent = prepareCurrent
     ? async () => {
         if (!(await prepareCurrent())) {
-          throw new Error("subagent cleanup owner is no longer current");
+          throw new SubagentSessionCleanupDeferredError("subagent cleanup preparation declined");
         }
       }
     : undefined;
   try {
     const run = async () => {
+      if (prepareCurrent && isCurrent?.() === false) {
+        throw new SubagentSessionCleanupDeferredError("subagent cleanup dispatch declined");
+      }
       const resolver = params.gatewayBinding?.resolveGatewayContext;
       if (resolver && isCurrent) {
         const owner = getCanonicalGatewayContextResolver(resolver);
@@ -121,6 +125,9 @@ export async function deleteSubagentSessionForCleanup(params: {
     );
     return "deleted";
   } catch (error) {
+    if (error instanceof SubagentSessionCleanupDeferredError) {
+      return "deferred";
+    }
     if (isSessionLifecycleChangedGatewayError(error)) {
       return "changed";
     }

@@ -662,14 +662,16 @@ describe("killSubagentRunAdmin", () => {
   });
 
   it.each(
-    ["explicit", "legacy", "configured", "unresolved"].flatMap((owner) =>
+    ["explicit", "legacy", "configured", "reassigned", "unresolved"].flatMap((owner) =>
       [false, true].map((claimed) => ({ owner, claimed })),
     ),
   )("respects a $owner requester mailbox alias (claimed=$claimed)", async ({ owner, claimed }) => {
     const previous = getRuntimeConfig();
     const requesterKey = owner === "explicit" ? "work" : "main";
-    const requesterStorePath =
-      owner === "configured" ? path.join(fixture.stateDir, "shared", "sessions.json") : undefined;
+    const fixedStore = owner === "configured" || owner === "reassigned";
+    const requesterStorePath = fixedStore
+      ? path.join(fixture.stateDir, "shared", "sessions.json")
+      : undefined;
     setRuntimeConfigSnapshot({
       ...previous,
       agents: {
@@ -679,7 +681,7 @@ describe("killSubagentRunAdmin", () => {
         defaults: {
           ...previous.agents?.defaults,
           systemAgent: owner === "legacy" ? { agentId: "research" } : undefined,
-          sessionStore: owner === "configured" ? { agentId: "research" } : undefined,
+          sessionStore: fixedStore ? { agentId: "research" } : undefined,
         },
       },
       session: {
@@ -723,8 +725,18 @@ describe("killSubagentRunAdmin", () => {
       expect(input.mailbox.key).toBe(`agent:research:${requesterKey}`);
       expect(input.target?.aliases).toContain(requesterKey);
       expect(hasSubagentControllerInput(run)).toBe(owner !== "unresolved");
+      if (owner === "reassigned") {
+        const current = getRuntimeConfig();
+        setRuntimeConfigSnapshot({
+          ...current,
+          agents: {
+            ...current.agents,
+            defaults: { ...current.agents?.defaults, sessionStore: { agentId: "main" } },
+          },
+        });
+      }
       const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
-      const retired = !claimed && owner !== "unresolved";
+      const retired = !claimed && owner !== "unresolved" && owner !== "reassigned";
       if (claimed) {
         expect(claim).toBeDefined();
         expect(input.claim).toBe(claim);
