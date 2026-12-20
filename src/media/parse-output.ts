@@ -32,6 +32,11 @@ function mediaDirectiveLine(
     const content = trimmed.slice(width, -width).trim();
     return /^MEDIA:/i.test(content) ? content : undefined;
   }
+  return unwrapMediaDirective(line);
+}
+
+function unwrapMediaDirective(line: string): string | undefined {
+  const trimmed = line.trim();
   if (/^MEDIA:/i.test(trimmed)) {
     return line;
   }
@@ -50,6 +55,24 @@ function mediaDirectiveLine(
     ? (marker === "__" ? /__(?![_\p{L}\p{N}])/u : /_(?![_\p{L}\p{N}])/u).test(inner)
     : inner.includes(marker);
   return closesEarly ? undefined : inner;
+}
+
+function mediaFilenameLines(lines: readonly string[]): Set<number> {
+  const filenames = new Set<number>();
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = expectDefined(lines[i], "media output line");
+    if (!line.includes("`")) {
+      continue;
+    }
+    const payload = unwrapMediaDirective(line)?.trimStart().slice("MEDIA:".length).trim();
+    if (
+      payload &&
+      isValidMedia(unwrapQuoted(payload) ?? payload, { allowSpaces: true, allowBareFilename: true })
+    ) {
+      filenames.add(i / 2 + 1);
+    }
+  }
+  return filenames;
 }
 
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
@@ -438,8 +461,11 @@ export function splitMediaOutput(
     }
   };
 
-  const codeRegions = findCodeRegions(trimmedRaw);
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
+  const codeRegions = findCodeRegions(trimmedRaw, {
+    ignoreInlineCodeOpenersOnLines:
+      mayContainMediaToken && trimmedRaw.includes("`") ? mediaFilenameLines(lines) : undefined,
+  });
   const keptLines: string[] = [];
   let keptSeparator = "";
   const keepLine = (text: string) => {

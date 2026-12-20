@@ -67,6 +67,71 @@ describe("splitMediaFromOutput", () => {
     },
   );
 
+  const firstTickPath = "/tmp/a`b.png";
+  const secondTickPath = "/tmp/c`d.png";
+  const firstLine = `MEDIA:"${firstTickPath}"`;
+  const secondLine = `MEDIA:"${secondTickPath}"`;
+  const codeExample = `Use \`example\n${secondLine}`;
+  it.each([
+    {
+      name: "attaches consecutive paths with literal backticks",
+      input: `${firstLine}\n${secondLine}`,
+      mediaUrls: [firstTickPath, secondTickPath],
+    },
+    {
+      name: "attaches bold directives with literal backticks",
+      input: `**${firstLine}**\n**${secondLine}**`,
+      mediaUrls: [firstTickPath, secondTickPath],
+    },
+    {
+      name: "keeps the closing backtick of a multiline example after an attachment",
+      input: `${firstLine}\n${codeExample}`,
+      text: codeExample,
+      mediaUrls: [firstTickPath],
+    },
+    {
+      name: "keeps an unmatched backtick in prose between directives",
+      input: `${firstLine}\nUse \`example\n**MEDIA:deliveries/clip.mp4**`,
+      text: "Use `example",
+      mediaUrls: [firstTickPath, "deliveries/clip.mp4"],
+    },
+    {
+      name: "keeps fenced and inline examples after a filename with a backtick",
+      input: firstLine + "\n```md\n**MEDIA:clip.mp4**\n```\nUse `MEDIA:clip.mp4` here.",
+      text: "```md\n**MEDIA:clip.mp4**\n```\nUse `MEDIA:clip.mp4` here.",
+      mediaUrls: [firstTickPath],
+    },
+    {
+      name: "keeps quotes and spaces in paths without joining directives",
+      input: 'MEDIA:"/tmp/a `large image.png"\r\n**MEDIA:"/tmp/c`d preview.png"**',
+      mediaUrls: ["/tmp/a `large image.png", "/tmp/c`d preview.png"],
+    },
+  ])("MEDIA line boundaries: $name", ({ input, text, mediaUrls }) => {
+    const parsed = expectParsedMediaOutputCase(input, { text, mediaUrls });
+    expect(parsed.segments?.filter((segment) => segment.type === "media")).toEqual(
+      mediaUrls.map((url) => ({ type: "media", url })),
+    );
+  });
+
+  it("keeps filename backticks out of the next Markdown code span", () => {
+    const first = 'MEDIA:"/tmp/a`b.png"';
+    const example = "`example\n**MEDIA:deliveries/clip.mp4**\n`";
+    expectParsedMediaOutputCase(`${first}\n${example}`, {
+      text: example,
+      mediaUrls: ["/tmp/a`b.png"],
+    });
+    expectOrderedMediaOutputCase(first + "\n`MEDIA:deliveries/clip.mp4`", [
+      "/tmp/a`b.png",
+      "deliveries/clip.mp4",
+    ]);
+  });
+
+  it("keeps filename backticks that close an earlier code example", () => {
+    expectUnrecognizedMediaTextCase('Use `example\nMEDIA:"/tmp/a`b.png"');
+    expectUnrecognizedMediaTextCase("MEDIA: `example\nMEDIA:/tmp/foo`");
+    expectUnrecognizedMediaTextCase("`example\nMEDIA:/tmp/foo`");
+  });
+
   it("accepts padded code spans only when they cover the whole line", () => {
     for (const marker of ["`", "``", "```", "````"]) {
       const line = `${marker} MEDIA:deliveries/clip.mp4 ${marker}`;

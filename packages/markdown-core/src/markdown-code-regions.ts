@@ -10,16 +10,34 @@ type MarkdownCodeRegion = {
 
 export function findMarkdownCodeRegions(
   text: string,
-  options?: { includeFenceBounds?: boolean },
+  options?: { includeFenceBounds?: boolean; ignoreInlineCodeOpenersOnLines?: ReadonlySet<number> },
 ): MarkdownCodeRegion[] {
   if (!/[`~\t]| {4}/u.test(text)) {
     return [];
   }
-  const events = postprocess(
-    parse({ extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()] })
-      .document()
-      .write(preprocess()(text, undefined, true)),
-  );
+  const parser = parse({
+    extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()],
+  });
+  const ignoredLines = options?.ignoreInlineCodeOpenersOnLines;
+  if (ignoredLines?.size) {
+    const backtick = "`".charCodeAt(0);
+    const constructs = parser.constructs.text[backtick];
+    if (Array.isArray(constructs)) {
+      for (const [index, construct] of constructs.entries()) {
+        if (construct.name === "codeText") {
+          constructs[index] = {
+            ...construct,
+            previous(code) {
+              return (
+                !ignoredLines.has(this.now().line) && (construct.previous?.call(this, code) ?? true)
+              );
+            },
+          };
+        }
+      }
+    }
+  }
+  const events = postprocess(parser.document().write(preprocess()(text, undefined, true)));
   const regions: MarkdownCodeRegion[] = [];
   let imageDepth = 0;
   for (const [phase, token] of events) {
