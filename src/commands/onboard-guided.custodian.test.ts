@@ -177,7 +177,7 @@ describe("runGuidedOnboarding", () => {
     await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
 
     expect(runBrowserHandoff).not.toHaveBeenCalled();
-    expect(deps.runSystemAgentChat).toHaveBeenCalledOnce();
+    expect(deps.runChat).toHaveBeenCalledOnce();
     expect(deps.launchHatchTui).not.toHaveBeenCalled();
     expect(localOnboarding.read).not.toHaveBeenCalled();
     expect(localOnboarding.begin).not.toHaveBeenCalled();
@@ -305,7 +305,7 @@ describe("runGuidedOnboarding", () => {
       expect.stringContaining("openclaw config validate"),
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
-    expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+    expect(deps.runChat).not.toHaveBeenCalled();
     expect(deps.detect).not.toHaveBeenCalled();
     expect(deps.activate).not.toHaveBeenCalled();
   });
@@ -357,7 +357,7 @@ describe("runGuidedOnboarding", () => {
 
     const pending = localOnboarding.states.get("/tmp/openclaw.json");
     expect(pending).toMatchObject({ status: "pending", workspace: "/tmp/approved-workspace" });
-    expect(first.runSystemAgentChat).toHaveBeenCalledOnce();
+    expect(first.runChat).toHaveBeenCalledOnce();
 
     readConfigFileSnapshot.mockResolvedValue({
       exists: true,
@@ -603,7 +603,7 @@ describe("runGuidedOnboarding", () => {
 
     expect(setupEffects).not.toHaveBeenCalled();
     expect(localOnboarding.complete).not.toHaveBeenCalled();
-    expect(deps.runSystemAgentChat).toHaveBeenCalledOnce();
+    expect(deps.runChat).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -644,7 +644,7 @@ describe("runGuidedOnboarding", () => {
       expect(completionLock).toHaveBeenCalledOnce();
       expect(localOnboarding.states.get("/tmp/openclaw.json")?.status).toBe("pending");
       expect(localOnboarding.complete).not.toHaveBeenCalled();
-      expect(deps.runSystemAgentChat).toHaveBeenCalledOnce();
+      expect(deps.runChat).toHaveBeenCalledOnce();
     },
   );
 
@@ -692,14 +692,14 @@ describe("runGuidedOnboarding", () => {
       );
       if (skipUi) {
         await expect(setup).rejects.toThrow(detail);
-        expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+        expect(deps.runChat).not.toHaveBeenCalled();
         expect(welcomeRpc).not.toHaveBeenCalled();
         return;
       }
       await setup;
 
       expect(deps.launchHatchTui).not.toHaveBeenCalled();
-      expect(deps.runSystemAgentChat).toHaveBeenCalledWith("/tmp/work", runtime, true, "main");
+      expect(deps.runChat).toHaveBeenCalledWith("/tmp/work", runtime, true, "main");
       const notes = JSON.stringify((prompter.note as ReturnType<typeof vi.fn>).mock.calls);
       expect(notes).toContain(detail);
       expect(notes).toContain("Let's finish together in chat instead.");
@@ -747,7 +747,7 @@ describe("runGuidedOnboarding", () => {
       expect.objectContaining({ modelTarget: "utility", modelRef: "fixture/small" }),
     );
     expect(deps.launchHatchTui).not.toHaveBeenCalled();
-    expect(deps.runSystemAgentChat).toHaveBeenCalledOnce();
+    expect(deps.runChat).toHaveBeenCalledOnce();
     expect(deps.runAppRecommendations).not.toHaveBeenCalled();
     expect(localOnboarding.persisted.config?.agents?.defaults?.model).toBeUndefined();
   });

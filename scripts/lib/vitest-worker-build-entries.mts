@@ -201,7 +201,7 @@ export const preservedModuleBuildSources = [
   "scripts/ci-failed-tests.mts",
   "scripts/ci-refit-test-timings.mts",
   "scripts/test-group-report.mts",
-  "src/system-agent/setup-inference-detect.ts",
+  "src/setup-inference/setup-inference-detect.ts",
   "src/agents/simple-completion-runtime.ts",
   "src/agents/simple-completion-execution.ts",
   "src/agents/mcp-ui-resource.ts",

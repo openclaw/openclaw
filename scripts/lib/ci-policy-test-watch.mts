@@ -367,7 +367,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["extensions/discord/src/**/*.ts"],
   },
   {
-    testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
+    testFile: "src/setup-inference/setup-inference.groq-external.integration.test.ts",
     watchGlobs: ["extensions/groq/**"],
   },
   ...[
@@ -1395,8 +1395,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   ...[
-    "src/system-agent/chat-turn-router.approval.test.ts",
-    "src/system-agent/config-redaction.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [
@@ -1413,19 +1411,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   })),
   {
-    testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
+    testFile: "src/setup-inference/setup-inference.groq-external.integration.test.ts",
     watchGlobs: ["src/plugin-sdk/provider-entry.ts", "src/plugin-sdk/provider-model-metadata.ts"],
   },
-  {
-    testFile: "src/system-agent/setup-lifetime.test.ts",
-    watchGlobs: [
-      "docs/reference/templates/AGENTS.md",
-      "docs/reference/templates/BOOTSTRAP.md",
-      "docs/reference/templates/IDENTITY.md",
-      "docs/reference/templates/SOUL.md",
-      "docs/reference/templates/USER.md",
-    ],
-  },
+
   {
     testFile: "src/tts/tts-summary.selection.test.ts",
     watchGlobs: ["extensions/kimi-coding/openclaw.plugin.json"],
@@ -1497,10 +1486,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "extensions/qa-lab/src/profile-evidence-sharding.test.ts",
     watchGlobs: ["qa/scenarios/**", "taxonomy.yaml"],
-  },
-  {
-    testFile: "extensions/qa-lab/src/scenario-catalog.delegation.test.ts",
-    watchGlobs: ["qa/scenarios/channels/system-agent-delegation-generation.yaml"],
   },
   {
     testFile: "extensions/qa-lab/src/scenario-flow-runner.test.ts",

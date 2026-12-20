@@ -140,7 +140,7 @@ function exerciseGuidedAdapters(): RunGuidedOnboarding {
   const run: RunGuidedOnboarding = async (_opts, runtime, deps) => {
     const detect = expectDefined(deps?.detect, "remote detection adapter");
     const activate = expectDefined(deps?.activate, "remote activation adapter");
-    const chat = expectDefined(deps?.runSystemAgentChat, "remote chat adapter");
+    const chat = expectDefined(deps?.runChat, "remote chat adapter");
     const detection = await detect();
     expect(detection.unavailableCandidates[0]?.id).toBe("antigravity-cli");
     expect(detection.prepareOptions).toBeUndefined();

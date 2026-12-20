@@ -52,8 +52,6 @@ import {
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { executeSystemAgentOperation } from "../system-agent/operations-execute.js";
-import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 import {
   beginAgentDeletionJournal,
   readAgentDeletionJournal,
@@ -446,56 +444,6 @@ it("keeps a restored main agent held until its new config entry is published", a
     (await recovery.readBytes()).map((bytes) => ({ bytes })),
     recovery.bytes.map((bytes) => ({ bytes })),
   );
-});
-
-it("does not create an agent after delegated authority closes while awaiting the config lock", async () => {
-  const state = await createState("agent-create-closed-authority");
-  const authority = claimAuthority("creation");
-  const lockEntered = createDeferred();
-  const releaseLock = createDeferred();
-  const creationEntered = createDeferred();
-  const { runtime, lines } = createSystemAgentTestRuntime();
-  const workspace = state.path("delegated-workspace");
-  const originalConfig = await state.readConfig();
-  const lock = withConfigMutationExclusive(async () => {
-    lockEntered.resolve();
-    await releaseLock.promise;
-  });
-  let creation: Promise<unknown> | undefined;
-  try {
-    await lockEntered.promise;
-    creation = executeSystemAgentOperation(
-      { kind: "create-agent", agentId: "delegated", workspace, requesterAgentId: "main" },
-      runtime,
-      {
-        approved: true,
-        beforePersistentApply: () => {
-          if (!validateAgentRunDelegatedAuthority(authority)) {
-            throw new Error("system-agent approval authority is no longer active");
-          }
-          creationEntered.resolve();
-        },
-      },
-    );
-    const outcome = settle(creation);
-    await creationEntered.promise;
-    expect(releaseAgentRunDelegatedAuthority(authority)).toBe(true);
-    releaseLock.resolve();
-    await lock;
-
-    expect.soft(await outcome).toMatchObject({
-      error: new Error("system-agent approval authority is no longer active"),
-    });
-    expect.soft(await state.readConfig()).toBe(originalConfig);
-    expect.soft(await fs.stat(workspace).catch(() => null)).toBeNull();
-    expect.soft(await fs.stat(state.sessionsDir("delegated")).catch(() => null)).toBeNull();
-    expect.soft(readAgentProvenance("delegated", { env: state.env })).toBeUndefined();
-    expect.soft(lines).not.toContain("[openclaw] done: agents.create");
-  } finally {
-    releaseLock.resolve();
-    await lock;
-    await creation?.catch(() => undefined);
-  }
 });
 
 it.for(["workspace", "workspace-write", "config"] as const)(

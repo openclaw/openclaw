@@ -238,7 +238,7 @@ describe("projects vitest config", () => {
     async (mode) => {
       const guard = "src/gateway/client-callsites.guard.test.ts";
       const env = {
-        ...includeEnv([guard, "src/system-agent/assistant.configured.test.ts"]),
+        ...includeEnv([guard, "src/infra/system-agent-audit.test.ts"]),
         OPENCLAW_GATEWAY_PROJECT_SHARDS: mode,
       };
       const resolved = await resolveConfig(
@@ -320,7 +320,7 @@ describe("projects vitest config", () => {
     [
       "isolated unit-fast",
       createUnitFastIsolatedVitestConfig,
-      ["src/system-agent/assistant.configured.test.ts"],
+      ["src/infra/system-agent-audit.test.ts"],
     ],
     ["fake-timer unit-fast", createUnitFastFakeTimersVitestConfig, ["src/utils.test.ts"]],
   ] as const)(
@@ -330,7 +330,7 @@ describe("projects vitest config", () => {
       const mixed = includeEnv([
         ...owned,
         "src/plugin-sdk/text-chunking.test.ts",
-        "src/system-agent/assistant.configured.test.ts",
+        "src/infra/system-agent-audit.test.ts",
         "src/utils.test.ts",
         "src/gateway/openresponses-http.test.ts",
         unrelated,

@@ -5,7 +5,6 @@ import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { McpServerConfig } from "../../config/types.mcp.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import {
   writeBundleTextFiles,
   writeClaudeBundleManifest,
@@ -285,22 +284,4 @@ describe("prepareCliBundleMcpConfig resume hash", () => {
     expect(first.mcpResumeHash === second.mcpResumeHash).toBe(reusable);
   });
 
-  it("keeps OpenClaw approval state out of the resume identity", async () => {
-    const prepare = async (options: Parameters<typeof buildSystemAgentToolsMcpServerConfig>[0]) =>
-      await prepareCliBundleMcpConfig({
-        mode: "claude-config-file",
-        exclusiveConfig: buildSystemAgentToolsMcpServerConfig(options),
-      });
-    const armed = { approvalArmed: true, proposalRef: { current: "proposal-sha256" } };
-    const first = await prepare({ surface: "cli", proposalRef: {} });
-    const approval = await prepare({ surface: "cli", ...armed });
-    const otherSurface = await prepare({ surface: "gateway", ...armed });
-
-    expect(first.mcpConfigHash).not.toBe(approval.mcpConfigHash);
-    expect(first.mcpResumeHash).toBe(approval.mcpResumeHash);
-    expect(approval.mcpResumeHash).not.toBe(otherSurface.mcpResumeHash);
-    const delegated = await prepare({ surface: "cli", operatorApprovalOnly: true, ...armed });
-    expect(delegated.mcpConfigHash).not.toBe(approval.mcpConfigHash);
-    expect(delegated.mcpResumeHash).toBe(approval.mcpResumeHash);
-  });
 });

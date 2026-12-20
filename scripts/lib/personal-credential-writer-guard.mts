@@ -167,7 +167,7 @@ const authCredentialCallers = new Map<string, readonly string[]>([
       key("src/agents/auth-profiles/candidate-stores.ts", "runCandidateAuthProfileUpdate"),
       key(authStorageCore, "SqliteAuthStorageBackend/updateAsync"),
       key(
-        "src/system-agent/setup-inference-credential-access.ts",
+        "src/setup-inference/setup-inference-credential-access.ts",
         "activateSavedSetupCredential/replaceCredential",
       ),
     ],
@@ -442,8 +442,8 @@ const nativeReadCallers = new Map<string, readonly string[]>([
     key(authRuntime, "loadAuthProfileStoreForRuntime"),
     [
       "src/agents/cli-execution-auth.ts:resolveCliExecutionAuthProfileId",
-      "src/system-agent/setup-inference-profile.ts:resolveSetupInferenceProfileError",
-      "src/system-agent/verified-inference.ts:loadRouteAuthProfileStore",
+      "src/setup-inference/setup-inference-profile.ts:resolveSetupInferenceProfileError",
+      "src/setup-inference/verified-inference.ts:loadRouteAuthProfileStore",
       "src/cli/capability-cli/model.ts:runModelAuthLogout",
       "src/cli/capability-cli/shared.ts:providerHasGenericConfig",
       "src/commands/doctor-auth.ts:loadAuthProfileHealth",

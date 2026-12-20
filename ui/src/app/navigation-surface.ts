@@ -2,6 +2,7 @@ import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import { isCommandPaletteShortcut } from "../components/command-palette-contract.ts";
 import { activeElement, tabbableElements } from "../components/focus-navigation.ts";
 import { containsComposed } from "../components/overlay-registry.ts";
+import type {} from "../components/sidebar-attention-element.ts";
 import { isTerminalPanelShortcut } from "../components/panel-toggle-contract.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,

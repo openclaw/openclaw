@@ -93,7 +93,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ],
   ["extensions/openai/realtime-quicksilver.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
   ["extensions/openai/realtime-talk-defaults.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
-  ["src/system-agent/rescue-channel.live.test.ts", ["OPENCLAW_LIVE_SYSTEM_AGENT_RESCUE_CHANNEL"]],
   ["src/gateway/android-node.capabilities.live.test.ts", ["OPENCLAW_LIVE_ANDROID_NODE"]],
   ["src/gateway/gateway-acp-bind.live.test.ts", ["OPENCLAW_LIVE_ACP_BIND"]],
   ["src/gateway/gateway-acp-spawn-defaults.live.test.ts", ["OPENCLAW_LIVE_ACP_SPAWN_DEFAULTS"]],
@@ -276,7 +275,7 @@ function isExtensionInRange(file: string, start: string, end: string) {
 }
 
 function isSourceGatewayLiveTest(file: string) {
-  return file.startsWith("src/gateway/") || file.startsWith("src/system-agent/");
+  return file.startsWith("src/gateway/");
 }
 
 function isGatewayBackendLiveTest(file: string) {

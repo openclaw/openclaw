@@ -748,14 +748,14 @@ it("permits the exact native reader dependency forwards without opening sibling 
         return loadStore();
       }
     `,
-    "src/system-agent/setup-inference-profile.ts": `
+    "src/setup-inference/setup-inference-profile.ts": `
       import { loadAuthProfileStoreForRuntime } from '../agents/auth-profiles/store-runtime.js';
       export function resolveSetupInferenceProfileError(deps) {
         const loadStore = deps.loadAuthProfileStoreForRuntime ?? loadAuthProfileStoreForRuntime;
         return loadStore();
       }
     `,
-    "src/system-agent/verified-inference.ts": `
+    "src/setup-inference/verified-inference.ts": `
       import { loadAuthProfileStoreForRuntime } from '../agents/auth-profiles/store-runtime.js';
       function loadRouteAuthProfileStore(deps) {
         return (deps.loadAuthProfileStoreForRuntime ?? loadAuthProfileStoreForRuntime)();

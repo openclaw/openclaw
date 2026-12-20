@@ -136,7 +136,6 @@ import {
   captureRoutingDecisionWork,
   createModelRoutingTestAdmission,
 } from "../test-helpers/model-routing-decision-e2e-fixtures.js";
-import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
@@ -3234,95 +3233,6 @@ describe("prepareCliRunContext", () => {
     } finally {
       await mergedCleanup?.();
       await cleanup?.();
-    }
-  });
-
-  it("serves only the openclaw MCP server for ring-zero runs", async () => {
-    const { dir, sessionFile, sessionTarget } = fixture.session;
-    const getActiveMcpLoopbackRuntime = vi.fn(() => undefined);
-    const resolveExecutionArgs = vi.fn(
-      (context: {
-        baseArgs: readonly string[];
-        toolAvailability?: { native: readonly string[]; openClaw: readonly string[] };
-      }) => [
-        ...context.baseArgs,
-        "--tools",
-        context.toolAvailability?.native.join(",") ?? "default",
-        "--allowedTools",
-        context.toolAvailability?.openClaw.join(",") ?? "",
-      ],
-    );
-    setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime });
-    setRawCliBackendForPrepareTest({
-      id: "claude-cli",
-      pluginId: "anthropic",
-      bundleMcp: true,
-      bundleMcpMode: "claude-config-file",
-      nativeToolMode: "selectable",
-      toolAvailabilityEnforcement: "execution-args",
-      resolveExecutionArgs,
-      config: {
-        ...createJsonlStdinBackendConfig("claude"),
-        resumeArgs: ["--print", "--resume", "{sessionId}"],
-        jsonlDialect: "claude-stream-json",
-      },
-    });
-
-    const config = createCliBackendConfig();
-    const runId = "run-test-openclaw-mcp";
-    const admission = prepareSystemAgentRunAdmission(config, runId, "main", "cli-ring-zero-test");
-    const params: RunCliAgentParams & { systemAgentTool: SystemAgentToolOptions } = {
-      preparedRunAdmission: admission,
-      sessionId: "session-test",
-      sessionFile,
-      sessionTarget,
-      workspaceDir: dir,
-      prompt: "latest ask",
-      provider: "claude-cli",
-      model: "test-model",
-      timeoutMs: 1_000,
-      runId,
-      config,
-      systemAgentTool: { surface: "cli" },
-      cliToolAvailability: {
-        native: [],
-        openClaw: ["openclaw"],
-      },
-    };
-    try {
-      const context = await prepareCliRunContext(params);
-      try {
-        expect(getActiveMcpLoopbackRuntime).not.toHaveBeenCalled();
-        expect(context.mcpDeliveryCapture).toBeUndefined();
-        const args = context.preparedBackend.backend.args ?? [];
-        expect(args).toContain("--strict-mcp-config");
-        expect(args).not.toContain("--tools");
-        expect(args).not.toContain("--allowedTools");
-        expect(context.preparedBackend.backend.resumeArgs).toEqual(
-          expect.arrayContaining(["--strict-mcp-config"]),
-        );
-        expect(resolveExecutionArgs).not.toHaveBeenCalled();
-        expect(context.params.cliToolAvailability).toEqual({
-          native: [],
-          openClaw: ["openclaw"],
-        });
-        const mcpConfigPath = expectDefined(
-          args[args.indexOf("--mcp-config") + 1],
-          'args[args.indexOf("--mcp-config") + 1] test invariant',
-        );
-        const raw = JSON.parse(fs.readFileSync(mcpConfigPath, "utf-8")) as {
-          mcpServers?: Record<string, { env?: Record<string, string> }>;
-        };
-        expect(Object.keys(raw.mcpServers ?? {})).toEqual(["openclaw"]);
-        expect(raw.mcpServers?.openclaw?.env).toMatchObject({
-          OPENCLAW_TOOLS_MCP_TOOLS: "openclaw",
-          OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_SURFACE: "cli",
-        });
-      } finally {
-        await context.preparedBackend.cleanup?.();
-      }
-    } finally {
-      admission.close();
     }
   });
 

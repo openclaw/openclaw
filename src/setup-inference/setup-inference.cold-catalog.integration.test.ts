@@ -4,7 +4,6 @@ import { expect, it } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { loadPersistedPluginModelCatalogs } from "../agents/plugin-model-catalog-execution.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
-import { runSystemAgentWithInference } from "../commands/system-agent-with-inference.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
@@ -12,7 +11,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
-import { verifySetupInferenceConfig } from "./setup-inference-turn.js";
+import { verifySetupInference, verifySetupInferenceConfig } from "./setup-inference-turn.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
 
 it.each([
@@ -163,10 +162,6 @@ it.each([
         const beforeConfig = await fs.readFile(state.configPath, "utf8");
         expect(await loadPersistedPluginModelCatalogs(state.agentDir())).toEqual([]);
         const { runtime, lines } = createSystemAgentTestRuntime();
-        const exits: number[] = [];
-        runtime.exit = (code) => {
-          exits.push(code);
-        };
         if (listing === "cancelled") {
           await captureRuntimeConfigAsyncReader()();
           const controller = new AbortController();
@@ -184,15 +179,15 @@ it.each([
           expect(await probe).toMatchObject({ ok: false });
           await catalogClosed.promise;
         } else {
-          await runSystemAgentWithInference(
-            { message: "Reply exactly OK. Do not change settings or call tools.", json: true },
-            runtime,
-          );
+          await captureRuntimeConfigAsyncReader()();
+          const result = await verifySetupInference({ runtime });
           if (succeeds) {
-            expect(exits, lines.join("\n")).not.toContain(1);
+            expect(result, lines.join("\n")).toMatchObject({ ok: true });
           } else {
-            expect(exits).toContain(1);
-            expect(lines.join("\n")).toContain("Unknown model: setup-provider/account-only-model");
+            expect(result).toMatchObject({
+              ok: false,
+              error: expect.stringContaining("Unknown model: setup-provider/account-only-model"),
+            });
           }
         }
         expect(requests).toEqual(

@@ -100,7 +100,7 @@ describe("guided onboarding post-inference steps", () => {
       expect.objectContaining({ workspace: "/tmp/work", surface: "cli" }),
       expect.objectContaining({ beforePersistentApply: expect.any(Function) }),
     );
-    expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+    expect(deps.runChat).not.toHaveBeenCalled();
     expect(runAppRecommendations).toHaveBeenCalledWith({
       config: appliedConfig,
       prompter,

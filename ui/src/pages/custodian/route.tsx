@@ -16,7 +16,7 @@ type AskOpenClawRouteData = { onboarding: boolean };
  * Ask OpenClaw is an ordinary chat now, so this only forwards: to model setup while no model
  * works yet, to the first-run welcome chat for `?onboarding=1`, otherwise to chat.
  */
-function AskOpenClawRedirect(props: { data: AskOpenClawRouteData }) {
+function AskOpenClawRedirect(props: { data: AskOpenClawRouteData | undefined }) {
   const context = useApplication();
   onSettled(() => {
     let done = false;
@@ -30,7 +30,7 @@ function AskOpenClawRedirect(props: { data: AskOpenClawRouteData }) {
         context.replace("model-providers", { search: "?firstRun=1" });
         return;
       }
-      void (props.data.onboarding ? firstRunChatTarget(context) : Promise.resolve(undefined)).then(
+      void (props.data?.onboarding ? firstRunChatTarget(context) : Promise.resolve(undefined)).then(
         (welcome) => context.replace("chat", welcome?.options),
       );
     };

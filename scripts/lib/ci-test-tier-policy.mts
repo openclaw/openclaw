@@ -294,7 +294,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/qa-lab/src/profile-evidence-sharding.test.ts",
   "extensions/qa-lab/src/runtime-parity.test.ts",
   "extensions/qa-lab/src/runtime-tool-fixture.test.ts",
-  "extensions/qa-lab/src/scenario-catalog.delegation.test.ts",
   "extensions/qa-lab/src/scenario-flow-runner.test.ts",
   "extensions/qa-lab/src/suite-runtime-gateway.test.ts",
   "extensions/qa-lab/src/test-file-scenario-runner.child-bundle.test.ts",

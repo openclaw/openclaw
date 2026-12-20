@@ -26,7 +26,6 @@ import { readClosedDatabase, createTestGate } from "./server-close.lifecycle.tes
 import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-support.js";
 import { createGatewayCloseRace } from "./server-close.race.test-support.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
-import type { GatewaySystemAgentSession } from "./server-methods/shared-types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import * as sessionObserverModel from "./session-observer-model.js";
 
@@ -286,93 +285,5 @@ it("drains an accepted observer digest before closing its database", async ({ si
       removeClient?.();
     });
     await race.dispose();
-  }
-});
-
-it("settles an accepted system-agent turn before Gateway close retires its audit database", async ({
-  signal,
-}) => {
-  const gate = createTestGate(signal);
-  const fixture = await createGatewayMetadataCloseFixture("gateway-system-agent-audit-close");
-  const recordingEntered = createDeferred();
-  const releaseRecording = createDeferred();
-  const preludeEntered = createDeferred();
-  let closing: Promise<void> | undefined;
-  let turning: Promise<unknown> | undefined;
-  try {
-    fixture.config.agents = {
-      ...fixture.config.agents,
-      defaults: { ...fixture.config.agents?.defaults, model: "openai/gpt-5.5" },
-    };
-    const { server, kernel } = await fixture.startServer();
-    const shared = openOpenClawStateDatabase({ env: fixture.state.env }).db;
-    const sessionId = "accepted-system-agent-turn";
-    const history: Array<{ role: "user" | "assistant"; text: string }> = [];
-    const engine: GatewaySystemAgentSession["engine"] = {
-      handle: async (message) => {
-        history.push(
-          { role: "user", text: message },
-          { role: "assistant", text: "Accepted answer" },
-        );
-        return { text: "Accepted answer", action: "none" };
-      },
-      answerWizard: async () => ({ text: "", action: "none" }),
-      cancelWizard: async () => ({ text: "", action: "none" }),
-      decorateRejoinReply: (reply) => reply,
-      noteAssistantMessage: (text) => void history.push({ role: "assistant", text }),
-      seedHistory: (turns) => void history.push(...turns),
-      historyLength: () => history.length,
-      historySince: (index) => history.slice(index),
-      getPendingOperatorProposal: () => null,
-      resolveOperatorApproval: async () => null,
-      dispose: async () => undefined,
-    };
-    const client = {
-      ...createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] }),
-      connId: "system-agent-close-client",
-    };
-    kernel.gatewayRequestContext.systemAgentSessions.set(sessionId, {
-      engine,
-      welcome: "Synthetic welcome",
-      lastUsedAt: Date.now(),
-      ownerKey: `connection:${client.connId}`,
-    });
-    probe.command(stateWorker, async (command, executeOptions, workerScope) => {
-      if (command.type === "diagnostic.register") {
-        recordingEntered.resolve();
-        await releaseRecording.promise;
-      }
-      return workerScope.execute(command, executeOptions);
-    });
-    const dispatch = createDispatch(kernel, client);
-    const chat = (message: string) => dispatch("openclaw.chat", { sessionId, message });
-    turning = chat("Accepted question");
-    void turning.catch(() => undefined);
-    await gate(recordingEntered.promise, turning, "Turn skipped audit persistence");
-    kernel.scheduler.signal.addEventListener("abort", () => preludeEntered.resolve(), {
-      once: true,
-    });
-    const closed = vi.fn<() => void>();
-    closing = server.close({ reason: "system-agent audit close regression" }).then(closed);
-    await gate(preludeEntered.promise, closing, "Gateway skipped its close prelude");
-    expect(closed).not.toHaveBeenCalled();
-    expect(shared.isOpen).toBe(true);
-    await expect(chat("Too late")).rejects.toThrow("Gateway request entry is closed");
-    releaseRecording.resolve();
-    await withinTest(Promise.all([turning.catch(() => undefined), closing]), signal);
-    expect(shared.isOpen).toBe(false);
-    const rows = readClosedDatabase(
-      resolveOpenClawStateSqlitePath(fixture.state.env),
-      "SELECT payload_json FROM diagnostic_events WHERE scope = 'system-agent-transcript' ORDER BY sequence",
-    );
-    expect(rows.map((row) => JSON.parse(String(row.payload_json)))).toEqual([
-      { role: "user", text: "Accepted question", at: expect.any(Number) },
-      { role: "assistant", text: "Accepted answer", at: expect.any(Number) },
-    ]);
-  } finally {
-    releaseRecording.resolve();
-    await Promise.allSettled([turning, closing]);
-    vi.restoreAllMocks();
-    await fixture.cleanup();
   }
 });

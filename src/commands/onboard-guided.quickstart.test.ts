@@ -152,7 +152,7 @@ describe("runGuidedOnboarding quick start", () => {
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
-    expect(deps.runSystemAgentChat).toHaveBeenCalledOnce();
+    expect(deps.runChat).toHaveBeenCalledOnce();
     expect(localOnboarding.complete).not.toHaveBeenCalled();
   });
 
@@ -358,7 +358,7 @@ describe("runGuidedOnboarding quick start", () => {
     await expect(runGuidedOnboardingImpl({}, makeRuntime(), deps)).rejects.toThrow(
       "Onboarding did not complete: The requested team was not created",
     );
-    expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+    expect(deps.runChat).not.toHaveBeenCalled();
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
     expect(localOnboarding.complete).not.toHaveBeenCalled();
   });

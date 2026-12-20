@@ -4,14 +4,14 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createRuntimeImportGraph } from "../../scripts/lib/runtime-import-closure.mts";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { setupInferenceDetectionEntrypoint } from "../system-agent/setup-inference-detect-entrypoint.test-support.js";
+import { setupInferenceDetectionEntrypoint } from "../setup-inference/setup-inference-detect-entrypoint.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const completionSelectionEntries = [
   "src/agents/utility-completion.ts",
   "src/auto-reply/reply/conversation-label-generator.ts",
-  "src/system-agent/setup-inference-detect.ts",
+  "src/setup-inference/setup-inference-detect.ts",
   "src/agents/simple-completion-selection.ts",
 ];
 const passivePathEntries = [

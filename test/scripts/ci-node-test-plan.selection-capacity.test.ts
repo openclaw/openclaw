@@ -164,7 +164,7 @@ it("projects selected owners when unrelated work exceeds full-plan capacity", ()
 it.each(["blacksmith", "hybrid", "boat"] as const)(
   "retains measured storage work when selecting one file on %s",
   (runnerBackend) => {
-    const target = "src/system-agent/setup-inference-activate.test.ts";
+    const target = "src/setup-inference/setup-inference-activate.test.ts";
     const jobs = expectDefined(
       createSelectedNodeTestShardBundles([target], { runnerBackend }),
       "measured storage selection",
@@ -188,7 +188,7 @@ it("does not charge an unselected storage file's measured work", () => {
 });
 
 it("retains measured storage work after bounding a large changed-test plan", async () => {
-  const target = "src/system-agent/setup-inference-activate.test.ts";
+  const target = "src/setup-inference/setup-inference-activate.test.ts";
   const targets = [
     ...expectDefined(
       inventoryOwner.listNodeTestVolumeConfigFiles("test/vitest/vitest.infra.config.ts"),

@@ -166,8 +166,8 @@ export const vitestWorkerDeclarationEntries = {
     "src/infra/database-engine/update-preflight.runtime.test-support.ts",
   "plugins/runtime-retention-entrypoint.test-support":
     "src/plugins/runtime-retention-entrypoint.test-support.ts",
-  "system-agent/setup-inference-groq-sdk.test-support":
-    "src/system-agent/setup-inference-groq-sdk.test-support.ts",
+  "setup-inference/setup-inference-groq-sdk.test-support":
+    "src/setup-inference/setup-inference-groq-sdk.test-support.ts",
   "agents/auth-profiles/store-scope-cwd-runtime.test-support":
     "src/agents/auth-profiles/store-scope-cwd-runtime.test-support.ts",
   "agents/bash-tools.process-liveness-runtime.test-support":
@@ -185,8 +185,8 @@ export const vitestWorkerDeclarationEntries = {
     "src/gateway/session-title-retention.test-support.ts",
   "gateway/dashboard-session-title-runtime.test-support":
     "src/gateway/dashboard-session-title-runtime.test-support.ts",
-  "system-agent/setup-inference-detect-entrypoint.test-support":
-    "src/system-agent/setup-inference-detect-entrypoint.test-support.ts",
+  "setup-inference/setup-inference-detect-entrypoint.test-support":
+    "src/setup-inference/setup-inference-detect-entrypoint.test-support.ts",
   "node-host/config-runtime.test-support": "src/node-host/config-runtime.test-support.ts",
   "worker/worker-runtime-background-exec-entrypoints.test-support":
     "src/worker/worker-runtime-background-exec-entrypoints.test-support.ts",

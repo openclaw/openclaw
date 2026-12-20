@@ -26,7 +26,8 @@ export function registerGatewayToolFinalEffectTests() {
         tools: { allow: ["view_image"], fs: { workspaceOnly: true } },
       };
       setRuntimeConfigSnapshot(cfg);
-      const image = resolveGatewayScopedTools({
+      const image = (
+        await resolveGatewayScopedTools({
         cfg,
         sessionKey: "agent:main:effects",
         senderIsOwner: true,
@@ -34,7 +35,8 @@ export function registerGatewayToolFinalEffectTests() {
         agentDir: path.join(stateDir, "agent"),
         modelHasVision: true,
         surface: "loopback",
-      }).tools.find((tool) => tool.name === "view_image");
+      })
+      ).tools.find((tool) => tool.name === "view_image");
       assert(image);
       const png = Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/BsAAAAASUVORK5CYII=",

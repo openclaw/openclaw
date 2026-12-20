@@ -672,7 +672,7 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/agents/tools/transcripts-tool.selection.test.ts", 14.535],
   ["test/runtime-agent.codex-initialization.integration.test.ts", 45.303],
   ["src/agents/agent-harness-native-custody.test.ts", 27.986],
-  ["src/system-agent/setup-inference-activate.test.ts", 69.039],
+  ["src/setup-inference/setup-inference-activate.test.ts", 69.039],
   ["src/plugins/install-record-commit.retention.test.ts", 7.563],
   ["src/infra/device-pairing-node.lifecycle.test.ts", 4.165],
   ["src/agents/tools-effective-inventory.cold-provider.test.ts", 9.37],

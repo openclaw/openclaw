@@ -33,7 +33,7 @@
     "../../src/acp/**",
     "../../src/tui/**",
     "../../src/media/**",
-    "../../src/system-agent/**",
+    "../../src/setup-inference/**",
     "../../src/logging/**",
     "../../src/hooks/**",
     "../../src/daemon/**",
