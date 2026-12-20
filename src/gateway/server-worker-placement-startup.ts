@@ -405,7 +405,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
           change.scope === "config" ||
           change.scope === "worker-environments")
       ) {
-        diskSpace.invalidate();
+        diskSpace.invalidate(change.scope === "config" ? "all" : "inventory");
         scheduleDiskSpaceSweep?.();
       }
     });

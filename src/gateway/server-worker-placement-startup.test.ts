@@ -28,6 +28,7 @@ import {
 } from "./server-worker-placement.test-support.js";
 import * as workspaceRetention from "./worker-environments/node-workspace-retain-coordinator.js";
 import type { WorkerPlacementDispatchService } from "./worker-environments/placement-dispatch.js";
+import { activePlacement } from "./worker-environments/placement-suite.test-support.js";
 
 const createRuntime = createRuntimeFactory(createGatewayWorkerPlacementRuntime, getRuntimeConfig);
 function mockDispatch(overrides: Partial<WorkerPlacementDispatchService> = {}) {
@@ -102,6 +103,68 @@ describe("worker placement startup health lifetime", () => {
     } finally {
       publicationStartedGate.release();
       await (await starting)?.stop();
+    }
+  });
+
+  it("discovers worker inventory without resetting unrelated disk probe retries", async () => {
+    const { createWorkerPlacementDiskSpaceMonitor } = await vi.importActual<
+      typeof import("./worker-environments/placement-disk-space.js")
+    >("./worker-environments/placement-disk-space.js");
+    const time = createGatewaySchedulerClock();
+    using _ = vi.spyOn(Date, "now").mockImplementation(time.clock.now);
+    const first = activePlacement("disk-first");
+    const placements = [first];
+    const firstAttempts: number[] = [];
+    const otherAttempts: number[] = [];
+    runtimeFactoryMocks.createDiskSpace.mockImplementationOnce(
+      (params: Parameters<typeof createWorkerPlacementDiskSpaceMonitor>[0]) =>
+        createWorkerPlacementDiskSpaceMonitor({
+          ...params,
+          placements: {
+            prepareMaintenancePlacements: async () => ({
+              placements,
+              assertCurrent() {},
+              release() {},
+            }),
+          },
+          environments: {
+            get: () => undefined,
+            startTunnel: async ({ environmentId }) => {
+              const attempts =
+                environmentId === first.environmentId ? firstAttempts : otherAttempts;
+              attempts.push(time.clock.now() / 60_000);
+              throw new Error("workspace retired");
+            },
+          },
+        }),
+    );
+    mockDispatch();
+    const runtime = createRuntime({ scheduler: createTestGatewayScheduler(time.clock) });
+    const sidecar = await startRuntime(runtime);
+    try {
+      await nextTurn();
+      for (let minute = 1; minute <= 30; minute++) {
+        if (minute === 2 || minute === 4) {
+          placements[1] = activePlacement("disk-other", { generation: minute });
+        }
+        if (minute === 10) {
+          sessionChanges.emit({ all: true, scope: "stores" });
+          sessionChanges.emit({ all: true, scope: { topology: true } });
+        }
+        sessionChanges.emit({ all: true, scope: "worker-environments" });
+        await time.advanceBy(60_000);
+        await nextTurn();
+      }
+      expect(firstAttempts).toEqual([0, 1, 3, 7, 15, 30]);
+      expect(otherAttempts).toEqual([2, 3, 4, 5, 7, 11, 19]);
+      sessionChanges.emit({ all: true, scope: "config" });
+      sessionChanges.emit({ all: true, scope: "worker-environments" });
+      await time.advanceBy(60_000);
+      await nextTurn();
+      expect(firstAttempts.at(-1)).toBe(31);
+      expect(otherAttempts.at(-1)).toBe(31);
+    } finally {
+      await sidecar?.stop();
     }
   });
 

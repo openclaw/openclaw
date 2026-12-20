@@ -129,11 +129,15 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
   let lastRunnerVersion = -1;
 
   const invalidate = (
-    change?: { sessionId: string } | { nodeId: string; runnerVersion?: number },
+    change:
+      | "all"
+      | "inventory"
+      | { sessionId: string }
+      | { nodeId: string; runnerVersion?: number } = "all",
   ) => {
     pending.dueAtMs = Math.min(pending.dueAtMs, Date.now() + PROBE_RETRY.initialMs);
-    if (!change) {
-      pending.all = true;
+    if (typeof change === "string") {
+      pending.all ||= change === "all";
     } else if ("sessionId" in change) {
       pending.sessions.add(change.sessionId);
     } else {
