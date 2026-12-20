@@ -1426,11 +1426,12 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
 });
 
 it.each([
-  { service: "the release launcher", owed: false },
-  { service: "another installation", owed: true },
+  { service: "the release launcher", finished: false, owed: false },
+  { service: "the release launcher", finished: true, owed: false },
+  { service: "another installation", finished: false, owed: true },
 ])(
-  "a committed release update settles an earlier owed service definition only when $service serves it",
-  async ({ owed }) => {
+  "checks the owed service definition at readiness with $service (run already finished: $finished)",
+  async ({ finished, owed }) => {
     const state = await fs.realpath(await useState("openclaw-owed-service-"));
     vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: state });
     for (const key of [
@@ -1472,6 +1473,9 @@ it.each([
     const denied = "Scheduled Task definition upgrade failed: ERROR: Access is denied.";
     recordUpdateRunOwedStep(earlier.runId, "service-definition", denied);
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    if (finished) {
+      await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
+    }
     await writeTrial({
       ...trialFor(run.runId, "committed"),
       outcome: { status: "succeeded", at: Date.now() },
