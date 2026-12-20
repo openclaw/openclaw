@@ -246,6 +246,7 @@ it("keeps v1 admission until switch and discards cancelled or interrupted prepar
 
 for (const scenario of [
   "success",
+  "relink",
   "reinvite",
   "omit",
   "lost",
@@ -340,7 +341,19 @@ for (const scenario of [
         if (path === "/v2/claws/confirm") {
           return new Response(null, { status: scenario === "refused" ? 403 : 204 });
         }
+        if (scenario === "relink" && path.endsWith("/lease-challenge")) {
+          return Response.json({ challenge: "A".repeat(43) }, { status: 201 });
+        }
+        if (scenario === "relink" && path.endsWith("/lease")) {
+          return Response.json({ status: "unlinked", clawId: context.clawId }, { status: 410 });
+        }
         if (path === "/v2/claws") {
+          if (scenario === "relink" && head) {
+            return Response.json(
+              (await readStoredClaw())?.client_trust?.delivery?.pending?.target,
+              { status: 201 },
+            );
+          }
           if (
             !close.mock.calls.length ||
             !cancel.mock.calls.length ||
@@ -596,6 +609,50 @@ for (const scenario of [
       expect(stopJobs).toHaveBeenCalled();
       expect(request).toBeDefined();
       expect(request).toEqual(persisted);
+      if (scenario === "relink") {
+        expect(result).toEqual({ published: true, clawId: context.clawId });
+        await vi.waitFor(async () => expect(await readStoredClaw()).toBeUndefined());
+        const fresh = (await current.localSetup())!;
+        const signal = new AbortController().signal;
+        fresh.signedIn(signal, account);
+        const setup = (params: unknown) => fresh.run(signal, params, () => {});
+        const hostname = "fresh-abcde.claws.example.test";
+        const next = await setup({ ...begin, hostname });
+        if (!next || !("gatewayKeyId" in next)) {
+          throw new Error("missing fresh key");
+        }
+        const kit = await issueOwnerKit(next, next.gatewayKeyId, nativeRecoveryMlDsa87);
+        const prepared = await setup({
+          action: "setup_prepare",
+          keys: {
+            ownerKey: kit.publicKey,
+            rootPin: kit.context.rootPin,
+            recoveryKey: await clientRecoveryPublicKey(kit.kit, kit.context, nativeRecoveryMlDsa87),
+          },
+        });
+        if (!prepared || !("request" in prepared)) {
+          throw new Error("missing fresh approval");
+        }
+        const binding = await prepareClawBinding(prepared.request);
+        expect(
+          await setup({
+            ...commit,
+            bindingDigest: binding.bindingDigest,
+            ownerProof: await proveOwnership(kit.kit, binding.owner, nativeRecoveryMlDsa87),
+          }),
+        ).toEqual({ published: true, clawId: next.clawId });
+        expect((await readStoredClaw())?.client_trust?.delivery?.accepted?.serverKey).toBe(
+          head?.serverKey,
+        );
+        await current.stop();
+        current = restart();
+        expect(await current.linkSummary()).toMatchObject({
+          linked: true,
+          hostname,
+          clawId: next.clawId,
+        });
+        return;
+      }
       if (scenario !== "success") {
         expect(result).toBeNull();
         expect((await readStoredClaw())?.upgrade?.state).toBe(

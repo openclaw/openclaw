@@ -320,6 +320,7 @@ export async function createLiveAuthority(
     scheduler,
   );
   const record = await authority.load();
+  source.upgradedEndpoint = record?.upgradedEndpoint;
   if (record?.client_trust) {
     const binding = await validateLiveTrust(record.client_trust, scopeDigest);
     if (record.hostname !== binding.hostname || record.claw_id !== binding.clawId) {
