@@ -23,7 +23,7 @@ import {
 } from "../../agents/subagents/registry/subagent-registry-state.js";
 import {
   captureSessionEntryView,
-  pendingSessionFailure,
+  selectBySessionId,
 } from "../../config/sessions/session-entry-view.js";
 import type { TranscriptPreambleSource } from "../../config/sessions/transcript-tool-preamble.js";
 import { isTerminalSessionStatus } from "../../config/sessions/types.js";
@@ -185,7 +185,7 @@ export async function handleChatHistoryRequest({
       describesPage(entry) && (!retainedSessionId || describesPage(selection.currentRecord?.entry));
     const historyEntry = isCurrentSession ? entry : undefined;
     const currentFailure = () =>
-      pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
+      selectBySessionId(selection.currentRecord?.facts?.pendingFailure(), sessionId);
     const pendingFailure = currentFailure();
     // A retained transcript can outlive the root's rollover. Its successor's terminal
     // metadata does not describe this page; keep checking the selected failure event.

@@ -342,6 +342,47 @@ it("retains delivery eligibility when the user timezone changes while a reminder
   ).toBeUndefined();
 });
 
+it("keeps the old timezone's window for a reminder paused before it was due", () => {
+  const id = "paused-before-due-timezone";
+  const due = Date.parse("2026-12-08T02:00:00Z");
+  const pausedAt = due - 30 * minute;
+  const changedAt = due + 4 * 60 * minute;
+  const resumedAt = changedAt + 5 * minute;
+  const scheduler = singleJobScheduler(id, due, {
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    activeHours: { start: "08:00", end: "22:00", timezone: "user" },
+  });
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  const update = (patch: CronJobPatch, nowMs: number, userTimezone: string) => {
+    withinWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: scheduler.storeKey,
+        jobMutation: { kind: "update", id, patch, options: { captured: false } },
+        snapshot: { nowMs },
+      }),
+    );
+    scheduler.refresh({ nowMs, monotonicMs: nowMs - pausedAt, snapshot: inZone(userTimezone) });
+  };
+  scheduler.start(pausedAt, { snapshot: inZone("UTC") });
+  update({ enabled: false }, pausedAt, "UTC");
+  scheduler.refresh({
+    nowMs: changedAt,
+    monotonicMs: changedAt - pausedAt,
+    snapshot: inZone("Asia/Tokyo"),
+  });
+  update({ enabled: true }, resumedAt, "Asia/Tokyo");
+  const startedAt = resumedAt + 2_000;
+  const result = scheduler.tick(startedAt, startedAt - pausedAt);
+  expect(result.launches).toHaveLength(1);
+  expect(
+    resolveStaleCronDeliveryError({
+      job: result.launches[0]!.job,
+      runStartedAt: startedAt,
+      cfgWithAgentDefaults: { agents: { defaults: { userTimezone: "Asia/Tokyo" } } },
+    }),
+  ).toBeUndefined();
+});
+
 function observeWakes(channelName: string) {
   const receiver = new BroadcastChannel(channelName);
   const posted = vi.spyOn(BroadcastChannel.prototype, "postMessage");
