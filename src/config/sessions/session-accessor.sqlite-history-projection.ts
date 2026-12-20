@@ -7,6 +7,9 @@ import {
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
+import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import { readTranscriptDisplaySource } from "./session-accessor.sqlite-display-position.js";
 import {
@@ -215,9 +218,177 @@ function getHistorySequenceReader(
   return read;
 }
 
+type VisibleBoundaryCount = {
+  generation: string | undefined;
+  windowStart: number;
+  firstActivePosition: number | null;
+  throughActivePosition: number;
+  headEventId: string | null;
+  count: number;
+};
+
+const MAX_VISIBLE_BOUNDARY_COUNTS = 512;
+const visibleBoundaryCounts = createSqliteQueryCache(() => new Map<string, VisibleBoundaryCount>());
+
+const activeEdgeReaders = createSqliteQueryCache(() => ({
+  read: undefined as
+    | ((params: {
+        sessionId: string;
+        position: number;
+      }) => { first_position: number | null; head_event_id: string | null } | undefined)
+    | undefined,
+}));
+
+function readActiveEdges(
+  database: CurrentTranscriptProjection["database"],
+  sessionId: string,
+  position: number,
+) {
+  const holder = activeEdgeReaders(database.db);
+  holder.read ??= prepareSqliteQueryTakeFirstSync<
+    { sessionId: string; position: number },
+    { first_position: number | null; head_event_id: string | null }
+  >(database.db, (parameter) => {
+    const db = getActiveTranscriptKysely(database);
+    return db.selectNoFrom([
+      db
+        .selectFrom("session_transcript_active_events")
+        .select((eb) => eb.fn.min("active_position").as("first_position"))
+        .where(
+          "session_id",
+          "=",
+          parameter((params) => params.sessionId),
+        )
+        .as("first_position"),
+      db
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "active.session_id")
+            .onRef("identity.seq", "=", "active.event_seq"),
+        )
+        .select("identity.event_id")
+        .where(
+          "active.session_id",
+          "=",
+          parameter((params) => params.sessionId),
+        )
+        .where(
+          "active.active_position",
+          "=",
+          parameter((params) => params.position),
+        )
+        .as("head_event_id"),
+    ]);
+  });
+  const row = holder.read({ sessionId, position });
+  return {
+    firstActivePosition: row?.first_position ?? null,
+    headEventId: row?.head_event_id ?? null,
+  };
+}
+
+function countVisibleBoundaries(
+  projection: CurrentTranscriptProjection,
+  shape: HistoryBoundaryQueryShape,
+  from: number,
+  beforeActivePosition: number,
+): number {
+  const count = getHistorySequenceReader(
+    projection.database,
+    shape,
+  )({
+    sessionId: projection.resolved.sessionId,
+    boundaryActivePosition: from,
+    beforeActivePosition,
+  });
+  assertTranscriptNavigationValid(count?.navigation_valid ?? undefined);
+  return count?.event_count ?? 0;
+}
+
 /**
- * Display seq of one active message, equal to `resolveHistoryMessageSequence` over the full
- * projection: its logical message position plus the visible boundaries before it in the window.
+ * Indexed visible boundaries in `[windowStart, activePosition]` for the writer's committed tail
+ * entry. The writer keeps the count it last returned per session and extends it over the active
+ * rows appended since. The entry is reused only while generation, reset window, first active row
+ * and the event at its covered head all match; the path to a head event is unique, so an
+ * unchanged head means an unchanged prefix. A count taken inside a write transaction is installed
+ * only when that transaction commits. Any mismatch recounts from the window start once.
+ */
+function resolveVisibleBoundaryCountThrough(
+  projection: CurrentTranscriptProjection,
+  windowStart: number,
+  boundaryActivePosition: number | undefined,
+  activePosition: number,
+): number {
+  const counts = visibleBoundaryCounts(projection.database.db);
+  const sessionId = projection.resolved.sessionId;
+  const cached = counts.get(sessionId);
+  let count: number | undefined;
+  if (
+    cached &&
+    cached.generation === projection.generation &&
+    cached.windowStart === windowStart &&
+    cached.throughActivePosition <= activePosition + 1
+  ) {
+    const edges = readActiveEdges(projection.database, sessionId, cached.throughActivePosition - 1);
+    if (
+      edges.firstActivePosition === cached.firstActivePosition &&
+      edges.headEventId === cached.headEventId
+    ) {
+      count =
+        cached.throughActivePosition > activePosition
+          ? cached.count
+          : cached.count +
+            countVisibleBoundaries(
+              projection,
+              "reset",
+              cached.throughActivePosition,
+              activePosition + 1,
+            );
+    }
+  }
+  if (count === undefined) {
+    count = countVisibleBoundaries(
+      projection,
+      resolveHistoryBoundaryQueryShape(projection, boundaryActivePosition),
+      windowStart,
+      activePosition + 1,
+    );
+  }
+  const edges = readActiveEdges(projection.database, sessionId, activePosition);
+  const entry: VisibleBoundaryCount = {
+    generation: projection.generation,
+    windowStart,
+    firstActivePosition: edges.firstActivePosition,
+    throughActivePosition: activePosition + 1,
+    headEventId: edges.headEventId,
+    count,
+  };
+  const install = () => {
+    counts.delete(sessionId);
+    counts.set(sessionId, entry);
+    pruneMapToMaxSize(counts, MAX_VISIBLE_BOUNDARY_COUNTS);
+  };
+  const drop = () => {
+    counts.delete(sessionId);
+  };
+  if (!hasUncommittedSqliteWrites(projection.database.db)) {
+    install();
+  } else if (
+    !stageSqliteTransactionState(projection.database.db, {
+      commit: install,
+      rollback: drop,
+      invalidate: drop,
+    })
+  ) {
+    drop();
+  }
+  return count;
+}
+
+/**
+ * Display seq of the writer's committed tail message, equal to `resolveHistoryMessageSequence`
+ * over the full projection: its logical message position plus the visible boundaries before it.
  */
 export function resolveVisibleHistoryMessageSequenceAt(
   projection: CurrentTranscriptProjection,
@@ -235,23 +406,22 @@ export function resolveVisibleHistoryMessageSequenceAt(
     return undefined;
   }
   const windowStart = visible.boundaryActivePosition ?? 0;
-  const readCount = getHistorySequenceReader(
-    projection.database,
-    resolveHistoryBoundaryQueryShape(projection, visible.boundaryActivePosition),
-  );
-  const count = readCount({
-    sessionId: projection.resolved.sessionId,
-    boundaryActivePosition: windowStart,
-    beforeActivePosition: entry.activePosition,
-  });
-  assertTranscriptNavigationValid(count?.navigation_valid ?? undefined);
+  const boundaries =
+    entry.activePosition < windowStart
+      ? 0
+      : resolveVisibleBoundaryCountThrough(
+          projection,
+          windowStart,
+          visible.boundaryActivePosition,
+          entry.activePosition,
+        );
   const unindexed = readUnindexedHistoryControls(projection).filter(
     (row) =>
       isVisibleHistoryNonMessageEvent(row.event) &&
       row.active_position >= windowStart &&
       row.active_position < entry.activePosition,
   );
-  return logicalPosition + 1 + (count?.event_count ?? 0) + unindexed.length;
+  return logicalPosition + 1 + boundaries + unindexed.length;
 }
 
 export function resolveVisibleHistoryProjection(

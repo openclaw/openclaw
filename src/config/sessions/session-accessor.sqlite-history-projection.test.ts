@@ -29,6 +29,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
 
 const scope = useHistoryEventScope();
@@ -166,6 +167,24 @@ function projectedSequence(projection: CurrentTranscriptProjection, messagePosit
   );
 }
 
+type GeneratedEvent = Record<string, unknown> & { id: string; parentId: string | null };
+
+async function appendAndCheck(
+  target: typeof scope,
+  label: object,
+  id: string,
+  parentId: string | null,
+  message: Record<string, unknown>,
+) {
+  const appended = await appendTranscriptMessage(target, { eventId: id, parentId, message });
+  const anchor = appended.anchor!;
+  await waitForSessionTranscriptProjection(target);
+  const expected = readProjection(target, (projection) =>
+    projectedSequence(projection, anchor.activeMessagePosition),
+  );
+  expect({ ...label, seq: anchor.displaySeq }).toEqual({ ...label, seq: expected });
+}
+
 it("stamps each committed append with the seq the visible history projection assigns", async () => {
   for (let seed = 1; seed <= 12; seed += 1) {
     let state = seed * 2_654_435_761;
@@ -174,82 +193,156 @@ it("stamps each committed append with the seq the visible history projection ass
       return state / 2_147_483_648;
     };
     const target = { ...scope, sessionId: `seq-${seed}`, sessionKey: `agent:main:seq-${seed}` };
+    const events: GeneratedEvent[] = [];
     const messageIds: string[] = [];
     let parentId: string | null = null;
-    for (let step = 0; step < 60; step += 1) {
+    for (let step = 0; step < 70; step += 1) {
       const id = `e${step}`;
       const roll = random();
-      if (roll < 0.62 || messageIds.length === 0) {
-        const role = roll < 0.06 ? "toolResult" : step % 2 ? "assistant" : "user";
+      const label = { seed, step };
+      if (roll < 0.5 || messageIds.length === 0) {
+        const role = roll < 0.05 ? "toolResult" : step % 2 ? "assistant" : "user";
         const message =
           role === "toolResult"
             ? { role, toolCallId: `call-${step}`, toolName: "read", content: [], isError: false }
             : { role, content: `${role} ${step}` };
-        const appended = await appendTranscriptMessage(target, { eventId: id, parentId, message });
-        const anchor = appended.anchor!;
-        await waitForSessionTranscriptProjection(target);
-        const expected = readProjection(target, (projection) =>
-          projectedSequence(projection, anchor.activeMessagePosition),
-        );
-        expect({ seed, step, seq: anchor.displaySeq }).toEqual({ seed, step, seq: expected });
+        await appendAndCheck(target, label, id, parentId, message);
+        events.push({ type: "message", id, parentId, message });
         messageIds.push(id);
-      } else if (roll < 0.7) {
-        await appendTranscriptEvent(target, {
-          type: "custom",
-          id,
-          parentId,
-          customType: "openclaw:bootstrap-context:full",
-        });
-      } else if (roll < 0.78) {
-        await appendTranscriptEvent(target, {
-          type: "custom_message",
-          id,
-          parentId,
-          customType: "note",
-          content: `note ${step}`,
-          display: random() < 0.6,
-        });
-      } else if (roll < 0.9) {
-        await appendTranscriptEvent(target, {
-          type: "compaction",
-          id,
-          parentId,
-          summary: `summary ${step}`,
-          firstKeptEntryId: messageIds[Math.floor(random() * messageIds.length)],
-          tokensBefore: 1,
-        });
+      } else if (roll < 0.56) {
+        const forkParent = messageIds[Math.floor(random() * messageIds.length)]!;
+        const message = { role: "user", content: `fork ${step}` };
+        await appendAndCheck(target, { ...label, fork: forkParent }, id, forkParent, message);
+        events.push({ type: "message", id, parentId: forkParent, message });
+        messageIds.push(id);
+      } else if (roll < 0.6) {
+        const custom = events.filter((event) => event.type === "custom_message");
+        const flipped = custom[Math.floor(random() * custom.length)];
+        if (flipped) {
+          flipped.display = !flipped.display;
+          await replaceTranscriptEvents(target, [
+            { type: "session", version: 3, id: target.sessionId },
+            ...events,
+          ] as never);
+        }
+        continue;
       } else {
-        await appendTranscriptEvent(target, {
-          type: "reset",
-          id,
-          parentId,
-          reason: "reset",
-          timestamp: new Date().toISOString(),
-        });
+        let event: GeneratedEvent;
+        if (roll < 0.66) {
+          event = { type: "custom", id, parentId, customType: "openclaw:bootstrap-context:full" };
+        } else if (roll < 0.76) {
+          event = {
+            type: "custom_message",
+            id,
+            parentId,
+            customType: "note",
+            content: `note ${step}`,
+            display: random() < 0.6,
+          };
+        } else if (roll < 0.9) {
+          event = {
+            type: "compaction",
+            id,
+            parentId,
+            summary: `summary ${step}`,
+            firstKeptEntryId: messageIds[Math.floor(random() * messageIds.length)],
+            tokensBefore: 1,
+          };
+        } else {
+          event = {
+            type: "reset",
+            id,
+            parentId,
+            reason: "reset",
+            timestamp: new Date().toISOString(),
+          };
+        }
+        await appendTranscriptEvent(target, event as never);
+        events.push(event);
       }
       parentId = id;
     }
     await waitForSessionTranscriptProjection(target);
     readProjection(target, (projection) => {
-      for (let position = 0; position < projection.state.activeMessageCount; position += 1) {
-        const expected = projectedSequence(projection, position);
-        if (expected === undefined) {
-          continue;
-        }
-        const active = projection.database.db
-          .prepare(
-            "SELECT active_position FROM session_transcript_active_events WHERE session_id = ? AND message_position = ?",
-          )
-          .get(target.sessionId, position) as { active_position: number };
-        expect({ seed, position, seq: expected }).toEqual({
-          seed,
-          position,
-          seq: resolveVisibleHistoryMessageSequenceAt(projection, {
-            activePosition: active.active_position,
-            messagePosition: position,
-          }),
-        });
-      }
+      const position = projection.state.activeMessageCount - 1;
+      const active = projection.database.db
+        .prepare(
+          "SELECT active_position FROM session_transcript_active_events WHERE session_id = ? AND message_position = ?",
+        )
+        .get(target.sessionId, position) as { active_position: number };
+      expect({ seed, seq: projectedSequence(projection, position) }).toEqual({
+        seed,
+        seq: resolveVisibleHistoryMessageSequenceAt(projection, {
+          activePosition: active.active_position,
+          messagePosition: position,
+        }),
+      });
     });
   }
+});
+
+it("stamps plain appends after warmup without a visible boundary query", async () => {
+  const target = { ...scope, sessionId: "seq-work", sessionKey: "agent:main:seq-work" };
+  let parentId: string | null = null;
+  for (let index = 0; index < 40; index += 1) {
+    const id = `w${index}`;
+    if (index % 4 === 3) {
+      await appendTranscriptEvent(target, {
+        type: "compaction",
+        id,
+        parentId,
+        summary: `summary ${index}`,
+        firstKeptEntryId: `w${index - 1}`,
+        tokensBefore: 1,
+      });
+    } else {
+      await appendTranscriptMessage(target, {
+        eventId: id,
+        parentId,
+        message: { role: index % 2 ? "assistant" : "user", content: `m ${index}` },
+      });
+    }
+    parentId = id;
+  }
+  const warm = await appendTranscriptMessage(target, {
+    eventId: "warm",
+    parentId,
+    message: { role: "user", content: "warm" },
+  });
+  expect(warm.anchor?.displaySeq).toBeDefined();
+  parentId = "warm";
+  const probe = new DatabaseSync(":memory:");
+  const prototype: StatementSync = Object.getPrototypeOf(probe.prepare("SELECT 1"));
+  probe.close();
+  const boundaryQueries: string[] = [];
+  const spies = (["all", "get", "iterate", "run"] as const).map((method) => {
+    const original = prototype[method];
+    return vi.spyOn(prototype, method).mockImplementation(
+      new Proxy(original, {
+        apply(invoke, statement: StatementSync, args) {
+          if (/'compaction', 'reset', 'custom_message'/u.test(statement.sourceSQL)) {
+            boundaryQueries.push(statement.sourceSQL);
+          }
+          return Reflect.apply(invoke, statement, args);
+        },
+      }),
+    );
+  });
+  const seqs: Array<number | undefined> = [];
+  try {
+    for (let index = 0; index < 20; index += 1) {
+      const id = `plain-${index}`;
+      const appended = await appendTranscriptMessage(target, {
+        eventId: id,
+        parentId,
+        message: { role: index % 2 ? "assistant" : "user", content: `plain ${index}` },
+      });
+      seqs.push(appended.anchor?.displaySeq);
+      parentId = id;
+    }
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+  expect(boundaryQueries).toEqual([]);
+  expect(seqs).toEqual(seqs.map((_, index) => warm.anchor!.displaySeq! + index + 1));
 });

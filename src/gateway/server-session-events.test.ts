@@ -71,7 +71,7 @@ function holdMessageRead() {
   return { entered: entered.promise, release: () => release.resolve(1) };
 }
 
-function committedAnchor(entryId: string, activeMessagePosition: number) {
+function committedAnchor(entryId: string, activeMessagePosition: number, displaySeq?: number) {
   return {
     agentId: "main",
     sessionId: "sess-main",
@@ -82,6 +82,7 @@ function committedAnchor(entryId: string, activeMessagePosition: number) {
     rawSeq: 40,
     effectiveParentId: null,
     activeMessagePosition,
+    ...(displaySeq !== undefined ? { displaySeq } : {}),
     recordTimestampMs: 1_700_000_000_000,
   };
 }
@@ -188,18 +189,18 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       messageId: "same-id",
       messageSeq: 1,
       message: { role: "assistant", content: "committed" },
-      anchor: committedAnchor("same-id", 6),
+      anchor: committedAnchor("same-id", 6, 9),
     });
     expect(readSessionMessageCountAsyncMock).not.toHaveBeenCalled();
     expect(broadcastToConnIds).toHaveBeenCalledOnce();
     expectBroadcast(broadcastToConnIds, {
       messageId: "same-id",
-      messageSeq: 7,
+      messageSeq: 9,
       message: expect.objectContaining({
         content: "committed",
         __openclaw: expect.objectContaining({
           id: "same-id",
-          seq: 7,
+          seq: 9,
           recordTimestampMs: 1_700_000_000_000,
           transcriptPosition: expect.objectContaining({ rawSeq: 40 }),
         }),
