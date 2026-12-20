@@ -99,7 +99,6 @@ jobs:
             procps \
             psmisc \
             python3-gi \
-            python3-xlib \
             wget \
             wmctrl \
             x11-utils \

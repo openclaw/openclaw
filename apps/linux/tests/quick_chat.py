@@ -3,13 +3,11 @@
 import base64
 import hashlib
 import json
+import signal
 import socket
 import struct
 import threading
 import time
-from contextlib import closing
-
-from Xlib import Xutil, display
 
 from gateway_switch import start_private_vault, stop_private_vault
 from inline_browser import FixtureHandler, GatewayFixture
@@ -396,15 +394,6 @@ class QuickChatFixture(GatewayFixture):
             (6, "/btw What is 17 * 19?", "323", False),
             (7, "/side Explain this error.", "The side question could not be answered.", True),
         ):
-            if is_error:
-                with closing(display.Display()) as connection:
-                    target = connection.create_resource_object("window", int(dashboard, 16))
-                    hints = target.get_wm_hints()
-                    protocols = target.get_wm_protocols()
-                    target.set_wm_hints(flags=Xutil.InputHint, input=0)
-                    take_focus = connection.intern_atom("WM_TAKE_FOCUS")
-                    target.set_wm_protocols([p for p in protocols if p != take_focus])
-                    connection.sync()
             fill(command)
             self.hold_next_ack = True
             self.chrome.command("xdotool", "key", "--clearmodifiers", "ctrl+Return")
@@ -421,34 +410,35 @@ class QuickChatFixture(GatewayFixture):
                     "state": "final",
                 },
             })
-            self.acknowledge(send)
-            self.chrome.until(lambda: "Iconic" not in self.chrome.state(dashboard), "restored dashboard")
+            if is_error:
+                self.chrome.manager.send_signal(signal.SIGSTOP)
+                try:
+                    self.acknowledge(send)
+                    wait("", ("alert", "notification"), prefix=True, predicate=lambda node:
+                         node.get_state_set().contains(Atspi.StateType.SHOWING))
+                    time.sleep(0.122)
+                finally:
+                    self.chrome.manager.send_signal(signal.SIGCONT)
+            else:
+                self.acknowledge(send)
+                wait(text)
+            self.chrome.until(lambda: "Normal" in self.chrome.state(dashboard), "restored dashboard")
+            self.capture("side-error" if is_error else "side-answer")
             self.chrome.until(
                 lambda: int(self.quickchat_window, 16) == int(self.chrome.command("xdotool", "getactivewindow")),
                 "Quick Chat keyboard focus after Ctrl+Enter",
             )
-            if is_error:
-                wait("", ("alert", "notification"), prefix=True, predicate=lambda node:
-                     node.get_state_set().contains(Atspi.StateType.SHOWING))
-            else:
-                wait(text)
-            self.capture("side-error" if is_error else "side-answer")
             fill("A new question")
             wait("Send message", ("button", "push button"), predicate=lambda node:
                  node.get_state_set().contains(Atspi.StateType.SENSITIVE))
         self.record("Ctrl+Enter keeps side answers and errors visible after opening the dashboard")
-        with closing(display.Display()) as connection:
-            target = connection.create_resource_object("window", int(dashboard, 16))
-            target.set_wm_hints(hints)
-            target.set_wm_protocols(protocols)
-            connection.sync()
         self.chrome.command("xdotool", "mousemove", "--window", dashboard, "50", "200", "click", "1")
         self.chrome.until(
             lambda: int(self.chrome.command("xdotool", "getactivewindow")) == int(dashboard, 16)
             and "IsUnMapped" in self.chrome.command("xwininfo", "-id", self.quickchat_window),
             "Quick Chat to dismiss on a later dashboard click",
         )
-        self.record("a dashboard that declines focus does not block the next dismissal")
+        self.record("clicking the dashboard dismisses Quick Chat after a side question")
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True
