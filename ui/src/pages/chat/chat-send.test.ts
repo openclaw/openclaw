@@ -2,6 +2,7 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { projectAgentToolActivity } from "../../../../src/infra/agent-activity-events.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type {
@@ -26,7 +27,7 @@ import {
   captureChatOutboxAdmission,
   storageTargetForComposer,
 } from "../../lib/chat/outbox-store.ts";
-import "../../lib/toast-host.tsx";
+import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   createGatewayHarness,
@@ -34,6 +35,8 @@ import {
   sessionsResult as sessionListFixture,
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import "../../lib/toast-host.tsx";
+import { prepareChatHistoryFixture } from "../../test-helpers/chat-activity-fixtures.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient as clientWithRequest } from "../../test-helpers/gateway-client.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
@@ -61,6 +64,12 @@ import { CHAT_HISTORY_RETRY_WINDOW_MS } from "./chat-history-retry.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import {
+  activeHistory,
+  buildStateItems,
+  emit,
+  event as toolEvent,
+} from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   expectNoRpc,
@@ -118,6 +127,7 @@ import {
   cancelQueuedMessageEdit,
   updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { handleChatScrollTakeover } from "./scroll.ts";
 import {
   cacheChatSessionSnapshot,
@@ -1912,6 +1922,84 @@ describe("handleSendChat", () => {
       }
     },
   );
+
+  it("keeps a completed tool error across Send until history supplies the result", async () => {
+    const runId = "run-live";
+    const tool = { toolCallId: "report", name: "exec", args: { command: "pnpm check:report" } };
+    const diagnostic = "Error: Report template not found";
+    const call = {
+      role: "assistant",
+      __openclaw: { id: "call", runId, seq: 2 },
+      content: [{ type: "toolCall", id: tool.toolCallId, name: tool.name, arguments: tool.args }],
+    };
+    const result = {
+      role: "toolResult",
+      toolCallId: tool.toolCallId,
+      toolName: tool.name,
+      isError: true,
+      content: [{ type: "text", text: diagnostic }],
+      __openclaw: { id: "result", runId, seq: 3 },
+    };
+    const prompt = {
+      role: "user",
+      content: "Check report",
+      __openclaw: { id: "ask", runId, seq: 1 },
+    };
+    const history: ChatHistoryResult = {
+      ...activeHistory(runId),
+      ...prepareChatHistoryFixture([prompt, call]),
+    };
+    const ack = createDeferred<{ status: string; runId: string }>();
+    const host = makeChatHost({
+      sessionKey: "main",
+      requestHandlers: { "chat.history": history, "chat.send": () => ack.promise },
+    });
+    const cards = () =>
+      buildStateItems(host).flatMap((item) =>
+        item.kind === "group"
+          ? item.messages.flatMap(({ message }) => extractToolCardsCached(message))
+          : [],
+      );
+    adoptStartedChatRun(host, runId, 900);
+    const start = { ...tool, phase: "start" as const };
+    const end = { ...tool, phase: "result" as const, isError: true, result };
+    handleAgentEvent(host, toolEvent(1, "tool", start));
+    handleAgentEvent(host, toolEvent(2, "item", projectAgentToolActivity(start)));
+    handleAgentEvent(host, toolEvent(3, "tool", end));
+    handleAgentEvent(host, toolEvent(4, "item", projectAgentToolActivity(end)));
+    await waitForFast(() => expect(host.chatToolMessages).toHaveLength(1));
+    await loadChatHistory(host);
+    emit(host, runId, { state: "error", errorMessage: "Unable to finish the report." });
+    const expected = [
+      { callId: tool.toolCallId, outputText: expect.stringContaining(diagnostic), isError: true },
+    ];
+    expect(cards()).toMatchObject(expected);
+    host.chatMessage = "Which template?";
+    const sending = handleSendChat(host);
+    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    const pending = cards();
+    ack.resolve({ status: "started", runId: "next" });
+    await sending;
+    expect(pending).toMatchObject(expected);
+    expect(cards()).toMatchObject(expected);
+    Object.assign(
+      history,
+      activeHistory("next"),
+      prepareChatHistoryFixture([
+        prompt,
+        call,
+        result,
+        {
+          role: "user",
+          content: "Which template?",
+          __openclaw: { id: "followup", seq: 4, runId: "next" },
+        },
+      ]),
+    );
+    await loadChatHistory(host);
+    expect(host.chatToolMessages).toEqual([]);
+    expect(cards()).toMatchObject(expected);
+  });
 
   it("adopts a steer-mode ACK when no run is active", async () => {
     const host = makeChatHost({

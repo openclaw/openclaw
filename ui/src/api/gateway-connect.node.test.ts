@@ -90,6 +90,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
   });
 
   it("retries an unusable compact hello without negotiation after the catalog import failed", async () => {
+    // mock-isolation: The catalog import itself must fail before any exports are available.
     vi.doMock("./gateway-hello-feature-catalog.ts", () => {
       throw new Error("catalog chunk unavailable");
     });
@@ -474,8 +475,10 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
+      "google-live-interactions-webrtc",
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+      "chat-history-compact-delta-v1",
       GATEWAY_CLIENT_CAPS.HELLO_HEALTH_ON_DEMAND,
       GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY,
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,

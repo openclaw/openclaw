@@ -1,4 +1,8 @@
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  loadDurableComposerStore,
+  readDurableComposerDraft,
+} from "../../lib/chat/composer-draft-store.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
@@ -39,7 +43,6 @@ import {
 import {
   DurableChatComposerPersistence,
   durableComposerScopeIdentity,
-  loadDurableComposerStore,
   writeDurableComposerSnapshot,
 } from "./durable-composer-persistence.ts";
 import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
@@ -149,6 +152,10 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
+  get initialRead() {
+    return this.#durablePersistence.initialRead;
+  }
+
   get restoring(): Promise<void> {
     return this.#durablePersistence.restoring;
   }
@@ -179,7 +186,6 @@ export class ChatComposerPersistence {
       sessionId,
       scopeIdentity: identity,
       list: async () => {
-        const { readDurableComposerDraft } = await loadDurableComposerStore();
         const result = await readDurableComposerDraft(scope);
         return isCurrent() && result.status !== "storage-failed"
           ? (result.pendingDictationIds ?? [])

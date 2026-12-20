@@ -146,6 +146,9 @@ function recordAuthorityPayload(
         publication: {
           ...facts.publication,
           snapshot: withoutField(facts.publication.snapshot, "entry"),
+          ...(Object.hasOwn(facts.publication, "preimage")
+            ? { preimage: withoutField(facts.publication.preimage, "entry") }
+            : {}),
         },
       }).byteLength;
       bytes = [total - other, other];
