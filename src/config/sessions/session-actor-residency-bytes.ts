@@ -1,0 +1,141 @@
+import os from "node:os";
+import { readProcessMemoryLimitBytes } from "../../infra/host-memory.js";
+import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
+
+const MIB = 1024 * 1024;
+const GIB = 1024 ** 3;
+const SMALL_RESIDENCY_BYTES = 8 * MIB;
+const MEDIUM_RESIDENCY_BYTES = 32 * MIB;
+const LARGE_RESIDENCY_BYTES = 64 * MIB;
+const MEDIUM_HOST_MEMORY_BYTES = 8 * GIB;
+const LARGE_HOST_MEMORY_BYTES = 64 * GIB;
+const MAX_ESTIMATE_DEPTH = 16;
+
+const cachedRowBytes = new WeakMap<object, number>();
+
+export function resolveSessionActorResidencyBudgetBytes(): number {
+  const total = os.totalmem();
+  const constrained = readProcessMemoryLimitBytes();
+  const effectiveBytes = constrained > 0 ? Math.min(total, constrained) : total;
+  if (effectiveBytes >= LARGE_HOST_MEMORY_BYTES) {
+    return LARGE_RESIDENCY_BYTES;
+  }
+  if (effectiveBytes >= MEDIUM_HOST_MEMORY_BYTES) {
+    return MEDIUM_RESIDENCY_BYTES;
+  }
+  return SMALL_RESIDENCY_BYTES;
+}
+
+function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): number {
+  if (value === null || value === undefined) {
+    return 8;
+  }
+  const kind = typeof value;
+  if (kind === "string") {
+    return 32 + (value as string).length;
+  }
+  if (kind === "number" || kind === "boolean" || kind === "bigint" || kind === "symbol") {
+    return 8;
+  }
+  if (kind !== "object" || depth >= MAX_ESTIMATE_DEPTH) {
+    return 64;
+  }
+  if (seen) {
+    if (seen.has(value)) {
+      return 8;
+    }
+    seen.add(value);
+  }
+  if (ArrayBuffer.isView(value)) {
+    return 64 + value.byteLength;
+  }
+  if (value instanceof ArrayBuffer) {
+    return 64 + value.byteLength;
+  }
+  if (Array.isArray(value)) {
+    let total = 64 + value.length * 8;
+    for (const item of value) {
+      total += estimateValueBytes(item, depth + 1, seen);
+    }
+    return total;
+  }
+  if (value instanceof Map) {
+    let total = 96;
+    for (const [entryKey, entryValue] of value) {
+      total +=
+        16 +
+        estimateValueBytes(entryKey, depth + 1, seen) +
+        estimateValueBytes(entryValue, depth + 1, seen);
+    }
+    return total;
+  }
+  if (value instanceof Set) {
+    let total = 96;
+    for (const entryValue of value) {
+      total += 16 + estimateValueBytes(entryValue, depth + 1, seen);
+    }
+    return total;
+  }
+  if (value instanceof Date) {
+    return 48;
+  }
+  const record = value as Record<string, unknown>;
+  let total = 64;
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) {
+      total += 24 + key.length + estimateValueBytes(record[key], depth + 1, seen);
+    }
+  }
+  return total;
+}
+
+function estimateImmutableRowBytes(row: object): number {
+  const cached = cachedRowBytes.get(row);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const estimated = estimateValueBytes(row, 0);
+  cachedRowBytes.set(row, estimated);
+  return estimated;
+}
+
+function estimateImmutableMapBytes<K, V extends object>(map: Map<K, V>): number {
+  let total = 96;
+  for (const [key, value] of map) {
+    total += 16 + estimateValueBytes(key, 0) + estimateImmutableRowBytes(value);
+  }
+  return total;
+}
+
+function estimateImmutableArrayBytes(items: readonly object[]): number {
+  let total = 64 + items.length * 8;
+  for (const item of items) {
+    total += estimateImmutableRowBytes(item);
+  }
+  return total;
+}
+
+export function estimateSessionActorStoredStateBytes(state: SessionActorStoredState): number {
+  const { transcript } = state;
+  const seen = new Set<object>();
+  let total =
+    256 +
+    estimateValueBytes(state.agentId, 0) +
+    estimateValueBytes(state.path, 0) +
+    estimateValueBytes(state.hot, 0, seen) +
+    estimateValueBytes(state.entryRows, 0, seen) +
+    estimateValueBytes(state.window, 0, seen) +
+    estimateValueBytes(state.pendingInputs, 0, seen) +
+    estimateImmutableMapBytes(state.completions) +
+    estimateValueBytes(transcript.coldArchive, 0, seen) +
+    estimateValueBytes(transcript.projection, 0, seen) +
+    estimateImmutableMapBytes(transcript.identities) +
+    estimateImmutableMapBytes(transcript.active) +
+    estimateImmutableArrayBytes(transcript.navigation) +
+    estimateValueBytes(transcript.contextMetadata, 0, seen) +
+    estimateValueBytes(transcript.contextStats, 0, seen);
+  for (const [seq, payload] of transcript.payloads) {
+    total += 32 + estimateValueBytes(seq, 0) + payload.serializedBytes;
+  }
+  return total;
+}

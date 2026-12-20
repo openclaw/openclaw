@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { performance } from "node:perf_hooks";
 import { constants } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
@@ -10,8 +11,15 @@ import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
-import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
-import { configureSqliteWalMaintenance } from "./sqlite-wal.js";
+import {
+  createSqliteWalMaintenanceScheduler,
+  registerDeferredSqliteWalWriteAdmission,
+} from "./sqlite-wal-write-admission.js";
+import {
+  configureSqliteWalMaintenance,
+  DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES,
+  EMERGENCY_SQLITE_WAL_BYTES,
+} from "./sqlite-wal.js";
 
 const resources = sqliteMaintenanceFixture();
 const tick = { maxPages: 0, checkpointMode: "PASSIVE" as const };
@@ -561,5 +569,110 @@ describe("idle WAL checkpoint ticks", () => {
     const statements = countCheckpoints(writer);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(statements.counts.checkpoint).toBe(3);
+  });
+
+  it("arms slow-checkpoint backoff and returns deferred for scheduled worker maintainPeriodic calls", async () => {
+    const clock = sqliteSchedulerClock();
+    const setElapsed = checkpointClock(clock);
+    const { writer, maintenance } = fixture({ checkpointIntervalMs: 0, autoCheckpointPages: 0 });
+    let cost = 400;
+    const statements = observeCheckpoints(writer, () => setElapsed(cost));
+
+    writer.exec("INSERT INTO events VALUES ('first')");
+    const first = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(first?.deferred).toBe(true);
+    expect(statements.counts.checkpoint).toBe(1);
+
+    writer.exec("INSERT INTO events VALUES ('during-backoff')");
+    const skipped = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(skipped?.deferred).toBe(true);
+    expect(statements.counts.checkpoint).toBe(1);
+
+    cost = 0;
+    setElapsed(0);
+    await clock.advanceBy(10_400);
+    const resumed = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(resumed?.deferred).toBeUndefined();
+    expect(statements.counts.checkpoint).toBe(2);
+  });
+
+  it("defers chained TRUNCATE after a slow scheduled PASSIVE below emergency WAL size and recycles after backoff", async () => {
+    const clock = sqliteSchedulerClock();
+    const setElapsed = checkpointClock(clock);
+    const { databasePath, writer, maintenance } = fixture({
+      checkpointIntervalMs: 0,
+      autoCheckpointPages: 0,
+    });
+    const modes: string[] = [];
+    let slowPassive = true;
+    const counter = trackSqliteStatementExecutions(writer, ["checkpoint"], (sql) => {
+      const match = /wal_checkpoint\((PASSIVE|TRUNCATE)\)/iu.exec(sql);
+      if (!match) {
+        return null;
+      }
+      const mode = match[1]!.toUpperCase();
+      modes.push(mode);
+      if (mode === "PASSIVE" && slowPassive) {
+        setElapsed(400);
+      }
+      return "checkpoint";
+    });
+    resources.retain(counter.restore);
+
+    const realStatSync = fs.statSync.bind(fs);
+    let simulatedWalBytes = DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES + 8 * 1024 * 1024;
+    const statSpy = vi.spyOn(fs, "statSync").mockImplementation(((
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (String(target) === `${databasePath}-wal`) {
+        return { size: simulatedWalBytes } as fs.Stats;
+      }
+      return (realStatSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+    }) as typeof fs.statSync);
+    resources.retain(() => statSpy.mockRestore());
+
+    writer.exec("INSERT INTO events VALUES ('oversized-but-not-emergency')");
+    const deferredResult = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(deferredResult?.checkpoint?.health.walBytes).toBe(simulatedWalBytes);
+    expect(deferredResult?.deferred).toBe(true);
+    expect(modes).toEqual(["PASSIVE"]);
+
+    slowPassive = false;
+    setElapsed(0);
+    await clock.advanceBy(10_400);
+    const recycled = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(recycled?.deferred).toBeUndefined();
+    expect(modes).toEqual(["PASSIVE", "PASSIVE", "TRUNCATE"]);
+
+    modes.length = 0;
+    slowPassive = true;
+    simulatedWalBytes = EMERGENCY_SQLITE_WAL_BYTES;
+    writer.exec("INSERT INTO events VALUES ('emergency-wal')");
+    const emergencyResult = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(emergencyResult?.deferred).toBe(true);
+    expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
+  });
+
+  it("stops scheduler continuation passes immediately when a pass reports deferred", async () => {
+    const databasePath = resources.file();
+    const db = resources.open(databasePath);
+    let calls = 0;
+    const run = createSqliteWalMaintenanceScheduler(
+      db,
+      () => {
+        calls += 1;
+        return { reclaimedPages: 100, deferred: true };
+      },
+      (maxPages) => ({ maxPages, scheduled: true, checkpointMode: "PASSIVE" }),
+      () => {},
+      (error) => {
+        throw error;
+      },
+      () => 500,
+      () => {},
+    );
+    await run();
+    expect(calls).toBe(1);
   });
 });
