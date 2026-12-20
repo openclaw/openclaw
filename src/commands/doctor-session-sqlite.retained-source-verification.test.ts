@@ -20,6 +20,7 @@ import {
   type SessionSourceVerification,
 } from "../infra/deferred-plugin-session-sources.js";
 import * as migrationArtifact from "../infra/session-sqlite-migration-artifact.js";
+import * as migrationManifest from "../infra/session-sqlite-migration-manifest.js";
 import {
   findLatestFailedSessionSqliteMigrationManifest as findFailedRun,
   listSessionSqliteMigrationManifestPaths as listManifests,
@@ -455,7 +456,7 @@ it("reads each archive manifest once when verifying 32 retained transcripts", as
         target: { agentId: "main", storePath },
         sqlitePath: resolveSqliteTargetFromSessionStorePath(storePath, scope).path,
       });
-    const reads = vi.spyOn(fs, "readFileSync");
+    const reads = vi.spyOn(migrationManifest, "readSessionSqliteMigrationManifest");
     const manifestsRead = () =>
       reads.mock.calls.flatMap(([file]) =>
         typeof file === "string" && manifestPaths.includes(file) ? [file] : [],
