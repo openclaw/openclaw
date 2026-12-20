@@ -686,6 +686,41 @@ for (const scenario of [
   });
 }
 
+it("offers v2 setup as soon as the last pending unlink settles without restarting", async ({
+  state: _state,
+}) => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const previous = await linkedClaw();
+  const statement = await signStatement(
+    "ClawUnlink",
+    { claw_id: previous.clawId, binding_seq: 1 },
+    previous.device,
+  );
+  await writeStoredClaw({
+    ...emptyRecord(previous.clawId),
+    pending_unlinks: [
+      { statement, hostname: previous.prep.hostname, discovery_url: config.discoveryUrl },
+    ],
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ error: { code: "unlinked", message: "unlinked" } }, { status: 410 }),
+  );
+  const service = restart();
+  try {
+    expect(await service.localSetup()).toBeNull();
+    await service.reconcileRuntimePolicy();
+    await vi.waitFor(async () => expect((await readStoredClaw())?.pending_unlinks).toBeUndefined());
+    expect(await service.localSetup()).toBeTruthy();
+    expect(await service.prepareLink("local_operator", {})).toMatchObject({
+      code: "not_available",
+    });
+    expect(await service.linkSummary()).toEqual({ linked: false, version: 2 });
+  } finally {
+    await service.stop();
+  }
+});
+
 it("offers first setup over a prepared v1 record without losing pending unlinks", async ({
   state: _state,
 }) => {

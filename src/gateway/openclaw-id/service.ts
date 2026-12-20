@@ -108,30 +108,36 @@ export function createOpenClawIdService(params: {
   let v2: LiveAuthorityInputs | "production" | undefined = params.v2;
   let selection: Promise<void> | undefined;
   let initialRead: (() => Promise<StoredClaw | undefined>) | undefined;
-  const selectProtocol = () =>
-    (selection ??= (async () => {
-      if (params.v2 || params.createAuthority) {
-        return;
-      }
+  const readyForSetup = (record: StoredClaw | undefined) =>
+    startupConfig?.protocol === "v2" &&
+    startupConfig.enabled &&
+    !record?.pending_unlinks?.length &&
+    !record?.token_bindings?.length &&
+    !record?.authority &&
+    !record?.binding &&
+    !record?.upgrade;
+  const selectProtocol = async () => {
+    if (params.v2 || params.createAuthority) {
+      return;
+    }
+    const current = authority?.current();
+    if (!v2 && current && readyForSetup(current)) {
+      stopLocalAuthority();
+      selection = activateProduction();
+      queue = queue.then(restartForRebind, restartForRebind);
+    }
+    return (selection ??= (async () => {
       const { readStoredClaw } = await import("./claw-store.js");
       const initialRecord = await readStoredClaw();
       initialRead = async () => {
         initialRead = undefined;
         return initialRecord;
       };
-      if (
-        initialRecord?.client_trust ||
-        (startupConfig?.protocol === "v2" &&
-          startupConfig.enabled &&
-          !initialRecord?.pending_unlinks?.length &&
-          !initialRecord?.token_bindings?.length &&
-          !initialRecord?.authority &&
-          !initialRecord?.binding &&
-          !initialRecord?.upgrade)
-      ) {
+      if (initialRecord?.client_trust || readyForSetup(initialRecord)) {
         v2 = "production";
       }
     })());
+  };
   const switchLifetime = new AbortController();
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let staging: ReturnType<typeof import("./service-upgrade.js").stageUpgrade> | undefined;
@@ -220,12 +226,18 @@ export function createOpenClawIdService(params: {
 
   const getEffects = () => (effectsPromise ??= loadEffects?.());
 
+  const activateProduction = async () => {
+    v2 = "production";
+    authority = undefined;
+    loadingAuthority = undefined;
+    setDeviceTokenBindingOwner(undefined);
+    browserEffects = await getEffects();
+  };
+
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
+    await selectProtocol();
     if (authority) {
       return authority;
-    }
-    if (!params.createAuthority && !params.v2) {
-      await selectProtocol();
     }
     const onReduced = async (profileId: string) => {
       await (await getEffects())?.cancelProfileWork?.(profileId);
@@ -571,11 +583,7 @@ export function createOpenClawIdService(params: {
         ownerAttention.observe(true);
       }
       if (result === "v2") {
-        v2 = "production";
-        authority = undefined;
-        loadingAuthority = undefined;
-        setDeviceTokenBindingOwner(undefined);
-        browserEffects = await getEffects();
+        await activateProduction();
       }
       await (await staging)?.stop();
       staging = undefined;
