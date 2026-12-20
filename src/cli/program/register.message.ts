@@ -208,6 +208,7 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
       action: request.action,
       args: {
         ...request.args,
+        cliThreadRootMessageId: request.rootMessageId,
         channel: selectedChannel,
         ...(args.account ? { account: args.account } : {}),
         ...(args.dryRun === true ? { dryRun: true } : {}),

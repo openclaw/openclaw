@@ -299,6 +299,11 @@ address from the chat app.
   separate `--reply-to` can quote another message only when the channel
   supports both.
 
+Use `message thread reply --dry-run` to check the destination before sending.
+With `--json`, read `threadPreview.target`. If the channel uses a separate
+thread or root message, look for `threadPreview.threadId` or
+`threadPreview.rootMessageId`. A quoted message stays separate.
+
 Telegram supports topic creation and replies in forum groups and private chats with topics enabled.
 To [find known topics](/channels/telegram/threads-and-sessions#find-a-topic), run
 `openclaw message thread list --channel telegram --account work --target=-1001`.
