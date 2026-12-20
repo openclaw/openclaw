@@ -7,8 +7,10 @@ import {
   captureSessionMutationScope,
   isSessionMutationScopeCurrent,
 } from "../../components/session-mutation-scope.ts";
+import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
@@ -254,15 +256,25 @@ export function createSessionsPage(
         state.selectedSessions.get(row.key)?.sessionId === row.sessionId &&
         row.archived === true,
     );
+    const saved = rows.filter((row) => row.sessionId?.trim());
+    const unsavedCount = rows.length - saved.length;
+    const scope = captureRequestScope({ allowDeferred: true });
     restoringSelected = true;
     try {
-      const restored = await archiveActions.restoreMany(rows);
+      const restored = await archiveActions.restoreMany(saved);
+      if (unsavedCount > 0 && scope && isRequestScopeCurrent(scope)) {
+        const message = t("sessionsView.lifecycleIdentityRequired");
+        state.error =
+          saved.length > 0 && state.error != null
+            ? `${formatUiError(state.error)}; ${message}`
+            : message;
+      }
       let selected = state.selectedSessions;
       for (const row of restored) {
         selected = settleSelectedSession(selected, row.key, row.sessionId ?? "");
       }
       state.selectedSessions = selected;
-      return selected.size === 0 ? "completed" : undefined;
+      return selected.size === 0 && unsavedCount === 0 ? "completed" : undefined;
     } finally {
       restoringSelected = false;
     }
