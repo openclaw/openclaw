@@ -1,5 +1,9 @@
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { normalizeTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  getOptionalBrowserStateRuntime,
+  type BrowserStateRuntime,
+} from "../browser-runtime-state.js";
 import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";
 
 type AliasIdentity = {
@@ -91,19 +95,24 @@ const durableAliases = createTabAliasIndex(
   (storageKey: string) => storageKey,
 );
 
+type StableTabIdRecord = { tabId: string; runtime: BrowserStateRuntime | null };
+
 const stableTabIds = () =>
-  resolveGlobalMap<string, string>(Symbol.for("openclaw.browser.session-tabs.stable-tab-ids"));
+  resolveGlobalMap<string, StableTabIdRecord>(
+    Symbol.for("openclaw.browser.session-tabs.stable-tab-ids"),
+  );
 
 export function rememberStableTabId(targetKey: string, tabId: string | undefined): void {
   if (tabId) {
-    stableTabIds().set(targetKey, tabId);
+    stableTabIds().set(targetKey, { tabId, runtime: getOptionalBrowserStateRuntime() });
   } else {
     stableTabIds().delete(targetKey);
   }
 }
 
 export function readStableTabId(targetKey: string): string | undefined {
-  return stableTabIds().get(targetKey);
+  const record = stableTabIds().get(targetKey);
+  return record && record.runtime === getOptionalBrowserStateRuntime() ? record.tabId : undefined;
 }
 
 export function clearDurableTabAliases(storageKey: string): void {

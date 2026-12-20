@@ -191,6 +191,27 @@ describe("browser tool tab persistence", () => {
     );
   });
 
+  it("records the raw target id the tool resolved for an explicit stable tab id or label", async () => {
+    browserActionsMocks.browserNavigate.mockResolvedValue({ ok: true, targetId: "RAW-B" });
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", {
+      action: "navigate",
+      url: "https://example.com/",
+      targetId: "t2",
+    });
+    await tool.execute("call-2", {
+      action: "navigate",
+      url: "https://example.com/",
+      targetId: "report",
+    });
+
+    const selected = sessionTabRegistryMocks.selectSessionBrowserTab.mock.calls.map(
+      (call) => call[0].targetId,
+    );
+    expect(selected).toEqual(["t2", "RAW-B", "report", "RAW-B"]);
+  });
+
   it("restores the previous selection when the explicit-target call fails", async () => {
     sessionTabRegistryMocks.selectedSessionBrowserTab.mockReturnValueOnce("USER-TAB");
     browserActionsMocks.browserNavigate.mockRejectedValueOnce(new Error("navigation failed"));

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { getBrowserStateRuntime, setBrowserStateRuntime } from "../browser-runtime-state.js";
 import {
   adoptSessionBrowserTabReplacement,
   clearSessionBrowserTabSelection,
@@ -173,6 +174,31 @@ describe("latestSessionBrowserTab", () => {
       stableTabId: "t1",
     });
     await expect(latest(sessionB)).resolves.toBeUndefined();
+  });
+
+  it("drops the registered stable tab id once the Browser runtime restarted", async () => {
+    await track(sessionA, "A-TAB", 1_000);
+    await trackSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "A-TAB",
+      route,
+      profile,
+      stableTabId: "t1",
+      now: 1_000,
+    });
+    const original = getBrowserStateRuntime();
+    await expect(
+      latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+    ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
+
+    setBrowserStateRuntime({ ...original });
+    try {
+      await expect(
+        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+      ).resolves.toEqual({ targetId: "A-TAB" });
+    } finally {
+      setBrowserStateRuntime(original);
+    }
   });
 
   it("keeps the registered tab id apart from a label that spells a sibling's tab id", async () => {

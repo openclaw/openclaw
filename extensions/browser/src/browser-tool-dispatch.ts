@@ -286,7 +286,12 @@ export async function executeBrowserTabAction(
   const previousSelection = sessionTabs.selected();
   sessionTabs.select(explicitTargetId);
   try {
-    return await runBrowserTabAction(context);
+    const result = await runBrowserTabAction(context);
+    const resolvedTargetId = normalizeOptionalString(asNullableRecord(result.details)?.targetId);
+    if (resolvedTargetId && resolvedTargetId !== explicitTargetId) {
+      sessionTabs.select(resolvedTargetId);
+    }
+    return result;
   } catch (err) {
     if (previousSelection) {
       sessionTabs.select(previousSelection);
