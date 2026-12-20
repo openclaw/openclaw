@@ -35,7 +35,6 @@ async function seedSession(
   const { storePath } = await createSessionStoreDir();
   await writeSessionStore({ entries: { [sessionKey]: sessionStoreEntry(sessionId, entry) } });
   return {
-    sessionKey,
     storePath,
     read: () => loadSessionEntry({ sessionKey, storePath }),
     patch: (params: Record<string, unknown>) =>

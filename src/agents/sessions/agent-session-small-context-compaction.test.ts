@@ -371,6 +371,54 @@ describe("AgentSession small-context compaction", () => {
     },
   );
 
+  it.each([
+    ["Your input exceeds the context window of this model.", true],
+    ["INVALID_ARGUMENT: input exceeds the maximum number of tokens", true],
+    ["Temporary provider failure", false],
+    ["429: too many tokens per minute", false],
+    ["Rate limit exceeded: too many tokens per minute", false],
+  ] as const)("retries a cold checkpoint after %s", async (errorMessage, overflow) => {
+    const model = { ...testModel, contextWindow: 64_000, maxTokens: 1_024 };
+    const sessionManager = SessionManager.inMemory();
+    for (let turn = 0; turn < 12; turn += 1) {
+      await sessionManager.appendMessageAsync(
+        makeUserMessage(`Ask ${turn}. ${"detail ".repeat(500)}`, turn + 1),
+      );
+      await sessionManager.appendMessageAsync(createAssistant(model, `Answer ${turn}.`));
+    }
+    const latest = "Keep the latest request.";
+    await sessionManager.appendMessageAsync(makeUserMessage(latest, 13));
+    const { session } = await createTestSession({
+      model,
+      settingsManager: smallSettings(),
+      sessionManager,
+    });
+    const requests: string[] = [];
+    streamMocks.streamSimple.mockImplementation(
+      (activeModel: Model, context: { messages: unknown[] }) => {
+        const payload = JSON.stringify(context.messages.slice(0, -1));
+        requests.push(payload);
+        if (requests.length === 1 || (overflow && payload.length >= requests[0]!.length)) {
+          return createAssistantResultStream({
+            ...createAssistant(activeModel, [], "error"),
+            errorMessage,
+          });
+        }
+        return createAssistantResultStream(createAssistant(activeModel, checkpointText()));
+      },
+    );
+
+    await session.compact();
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toContain("Ask 0. detail");
+    expect(requests[1]?.includes("Ask 0. detail")).toBe(!overflow);
+    expect(requests[1]).toContain(latest);
+    expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
+      1,
+    );
+  });
+
   it("fits a manual checkpoint's quotes to the model window", async () => {
     const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
     const sessionManager = SessionManager.inMemory();

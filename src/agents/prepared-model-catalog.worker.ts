@@ -214,9 +214,13 @@ async function runCatalogRequest(
         { agentDir: value.input.agentDir, store: authStore },
       ]);
     }
+    const selectedProfileIds = new Map<string, string>();
     const credentials = {
       ...resolveSyntheticCredentials(request.providerIds ?? value.providerIds),
-      ...resolveAgentCredentialMapFromStore(authStore, { config: value.input.config }),
+      ...resolveAgentCredentialMapFromStore(authStore, {
+        config: value.input.config,
+        selectedProfileIds,
+      }),
     };
     if (request.kind === "auth-refresh") {
       return {
@@ -245,6 +249,7 @@ async function runCatalogRequest(
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
+      selectedProfileIds,
       credentials,
       providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };

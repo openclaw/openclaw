@@ -120,7 +120,7 @@ describe("CommandPalette pending searches", () => {
     },
   );
 
-  it("announces session search until an empty result settles", async () => {
+  it("keeps session search quiet until an empty result settles", async () => {
     const deferred = createDeferred<SessionsListResult | null>();
     const list = vi.fn(() => deferred.promise);
     const { palette, query, queryAll } = await mountSearch({}, list);
@@ -129,9 +129,8 @@ describe("CommandPalette pending searches", () => {
     expect(results.getAttribute("aria-busy")).toBe("true");
     expect(palette.textContent).not.toMatch(/Searching sessions|No results/);
     await settlePalette(palette);
-    expect(query('.cmd-palette__search [role="status"]')?.textContent).toContain(
-      "Searching sessions",
-    );
+    expect(query('.cmd-palette__search [role="status"]')).toBeNull();
+    expect(palette.textContent).not.toMatch(/Searching|No results/);
     expect(results.getAttribute("aria-busy")).toBe("true");
     expect(queryAll('[role="option"]')).toHaveLength(0);
     deferred.resolve({ ...createSessionResult("agent:main:fixture", "Unused"), sessions: [] });
@@ -164,8 +163,7 @@ describe("CommandPalette pending searches", () => {
       expect(findPaletteOption(palette, "Plugins")).toBeDefined();
       expect(query('[aria-busy="true"]')).toBeNull();
       await searchPalette(palette, "zzcatalog");
-      expect(palette.textContent.includes("Searching commands")).toBe(source === "plugins");
-      expect(palette.textContent).not.toMatch(/Searching sessions|No results/);
+      expect(palette.textContent).not.toMatch(/Searching|No results/);
       setInputValue(paletteInput(palette), "z");
       await palette.updateComplete;
       expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe(
@@ -182,7 +180,7 @@ describe("CommandPalette pending searches", () => {
       expect(paletteInput(palette).value).toBe("plugins");
       expect(findPaletteOption(palette, "Plugins")).toBeDefined();
       expect(findPaletteOption(palette, "New session", true)).toBeUndefined();
-      expect(palette.textContent.includes("Searching commands")).toBe(source === "plugins");
+      expect(palette.textContent).not.toContain("Searching commands");
       expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe(
         source === "plugins" ? "true" : "false",
       );
@@ -211,31 +209,36 @@ describe("CommandPalette pending searches", () => {
   it.each([
     [
       "partial",
-      {},
       "OpenClaw couldn’t search messages. You can still search session titles and details.",
     ],
-    ["model failure", {}, "OpenClaw couldn’t load the model list. Edit your search to try again."],
-    ["indexing", { indexing: true }, "Results may be incomplete. Search again shortly."],
-  ] as const)(
-    "does not announce empty success for %s transcript results",
-    async (name, result, notice) => {
-      const { palette, query } = await emptyTranscriptSearch((method) => {
-        if (method !== "sessions.search") {
-          if (name === "model failure") {
-            throw new Error("Model source unavailable");
-          }
-          return { models: [] };
+    ["model failure", "OpenClaw couldn’t load the model list. Edit your search to try again."],
+  ] as const)("does not announce empty success for %s transcript results", async (name, notice) => {
+    const { palette, query } = await emptyTranscriptSearch((method) => {
+      if (method !== "sessions.search") {
+        if (name === "model failure") {
+          throw new Error("Model source unavailable");
         }
-        if (name === "partial") {
-          throw new Error("Transcript source unavailable");
-        }
-        return { results: [], ...result };
-      });
-      await searchPalette(palette, "zzfixtureunique");
-      expect(palette.textContent).toContain(notice);
-      expect(query(".cmd-palette__no-results")).toBeNull();
-    },
-  );
+        return { models: [] };
+      }
+      if (name === "partial") {
+        throw new Error("Transcript source unavailable");
+      }
+      return { results: [] };
+    });
+    await searchPalette(palette, "zzfixtureunique");
+    expect(palette.textContent).toContain(notice);
+    expect(query(".cmd-palette__no-results")).toBeNull();
+  });
+
+  it("keeps indexing quiet without declaring the search empty", async () => {
+    const { palette, query } = await emptyTranscriptSearch((method) =>
+      method === "sessions.search" ? { results: [], indexing: true } : { models: [] },
+    );
+    await searchPalette(palette, "zzfixtureunique");
+    expect(query('[role="listbox"]')?.getAttribute("aria-busy")).toBe("false");
+    expect(query('.cmd-palette__search [role="status"]')).toBeNull();
+    expect(palette.textContent).not.toMatch(/Searching|may be incomplete|No results/);
+  });
 
   it("shows the empty state when cold-stored transcripts were skipped", async () => {
     const { palette, query } = await emptyTranscriptSearch((method) =>
@@ -507,7 +510,8 @@ describe("CommandPalette session search", () => {
       const last = sessions.at(-1)!;
       const row = findPaletteOption(palette, last.displayName)!;
       expect(row.getAttribute("href")).toBeTruthy();
-      expect(palette.textContent).toContain("Searching sessions");
+      expect(query('[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
+      expect(palette.textContent).not.toContain("Searching sessions");
       const finish = async () => {
         transcript.resolve(
           transcriptResult(createSessionResult("agent:main:exact", "Needle"), "needle"),

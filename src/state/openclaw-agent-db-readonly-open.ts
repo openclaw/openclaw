@@ -17,6 +17,7 @@ import {
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { applySqlitePerformancePragmas } from "../infra/sqlite-wal.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
 import { prepareAgentDeletionJournalStatus } from "./agent-deletion-journal-status.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
@@ -225,6 +226,7 @@ export function openOpenClawAgentDatabaseReadOnly(
     } else {
       observeConnection(db);
       enableNodeSqliteKyselyStatementCache(db);
+      applySqlitePerformancePragmas(db, { databasePath: pathname });
       registerOpenClawAgentDatabaseIdentity(db);
       const privatePath = isArtifactPreservingStateRead("agent", pathname)
         ? db.location()

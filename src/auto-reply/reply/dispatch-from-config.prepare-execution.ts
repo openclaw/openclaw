@@ -132,6 +132,11 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   const onPatchSummaryFromReplyOptions = params.replyOptions?.onPatchSummary;
   const allowSuppressedSourceProgressCallbacks =
     params.replyOptions?.allowProgressCallbacksWhenSourceDeliverySuppressed === true;
+  const progressCardVisibleInChat = Boolean(
+    onPlanUpdateFromReplyOptions &&
+    !state.sendPolicyDenied &&
+    (!state.suppressAutomaticSourceDelivery || allowSuppressedSourceProgressCallbacks),
+  );
   const waitForPendingDirectBlockReplyDelivery = (abortSignal?: AbortSignal) =>
     waitForReplyDispatcherIdle(
       { waitForIdle: () => progressState.pendingDirectBlockReplyDelivery },
@@ -329,6 +334,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     typing,
     onToolResultFromReplyOptions,
     onPlanUpdateFromReplyOptions,
+    progressCardVisibleInChat,
     onApprovalEventFromReplyOptions,
     onPatchSummaryFromReplyOptions,
     waitForPendingDirectBlockReplyDelivery,

@@ -12,17 +12,14 @@ import {
   completeOperatorMcpOAuthLink,
   startOperatorMcpOAuthLink,
 } from "../../agents/mcp-oauth-link.js";
-import {
-  McpOAuthCredentialsRetainedError,
-  type McpOAuthLoginLifecycle,
-} from "../../agents/mcp-oauth-provider.js";
+import type { McpOAuthLoginLifecycle } from "../../agents/mcp-oauth-provider.js";
+import { describeMcpOAuthSignInFailure } from "../../agents/mcp-oauth-sign-in-failure.js";
 import {
   cancelMcpOAuthAuthorization,
   completeOAuthCallback,
   startMcpOAuthAuthorization,
 } from "../../agents/mcp-oauth.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { resolveOperatorMcpOAuthConnection } from "../../plugins/mcp-auth-status.js";
 import {
@@ -205,42 +202,11 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
               );
               throw providerFailure;
             }
-            const {
-              AuthorizationServerMismatchError,
-              IssuerMismatchError,
-              OAuthError,
-              RegistrationRejectedError,
-            } = await import("@modelcontextprotocol/client");
-            let reason = "unexpected";
-            let message: string | undefined;
-            if (
-              error instanceof IssuerMismatchError ||
-              error instanceof AuthorizationServerMismatchError
-            ) {
-              reason = "provider-mismatch";
-              message =
-                "OpenClaw could not verify the sign-in provider. Close this dialog, review the connection settings, and try again.";
-            } else if (error instanceof McpOAuthCredentialsRetainedError) {
-              reason = "credentials-retained";
-              message =
-                "The sign-in service rejected this attempt. Existing credentials were not changed. Close this dialog, review the connection settings, and try again.";
-            } else if (error instanceof RegistrationRejectedError) {
-              reason = "registration-rejected";
-              message =
-                "The sign-in service rejected this connection's settings. Close this dialog and review the connection settings before trying again.";
-            } else if (error instanceof OAuthError) {
-              reason = "provider-rejected";
-              message =
-                "The sign-in service rejected this attempt. Close this dialog and try again.";
-            } else if (isTransientNetworkError(error)) {
-              reason = "network";
-              message =
-                "OpenClaw could not reach the sign-in service. Check this Gateway's network connection, then close this dialog and try again.";
-            }
+            const diagnosis = await describeMcpOAuthSignInFailure(error);
             context.logGateway.warn(
-              `MCP sign-in failed for server "${params.serverName}": ${reason}`,
+              `MCP sign-in failed for server "${params.serverName}": ${diagnosis?.reason ?? "unexpected"}${diagnosis?.detail ? ` (${diagnosis.detail})` : ""}`,
             );
-            throw message ? new Error(message) : failure();
+            throw diagnosis ? new Error(diagnosis.message) : failure();
           }
           if (saved && target) {
             try {

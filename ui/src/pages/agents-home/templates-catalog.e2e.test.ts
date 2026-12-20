@@ -771,7 +771,13 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     const plugin = shell.getByRole("button", { name: "@openclaw/workflow-tools", exact: true });
     await plugin.locator(".skeleton").waitFor();
     await gateway.resolveDeferred("plugins.list");
-    await shell.getByRole("button", { name: "Workflow Tools", exact: true }).waitFor();
+    const workflow = shell.getByRole("button", { name: "Workflow Tools", exact: true });
+    await workflow.click();
+    const pluginPreview = page.getByRole("dialog", { name: "Workflow Tools", exact: true });
+    await pluginPreview.getByRole("link", { name: "View plugin" }).waitFor({ timeout: 3000 });
+    await page.keyboard.press("Escape");
+    await pluginPreview.waitFor({ state: "hidden" });
+    await expect.poll(() => workflow.evaluate((el) => el === document.activeElement)).toBe(true);
     expect(await shell.boundingBox()).toEqual(bounds);
     expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
     await evaluateControlUiContext(page, (app) => app.navigateAndWait("templates"));

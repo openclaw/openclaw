@@ -62,6 +62,7 @@ export type ResolvedCodexAppServerNetworkProxyConfig = {
 
 export type CodexAppServerStartOptions = {
   launchReason?: string;
+  boundedTurnAdmission?: "operator" | "no-operator-authority" | "unspecified";
   transport: CodexAppServerTransportMode;
   homeScope?: CodexAppServerHomeScope;
   codexHome?: string;

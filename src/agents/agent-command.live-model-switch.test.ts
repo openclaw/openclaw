@@ -558,7 +558,8 @@ vi.mock("./auth-profiles/session-override.js", () => ({
     state.clearSessionAuthProfileOverrideMock(...args),
 }));
 
-vi.mock("./defaults.js", () => ({
+vi.mock("./defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./defaults.js")>()),
   DEFAULT_CONTEXT_TOKENS: 200_000,
   DEFAULT_MODEL: "claude",
   DEFAULT_PROVIDER: "anthropic",

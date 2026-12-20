@@ -188,6 +188,42 @@ it.each([
 );
 
 it.each([
+  [
+    "mimo-v2.5-tts-voicedesign",
+    undefined,
+    undefined,
+    "Warm, natural, and friendly voice with clear pronunciation and conversational pacing.",
+  ],
+  ["mimo-v2.5-tts-voicedesign", "Slow", undefined, "Slow"],
+  ["mimo-v2.5-tts-voicedesign", "Slow", "Quiet", "Quiet"],
+  ["mimo-v2.5-tts", undefined, undefined, undefined],
+  ["mimo-v2.5-tts-voicedesign-preview", undefined, undefined, undefined],
+  ["mimo-v2.5-tts", undefined, "Quiet", "Quiet"],
+] as const)(
+  "serializes the complete style and audio request for %s %#",
+  async (model, style, override, expected) => {
+    mockAudioResponse();
+    await synthesize({
+      providerConfig: { apiKey: "sk-test", model, style, format: "wav", voice: "Mia" },
+      providerOverrides: { style: override },
+    });
+    expect(requestInit()!.body).toBe(
+      JSON.stringify({
+        model,
+        messages: [
+          ...(expected === undefined ? [] : [{ role: "user", content: expected }]),
+          { role: "assistant", content: "Hello from OpenClaw." },
+        ],
+        audio:
+          model === "mimo-v2.5-tts-voicedesign"
+            ? { format: "wav" }
+            : { format: "wav", voice: "Mia" },
+      }),
+    );
+  },
+);
+
+it.each([
   [{}, "wav"],
   [{ format: "mp3" }, "mp3"],
 ] as const)("converts the voice design wire format to Opus %#", async (overrides, format) => {

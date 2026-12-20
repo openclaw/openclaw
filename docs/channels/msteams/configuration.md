@@ -138,6 +138,35 @@ Key settings (see [/gateway/configuration](/gateway/configuration) for shared ch
 - `channels.msteams.feedbackEnabled` (default `true`), `channels.msteams.feedbackReflection` (default `true`), `channels.msteams.feedbackReflectionCooldownMs`: thumbs-up/down feedback on replies and the negative-feedback reflection follow-up.
 - `channels.msteams.sso`, `channels.msteams.delegatedAuth`: Bot Framework OAuth connection and delegated Graph scopes for SSO-backed flows; `sso.enabled: true` requires `sso.connectionName`.
 
+## Teams clouds
+
+Public cloud is the default; normal public-cloud bots need neither `cloud` nor `serviceUrl`. Inbound replies use the incoming turn context. Proactive operations (sends, edits, deletes, cards, polls, file-consent messages, and queued long-running replies) use the stored conversation reference `serviceUrl`, which must match the configured boundary. The public cloud accepts only the public Teams Connector host `https://smba.trafficmanager.net/`.
+
+| Teams environment | OpenClaw config                                             | Proactive `serviceUrl`                             |
+| ----------------- | ----------------------------------------------------------- | -------------------------------------------------- |
+| Public            | no cloud/serviceUrl config needed                           | `https://smba.trafficmanager.net/teams`            |
+| GCC               | set `serviceUrl`; no separate Teams SDK cloud preset exists | `https://smba.infra.gcc.teams.microsoft.com/teams` |
+| GCC High          | `cloud: "USGov"` + `serviceUrl`                             | `https://smba.infra.gov.teams.microsoft.us/teams`  |
+| DoD               | `cloud: "USGovDoD"` + `serviceUrl`                          | `https://smba.infra.dod.teams.microsoft.us/teams`  |
+| China/21Vianet    | `cloud: "China"`                                            | use the incoming activity's `serviceUrl`           |
+
+`cloud` also selects the Graph host for app-token Graph requests (`graph.microsoft.us` for `USGov`, `dod-graph.microsoft.us` for `USGovDoD`). `serviceUrl` accepts only supported Bot Connector hosts. Microsoft lists the proactive endpoints in [Create the conversation](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages?tabs=dotnet#create-the-conversation).
+
+```json
+{
+  "channels": {
+    "msteams": {
+      "cloud": "USGov",
+      "serviceUrl": "https://smba.infra.gov.teams.microsoft.us/teams"
+    }
+  }
+}
+```
+
+For China/21Vianet, proactive sends need a stored conversation reference from an incoming China Teams activity, or a configured service URL, on `*.botframework.azure.cn`. Graph-backed Teams helpers are disabled for `cloud: "China"`.
+
+After changing `cloud` or `serviceUrl`, receive a fresh message from each conversation so its stored reference is current.
+
 ## Migrating an existing webhook endpoint
 
 Teams webhooks now share the Gateway HTTP listener. The Teams SDK still verifies

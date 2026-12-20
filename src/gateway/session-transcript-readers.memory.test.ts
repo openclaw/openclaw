@@ -28,18 +28,11 @@ import {
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
 import { readSessionTitleFieldsFromTranscript } from "./session-transcript-title-reader.worker.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Gateway memory history opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Gateway memory history allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Gateway memory history opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Gateway memory history allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/gateway-memory-history" };
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };

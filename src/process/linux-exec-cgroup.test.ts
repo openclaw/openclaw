@@ -26,6 +26,7 @@ const fixture = vi.hoisted(() => ({
   files: {} as Record<string, string>,
   memoryBytes: 1800 * 1024 ** 2,
   devices: ["9:127", "8:0"],
+  deviceError: "",
   denied: "",
   writable: true,
   mkdir: vi.fn(),
@@ -107,7 +108,12 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 vi.mock("./linux-exec-cgroup-device.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./linux-exec-cgroup-device.js")>()),
-  resolveExecIoDevices: () => fixture.devices,
+  resolveExecIoDevices: () => {
+    if (fixture.deviceError) {
+      throw new Error(fixture.deviceError);
+    }
+    return fixture.devices;
+  },
 }));
 vi.mock("./child-memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./child-memory.js")>()),
@@ -160,6 +166,7 @@ beforeEach(() => {
   vi.spyOn(process.memoryUsage, "rss").mockReturnValue(0);
   fixture.memoryBytes = 1800 * MiB;
   fixture.devices = ["9:127", "8:0"];
+  fixture.deviceError = "";
   fixture.denied = "";
   fixture.writable = true;
   fixture.files = {
@@ -447,6 +454,42 @@ it.each(["process", "descendant"])(
     await vi.runAllTimersAsync();
     expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(directory);
     expect(watchers.get(events)?.close).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["process", "descendant", "deadline"] as const)(
+  "rechecks %s before reclaim after reading memory.current",
+  async (change) => {
+    vi.useFakeTimers();
+    await initializeGatewayExecCgroup("/state");
+    const directory = getAgentExecCgroup("recheck")!;
+    const events = `${directory}/cgroup.events`;
+    const procs = `${directory}/cgroup.procs`;
+    fixture.files[events] = "populated 0\n";
+    fixture.files[procs] = "";
+    let reads = 0;
+    Object.defineProperty(fixture.files, `${directory}/memory.current`, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        reads++;
+        if (change === "process") {
+          fixture.files[procs] = "123\n";
+        } else if (change === "descendant") {
+          fixture.files[events] = "populated 1\n";
+        } else {
+          vi.advanceTimersByTime(250);
+        }
+        return String(32 * MiB);
+      },
+    });
+    fixture.write.mockClear();
+    const cleanup = reclaimAgentExecCgroup(directory);
+    await vi.runAllTimersAsync();
+    await cleanup;
+    expect(reads).toBe(1);
+    expect(fixture.write).not.toHaveBeenCalled();
+    expect(fixture.remove).toHaveBeenCalledTimes(change === "deadline" ? 1 : 0);
   },
 );
 
@@ -738,6 +781,24 @@ it("preserves working IO and helper placement when state-device resolution is un
   fixture.devices = [];
   expect(await initializeGatewayExecCgroup("/state")).toContain("isolation active");
   expect(getAgentExecCgroup()).toBe(unscoped);
+});
+
+it("keeps CPU weight and memory protection when the state filesystem has no block device", async () => {
+  fixture.deviceError = "State filesystem zfs has no block device for IO throttling";
+  fixture.files[`${exec}/io.max`] = "";
+  const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+  const diagnostic = await initializeGatewayExecCgroup("/state");
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining("IO ceiling skipped"));
+  expect(diagnostic).toContain("isolation active: cpu.weight=10");
+  expect(diagnostic).toContain(
+    "IO ceiling skipped: Error: State filesystem zfs has no block device",
+  );
+  expect(fixture.files[`${exec}/cpu.weight`]).toBe("10");
+  expect(fixture.write.mock.calls.filter(([file]) => file.endsWith("/io.max"))).toEqual([]);
+  const session = getAgentExecCgroup("agent:main:zfs");
+  expect(session).toMatch(new RegExp(`^${exec}/session-[a-f0-9]{32}$`));
+  await applyAgentExecMemoryBudget();
+  expect(fixture.files[`${exec}/memory.high`]).toBe(String(fixture.memoryBytes));
 });
 
 it("discovers helper placement once and refreshes only through startup", async () => {

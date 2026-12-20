@@ -134,6 +134,12 @@ export function createGatewayConnectionState(params: {
   const canReceiveProjectedSessionEvent: NonNullable<
     Parameters<typeof createGatewayBroadcaster>[0]["canReceiveSessionEvent"]
   > = (client, sessionKeys, agentId, event, payload) => {
+    if (
+      event === "chat.send_timing" &&
+      !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SEND_TIMING)
+    ) {
+      return false;
+    }
     try {
       const projection = sessionRowProjection;
       if (!projection) {
@@ -323,6 +329,7 @@ export function createGatewayConnectionState(params: {
       return undefined;
     },
     deliverNotification: notifications.deliver,
+    deliverConfirmedNotification: notifications.deliverConfirmed,
     isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),

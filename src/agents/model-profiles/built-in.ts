@@ -20,6 +20,7 @@ import {
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./plugin-bindings.generated.js";
+import { SMALL_MODEL_PROFILE } from "./small.generated.js";
 
 type HostBinding = readonly [
   profile: AgentProfileV2Resource,
@@ -28,6 +29,8 @@ type HostBinding = readonly [
 
 const hostBindings: readonly HostBinding[] = [
   [GPT5_MODEL_PROFILE, { classId: GPT5_PROMPT_CLASS }],
+  [SMALL_MODEL_PROFILE, { modelSizeClass: "tiny" }],
+  [SMALL_MODEL_PROFILE, { modelSizeClass: "small" }],
   ...PLUGIN_MODEL_PROFILE_BINDINGS,
 ];
 

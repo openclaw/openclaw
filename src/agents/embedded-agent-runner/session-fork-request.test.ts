@@ -5,7 +5,7 @@ import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/comput
 import {
   applySessionForkRequest,
   listSessionForkTools,
-  selectSessionForkToolSupport,
+  selectCompatibleSessionFork,
   type SessionForkPin,
 } from "./session-fork-request.js";
 import { describeSessionToolDefinition } from "./session-tool-definition.js";
@@ -89,6 +89,18 @@ it("matches large prefix strings by value and preserves the fork's own suffix", 
   const expected = JSON.stringify(changed);
   applySessionForkRequest(changed, { preparedRequest: parent, ownOutputLimit: false }, responses);
   expect(JSON.stringify(changed)).toBe(expected);
+});
+
+it("preserves raw JSON bytes without sharing the parent's mutable containers", () => {
+  if (!("rawJSON" in JSON) || typeof JSON.rawJSON !== "function") {
+    return;
+  }
+  const raw = JSON.rawJSON("9007199254740993");
+  const parent = { input: [{ role: "user", content: [raw] }], instructions: "stable" };
+  const child = { input: [{ role: "user", content: [raw] }] };
+  applySessionForkRequest(child, { preparedRequest: parent, ownOutputLimit: false }, responses);
+  expect(JSON.stringify(child)).toBe(JSON.stringify(parent));
+  expect(child.input[0]?.content).not.toBe(parent.input[0]?.content);
 });
 
 it("keeps the fork's own transport handles and rebuilt continuation requests", () => {
@@ -229,8 +241,8 @@ it("keeps a compatible fork intact and drops both saved inputs when model tools 
   const pin = { prefix: "Parent", tools: [describeSessionToolDefinition(createStubTool("read"))] };
   const fork = { ownOutputLimit: true, pin, preparedRequest, toolRefusalNote: "Read only." };
   const unavailable = { compat: { supportsTools: false } };
-  expect(selectSessionForkToolSupport(fork, {})).toBe(fork);
-  const fresh = selectSessionForkToolSupport(fork, unavailable);
+  expect(selectCompatibleSessionFork(fork, {})).toBe(fork);
+  const fresh = selectCompatibleSessionFork(fork, unavailable);
   expect(fresh).toEqual({ ownOutputLimit: true, toolRefusalNote: "Read only." });
   const payload = { instructions: "Current", input: [user("Question"), user("Follow-up")] };
   applySessionForkRequest(payload, fresh, responses);
@@ -245,11 +257,11 @@ it("keeps a compatible fork intact and drops both saved inputs when model tools 
 it("checks the live body even before a fork has a persisted pin", () => {
   const preparedRequest = { config: { tools: [{ functionDeclarations: [{ name: "read" }] }] } };
   const fork = { ownOutputLimit: false, preparedRequest };
-  expect(selectSessionForkToolSupport(fork, { compat: { supportsTools: false } })).toEqual({
+  expect(selectCompatibleSessionFork(fork, { compat: { supportsTools: false } })).toEqual({
     ownOutputLimit: false,
   });
   expect(
-    selectSessionForkToolSupport(
+    selectCompatibleSessionFork(
       { ...fork, preparedModelToolsEnabled: false, preparedRequest: {} },
       {},
     ),
@@ -259,9 +271,48 @@ it("checks the live body even before a fork has a persisted pin", () => {
 it.each(["cachedReply", "cachePrewarm"] as const)("requires a compatible prompt for %s", (mode) => {
   const pin = { prefix: "No tools", tools: [], modelToolsEnabled: false };
   const fork = { ownOutputLimit: false, [mode]: true as const, pin };
-  expect(selectSessionForkToolSupport(fork, { compat: { supportsTools: false } })).toBe(fork);
-  expect(() => selectSessionForkToolSupport(fork, {})).toThrow("Model tool support changed");
-  expect(selectSessionForkToolSupport({ ownOutputLimit: false, pin }, {})).toEqual({
+  expect(selectCompatibleSessionFork(fork, { compat: { supportsTools: false } })).toBe(fork);
+  expect(() => selectCompatibleSessionFork(fork, {})).toThrow(
+    mode === "cachePrewarm"
+      ? "Cache prewarm is not available with changed tool support"
+      : "Model tool support changed",
+  );
+  expect(selectCompatibleSessionFork({ ownOutputLimit: false, pin }, {})).toEqual({
     ownOutputLimit: false,
   });
+});
+
+it.each(["pinned", "live"] as const)("binds a %s fork to the original model route", (kind) => {
+  const target = { id: "wire-a", api: "openai-responses", baseUrl: "https://router.example/v1" };
+  const fork = {
+    ownOutputLimit: true,
+    preparedRequest: { instructions: "wire-a" },
+    ...(kind === "pinned"
+      ? { pin: { prefix: "first", tools: [], target } }
+      : { liveTarget: target, livePromptCacheKey: "parent" }),
+  };
+  expect(selectCompatibleSessionFork(fork, target)).toBe(fork);
+  for (const next of [
+    { ...target, baseUrl: "https://second.example/v1" },
+    { ...target, api: "openai-completions" },
+    { ...target, id: "wire-b" },
+  ]) {
+    expect(selectCompatibleSessionFork(fork, next)).toEqual({ ownOutputLimit: true });
+    expect(() => selectCompatibleSessionFork({ ...fork, cachedReply: true }, next)).toThrow(
+      "Session model changed",
+    );
+    expect(() => selectCompatibleSessionFork({ ...fork, cachePrewarm: true }, next)).toThrow(
+      "Cache prewarm is not available with",
+    );
+  }
+});
+
+it("drops a live cache key before the parent has sent a request when its target changes", () => {
+  const fork = {
+    ownOutputLimit: false,
+    liveTarget: { id: "wire-a" },
+    livePromptCacheKey: "parent",
+  };
+  expect(selectCompatibleSessionFork(fork, { id: "wire-a" })).toBe(fork);
+  expect(selectCompatibleSessionFork(fork, { id: "wire-b" })).toEqual({ ownOutputLimit: false });
 });

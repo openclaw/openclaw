@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { runGit } from "../../agents/worktrees/git.js";
 import * as registryRead from "../../agents/worktrees/registry-read.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "../../agents/worktrees/registry.js";
@@ -274,7 +274,7 @@ describe("registered guest publication target discovery", () => {
     async (change) => {
       await withWorktree(async (fixture, worktree) => {
         const identity = await managedWorktrees.resolveRepositoryIdentity(worktree.path);
-        const entered = createDeferredCore();
+        const entered = createTestCheckpoint();
         const pending = createDeferredCore<typeof identity>();
         vi.spyOn(managedWorktrees, "resolveRepositoryIdentity").mockImplementationOnce(() => {
           entered.resolve();
@@ -283,11 +283,7 @@ describe("registered guest publication target discovery", () => {
         const respond = vi.fn();
         const request = fixture.invoke("sessions.github.options", { sessionKey }, respond);
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            request,
-            "Repository read did not start",
-          );
+          await entered.waitBefore(request, "Repository read did not start");
           if (change === "connection") {
             fixture.disconnect();
           } else if (change === "session worktree") {

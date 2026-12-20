@@ -217,7 +217,7 @@ example, `--dev` uses `openclaw-dev-YYYY-MM-DD.log`.
 
 If you set `logging.file`, use that path instead. Logs are JSONL (one JSON
 object per line). Redaction still applies; it is always on.
-See [Logging](/logging) for the full log-path resolution, rotation, and
+See [Logging](/gateway/logging) for the full log-path resolution, rotation, and
 redaction model.
 
 ## Extract logs
@@ -261,7 +261,7 @@ For remote gateways, use `openclaw logs --follow` instead (see
   sensitive.
 - Flags are safe to leave enabled; they only affect log volume for the
   specific subsystem.
-- Use [/logging](/logging) to change log destinations, levels, and redaction.
+- Use [Logging](/gateway/logging) to change log destinations, levels, and redaction.
 
 ## SQLite worker timing
 
