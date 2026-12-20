@@ -1,4 +1,4 @@
-import { generateMessageIDV2 } from "baileys";
+import { generateMessageIDV2, isJidGroup } from "baileys";
 import type {
   AnyMessageContent,
   MiscMessageGenerationOptions,
@@ -94,7 +94,11 @@ export function createWhatsAppSocketSender(
   options: SocketSendOptions,
   session: {
     getCurrentSock: () => WASocket | null;
-    rememberOutboundMessage: (jid: string, result: WAMessage | undefined) => void;
+    rememberOutboundMessage: (
+      jid: string,
+      result: WAMessage | undefined,
+      trackFeedback?: boolean,
+    ) => Promise<void>;
     sendOperationTimeoutMs: number;
   },
 ) {
@@ -108,8 +112,8 @@ export function createWhatsAppSocketSender(
 
   const trackLateAcceptedSend = (jid: string, promise: Promise<WAMessage | undefined>) => {
     void promise.then(
-      (result) => {
-        rememberOutboundMessage(jid, result);
+      async (result) => {
+        await rememberOutboundMessage(jid, result);
       },
       () => {},
     );
@@ -225,7 +229,11 @@ export function createWhatsAppSocketSender(
             content,
             trackedOptions,
           );
-          rememberOutboundMessage(jid, result);
+          await rememberOutboundMessage(
+            jid,
+            result,
+            (isDirectUserJid(jid) || Boolean(isJidGroup(jid))) && !("react" in content),
+          );
           return result;
         } catch (error) {
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {

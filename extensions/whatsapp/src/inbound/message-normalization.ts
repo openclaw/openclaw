@@ -5,7 +5,7 @@ import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-ru
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/runtime-group-policy";
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
-import { resolveComparableIdentity } from "../identity.js";
+import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
@@ -57,7 +57,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     return true;
   };
 
-  const normalize = async (msg: WAMessage) => {
+  const normalize = async (msg: WAMessage, upsertType?: string) => {
     const id = msg.key?.id ?? undefined;
     const remoteJid = msg.key?.remoteJid;
     if (!remoteJid || remoteJid.endsWith("@status") || remoteJid.endsWith("@broadcast")) {
@@ -69,8 +69,29 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       return null;
     }
     let revision: { id: string; message: proto.IMessage | null } | undefined;
-    if (!hasInboundUserContent(msg.message ?? undefined)) {
-      const protocol = normalizeMessageContent(msg.message ?? undefined)?.protocolMessage;
+    const content = normalizeMessageContent(msg.message ?? undefined);
+    const reaction = content?.reactionMessage;
+    const target = reaction?.key;
+    const feedback =
+      reaction &&
+      upsertType === "notify" &&
+      (!group || msg.key.participant) &&
+      id &&
+      !msg.key.fromMe &&
+      target?.fromMe === true &&
+      target.id &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(target.id) &&
+      (!target.remoteJid || target.remoteJid === remoteJid) &&
+      typeof reaction.text === "string" &&
+      reaction.text.length <= 64
+        ? {
+            emoji: reaction.text,
+            messageId: target.id,
+            senderTimestampMs: Number(reaction.senderTimestampMs),
+          }
+        : undefined;
+    if (!feedback && !hasInboundUserContent(msg.message ?? undefined)) {
+      const protocol = content?.protocolMessage;
       if (!protocol?.key?.id) {
         return null;
       }
@@ -88,6 +109,18 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       }
     }
 
+    const cfg = options.loadConfig?.() ?? options.cfg;
+    const selfE164 = socketSession.self.e164 ?? null;
+    const isFromMe = Boolean(msg.key?.fromMe);
+    const connectedAtMs = socketSession.connectedAtMs;
+    const policy = resolveWhatsAppInboundPolicy({
+      cfg,
+      accountId: options.accountId,
+      selfE164,
+    });
+    if (feedback && policy.account.reactionNotifications !== "own") {
+      return null;
+    }
     const participantJid = msg.key?.participant ?? undefined;
     // A LID chat without a known phone mapping can still name the phone JID as its alternate.
     const from = group
@@ -116,6 +149,13 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       false,
     );
 
+    if (
+      feedback &&
+      group &&
+      (!(sender.e164 || sender.lid) || identitiesOverlap(sender, socketSession.self))
+    ) {
+      return null;
+    }
     let groupSubject: string | undefined;
     let groupParticipants: string[] | undefined;
     if (group) {
@@ -126,15 +166,6 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     const messageTimestampSeconds = options.parseTimestampSeconds(msg.messageTimestamp);
     const messageTimestampMs =
       messageTimestampSeconds !== undefined ? messageTimestampSeconds * 1000 : undefined;
-    const cfg = options.loadConfig?.() ?? options.cfg;
-    const selfE164 = socketSession.self.e164 ?? null;
-    const isFromMe = Boolean(msg.key?.fromMe);
-    const connectedAtMs = socketSession.connectedAtMs;
-    const policy = resolveWhatsAppInboundPolicy({
-      cfg,
-      accountId: options.accountId,
-      selfE164,
-    });
     const suppressPairingReply =
       messageTimestampMs !== undefined &&
       messageTimestampMs < connectedAtMs - PAIRING_REPLY_HISTORY_GRACE_MS;
@@ -188,7 +219,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         return null;
       }
       if (senderAccess.decision === "pairing" && !policy.isSamePhone(from)) {
-        if (revision) {
+        if (revision || feedback) {
           return null;
         }
         const candidate = from;
@@ -252,6 +283,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
 
     return {
       revision,
+      feedback,
       id,
       remoteJid,
       group,

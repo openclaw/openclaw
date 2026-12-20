@@ -4,7 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import type { WAMessage } from "baileys";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createPluginStateKeyedStoreV2ForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as runtime from "../runtime.js";
+import { recordFeedbackTarget, updateFeedbackTarget } from "./dedupe.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
   serializeWhatsAppDurableInboundMessage,
@@ -80,6 +88,58 @@ afterEach(async () => {
 });
 
 describe("WhatsApp durable receive", () => {
+  it("keeps only the latest verified DM reaction and rejects replay after removal", async () => {
+    const state = await createOpenClawTestState({
+      prefix: "wa-dm-feedback-",
+      layout: "state-only",
+    });
+    const plugin = createPluginRuntimeMock({
+      state: {
+        openKeyedStoreV2: (options) =>
+          createPluginStateKeyedStoreV2ForTests(
+            "whatsapp",
+            { ...options, env: state.env },
+            { assertCurrent() {} },
+          ),
+      },
+    });
+    const active = vi.spyOn(runtime, "getOptionalWhatsAppRuntime").mockReturnValue(plugin);
+    const target = {
+      accountId: "default",
+      remoteJid: JID,
+      self: "+15550000002",
+      messageId: "sent-message",
+    };
+    const react = (emoji: string, timestampMs: number) =>
+      updateFeedbackTarget({ ...target, emoji, timestampMs });
+    try {
+      expect(await react("👍", 10)).toBeUndefined();
+      await recordFeedbackTarget(target);
+      const store = plugin.state.openKeyedStoreV2({
+        namespace: "whatsapp.reaction-feedback",
+        maxEntries: 5000,
+        overflowPolicy: "evict-oldest",
+      });
+      expect(await store.entries()).toMatchObject([{ value: true }]);
+      const simultaneous = await Promise.all([react("👍", 10), react("👍", 10)]);
+      expect(simultaneous.filter(Boolean)).toEqual([{ previousEmoji: "", emoji: "👍" }]);
+      await recordFeedbackTarget(target);
+      expect(await react("👍", 30)).toBeUndefined();
+      expect(await react("👎", 20)).toBeUndefined();
+      expect(await react("❤️", 40)).toEqual({ previousEmoji: "👍", emoji: "❤️" });
+      expect(await react("", 50)).toEqual({ previousEmoji: "❤️", emoji: "" });
+      expect(await react("👎", 50)).toBeUndefined();
+      expect(await react("not an emoji", 60)).toBeUndefined();
+      expect(await store.entries()).toMatchObject([
+        { key: expect.stringMatching(/^[a-f0-9]{64}$/u), value: { emoji: "", timestampMs: 50 } },
+      ]);
+      expect(await react("👎", 60)).toEqual({ previousEmoji: "", emoji: "👎" });
+    } finally {
+      active.mockRestore();
+      resetPluginStateStoreForTests();
+      await state.cleanup();
+    }
+  });
   it("rejects missing native IDs permanently", async () => {
     const active = monitor(async () => ({ kind: "completed" }));
     const missing = { ...message("unused"), key: { remoteJid: JID, fromMe: false } };

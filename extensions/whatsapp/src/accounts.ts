@@ -39,6 +39,7 @@ export type ResolvedWhatsAppAccount = {
   streaming?: WhatsAppAccountConfig["streaming"];
   mediaMaxMb?: number;
   ackReaction?: WhatsAppAccountConfig["ackReaction"];
+  reactionNotifications?: WhatsAppAccountConfig["reactionNotifications"];
   reactionLevel?: WhatsAppAccountConfig["reactionLevel"];
   groups?: WhatsAppAccountConfig["groups"];
   direct?: WhatsAppAccountConfig["direct"];
@@ -120,6 +121,7 @@ export function resolveWhatsAppAccount(params: {
     streaming: merged.streaming,
     mediaMaxMb: merged.mediaMaxMb,
     ackReaction: merged.ackReaction,
+    reactionNotifications: merged.reactionNotifications,
     reactionLevel: merged.reactionLevel,
     groups: merged.groups,
     direct: merged.direct,

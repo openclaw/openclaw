@@ -33,6 +33,7 @@ const WhatsAppCommonShape = {
   groups: z.record(z.string(), WhatsAppGroupEntrySchema).optional(),
   direct: z.record(z.string(), WhatsAppDirectEntrySchema).optional(),
   ...buildChannelReactionShape({
+    notificationModes: ["off", "own"],
     reactionLevels: ["off", "ack", "minimal", "extensive"],
   }),
   pluginHooks: z

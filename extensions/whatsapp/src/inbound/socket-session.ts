@@ -1,5 +1,7 @@
 import type { ConnectionState, proto, WAMessage, WASocket } from "baileys";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveWhatsAppAccount } from "../accounts.js";
 import { readWebSelfIdentityForDecision, WhatsAppAuthUnstableError } from "../auth-store.js";
 import { getWhatsAppConnectionController } from "../connection-controller-runtime-context.js";
 import { identitiesOverlap, type WhatsAppSelfIdentity } from "../identity.js";
@@ -16,7 +18,7 @@ import {
   rememberWhatsAppBaileysCacheEntry,
   type WhatsAppBaileysMessageCache,
 } from "./baileys-cache.js";
-import { rememberRecentOutboundMessage } from "./dedupe.js";
+import { recordFeedbackTarget, rememberRecentOutboundMessage } from "./dedupe.js";
 import type { WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { extractText } from "./extract.js";
 import {
@@ -32,6 +34,8 @@ const LOGGED_OUT_STATUS = DisconnectReason.loggedOut;
 const BAILEYS_MESSAGE_TTL_MS = 10 * 60 * 1000;
 
 type SocketSessionOptions = SocketSendOptions & {
+  cfg: OpenClawConfig;
+  loadConfig?: () => OpenClawConfig;
   sock: WASocket;
   accountId: string;
   selfChatMode?: boolean;
@@ -114,7 +118,11 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     );
   };
 
-  const rememberOutboundMessage = (remoteJid: string, result: WAMessage | undefined) => {
+  const rememberOutboundMessage = async (
+    remoteJid: string,
+    result: WAMessage | undefined,
+    trackFeedback = false,
+  ) => {
     const messageId = result?.key?.id;
     if (!messageId) {
       return;
@@ -130,6 +138,22 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       fromMe: true,
       body: extractText(message ?? undefined),
     });
+    if (trackFeedback) {
+      try {
+        const accountId = options.accountId;
+        const cfg = options.loadConfig?.() ?? options.cfg;
+        if (resolveWhatsAppAccount({ cfg, accountId }).reactionNotifications === "own") {
+          await recordFeedbackTarget({
+            accountId,
+            remoteJid,
+            messageId,
+            self: self.e164 ?? self.lid ?? "",
+          });
+        }
+      } catch {
+        options.logVerbose("Skipped WhatsApp feedback tracking");
+      }
+    }
   };
 
   const sender = createWhatsAppSocketSender(options, {
