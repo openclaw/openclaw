@@ -7,6 +7,40 @@ import { event } from "./session-observer.test-utils.js";
 
 const { createHarness } = useObserverSuite();
 
+it.each([false, true])(
+  "skips reads for new runs without a direct viewer (session list open: %s)",
+  async (broadSubscribe) => {
+    const { observer, readSession, subscribers, broadcastToConnIds } = createHarness({
+      subscribe: false,
+      broadSubscribe,
+    });
+    const start = (runId: string, sessionKey?: string) =>
+      observer.handleEventAsync(
+        event({ stream: "lifecycle", data: { phase: "start" }, runId, sessionKey }),
+      );
+    await start("unwatched");
+    expect(readSession).not.toHaveBeenCalled();
+
+    subscribers.subscribe("conn-1", "agent:main:session-1")?.commit();
+    observer.setConnectionVisibility("conn-1", true);
+    await observer.handleEventAsync(
+      event({
+        stream: "item",
+        runId: "unwatched",
+        data: { kind: "preamble", phase: "end", progressText: "Checking the build." },
+      }),
+    );
+    expect(broadcastToConnIds.mock.calls[0]?.[1].headline).toBe("Checking the build.");
+    expect(readSession).toHaveBeenCalled();
+    observer.setConnectionVisibility("conn-1", false);
+    readSession.mockClear();
+    await start("sibling", "agent:main:sibling");
+    expect(readSession).not.toHaveBeenCalled();
+    await start("replacement");
+    expect(readSession).toHaveBeenCalledWith("agent:main:session-1", "main");
+  },
+);
+
 it("bounds runtime progress before capture and drains completed preambles before terminal delivery", async () => {
   const owner = new AsyncLocalStorage<string>();
   const { observer, broadcastToConnIds, readSession } = createHarness({

@@ -162,6 +162,18 @@ export function createSessionObserverLifecycle(params: {
     disabledRuns.delete(runId);
   };
 
+  const hasRetainedSession = (scopeKey: string) => {
+    if (states.has(scopeKey) || unoffered.has(scopeKey) || revisionFloors.has(scopeKey)) {
+      return true;
+    }
+    for (const run of dormantRuns.values()) {
+      if (resolveSessionSubscriptionKey(run.sessionKey, run.agentId) === scopeKey) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const retireObsolete = (scopeKey: string, session: SessionEntry | undefined): void => {
     unoffered.delete(scopeKey);
     const matches = (owner: SessionObserverRevisionFloor) => {
@@ -281,6 +293,7 @@ export function createSessionObserverLifecycle(params: {
     disabledRuns,
     isTracked,
     dropState,
+    hasRetainedSession,
     retireObsolete,
     acceptPublication,
     admit,

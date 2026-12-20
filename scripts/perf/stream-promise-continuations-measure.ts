@@ -3,6 +3,7 @@ import { fork } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,7 +17,9 @@ import { getFreePort } from "../lib/gateway-bench-probes.ts";
 import { BASE_GATEWAY_BENCH_CONFIG, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
-async function runGateway(port: number, count: boolean) {
+type GatewayCommand = "pre-stream" | "begin" | "end" | "close";
+
+async function runGateway(port: number, count: boolean, observe: boolean) {
   const send = process.send?.bind(process);
   assert(send, "Gateway must have a benchmark IPC channel");
   const { startGatewayServer } = await import("../../src/gateway/server.js");
@@ -30,13 +33,44 @@ async function runGateway(port: number, count: boolean) {
   let stopCounting: ReturnType<typeof promiseHooks.onBefore> | undefined;
   let start = process.threadCpuUsage();
   let initialChunks = 0;
-  const runCommand = async (command: "begin" | "end" | "close") => {
-    if (command === "begin") {
+  let preStreamCpu = process.cpuUsage();
+  let preStreamMain = process.threadCpuUsage();
+  const inspector = observe ? new Session() : undefined;
+  if (inspector) {
+    inspector.connect();
+    await inspector.post("Profiler.enable");
+    await inspector.post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
+  }
+  const runCommand = async (command: GatewayCommand) => {
+    if (command === "pre-stream") {
+      await inspector?.post("Profiler.takePreciseCoverage");
+      preStreamCpu = process.cpuUsage();
+      preStreamMain = process.threadCpuUsage();
+      send(null);
+    } else if (command === "begin") {
+      const cpu = process.cpuUsage(preStreamCpu);
+      const main = process.threadCpuUsage(preStreamMain);
+      const rss = process.memoryUsage.rss();
+      const coverage = await inspector?.post("Profiler.takePreciseCoverage");
+      const reads = coverage?.result
+        .filter((script) => script.url.endsWith("/session-observer-read.ts"))
+        .flatMap((script) => script.functions);
+      const calls = (name: string) =>
+        reads?.reduce(
+          (n, fn) => n + (fn.functionName === name ? (fn.ranges[0]?.count ?? 0) : 0),
+          0,
+        );
       continuations = 0;
       initialChunks = provider.chunks;
       start = process.threadCpuUsage();
       stopCounting = count ? promiseHooks.onBefore(() => continuations++) : undefined;
-      send(null);
+      send({
+        cpuUs: cpu.user + cpu.system,
+        mainCpuUs: main.user + main.system,
+        rss,
+        captures: calls("captureSessionObserverRead"),
+        observerReads: calls("withRead"),
+      });
     } else if (command === "end") {
       stopCounting?.();
       send({
@@ -46,19 +80,24 @@ async function runGateway(port: number, count: boolean) {
       });
     } else {
       stopCounting?.();
+      inspector?.disconnect();
       stopBodyMetrics();
       await server.close();
       process.disconnect?.();
     }
   };
-  process.on("message", (command: "begin" | "end" | "close") => {
+  process.on("message", (command: GatewayCommand) => {
     void runCommand(command);
   });
   send(null);
 }
 
 if (process.argv[2] === "--gateway") {
-  await runGateway(Number(process.argv[3]), process.argv[4] === "count");
+  await runGateway(
+    Number(process.argv[3]),
+    process.argv[4] === "count",
+    process.argv[5] === "observe",
+  );
 } else {
   await runFixture();
 }
@@ -70,6 +109,7 @@ async function runFixture() {
       sessions: { type: "string", default: "24" },
       samples: { type: "string", default: "1" },
       count: { type: "boolean" },
+      "observer-reads": { type: "boolean" },
     },
   });
   assert(values.output, "--output must name a new synthetic directory");
@@ -226,7 +266,12 @@ async function runFixture() {
   const { abortable } = await import("../../src/agents/embedded-agent-runner/run/abortable.js");
   const gateway = fork(
     import.meta.filename,
-    ["--gateway", String(port), values.count ? "count" : ""],
+    [
+      "--gateway",
+      String(port),
+      values.count ? "count" : "",
+      values["observer-reads"] ? "observe" : "",
+    ],
     {
       env: benchEnv,
     },
@@ -245,7 +290,7 @@ async function runFixture() {
       }),
     ]);
   }
-  async function gatewayCommand<T>(command: "begin" | "end") {
+  async function gatewayCommand<T>(command: Exclude<GatewayCommand, "close">) {
     const result = receive<T>();
     gateway.send(command);
     return await result;
@@ -328,6 +373,9 @@ async function runFixture() {
     arrivals = Promise.withResolvers<void>();
     const keys = Array.from({ length: count }, (_, id) => `agent:main:stream-bench-${wave}-${id}`);
     const initialEvents = sessionEvents;
+    // From chat.send through the fixture tool call until every provider stream is ready.
+    await gatewayCommand("pre-stream");
+    const preStreamStart = performance.now();
     const runs = await Promise.all(
       keys.map((sessionKey) =>
         client.request<{ runId: string }>("chat.send", {
@@ -361,7 +409,11 @@ async function runFixture() {
     const liveComplete = Promise.withResolvers<void>();
     live = { pending: pendingLive, complete: liveComplete.resolve };
     const hostLoad = loadavg();
-    await gatewayCommand("begin");
+    const preStreamMs = performance.now() - preStreamStart;
+    const preStream = await gatewayCommand<{ captures?: number; observerReads?: number }>("begin");
+    if (values["observer-reads"]) {
+      assert(preStream.captures, "Observer coverage must include captured sources");
+    }
     const start = performance.now();
     for (const { response, index } of pending) {
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -465,6 +517,8 @@ async function runFixture() {
       cpuMsPerThousandRecords: (cpu.user + cpu.system) / records,
       elapsedMs,
       hostLoad,
+      preStreamMs,
+      preStream,
       deliveredSessionEvents,
       transcriptHash: hash.digest("hex"),
     };
