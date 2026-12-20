@@ -55,6 +55,9 @@ export function couldBeModelFramedSilentReplyText(text: string): boolean {
   if (!leading.framed) {
     return isIncompleteFramingMarker(leading.rest);
   }
+  if (isIncompleteFramingMarker(leading.rest)) {
+    return true;
+  }
   const candidate = leading.rest.toUpperCase();
   if (candidate.length <= SILENT_REPLY_TOKEN.length) {
     return SILENT_REPLY_TOKEN.startsWith(candidate);
