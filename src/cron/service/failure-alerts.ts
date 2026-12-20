@@ -48,6 +48,7 @@ import type {
 } from "../types.js";
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import {
+  clearRetargetedCronDeliveryAccount,
   mergeCronDelivery,
   mergeCronFailureAlert,
   sameFailureAlertRecipient,
@@ -306,6 +307,8 @@ export function resolveFailureAlert(
     sameAccount &&
     (alternateRoute === null ||
       !failureDestination ||
+      (hasDirectAlertTopic(job) && !failureDestination.to) ||
+      (!hasAnnounceRouteSelector && !Object.hasOwn(failureDestination, "threadId")) ||
       primaryAnnounceRoute?.threadId == null ||
       jobConfig?.to !== undefined);
   const threadId =
@@ -342,21 +345,57 @@ function asAnnouncement(job: CronStoredJob): CronStoredJob {
     : job;
 }
 
-function hasDirectAlertTopic(job: CronJob) {
+function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   const destination = job.delivery?.failureDestination;
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-export function retargetFailureThread(
+export function retargetFailureDelivery(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
-  patch: CronJobPatch,
+  requested: CronJobPatch,
 ): CronJobPatch {
-  const { delivery = {} } = patch;
+  let patch = requested;
   const destination = next.delivery?.failureDestination;
-  const nestedTopic =
-    !destination?.to && (destination?.threadId !== undefined || hasDirectAlertTopic(next));
+  const nested = requested.delivery?.failureDestination;
+  function clearAccount(key: "failureDestination" | "failureAlert") {
+    const destinationOnly = key === "failureDestination";
+    const route = destinationOnly ? destination : next.failureAlert;
+    const change = destinationOnly ? nested : requested.failureAlert;
+    if (!route || !route.accountId) {
+      return false;
+    }
+    const resolve = (job: CronStoredJob) => {
+      const report = asAnnouncement(job);
+      return resolveFailureAlert(state, destinationOnly ? { ...report, failureAlert: {} } : report);
+    };
+    const before = resolve(previous);
+    const after = resolve(next);
+    return clearRetargetedCronDeliveryAccount(route, change || {}, before, after, true);
+  }
+  const clearNested = clearAccount("failureDestination");
+  const clearAlert = clearAccount("failureAlert");
+  if (clearAlert) {
+    patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
+  }
+  const direct =
+    (clearNested || clearAlert) &&
+    next.delivery &&
+    hasFailureRepairOwner(next) &&
+    !hasJobFailureDestination(next, "announce");
+  if (clearNested || direct) {
+    const failureDestination = {
+      ...nested,
+      ...(clearNested ? { accountId: null } : {}),
+      ...(direct ? { mode: "announce" as const, threadId: null } : {}),
+    };
+    next.delivery = mergeCronDelivery(next.delivery, { failureDestination }, "announce");
+    patch = { ...patch, delivery: { ...requested.delivery, failureDestination } };
+  }
+
+  const { delivery = {} } = patch;
+  const nestedTopic = !destination?.to && destination?.threadId !== undefined;
   if (
     previous.delivery?.mode === "webhook" ||
     next.delivery?.mode === "webhook" ||
@@ -738,6 +777,19 @@ function recordErrorStreak(
   return count - base;
 }
 
+function hasJobFailureDestination(job: CronJob, mode: ResolvedFailureAlert["mode"]) {
+  return [job.failureAlert, job.delivery?.failureDestination].some(
+    (route) =>
+      route &&
+      !(route.mode === "webhook" && !normalizeOptionalString(route.to) && mode === "announce") &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        (route === job.delivery?.failureDestination && hasDirectAlertTopic(job)) ||
+        route.accountId !== undefined),
+  );
+}
+
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
@@ -829,28 +881,11 @@ function maybeEmitFailureAlert(
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  const hasJobFailureDestination = [
-    params.job.failureAlert,
-    params.job.delivery?.failureDestination,
-  ].some(
-    (route) =>
-      route &&
-      !(
-        route.mode === "webhook" &&
-        !normalizeOptionalString(route.to) &&
-        alertConfig.mode === "announce"
-      ) &&
-      (route.channel !== undefined ||
-        route.to !== undefined ||
-        route.threadId !== undefined ||
-        (route === params.job.delivery?.failureDestination && hasDirectAlertTopic(params.job)) ||
-        route.accountId !== undefined),
-  );
   let plainOnly =
     params.hadPotentialSideEffects === true ||
     params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
-    !hasJobFailureDestination &&
+    !hasJobFailureDestination(params.job, alertConfig.mode) &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !plainOnly &&
