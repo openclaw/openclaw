@@ -252,7 +252,15 @@ describe("task facts", () => {
     const manifests = readModelCatalogManifests();
     const v1 = await assembleModelCatalogBundle({ manifests, generatedAt: 1, sourceCommit: "x" });
     const v3 = await assembleVersionedModelCatalogBundle(v1, new WeakMap(), undefined, [], {}, 3);
-    const { models } = catalog.parseRemoteModelCatalogBundleV3(v3);
+    const { models } = catalog.parseRemoteModelCatalogBundleV3(JSON.parse(JSON.stringify(v3)));
+    const decision2 = models.find(
+      (row) => row.provider === "google" && row.id === "gemini-decision-2",
+    );
+    // Released readers discard the entire Decision capability on a new input enum.
+    expect(decision2?.inference?.decision).toMatchObject({
+      input: ["text", "image"],
+      mediaInput: { audio: true, video: true, document: true },
+    });
     const hosted = new Set(models.flatMap((m) => (m.inference?.decision ? [m.provider] : [])));
     const listed = new Set(["baseten", "clawrouter", "google", "openai", "openrouter"]);
     const exempt = new Set(["onnx", "rerank", "subq"]);

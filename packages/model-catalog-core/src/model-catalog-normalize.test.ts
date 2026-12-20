@@ -510,7 +510,8 @@ it("preserves canonical task facts on v3 and keeps chat references chat-only", (
     chat: false,
     decision: {
       protocol: "fixture.decisions",
-      input: ["text", "image", "audio", "video", "document"],
+      input: ["text", "image"],
+      mediaInput: { audio: true, video: true, document: true },
       questions: { boolean: { probabilities: "boolean", abstention: true } },
       limits: { maxQuestions: 32 },
       billing: { unit: "requests", source: "provider-catalog" },
@@ -525,6 +526,11 @@ it("preserves canonical task facts on v3 and keeps chat references chat-only", (
     models: [native, dual],
   };
   expect(parseV3(bundle).models).toEqual([native, dual]);
+  const futureMedia = { ...inference.decision.mediaInput, futureModality: true };
+  const future = { ...inference, decision: { ...inference.decision, mediaInput: futureMedia } };
+  expect(
+    sanitizeV3({ ...bundle, models: [{ ...native, inference: future }, dual] }).models,
+  ).toEqual([native, dual]);
   for (const provider of [
     { defaultModel: "native" },
     { defaultUtilityModel: "missing" },
@@ -578,7 +584,7 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
       row("negative", { pricing: { ...priced, input: -1 } }),
       row("retired", { status: "retired" }),
       row("future-decision", {
-        inference: { chat: false, decision: { ...decision, input: ["future-modality"] } },
+        inference: { chat: false, decision: { ...decision, input: ["audio"] } },
       }),
       row("nulls", { name: null, statusReason: null, pricing: { ...priced, source: null } }),
       row("future-api", { api: "future-api" }),

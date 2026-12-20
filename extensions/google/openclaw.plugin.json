@@ -503,7 +503,8 @@
               "chat": false,
               "decision": {
                 "protocol": "gemini-decisions",
-                "input": ["text", "image", "audio", "video", "document"],
+                "input": ["text", "image"],
+                "mediaInput": { "audio": true, "video": true, "document": true },
                 "reasoning": { "modes": ["auto"] },
                 "questions": {
                   "boolean": { "probabilities": "boolean", "abstention": false },

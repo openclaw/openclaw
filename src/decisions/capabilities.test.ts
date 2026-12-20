@@ -26,7 +26,10 @@ const list: DecisionBatchV2 = {
 it.each(["audio", "video", "document"] as const)("requires a declared %s input", (type) => {
   const batch: DecisionBatchV2 = { ...text, state: { type, dataUri: "unused" } };
   expect(supportsDecisionInput(capability, batch, undefined)).toBe(false);
-  expect(supportsDecisionInput({ ...capability, input: [type] }, batch, undefined)).toBe(true);
+  for (const supported of [false, true]) {
+    const declared = { ...capability, mediaInput: { [type]: supported } };
+    expect(supportsDecisionInput(declared, batch, undefined)).toBe(supported);
+  }
 });
 
 it("classifies only an admitted decision route that requires endpoint evidence", () => {

@@ -36,9 +36,7 @@ function content(state: DecisionBatchV2["state"]): SageContent | undefined {
         kind: "list",
         value: state.items.map((item) => ({ id: item.id, content: render(item.content) })),
       };
-    case "audio":
-    case "video":
-    case "document":
+    default:
       return undefined;
   }
 }

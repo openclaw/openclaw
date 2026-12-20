@@ -1,7 +1,8 @@
-import type {
-  DecisionBatchV2,
-  DecisionProviderContextV2,
-  ProviderDecisionOutcomeV2,
+import {
+  supportsDecisionStateType,
+  type DecisionBatchV2,
+  type DecisionProviderContextV2,
+  type ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
 import { evaluateDecisionHttp } from "openclaw/plugin-sdk/decisions-http-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -24,7 +25,7 @@ export async function evaluateGeminiDecision(
     capabilities?.protocol !== "gemini-decisions" ||
     (context.reasoning !== undefined && context.reasoning !== "auto") ||
     !supportsGeminiDecisionBatch(batch) ||
-    !capabilities.input.includes(batch.state.type === "json" ? "text" : batch.state.type)
+    !supportsDecisionStateType(capabilities, batch.state.type)
   ) {
     return { status: "unavailable", reason: "unsupported-input" };
   }

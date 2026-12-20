@@ -27,6 +27,7 @@ export {
   decisionResultV1ToV2,
   decisionResultV2ToV1,
 } from "../decisions/compatibility.js";
+export { supportsDecisionStateType } from "../decisions/capabilities.js";
 export { validateDecisionBatchV2 } from "../decisions/input-validation.js";
 export { validateDecisionResultV2 } from "../decisions/result-validation.js";
 export { DecisionContractError } from "../decisions/contract-error.js";
