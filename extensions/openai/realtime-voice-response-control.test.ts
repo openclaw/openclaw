@@ -323,6 +323,66 @@ describe("OpenAI realtime voice response control", () => {
     },
   );
 
+  it.each(["late", "restored", "busy", "disabled", "handled", "quiet"])(
+    "recovers a suppressed caller turn after the last mark exactly once (%s)",
+    async (mode) => {
+      const { bridge, socket } = await ready({
+        interruptResponseOnInputAudio: false,
+        autoRespondToAudio: mode !== "disabled",
+      });
+      const playback = new AbortController();
+      bridge.triggerGreeting?.("statement", {
+        signal: playback.signal,
+        interruptible: false,
+        shouldReplyAfterPlayback: () => mode === "handled",
+        hasPendingCallerSpeech: () => mode !== "quiet",
+        onDispatch: vi.fn(),
+      });
+      emitPassageAudio(socket, "passage");
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "passage", status: "completed" },
+      });
+      emitServerEvent(socket, { type: "input_audio_buffer.speech_started", item_id: "caller" });
+      playback.abort();
+      const updated = (enabled: boolean) =>
+        emitServerEvent(socket, {
+          type: "session.updated",
+          session: { audio: { input: { turn_detection: { create_response: enabled } } } },
+        });
+      if (mode === "restored") {
+        updated(true);
+      } else if (mode === "busy") {
+        emitServerEvent(socket, { type: "response.created", response: { id: "other" } });
+      } else {
+        updated(false);
+      }
+      for (let repeat = 0; repeat < 2; repeat++) {
+        emitServerEvent(socket, { type: "input_audio_buffer.speech_stopped", item_id: "caller" });
+      }
+      const expectsReply = mode === "late" || mode === "handled";
+      expect(sentOfType(socket, "response.create")).toHaveLength(expectsReply ? 2 : 1);
+      if (expectsReply) {
+        emitServerEvent(socket, { type: "response.created", response: { id: "answer" } });
+        emitServerEvent(socket, {
+          type: "response.done",
+          response: { id: "answer", status: "completed" },
+        });
+        expect(sentOfType(socket, "response.create")).toHaveLength(2);
+        expect(
+          requireNestedRecord(sentOfType(socket, "session.update").at(-1)?.session, [
+            "audio",
+            "input",
+            "turn_detection",
+          ]),
+        ).toMatchObject({
+          create_response: true,
+          interrupt_response: false,
+        });
+      }
+    },
+  );
+
   it("retries a protected passage after a competing response calls a tool", async () => {
     const { bridge, socket } = await ready({ onToolCall: vi.fn() });
     const playback = new AbortController();

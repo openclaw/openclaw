@@ -182,7 +182,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         return;
       }
       if (!playback.interruptible) {
-        this.protectPlayback(playback.signal, playback.shouldReplyAfterPlayback);
+        this.protectPlayback(playback);
       }
       this.currentPassage = playback;
       playback.onDispatch("requested");
@@ -427,6 +427,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       return;
     }
     if (event.type === "response.created") {
+      this.awaitingPlaybackSpeechStop = false;
       this.outputAudioGeneration += 1;
       const waiting = this.responseCreateState === "in-flight" ? this.currentPassage : undefined;
       if (
@@ -453,6 +454,15 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         return;
 
       case "session.updated": {
+        if (this.awaitingPlaybackSpeechStop) {
+          const session = asOptionalObjectRecord(event.session);
+          const audio = asOptionalObjectRecord(session?.audio);
+          const input = asOptionalObjectRecord(audio?.input);
+          const turn = asOptionalObjectRecord(input?.turn_detection ?? session?.turn_detection);
+          if (turn?.create_response !== false) {
+            this.awaitingPlaybackSpeechStop = false;
+          }
+        }
         this.onSessionUpdated(connection);
         return;
       }
@@ -505,6 +515,15 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         }
         return;
       }
+
+      case "input_audio_buffer.speech_stopped":
+        if (this.awaitingPlaybackSpeechStop) {
+          this.awaitingPlaybackSpeechStop = false;
+          if (!this.responseBusy && !this.responseCreatePending) {
+            this.requestResponseCreate();
+          }
+        }
+        return;
 
       case "input_audio_buffer.speech_started":
         if (!this.playbackGuard && resolveOpenAIRealtimeInputInterruption(this.config)) {

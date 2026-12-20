@@ -37,6 +37,7 @@ export function createRealtimeCallPlayback(params: {
   initialGreeting?: string;
   paceStatements: boolean;
   canInterrupt: () => boolean;
+  canAutoReply: () => boolean;
   hostOwnsOpening: boolean;
   holdOpeningMaxMs?: number;
   idleHangupMs?: number;
@@ -94,6 +95,8 @@ export function createRealtimeCallPlayback(params: {
     ? createRealtimeReading({
         getSession: params.getSession,
         canInterrupt: params.canInterrupt,
+        hasPendingCallerSpeech: (): boolean =>
+          params.canAutoReply() && audioController.hasCallerSpeech(),
         audioPacer,
         pendingMarkAcks,
         onActivityChange: () => activity.noteSpeech(),

@@ -44,12 +44,14 @@ export function speakOnRealtimeBridge(
   }
 }
 
-export function buildForcedConsultSpeechPrompt(result: string): string {
+export function buildForcedConsultSpeechPrompt(answers: readonly string[]): string {
   return [
     "Internal OpenClaw consult result is ready.",
     "Do not call tools for this internal result.",
-    "Speak the following answer to the caller now, briefly and naturally:",
-    result,
+    answers.length > 1
+      ? "Speak each answer to the caller in order, briefly and naturally."
+      : "Speak the following answer to the caller now, briefly and naturally:",
+    answers.join("\n\n"),
   ].join("\n");
 }
 
@@ -509,6 +511,7 @@ export function createRealtimeCallAudioController(params: {
       callerSpeechDetected = true;
     },
     canAcceptUserTranscript,
+    hasCallerSpeech: () => callerSpeechDetected,
     acceptUserTranscript(isFinal: boolean) {
       const accept = canAcceptUserTranscript();
       callerSpeechDetected = accept && !isFinal;

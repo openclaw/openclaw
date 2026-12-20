@@ -468,6 +468,87 @@ it("delays fallback speech for a final caller question until non-interruptible p
   expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
 });
 
+it.each(["play", "reset"])(
+  "retains two completed consult answers through deferred delivery (%s)",
+  async (action) => {
+    const sendUserMessage = vi.fn();
+    const consult = vi.fn(async (_args: unknown) => ({ text: "Rain is likely." }));
+    consult.mockResolvedValueOnce({ text: "It is noon." });
+    const { call, handler, request, ws, acknowledgePlayback } = await connectCall(
+      "CA-two-questions",
+      {
+        bridge: { sendUserMessage, handlesInputAudioBargeIn: true },
+        interruptResponseOnInputAudio: false,
+        consultPolicy: "always",
+      },
+    );
+    handler.registerToolHandler("openclaw_agent_consult", consult);
+    request.onReady?.();
+    handler.speak(call.callId, twoPassages, "statement");
+    for (const [id, question] of [
+      ["first", "What time is it?"],
+      ["last", "Will it rain?"],
+    ] as const) {
+      completePassage(request, id);
+      await sendFrames(ws, 16, 0xff);
+      await sendFrames(ws, 4);
+      request.onTranscript?.("user", question, true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendUserMessage).not.toHaveBeenCalled();
+      if (id === "first") {
+        await acknowledgePlayback();
+      }
+    }
+    expect(consult.mock.calls.map(([args]) => args)).toEqual([
+      { question: "What time is it?" },
+      { question: "Will it rain?" },
+    ]);
+    if (action === "reset") {
+      request.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+    }
+    await acknowledgePlayback();
+    await vi.advanceTimersByTimeAsync(500);
+    if (action === "reset") {
+      expect(sendUserMessage).not.toHaveBeenCalled();
+    } else {
+      expect(sendUserMessage).toHaveBeenCalledOnce();
+      expect(sendUserMessage).toHaveBeenCalledWith(
+        expect.stringMatching(/It is noon\.[\s\S]*Rain is likely\./),
+      );
+    }
+  },
+);
+
+it.each(["auto", "always", "quiet"])(
+  "reports only outstanding caller speech at the last mark (%s)",
+  async (mode) => {
+    const { handler, call, request, ws, triggerGreeting, acknowledgePlayback } = await connectCall(
+      "CA-late",
+      {
+        ...(mode === "always" ? { consultPolicy: "always" as const } : {}),
+        interruptResponseOnInputAudio: false,
+      },
+    );
+    handler.registerToolHandler("openclaw_agent_consult", async () => ({ text: "Answer." }));
+    request.onReady?.();
+    handler.speak(call.callId, twoPassages, "statement");
+    completePassage(request, "first");
+    await acknowledgePlayback();
+    completePassage(request, "last");
+    const playback = expectDefined(triggerGreeting.mock.calls[1]?.[1], "protected playback");
+    let waiting = false;
+    playback.signal.addEventListener("abort", () => {
+      waiting = playback.hasPendingCallerSpeech?.() === true;
+    });
+    if (mode !== "quiet") {
+      await sendFrames(ws, 4);
+      request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+    }
+    await acknowledgePlayback();
+    expect(waiting).toBe(mode === "auto");
+  },
+);
+
 it.each(["auto", "always", "no handler", "late transcript", "previous turn", "echo"])(
   "preserves exactly the suppressed reply after playback (%s)",
   async (policy) => {

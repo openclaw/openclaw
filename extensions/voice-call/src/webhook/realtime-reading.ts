@@ -32,6 +32,7 @@ export function createRealtimeReading(params: {
   getSession: () => RealtimeVoiceBridgeSession | undefined;
   audioPacer: RealtimeAudioPacer;
   canInterrupt: () => boolean;
+  hasPendingCallerSpeech: () => boolean;
   pendingMarkAcks: Map<string, () => void>;
   onActivityChange: () => void;
 }) {
@@ -50,6 +51,7 @@ export function createRealtimeReading(params: {
   let completion: ReturnType<typeof createDeferred<void>> | undefined;
   let protectingOpening: boolean | undefined;
   let pendingReply = false;
+  let waitingForSpeechStop = false;
   let deadline: ReturnType<typeof setTimeout> | undefined;
 
   const cancel = (discardQueued = false) => {
@@ -70,6 +72,7 @@ export function createRealtimeReading(params: {
       pendingReply = false;
     }
     playback.abort();
+    waitingForSpeechStop = false;
     pendingReply = false;
     completion?.resolve();
     completion = undefined;
@@ -132,6 +135,7 @@ export function createRealtimeReading(params: {
           signal: playback.signal,
           interruptible: !opening && params.canInterrupt(),
           shouldReplyAfterPlayback: () => pendingReply,
+          hasPendingCallerSpeech: () => waitingForSpeechStop,
           onDispatch: (phase) => {
             if (active === current) {
               current.phase = phase;
@@ -243,6 +247,11 @@ export function createRealtimeReading(params: {
             speak(session, current.remaining, current.opening);
             return;
           }
+          waitingForSpeechStop =
+            !current.opening &&
+            !params.canInterrupt() &&
+            !pendingReply &&
+            params.hasPendingCallerSpeech();
           cancel();
         });
         return mark;

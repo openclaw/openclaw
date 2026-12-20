@@ -142,6 +142,7 @@ type ForcedConsultState = {
   handle: RealtimeVoiceForcedConsultHandle;
   promise: Promise<unknown>;
   sendSpeechPrompt: boolean;
+  pendingSpeech: Map<RealtimeVoiceForcedConsultHandle, string>;
   cancelled: boolean;
   cancel: () => void;
   completedAt?: number;
@@ -813,6 +814,9 @@ export class RealtimeCallHandler {
       typeof providerConfig.interruptResponseOnInputAudio === "boolean"
         ? providerConfig.interruptResponseOnInputAudio
         : undefined;
+    const canAutoReply = () =>
+      this.config.consultPolicy !== "always" ||
+      !this.toolHandlers.has(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME);
     let nativeConsultOwner: ActiveRealtimeVoiceBridge | undefined = undefined;
     const {
       audioPacer,
@@ -835,6 +839,7 @@ export class RealtimeCallHandler {
       initialGreeting,
       paceStatements: realtimeProvider.id === "openai" && !handlesAgentConsult,
       canInterrupt: () => bargeIn,
+      canAutoReply,
       hostOwnsOpening,
       holdOpeningMaxMs: this.holdOpeningMaxMs,
       idleHangupMs: this.config.idleHangupMs,
@@ -874,6 +879,7 @@ export class RealtimeCallHandler {
         throw new AggregateError(failures, "Realtime provider and transcript cleanup failed");
       }
     };
+    const pendingSpeech = new Map<RealtimeVoiceForcedConsultHandle, string>();
     const scheduleForcedAgentConsult = (
       transcript: string,
       consultTranscript: TranscriptSnapshot | undefined,
@@ -909,7 +915,8 @@ export class RealtimeCallHandler {
         handle: RealtimeVoiceForcedConsultHandle,
       ): Promise<void> => {
         coordinator.markStarted(handle);
-        if (!reading?.isActive()) {
+        const deferred = reading?.isActive();
+        if (!deferred) {
           audioPacer.clearAudio();
         }
         activity.beginConsult();
@@ -918,6 +925,7 @@ export class RealtimeCallHandler {
           owner: session,
           handle,
           sendSpeechPrompt: true,
+          pendingSpeech,
           cancelled: false,
           cancel: () => {
             abortController.abort(new Error("Realtime forced consult owner was cancelled."));
@@ -937,29 +945,46 @@ export class RealtimeCallHandler {
         this.forcedConsultsByCallId.set(callId, state);
         try {
           const result = await state.promise;
-          while (!state.cancelled && state.sendSpeechPrompt && reading?.isActive()) {
-            await reading.completion();
-          }
           if (state.cancelled || this.forcedConsultsByCallId.get(callId) !== state) {
             return;
           }
           state.completedAt = Date.now();
-          coordinator.markDelivered(handle);
           const text = readSpeakableRealtimeVoiceToolResult(result, {
             keys: ["text", "output"],
             maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
           });
           if (!text) {
+            coordinator.markDelivered(handle);
             console.warn(
               `[voice-call] realtime forced agent consult returned no speakable text callId=${callId} providerCallId=${callSid}`,
             );
             return;
           }
-          if (state.sendSpeechPrompt) {
-            audioPacer.clearAudio();
-            session.sendUserMessage(buildForcedConsultSpeechPrompt(text));
-          }
           consumeUserTranscript(userTranscriptOwner, consultTranscript);
+          if (!state.sendSpeechPrompt) {
+            coordinator.markDelivered(handle);
+            return;
+          }
+          pendingSpeech.set(handle, text);
+          while (pendingSpeech.has(handle) && reading?.isActive()) {
+            await reading.completion();
+          }
+          if (
+            !pendingSpeech.has(handle) ||
+            sessionClosed ||
+            !this.isActiveBridgeOwner(callId, session)
+          ) {
+            return;
+          }
+          const answers = [...pendingSpeech.values()];
+          for (const pendingHandle of pendingSpeech.keys()) {
+            coordinator.markDelivered(pendingHandle);
+          }
+          pendingSpeech.clear();
+          if (!deferred) {
+            audioPacer.clearAudio();
+          }
+          session.sendUserMessage(buildForcedConsultSpeechPrompt(answers));
         } catch (error) {
           if (!state.cancelled) {
             const result = buildRealtimeVoiceAgentErrorProviderResult(error);
@@ -971,17 +996,13 @@ export class RealtimeCallHandler {
           }
         } finally {
           activity.endConsult();
-          if (!state.cancelled) {
-            if (this.forcedConsultsByCallId.get(callId) !== state) {
-              coordinator.remove(handle);
-            } else {
-              setTimeout(() => {
-                if (this.forcedConsultsByCallId.get(callId) === state) {
-                  this.forcedConsultsByCallId.delete(callId);
-                  coordinator.remove(handle);
-                }
-              }, FORCED_CONSULT_NATIVE_DEDUPE_MS).unref();
-            }
+          if (!state.cancelled && this.forcedConsultsByCallId.get(callId) === state) {
+            setTimeout(() => {
+              if (this.forcedConsultsByCallId.get(callId) === state) {
+                this.forcedConsultsByCallId.delete(callId);
+                coordinator.remove(handle);
+              }
+            }, FORCED_CONSULT_NATIVE_DEDUPE_MS).unref();
           }
         }
       };
@@ -1221,6 +1242,7 @@ export class RealtimeCallHandler {
           reading?.responseDone({ responseId: event.responseId, status: event.responseStatus });
         }
         if (event.direction === "client" && event.type === "session.continuity.reset") {
+          pendingSpeech.clear();
           reading?.cancel(true);
           outboundGreeting.resetSession();
           audioController.finishGreeting();
@@ -1256,12 +1278,7 @@ export class RealtimeCallHandler {
           return;
         }
         if (event.type === "input_audio_buffer.speech_stopped") {
-          if (
-            reading?.isActive() &&
-            (this.config.consultPolicy !== "always" ||
-              !this.toolHandlers.has(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME)) &&
-            audioController.canAcceptUserTranscript()
-          ) {
+          if (reading?.isActive() && canAutoReply() && audioController.canAcceptUserTranscript()) {
             reading.noteCallerTurn(true);
           }
           const turnId = harness.talk.activeTurnId;
@@ -1409,6 +1426,7 @@ export class RealtimeCallHandler {
         return sessionClosePromise ?? Promise.resolve();
       }
       sessionClosed = true;
+      pendingSpeech.clear();
       outboundGreeting.close();
       hostSpeech.close();
       activity.close();
@@ -1736,7 +1754,10 @@ export class RealtimeCallHandler {
         forcedConsultState?.owner === bridge && !forcedConsultState.cancelled
           ? forcedConsultState
           : undefined;
-      if (forcedMatch.kind === "already_delivered") {
+      if (
+        forcedMatch.kind === "already_delivered" ||
+        (forcedMatch.kind === "in_flight" && forcedConsult?.pendingSpeech.has(forcedMatch.handle))
+      ) {
         const cancelled = coordinator.isCancelled(forcedMatch.handle);
         if (cancelled && forcedConsult?.handle === forcedMatch.handle) {
           forcedConsult.sendSpeechPrompt = false;

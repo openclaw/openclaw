@@ -75,6 +75,7 @@ export abstract class OpenAIRealtimeProtocol {
   protected currentPassage?: Parameters<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>[1];
 
   protected playbackGuard?: AbortSignal;
+  protected awaitingPlaybackSpeechStop = false;
 
   protected standaloneSpeechQueue: string[] = [];
 
@@ -386,10 +387,12 @@ export abstract class OpenAIRealtimeProtocol {
     });
   }
 
-  protected protectPlayback(signal: AbortSignal, shouldReply?: () => boolean): void {
+  protected protectPlayback(playback: NonNullable<typeof this.currentPassage>): void {
+    const { signal } = playback;
     if (this.playbackGuard === signal) {
       return;
     }
+    this.awaitingPlaybackSpeechStop = false;
     this.playbackGuard = signal;
     this.autoRespondSuppressedForManualResponse = true;
     this.sendAutoResponseSessionUpdate(false);
@@ -400,8 +403,15 @@ export abstract class OpenAIRealtimeProtocol {
           return;
         }
         this.playbackGuard = undefined;
-        if (this.autoRespond && shouldReply?.()) {
+        if (this.autoRespond && playback.shouldReplyAfterPlayback?.()) {
           this.responseCreatePending = true;
+        } else if (
+          this.autoRespond &&
+          !this.responseBusy &&
+          !this.responseCreatePending &&
+          playback.hasPendingCallerSpeech?.()
+        ) {
+          this.awaitingPlaybackSpeechStop = true;
         }
         if (this.responseBusy || this.responseCreatePending) {
           this.sendAutoResponseSessionUpdate(false);
@@ -456,6 +466,7 @@ export abstract class OpenAIRealtimeProtocol {
     this.standaloneSpeechQueue = [];
     this.pendingPassage = undefined;
     this.playbackGuard = undefined;
+    this.awaitingPlaybackSpeechStop = false;
   }
 
   protected createPlaybackMark(): string {
