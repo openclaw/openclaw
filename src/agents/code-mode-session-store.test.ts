@@ -383,6 +383,35 @@ it("names the largest stored keys when the store is full so a later cell can fre
   await expect(reloaded.load("quote-sheet")).resolves.toEqual({ networkContent: false });
 });
 
+it.each(["empty", "previously saved"])(
+  "shows the keys still available to delete in a cell (initial store %s)",
+  async (initial) => {
+    const owner = run();
+    const value = "x".repeat(256 * 1024 - 2);
+    if (initial === "previously saved") {
+      await saveCell(owner, "removed", value);
+    }
+    const cell = owner.cell();
+    if (initial === "previously saved") {
+      await cell.delete("removed");
+    }
+    for (const key of ["a", "b", "c", "d"]) {
+      await cell.save(key, value, false);
+    }
+
+    const error = await cell.save("extra", true, false).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RangeError);
+    const message = (error as RangeError).message;
+    expect(message).toContain('"d" (256 KiB)');
+    expect(message).not.toContain('"removed"');
+    expect(message).not.toContain('"extra"');
+    await cell.delete("d");
+    await cell.save("extra", true, false);
+    await cell.commit();
+    await expect(owner.cell().load("extra")).resolves.toMatchObject({ value: true });
+  },
+);
+
 it("bounds the stored-key list in a full-store error", async () => {
   const owner = run();
   const seed = owner.cell();

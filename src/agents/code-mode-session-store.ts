@@ -28,6 +28,7 @@ const MAX_TOTAL_BYTES = 1024 * 1024;
 const MAX_LISTED_KEYS = 10;
 type StoredValue = { json: string; bytes: number; networkContent: boolean };
 type Projection = Map<string, StoredValue>;
+type StoreWrites = ReadonlyMap<string, StoredValue | null>;
 type WithOwnedTranscriptWrite = <T>(operation: () => T | Promise<T>) => Promise<T>;
 type SessionStore = {
   manager: SessionManager;
@@ -186,7 +187,7 @@ function encode(value: unknown, networkContent: boolean): StoredValue {
   return { json, bytes, networkContent };
 }
 
-function applyWrites(projection: Projection, writes: ReadonlyMap<string, StoredValue | null>) {
+function mergeWrites(projection: Projection, writes: StoreWrites) {
   if (writes.size === 0) {
     return projection;
   }
@@ -198,25 +199,48 @@ function applyWrites(projection: Projection, writes: ReadonlyMap<string, StoredV
       next.set(key, value);
     }
   }
+  return next;
+}
+
+function applyWrites(projection: Projection, writes: StoreWrites, priorWrites?: StoreWrites) {
+  const next = mergeWrites(projection, writes);
+  if (next === projection) {
+    return projection;
+  }
   let bytes = 0;
   for (const value of next.values()) {
     bytes += value.bytes;
   }
   if (bytes > MAX_TOTAL_BYTES) {
+    const visible = priorWrites ? mergeWrites(projection, priorWrites) : projection;
     throw new RangeError(
-      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write. ${describeStoredKeys(projection)}`,
+      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write.${describeStoredKeys(visible)}`,
     );
   }
   return next;
 }
 
 function describeStoredKeys(projection: Projection): string {
-  const largest = [...projection]
-    .toSorted(([, left], [, right]) => right.bytes - left.bytes)
-    .slice(0, MAX_LISTED_KEYS)
-    .map(([key, value]) => `${JSON.stringify(key)} (${Math.ceil(value.bytes / 1024)} KiB)`);
+  if (projection.size === 0) {
+    return "";
+  }
+  const largest: [string, StoredValue][] = [];
+  for (const entry of projection) {
+    const index = largest.findIndex(([, value]) => value.bytes < entry[1].bytes);
+    if (index >= 0) {
+      largest.splice(index, 0, entry);
+      if (largest.length > MAX_LISTED_KEYS) {
+        largest.pop();
+      }
+    } else if (largest.length < MAX_LISTED_KEYS) {
+      largest.push(entry);
+    }
+  }
+  const names = largest.map(
+    ([key, value]) => `${JSON.stringify(key)} (${Math.ceil(value.bytes / 1024)} KiB)`,
+  );
   const more = projection.size - largest.length;
-  return `Stored keys, largest first: ${largest.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
+  return ` Stored keys, largest first: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
 }
 
 function replay(entries: readonly unknown[]): Projection {
@@ -355,7 +379,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
       throw new Error("Code Mode store/load is unavailable while the cell is committing.");
     }
     const proposed = new Map(writes).set(name, value);
-    applyWrites(current, proposed);
+    applyWrites(current, proposed, writes);
     writes.set(name, value);
   };
   return {
