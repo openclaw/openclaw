@@ -77,6 +77,7 @@ export class RealtimeTalkSession {
   private voiceSessionId: string | undefined;
   private transportGeneration = 0;
   private transcriptItems: ClientVoiceTranscriptQueue | undefined;
+  private readonly drainingTranscripts = new Set<ClientVoiceTranscriptQueue>();
   private transcriptQueue = VOICE_TRANSCRIPT_QUEUE_POLICY.createQueue();
   private clientVoiceSessionOwner: ClientVoiceSessionOwner | undefined;
   private canPlayWake: (() => boolean) | undefined;
@@ -431,6 +432,10 @@ export class RealtimeTalkSession {
     this.rememberVideoEnabled(false);
     const detached = this.detachVoiceSession();
     const transport = this.transport;
+    const drain = transport?.drainsTranscriptsOnStop && detached?.items;
+    if (drain) {
+      this.drainingTranscripts.add(drain);
+    }
     const pendingStartup = this.pendingStartup;
     const completions: Promise<void>[] = [];
     this.transport = null;
@@ -440,9 +445,14 @@ export class RealtimeTalkSession {
       completions.push(Promise.resolve(pendingStartup?.stop({ ...options, emitClosed: false })));
     } finally {
       try {
-        completions.push(Promise.resolve(transport?.stop(options)));
+        const stopped = Promise.resolve(transport?.stop(options));
+        completions.push(stopped);
+        if (detached && drain) {
+          // Keep only this retiring writer open until its final provider acknowledgement.
+          completions.push(stopped.finally(() => this.closeLogicalVoiceSession(detached)));
+        }
       } finally {
-        if (detached) {
+        if (detached && !drain) {
           completions.push(this.closeLogicalVoiceSession(detached));
         }
       }
@@ -522,8 +532,8 @@ export class RealtimeTalkSession {
     this.transcriptItems = transcripts;
     const isCurrent = () =>
       this.transportGeneration === owningGeneration && this.voiceSessionId === owningVoiceSessionId;
-    const applyTranscript = <T>(operation: () => T): T | undefined => {
-      if (!isCurrent()) {
+    const applyTranscript = <T>(operation: () => T, allowDraining = false): T | undefined => {
+      if (!isCurrent() && !(allowDraining && this.drainingTranscripts.has(transcripts))) {
         return undefined;
       }
       try {
@@ -548,14 +558,17 @@ export class RealtimeTalkSession {
         }
       },
       onTranscriptItem: (item) => {
-        const orders = applyTranscript(() => transcripts.observe(item));
-        if (orders?.length) {
+        const orders = applyTranscript(() => transcripts.observe(item), true);
+        if (orders?.length && isCurrent()) {
           this.callbacks.onTranscriptOrder?.(orders);
         }
       },
       onTranscript: (entry) => {
-        const published = applyTranscript(() => transcripts.publish(entry));
-        if (published) {
+        const published = applyTranscript(() => transcripts.publish(entry), entry.final);
+        if (
+          published &&
+          (isCurrent() || (this.closed && this.transportGeneration === owningGeneration))
+        ) {
           this.callbacks.onTranscript?.(published);
         }
       },
@@ -582,23 +595,27 @@ export class RealtimeTalkSession {
           voiceSessionId,
           generation: this.transportGeneration,
           transcriptQueue: this.transcriptQueue,
+          items: this.transcriptItems,
           owner: this.clientVoiceSessionOwner,
         }
       : undefined;
-    const missingItems = this.transcriptItems?.close() ?? [];
     this.transcriptItems = undefined;
-    this.transcriptQueue.seal();
     this.voiceSessionId = undefined;
     this.transcriptQueue = VOICE_TRANSCRIPT_QUEUE_POLICY.createQueue();
     this.clientVoiceSessionOwner = undefined;
-    if (missingItems.length > 0) {
-      const message = `Voice call closed with ${missingItems.length} unfinished transcript item(s); finalized speech was preserved.`;
-      console.warn(message);
-    }
     return detached;
   }
 
   private closeLogicalVoiceSession(detached: DetachedVoiceSession): Promise<void> {
+    if (detached.items) {
+      this.drainingTranscripts.delete(detached.items);
+    }
+    const missingItems = detached.items?.close() ?? [];
+    detached.transcriptQueue.seal();
+    if (missingItems.length > 0) {
+      const message = `Voice call closed with ${missingItems.length} unfinished transcript item(s); finalized speech was preserved.`;
+      console.warn(message);
+    }
     const owner = detached.owner;
     owner.beginDrain();
     const closing = detached.transcriptQueue

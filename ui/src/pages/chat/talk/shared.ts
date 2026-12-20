@@ -78,6 +78,8 @@ export type RealtimeTalkGatewayRelaySessionResult = Extract<
 export type RealtimeTalkTransportStartResult = "ready" | "cancelled";
 
 export type RealtimeTalkTransport = {
+  /** Stop can deliver final provider transcripts before its promise settles. */
+  drainsTranscriptsOnStop?: boolean;
   start(): Promise<RealtimeTalkTransportStartResult>;
   activate?: () => void;
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void | Promise<void>;

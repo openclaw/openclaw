@@ -21,7 +21,35 @@ function videoMessage(frame: RealtimeTalkVideoFrame) {
   return { event_type: "input.video.append", data: frame.data, mime_type: frame.mimeType } as const;
 }
 
+class DuplexBrowserError extends Error {}
+
+function admissionError(cause: unknown): Error {
+  const record = asOptionalRecord(cause);
+  const code = record?.httpStatus ?? record?.status;
+  const http =
+    typeof code === "number" && Number.isInteger(code) && code >= 100 && code < 600
+      ? code
+      : undefined;
+  const hint =
+    http === 401 || http === 403
+      ? "Check your Google credentials."
+      : http === 429
+        ? "Try again later."
+        : "Try again or select gateway-relay for audio.";
+  return new DuplexBrowserError(
+    `Gemini Live Duplex could not open the browser media connection${http ? ` (HTTP ${http})` : ""}. ${hint}`,
+  );
+}
+
 export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport {
+  readonly drainsTranscriptsOnStop = true;
+  private readonly firstReady = Promise.withResolvers<RealtimeTalkTransportStartResult>();
+  private readonly terminal = Promise.withResolvers<void>();
+  private attach?: () => Promise<InteractionWebRTCConnection>;
+  private nextConnection?: PromiseWithResolvers<InteractionWebRTCConnection | undefined>;
+  private lastTranscriptId: string | null = null;
+  private active = false;
+  private failure?: Error;
   private connection?: InteractionWebRTCConnection;
   private rtc?: InteractionWebRTCTransport;
   private audio?: HTMLAudioElement;
@@ -48,7 +76,6 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
   private readonly transcripts = new Map<string, { role: "assistant" | "user"; text: string }>();
   private closing = false;
   private completed = false;
-  private consumeTask?: Promise<void>;
   private closeTask?: Promise<void>;
 
   constructor(
@@ -60,7 +87,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       setDeviceId: (id) => (ctx.videoDeviceId = id),
       isClosed: () => this.closing,
       onStream: (stream) => ctx.callbacks.onVideoStream?.(stream),
-      onAcquired: () => this.frames.start(),
+      onAcquired: () => {
+        if (this.connection && !this.nextConnection) this.frames.start();
+      },
       onReleased: () => this.frames.stop(),
     });
     this.tools = new GoogleLiveToolOwner({
@@ -69,18 +98,22 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       failConnection: () => this.fail("Gemini Live Duplex could not deliver the tool result"),
       isDescribeViewActive: () => this.frames.hasSentFrame(),
       sendResult: (callId, name, result) => {
-        if (this.connection && !this.closing) {
-          void this.connection
-            .send({
-              event_type: "function_result",
-              call_id: callId,
-              name,
-              result,
-              ...(asOptionalRecord(result)?.error ? { is_error: true } : {}),
-            })
-            .catch(() => this.fail("Gemini Live Duplex could not deliver the tool result"));
-        }
+        void this.sendToolResult(callId, name, result).catch(() =>
+          this.fail("Gemini Live Duplex could not deliver the tool result"),
+        );
       },
+    });
+  }
+
+  private async sendToolResult(callId: string, name: string, result: unknown): Promise<void> {
+    const connection = this.nextConnection ? await this.nextConnection.promise : this.connection;
+    if (!connection || this.closing) return;
+    await connection.send({
+      event_type: "function_result",
+      call_id: callId,
+      name,
+      result,
+      ...(asOptionalRecord(result)?.error ? { is_error: true } : {}),
     });
   }
 
@@ -103,33 +136,34 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     this.audio.setAttribute("playsinline", "");
     this.audio.hidden = true;
     document.body.append(this.audio);
-    const rtc = new InteractionWebRTCTransport({ mediaStream: stream, audioElement: this.audio });
-    this.rtc = rtc;
     const ai = new GoogleGenAI({ apiKey: this.session.clientSecret, apiVersion: "v1beta" });
-    try {
-      const connection = await ai.interactions.connect(
+    this.attach = async () => {
+      const rtc = new InteractionWebRTCTransport({ mediaStream: stream, audioElement: this.audio });
+      this.rtc = rtc;
+      return ai.interactions.connect(
         id,
         { transport: rtc, api_version: "v1beta" },
-        { timeout_ms: CONNECT_MS, fetch_options: { signal: this.abort.signal } },
+        {
+          timeout_ms: CONNECT_MS,
+          fetch_options: { signal: this.abort.signal },
+        },
       );
-      if (this.closing) {
-        connection.detach();
-        return "cancelled";
-      }
-      this.connection = connection;
-      this.consumeTask = this.consume(connection);
-      return "ready";
-    } catch {
-      if (this.closing) {
-        return "cancelled";
-      }
-      throw new Error(
-        "Gemini Live Duplex could not open the browser media connection. Try again or select gateway-relay for audio.",
-      );
+    };
+    void this.consume();
+    const timer = globalThis.setTimeout(
+      () => this.fail("Gemini Live Duplex did not acknowledge the browser connection"),
+      CONNECT_MS,
+    );
+    try {
+      return await this.firstReady.promise;
+    } finally {
+      globalThis.clearTimeout(timer);
     }
   }
 
   activate(): void {
+    if (this.active || this.closing) return;
+    this.active = true;
     this.ctx.callbacks.onTalkEvent?.({ type: "session.ready" });
     this.ctx.callbacks.onStatus?.("listening");
   }
@@ -142,49 +176,99 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     return this.camera.switchDevice(deviceId);
   }
 
-  private async consume(connection: InteractionWebRTCConnection): Promise<void> {
+  private async consume(): Promise<void> {
     try {
-      for await (const frame of connection.receive()) {
-        const event = asOptionalRecord(frame);
-        if (!event) {
-          continue;
+      while (!this.closing && this.attach) {
+        let connection: InteractionWebRTCConnection;
+        try {
+          connection = await this.attach();
+        } catch (cause) {
+          if (this.closing) return;
+          throw admissionError(cause);
         }
-        if (event.event_type === "interaction.completed") {
-          this.completed = true;
-          if (!this.closing) {
-            void this.stop();
-          }
+        if (this.closing) {
+          connection.detach();
           return;
         }
-        if (
-          event.event_type === "error" ||
-          event.event_type === "interaction.cancelled" ||
-          event.event_type === "interaction.requires_reconnection"
-        ) {
-          throw new Error("Gemini Live Duplex disconnected");
+        this.connection = connection;
+        let reconnect = false;
+        let drainTimeout: ReturnType<typeof globalThis.setTimeout> | undefined;
+        try {
+          for await (const frame of connection.receive()) {
+            const event = asOptionalRecord(frame);
+            if (!event) continue;
+            switch (event.event_type) {
+              case "interaction.connected":
+                if (!this.closing) {
+                  this.firstReady.resolve("ready");
+                  this.nextConnection?.resolve(connection);
+                  this.nextConnection = undefined;
+                  if (this.camera.hasLiveTrack()) this.frames.start();
+                }
+                break;
+              case "interaction.requires_reconnection":
+                if (this.closing)
+                  throw new DuplexBrowserError(
+                    "Gemini Live Duplex disconnected before acknowledging completion",
+                  );
+                // Drain the current peer. Reattach the same interaction and local tracks using a fresh SDP offer.
+                this.nextConnection ??= Promise.withResolvers<
+                  InteractionWebRTCConnection | undefined
+                >();
+                this.frames.stop();
+                reconnect = true;
+                drainTimeout ??= globalThis.setTimeout(() => connection.detach(), CLOSE_MS);
+                break;
+              case "interaction.completed": {
+                const code = asOptionalRecord(event.status)?.code;
+                if (typeof code === "number" && code !== 0)
+                  throw new DuplexBrowserError(`Gemini Live Duplex ended with status ${code}`);
+                this.completed = true;
+                this.terminal.resolve();
+                if (!this.closing) {
+                  this.firstReady.resolve("cancelled");
+                  void this.stop().catch(() => undefined);
+                }
+                return;
+              }
+              case "error":
+              case "interaction.cancelled":
+                throw new DuplexBrowserError("Gemini Live Duplex disconnected. Start Talk again.");
+              case "function_call":
+                if (
+                  !this.closing &&
+                  typeof event.call_id === "string" &&
+                  typeof event.name === "string"
+                ) {
+                  void this.tools
+                    .handleCall({ id: event.call_id, name: event.name, args: event.arguments })
+                    .catch(() => this.fail("Gemini Live Duplex could not run the requested tool"));
+                }
+                break;
+              default:
+                this.receiveTranscript(event);
+            }
+          }
+        } finally {
+          globalThis.clearTimeout(drainTimeout);
+          if (reconnect) connection.detach();
         }
-        if (
-          event.event_type === "function_call" &&
-          !this.closing &&
-          typeof event.call_id === "string" &&
-          typeof event.name === "string"
-        ) {
-          void this.tools.handleCall({
-            id: event.call_id,
-            name: event.name,
-            args: event.arguments,
-          });
-        } else {
-          this.receiveTranscript(event);
+        this.connection = undefined;
+        if (!reconnect || this.closing) {
+          throw new DuplexBrowserError(
+            "Gemini Live Duplex disconnected before acknowledging completion",
+          );
         }
       }
-      if (!this.closing) {
-        this.fail("Gemini Live Duplex disconnected. Start Talk again.");
-      }
-    } catch {
-      if (!this.closing) {
-        this.fail("Gemini Live Duplex disconnected. Start Talk again.");
-      }
+    } catch (cause) {
+      const reason =
+        cause instanceof DuplexBrowserError
+          ? cause.message
+          : "Gemini Live Duplex disconnected. Start Talk again.";
+      this.fail(reason);
+    } finally {
+      this.nextConnection?.resolve(undefined);
+      this.terminal.resolve();
     }
   }
 
@@ -197,7 +281,16 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       if (this.transcripts.size >= 16) {
         throw new Error("Too many open Gemini Live Duplex transcripts");
       }
-      this.transcripts.set(id, { role: event.source === "user" ? "user" : "assistant", text: "" });
+      if (this.transcripts.has(id)) return;
+      const role = event.source === "user" ? "user" : "assistant";
+      this.transcripts.set(id, { role, text: "" });
+      this.ctx.callbacks.onTranscriptItem?.({
+        type: "created",
+        itemId: id,
+        previousItemId: this.lastTranscriptId,
+        role,
+      });
+      this.lastTranscriptId = id;
       return;
     }
     const track = this.transcripts.get(id);
@@ -227,13 +320,16 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
         textMode: "snapshot",
         itemId: id,
       });
+    } else if (final) {
+      this.ctx.callbacks.onTranscriptItem?.({ type: "settled", itemId: id });
     }
   }
 
   private fail(detail: string): void {
+    this.failure ??= new Error(detail);
+    this.firstReady.reject(this.failure);
     if (!this.closing) {
-      this.ctx.callbacks.onStatus?.("error", detail);
-      void this.stop({ disposition: "abort" });
+      void this.stop({ disposition: "abort" }).catch(() => undefined);
     }
   }
 
@@ -245,13 +341,16 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean },
   ): Promise<void> {
     this.closing = true;
+    this.firstReady.resolve("cancelled");
+    this.nextConnection?.resolve(undefined);
+    this.abort.abort();
     this.ctx.input.stop();
     this.camera.release();
     this.meter?.stop();
     this.tools.release(options?.disposition);
     this.audio?.pause();
     this.audio?.remove();
-    const connection = this.connection;
+    const connection = this.nextConnection ? undefined : this.connection;
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
     try {
       if (connection && !this.completed) {
@@ -261,25 +360,29 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
           await connection.complete();
           // complete() sends a frame. Keep receiving final transcripts through the server acknowledgement.
           await Promise.race([
-            this.consumeTask,
+            this.terminal.promise,
             new Promise<void>((resolve) => {
               timer = globalThis.setTimeout(resolve, CLOSE_MS);
             }),
           ]);
           if (!this.completed) {
+            this.failure ??= new Error("Gemini Live Duplex did not acknowledge completion");
             await connection.cancel();
           }
         }
       }
+    } catch {
+      this.failure ??= new Error("Gemini Live Duplex could not confirm shutdown");
     } finally {
       globalThis.clearTimeout(timer);
-      this.abort.abort();
       connection?.detach();
       this.rtc?.close();
       this.transcripts.clear();
+      if (this.failure) this.ctx.callbacks.onStatus?.("error", this.failure.message);
       if (options?.emitClosed !== false) {
         this.ctx.callbacks.onTalkEvent?.({ type: "session.closed" });
       }
     }
+    if (this.failure) throw this.failure;
   }
 }

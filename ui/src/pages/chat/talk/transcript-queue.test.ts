@@ -6,6 +6,7 @@ import type { RealtimeTalkCallbacks, RealtimeTalkTransportContext } from "./shar
 
 const transportMock = vi.hoisted(() => ({
   context: undefined as RealtimeTalkTransportContext | undefined,
+  drainsOnStop: false,
   start: vi.fn(async () => "ready" as const),
   stop: vi.fn(),
 }));
@@ -20,7 +21,11 @@ vi.mock("./webrtc.ts", () => ({
     context: RealtimeTalkTransportContext,
   ) {
     transportMock.context = context;
-    return { start: transportMock.start, stop: transportMock.stop };
+    return {
+      start: transportMock.start,
+      stop: transportMock.stop,
+      drainsTranscriptsOnStop: transportMock.drainsOnStop,
+    };
   }),
 }));
 
@@ -58,10 +63,34 @@ useRealtimeTalkMicrophoneFixture();
 
 beforeEach(() => {
   transportMock.context = undefined;
+  transportMock.drainsOnStop = false;
   transportMock.start.mockClear();
   transportMock.stop.mockClear();
 });
 afterEach(() => vi.useRealTimers());
+
+it("persists the retiring transport's final words before closing its logical voice session", async () => {
+  transportMock.drainsOnStop = true;
+  const gate = createDeferred();
+  const request = queueRequest("voice-final-drain", async () => {});
+  const { session, handleTranscript } = await start(request, {});
+  transportMock.stop.mockImplementationOnce(async () => {
+    await gate.promise;
+    handleTranscript({ role: "assistant", text: "final correction", final: true });
+  });
+  const stopped = session.stop();
+  expect(calls(request, "talk.client.close")).toHaveLength(0);
+  gate.resolve();
+  await stopped;
+  expect(calls(request, "talk.client.transcript")[0]?.[1]).toMatchObject({
+    text: "final correction",
+    voiceSessionId: "voice-final-drain",
+  });
+  expect(request.mock.calls.map(([method]) => method).slice(-2)).toEqual([
+    "talk.client.transcript",
+    "talk.client.close",
+  ]);
+});
 
 it("does not admit normalized-empty finals into a stalled transcript queue", async () => {
   const firstTranscript = createDeferred();
