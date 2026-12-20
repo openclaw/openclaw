@@ -23,12 +23,10 @@ const submissionSchema = z.strictObject({
   password: z.string().min(1),
 });
 
-const POST_LOGIN_BLOCKER_SELECTOR =
-  'input[type="password"]:visible, input[autocomplete~="one-time-code"]:visible, input[name="otp" i]:visible, input[name="code" i]:visible, input[name="totp" i]:visible, [role="alert"]:visible';
-
 const PASSWORD_INPUT_SELECTOR = `input[type="password"], input[${SNAPSHOT_FIELD_POLICY.passwordMarker}], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[name="pass" i], input[name*="password" i], input[name*="passwd" i], input[name*="passcode" i], input[name*="passphrase" i]`;
 const VERIFICATION_INPUT_SELECTOR =
-  'input[autocomplete~="one-time-code"], input[name="totp" i], input[name="otp" i], input[name="code" i]:is([type="tel"],[type="number"],[inputmode="numeric"],[maxlength])';
+  'input:is([autocomplete~="one-time-code"], [name="otp" i], [name="code" i], [name="totp" i])';
+const POST_LOGIN_BLOCKER_SELECTOR = `input[type="password"]:visible, ${VERIFICATION_INPUT_SELECTOR}:visible, [role="alert"]:visible`;
 
 function interactWithLoginForm(params: {
   origin: string;
