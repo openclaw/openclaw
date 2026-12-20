@@ -1326,7 +1326,14 @@ class WearProxyControllerTest {
               },
             ),
           )
-        assertEquals(resolved, next.result?.jsonObject?.get("resolvedInputRunId")?.jsonPrimitive?.content)
+        assertEquals(
+          resolved,
+          next.result
+            ?.jsonObject
+            ?.get("resolvedInputRunId")
+            ?.jsonPrimitive
+            ?.content,
+        )
       }
     }
 
