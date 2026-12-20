@@ -23,8 +23,8 @@ function readToolboxName(): string | undefined {
 }
 
 function sharesHostUserRuntime(env: NodeJS.ProcessEnv): boolean {
-  const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
-  if (!runtimeDir?.startsWith("/")) {
+  const runtimeDir = env.XDG_RUNTIME_DIR?.trim() || `/run/user/${process.geteuid?.()}`;
+  if (!runtimeDir.startsWith("/")) {
     return false;
   }
   try {
@@ -45,13 +45,7 @@ function resolveContainerHost(env: NodeJS.ProcessEnv): ContainerHost | null {
     host = { tool: "distrobox", name: containerId, enter: [enterPath, "-n", containerId, "--"] };
   } else if (toolboxPath?.startsWith("/")) {
     const name = readToolboxName();
-    host = name
-      ? {
-          tool: "Toolbx",
-          name,
-          enter: [toolboxPath, "run", "--container", name, "env", "<variables>"],
-        }
-      : null;
+    host = name ? { tool: "Toolbx", name, enter: [toolboxPath, "run", "--container", name] } : null;
   }
   return host && sharesHostUserRuntime(env) ? host : null;
 }
@@ -76,15 +70,8 @@ export function resolveContainerHostServiceBlock(params: {
       "This container shares the host's systemd user manager, so the service would run on the host, outside the container. " +
       "Install it with a wrapper that enters the container, or run the install on the host.",
     hints: [
-      [
-        `Create an executable wrapper in your home folder that runs ${host.enter.join(" ")} <openclaw> "$@".`,
-        ...(host.tool === "Toolbx"
-          ? [
-              "toolbox run drops the service's environment, so <variables> must pass on each OPENCLAW_* variable the wrapper receives.",
-            ]
-          : []),
-        "<openclaw> is the CLI's absolute path inside the container.",
-      ].join(" "),
+      `Create an executable wrapper in your home folder that enters the container with ${host.enter.join(" ")} and runs the CLI's absolute path inside it. ` +
+        "Follow the docs recipe, which hands the service's environment over in a private file so credentials stay off command lines.",
       params.service === "gateway"
         ? `Then run: ${formatCliCommand("openclaw gateway install --wrapper <wrapper>", env)}`
         : `Then run: OPENCLAW_WRAPPER=<wrapper> ${formatCliCommand("openclaw node install", env)}`,

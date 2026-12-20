@@ -350,23 +350,18 @@ openclaw gateway restart
 
 ### Install inside distrobox or Toolbx
 
-distrobox boxes created without `--init`, and Toolbx containers, share the host's systemd user manager. Services installed inside one run on the host, so installs there need a wrapper that enters the container and runs the CLI's absolute path:
+distrobox boxes created without `--init` and Toolbx containers share the host's systemd user manager, so install through a wrapper that enters the container. This wrapper passes the service's environment in a private file, keeping credentials off command lines:
 
 ```bash
 #!/bin/sh
-exec /usr/bin/distrobox-enter -n mybox -- /usr/bin/openclaw "$@"
+env_file=$(mktemp "$XDG_RUNTIME_DIR/openclaw-env.XXXXXX") || exit 1
+export -p > "$env_file"
+exec env -i HOME="$HOME" USER="$USER" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+  /usr/bin/distrobox-enter -n mybox -- \
+  sh -c '. "$1"; rm -f "$1"; shift; exec /usr/bin/openclaw "$@"' sh "$env_file" "$@"
 ```
 
-`toolbox run` drops the service's environment, so a Toolbx wrapper passes on each `OPENCLAW_*` variable:
-
-```bash
-#!/bin/sh
-set -- /usr/bin/openclaw "$@"
-for name in $(env | sed -n 's/^\(OPENCLAW_[A-Z0-9_]*\)=.*/\1/p'); do
-  set -- "$name=$(printenv "$name")" "$@"
-done
-exec /usr/bin/toolbox run --container mybox env "$@"
-```
+Replace `/usr/bin/openclaw` with the CLI's in-container path. For Toolbx, launch with `/usr/bin/toolbox run --container mybox`.
 
 <AccordionGroup>
   <Accordion title="Command options">

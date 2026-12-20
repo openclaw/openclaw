@@ -67,24 +67,23 @@ describe("resolveContainerHostServiceBlock", () => {
         "Install it with a wrapper that enters the container, or run the install on the host.",
     );
     expect(result?.hints).toEqual([
-      'Create an executable wrapper in your home folder that runs /usr/bin/distrobox-enter -n dev-box -- <openclaw> "$@". <openclaw> is the CLI\'s absolute path inside the container.',
+      "Create an executable wrapper in your home folder that enters the container with /usr/bin/distrobox-enter -n dev-box -- and runs the CLI's absolute path inside it. " +
+        "Follow the docs recipe, which hands the service's environment over in a private file so credentials stay off command lines.",
       "Then run: openclaw gateway install --wrapper <wrapper>",
       "See https://docs.openclaw.ai/cli/gateway/service#install-inside-distrobox-or-toolbx",
     ]);
   });
 
-  it("refuses a node install inside Toolbx and asks the wrapper to pass on the service's settings", () => {
+  it("refuses a node install inside Toolbx by the container name Podman recorded", () => {
     enterToolbox();
 
     const result = block(toolboxEnv, { service: "node" });
 
     expect(result?.message).toMatch(/^Node install blocked: .* Toolbx container "dev-box"\./u);
-    expect(result?.hints.slice(0, 2)).toEqual([
-      'Create an executable wrapper in your home folder that runs /usr/bin/toolbox run --container dev-box env <variables> <openclaw> "$@". ' +
-        "toolbox run drops the service's environment, so <variables> must pass on each OPENCLAW_* variable the wrapper receives. " +
-        "<openclaw> is the CLI's absolute path inside the container.",
-      "Then run: OPENCLAW_WRAPPER=<wrapper> openclaw node install",
-    ]);
+    expect(result?.hints[0]).toMatch(
+      /^Create an executable wrapper in your home folder that enters the container with \/usr\/bin\/toolbox run --container dev-box and /u,
+    );
+    expect(result?.hints[1]).toBe("Then run: OPENCLAW_WRAPPER=<wrapper> openclaw node install");
   });
 
   it("keeps the active profile in the suggested install command", () => {
@@ -117,10 +116,18 @@ describe("resolveContainerHostServiceBlock", () => {
     expect(block(toolboxEnv)).toBe(undefined);
   });
 
-  it("ignores relative tool paths, a missing runtime folder and a Toolbx container without a recorded name", () => {
+  it("falls back to the user's /run/user folder, as systemd does, when XDG_RUNTIME_DIR is unset", () => {
+    expect(block({ ...distroboxTestEnv, XDG_RUNTIME_DIR: undefined })?.message).toMatch(
+      /^Gateway install blocked: /u,
+    );
+    expect(block({ ...distroboxTestEnv, XDG_RUNTIME_DIR: "/run/user/missing-runtime" })).toBe(
+      undefined,
+    );
+  });
+
+  it("ignores relative tool paths and a Toolbx container without a recorded name", () => {
     enterToolbox();
     expect(block({ ...distroboxTestEnv, DISTROBOX_ENTER_PATH: "distrobox-enter" })).toBe(undefined);
-    expect(block({ ...distroboxTestEnv, XDG_RUNTIME_DIR: undefined })).toBe(undefined);
 
     enterToolbox('engine="podman"\n');
     expect(block(toolboxEnv)).toBe(undefined);

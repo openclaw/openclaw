@@ -68,7 +68,14 @@ describe("ensureGatewayServiceForOnboarding", () => {
 
     it.each([
       [undefined, { status: "skipped", reason: "container-host" }],
-      [true, { status: "failed", error: expect.stringContaining("Gateway install blocked") }],
+      [
+        true,
+        {
+          status: "failed",
+          error: expect.stringContaining("Gateway install blocked"),
+          reason: "container-host",
+        },
+      ],
     ] as const)(
       "shows the wrapper route without touching the host when installDaemon is %s",
       async (installDaemon, gateway) => {

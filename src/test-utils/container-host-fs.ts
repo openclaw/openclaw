@@ -1,6 +1,6 @@
 import type * as NodeFs from "node:fs";
 
-const RUNTIME_DIR = "/run/user/1000";
+const RUNTIME_DIR = `/run/user/${process.geteuid?.()}`;
 const HOST_RUNTIME_DIR = `/run/host${RUNTIME_DIR}`;
 
 export const distroboxTestEnv = {
