@@ -98,6 +98,7 @@ export class CodexToolTranscriptProjection {
   private readonly pendingRawOutputIds = new Set<string>();
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
   private readonly runningCodeModeCellIds = new Set<string>();
+  private nestedYield?: { callId: string; cellId: string };
   // A yielded script keeps running until a `wait` on its Codex cell ID settles it.
   private readonly yieldedCodeModeCallIdsByCell = new Map<string, string>();
   private readonly codeModeNativeCallsByCallId = new Map<
@@ -567,11 +568,29 @@ export class CodexToolTranscriptProjection {
 
   synthesizeMissingToolResults(params: {
     synthesize: boolean;
+    locallyReleasedYieldCallId?: string;
     terminalDisposition: "prompt_error" | "tool_error" | "diagnostic_only";
     retainedCommands?: ReadonlyMap<string, string>;
   }): string | undefined {
     if (!params.synthesize) {
       return undefined;
+    }
+    const nested = this.nestedYield;
+    if (
+      nested &&
+      nested.callId === params.locallyReleasedYieldCallId &&
+      this.resultIds.has(nested.callId) &&
+      this.pendingRawOutputIds.has(nested.cellId) &&
+      !this.resultIds.has(nested.cellId)
+    ) {
+      this.recordToolResult({
+        id: nested.cellId,
+        name: "exec",
+        text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
+        isError: false,
+        outcomeUnknown: true,
+        details: { status: "interrupted", reason: "sessions_yield" },
+      });
     }
     const missingTranscript = [...this.namesById].filter(([id]) => !this.resultIds.has(id));
     const missingTrajectory = [...this.trajectoryNamesById].filter(
@@ -663,6 +682,9 @@ export class CodexToolTranscriptProjection {
     const cell = parentToolCallId ? this.rawCallsById.get(parentToolCallId) : undefined;
     if (cell) {
       this.recordToolCall(cell);
+      if (params.name === "sessions_yield") {
+        this.nestedYield = { callId: params.id, cellId: cell.id };
+      }
     }
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
