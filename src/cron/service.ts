@@ -242,7 +242,7 @@ export class CronService implements CronServiceContract {
     }
     const source = captureCronServiceMutationSource(this.state);
     source.assertCurrent();
-    stopWorkStartedBy({
+    return stopWorkStartedBy({
       stateIdentityKey: source.context.admission.identity.key,
       storeKey: source.storeKey,
       scheduledJobs: store.jobs.filter((job) => matchesOpenClawIdJob(job, lineage) === true),

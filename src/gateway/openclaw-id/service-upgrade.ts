@@ -279,7 +279,7 @@ export async function advanceUpgrade(
   if (stage.state === "switching") {
     const state = await resolveSwitch(change, attempt, signal, stateDir);
     if (state === "switching") {
-      return "pending";
+      return { hold: undefined };
     }
     if (state === "available") {
       await discardAttempt(owner, record, guard);
@@ -323,7 +323,10 @@ export async function advanceUpgrade(
   const active = grants.length
     ? await advance(ownerTrust, ownerTrust.binding, [...ownerTrust.subjects, ...grants])
     : ownerTrust;
-  await retirePredecessor(record, scheduler, await effects(), guard, stage.storeKey);
+  const hold = await retirePredecessor(record, scheduler, await effects(), guard, stage.storeKey);
+  if (hold) {
+    return { hold };
+  }
   await owner.transitionUpgrade(
     record,
     {

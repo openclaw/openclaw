@@ -581,7 +581,8 @@ export function createOpenClawIdService(params: {
         params.resetScheduler?.(),
         getEffects,
       );
-      if (result === "pending") {
+      if (typeof result === "object") {
+        upgradeHold = result.hold ?? upgradeHold;
         retry();
         return;
       }

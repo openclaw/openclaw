@@ -121,6 +121,16 @@ export async function upgradeImpact(record: StoredClaw, scheduler: ResetSchedule
   };
 }
 
+function automationHold(result: { stopRequested: number } | undefined) {
+  if (!result) {
+    return "Check the automation scheduler so the Gateway can confirm that runs have stopped.";
+  }
+  const { stopRequested } = result;
+  return stopRequested === 0
+    ? undefined
+    : `Check active runs in Automations. Waiting for ${stopRequested} ${stopRequested === 1 ? "run" : "runs"} to stop.`;
+}
+
 export async function quiescePredecessor(
   record: StoredClaw,
   scheduler: ResetScheduler | undefined,
@@ -144,7 +154,12 @@ export async function quiescePredecessor(
   }
   const source = lineage(state);
   guard();
-  await scheduler.stopOpenClawIdRuns(source);
+  const stage = record.upgrade;
+  if (stage?.state === "switching" && (await scheduler.prepareStoreKey?.()) !== stage.storeKey) {
+    throw new Error("OpenClaw ID upgrade scheduler changed");
+  }
+  guard();
+  const runs = await scheduler.stopOpenClawIdRuns(source);
   guard();
   const result = await effects.stopPredecessorWork(source);
   if (result.status !== "stopped") {
@@ -158,6 +173,7 @@ export async function quiescePredecessor(
       ? `Reconnect unavailable workers and stop running background processes on: ${workers.join(", ")}.`
       : "Stop remaining background work and reconnect unavailable workers to finish the upgrade.";
   }
+  return automationHold(runs);
 }
 
 export async function retirePredecessor(
@@ -205,6 +221,7 @@ export async function retirePredecessor(
     }
   };
   assertCurrent();
-  await scheduler.suspendOpenClawIdJobs(lineage(state), assertCurrent);
+  const suspension = await scheduler.suspendOpenClawIdJobs(lineage(state), assertCurrent);
   assertCurrent();
+  return automationHold(suspension);
 }

@@ -131,7 +131,7 @@ async function start(
   const stopWork = vi.fn(async (): Promise<OperatorStopResult> => ({
     status: "stopped",
   }));
-  const stopJobs = vi.fn(async () => {});
+  const stopJobs = vi.fn(async () => ({ stopRequested: 0 }));
   const reconcileNodes = vi.fn(async () => {});
   const restart = (protocol: "v1" | "v2" = "v2", offline = false, enabled = () => true) => {
     const service = createOpenClawIdService({
@@ -250,6 +250,8 @@ it("keeps v1 admission until switch and discards cancelled or interrupted prepar
 for (const scenario of [
   "success",
   "unconfirmed",
+  "automation",
+  "suspending",
   "relink",
   "reinvite",
   "omit",
@@ -383,7 +385,10 @@ for (const scenario of [
         if (path.startsWith("/v1/claws/") && scenario === "conflict") {
           return Response.json({ error: { code: "unlinked" } }, { status: 410 });
         }
-        if (path.startsWith("/v1/claws/") && (scenario === "retry" || scenario === "expired")) {
+        if (
+          path.startsWith("/v1/claws/") &&
+          (scenario === "retry" || scenario === "expired" || scenario === "automation")
+        ) {
           const predecessor = (await readStoredClaw())!;
           return Response.json({
             descriptor: {
@@ -475,6 +480,12 @@ for (const scenario of [
           workerIds: ["worker-17"],
           runningProcesses: [{ workerId: "worker-17", processId: "build-1" }],
         });
+      }
+      if (scenario === "automation") {
+        stopJobs.mockResolvedValueOnce({ stopRequested: 1 });
+      }
+      if (scenario === "suspending") {
+        suspend.mockResolvedValueOnce({ enabled: 2, disabled: 0, stopRequested: 1 });
       }
       if (scenario === "retiring") {
         suspend.mockRejectedValueOnce(new Error("interrupted"));
@@ -629,6 +640,18 @@ for (const scenario of [
         expect(posts).toHaveLength(0);
         expect((await readStoredClaw())?.upgrade?.state).toBe("switching");
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(false);
+        return;
+      }
+      if (scenario === "automation" || scenario === "suspending") {
+        expect(posts).toHaveLength(scenario === "automation" ? 0 : 1);
+        expect((await rpc({}, "openclawId.status"))[1].upgrade).toMatchObject({
+          state: scenario === "automation" ? "switching" : "retiring",
+          reason: expect.stringMatching(/automation/i),
+        });
+        expect((await readStoredClaw())?.client_trust).toBeFalsy();
+        await owner.reconcileRuntimePolicy();
+        expect(posts).toHaveLength(1);
+        expect((await owner.protocolStatus()).protocol.active).toBe("v2");
         return;
       }
       expect(close).toHaveBeenCalledExactlyOnceWith(["remote"]);

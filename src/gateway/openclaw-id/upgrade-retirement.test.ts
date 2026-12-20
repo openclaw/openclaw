@@ -229,7 +229,7 @@ it("stops disconnected predecessor services but not local work or another root f
     });
     await quiescePredecessor(
       record,
-      { getLoadedJobs: () => [], stopOpenClawIdRuns: async () => {} },
+      { getLoadedJobs: () => [], stopOpenClawIdRuns: async () => ({ stopRequested: 0 }) },
       effects,
       () => {},
     );
@@ -261,7 +261,7 @@ it("replays all predecessor effects after incomplete token revocation and fences
   };
   await quiescePredecessor(
     record,
-    { ...scheduler, stopOpenClawIdRuns: async () => {} },
+    { ...scheduler, stopOpenClawIdRuns: async () => ({ stopRequested: 0 }) },
     effects,
     () => {},
   );
