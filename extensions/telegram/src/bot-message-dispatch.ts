@@ -50,7 +50,6 @@ import {
   type TelegramNativeQuoteCandidateByMessageId,
 } from "./bot/native-quote.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
-import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
@@ -61,6 +60,7 @@ import {
   resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
+import { recordTelegramTopicTitle } from "./topic-title.js";
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
 const silentReplyDispatchLogger = createSubsystemLogger("telegram/silent-reply-dispatch");
@@ -657,7 +657,8 @@ export const dispatchTelegramMessage = async (
           logVerbose("auto-topic-label: session title changed during rename");
           return;
         }
-        await recordTelegramPrivateTopicTitle({
+        await recordTelegramTopicTitle({
+          scope: "dm",
           storePath: context.turn.storePath,
           sessionKey,
           accountId: dispatchContext.route.accountId,

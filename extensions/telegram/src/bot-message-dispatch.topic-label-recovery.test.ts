@@ -69,6 +69,49 @@ async function dispatchAndSettle(
   await Promise.all(detached.mock.results.map((task) => task.value));
 }
 
+describeTelegramDispatch("Forum topic labels", () => {
+  it("leaves a chosen forum title alone when private naming is enabled", async () => {
+    const cfg = { channels: { telegram: { autoTopicLabel: true } } };
+    const chatId = -10042;
+    const title = "New Thread";
+    const body = "Review the build";
+    replyWith("Done");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const context = createContext({
+      isGroup: true,
+      chatId,
+      topicName: title,
+      threadSpec: { id: 77, scope: "forum" },
+      resolvedThreadId: 77,
+      replyThreadId: 77,
+      ctxPayload: {
+        InboundEventKind: "user_request",
+        From: "telegram:group:-10042:topic:77",
+        To: "telegram:-10042",
+        SessionKey: "agent:default:telegram:group:-10042:topic:77",
+        ChatType: "group",
+        TopicName: title,
+        Body: body,
+        BodyForAgent: body,
+        BodyForCommands: body,
+        CommandBody: body,
+        CommandAuthorized: false,
+        RawBody: body,
+      },
+    });
+    await dispatchAndSettle({
+      context,
+      bot,
+      streamMode: "off",
+      cfg,
+      telegramCfg: cfg.channels.telegram,
+    });
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+  });
+});
+
 describeTelegramDispatch("DM topic label recovery", () => {
   let sessionRuntime: typeof import("openclaw/plugin-sdk/session-store-runtime");
   beforeEach(async () => {

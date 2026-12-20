@@ -16,7 +16,6 @@ import {
   isTelegramClientRejection,
   isTelegramTopicNotModifiedError,
 } from "./network-errors.js";
-import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import {
   createTelegramNonIdempotentRequestWithDiag,
   prepareTelegramApiContext,
@@ -43,6 +42,7 @@ import {
   topicControlMetadata,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
+import { recordTelegramTopicTitle } from "./topic-title.js";
 
 export async function getTelegramForumTopicIcons(opts: TelegramApiCallOpts) {
   return withTelegramApiContext(opts, async ({ api }) =>
@@ -70,27 +70,39 @@ type TelegramEditForumTopicOpts = TelegramMessageActionOpts & {
   iconCustomEmojiId?: string;
 };
 
-async function recordPrivateTopicRename(
+async function recordTopicRename(
   { cfg, account }: TelegramApiContext,
   chatId: string,
   id: number,
   name: string,
 ) {
   const { topicConfig } = resolveTelegramScopedGroupConfig(account.config, chatId, id);
-  const peer = { cfg, chatId, isGroup: false, senderId: chatId };
+  const isGroup = resolveTelegramTargetChatType(chatId) === "group";
+  const scope = isGroup ? "forum" : "dm";
+  const peer = { cfg, chatId, isGroup, senderId: isGroup ? undefined : chatId };
   const { route, bindingMode } = await inspectTelegramConversationRouteAsync({
     ...peer,
     accountId: account.accountId,
-    threadSpec: { scope: "dm", id },
-    isDmTopic: true,
+    threadSpec: { scope, id },
+    isDmTopic: !isGroup,
     topicAgentId: topicConfig?.agentId,
   });
-  const target = { ...peer, route, bindingMode, dmThreadId: id, botHasTopicsEnabled: true };
-  if (!hasTelegramDmThreadSession(target)) {
+  const target = {
+    ...peer,
+    route,
+    bindingMode,
+    dmThreadId: isGroup ? undefined : id,
+    botHasTopicsEnabled: true,
+  };
+  const nativeTopic = isGroup
+    ? bindingMode.kind === "none" && route.lastRoutePolicy === "session"
+    : hasTelegramDmThreadSession(target);
+  if (!nativeTopic) {
     return;
   }
   const sessionKey = resolveTelegramTargetSession(target);
-  await recordTelegramPrivateTopicTitle({
+  await recordTelegramTopicTitle({
+    scope,
     sessionKey,
     storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
     accountId: account.accountId,
@@ -185,8 +197,8 @@ export async function editForumTopicTelegram(
       warning = TOPIC_WRITE_WARNING;
       logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
     });
-    if (trimmedName && resolveTelegramTargetChatType(chatId) === "direct") {
-      await recordPrivateTopicRename(context, chatId, messageThreadId, trimmedName).catch(
+    if (trimmedName) {
+      await recordTopicRename(context, chatId, messageThreadId, trimmedName).catch(
         (err: unknown) => {
           warning = TOPIC_WRITE_WARNING;
           logVerbose(`telegram: topic session title persistence failed after edit: ${String(err)}`);
