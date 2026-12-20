@@ -217,5 +217,68 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         server.close();
       }
     }, 90_000);
+    it("follows A's replacement tab while B owns the profile default and closes only A's tab", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const server = createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const loopback = {
+          allowLocalLoopback: true,
+          assertInvocationCurrent: () => {},
+          assertLocalLoopbackCurrent: () => {},
+        };
+        const sessionA = createBrowserTool({ agentSessionKey: "agent:main:session-a", ...loopback });
+        const sessionB = createBrowserTool({ agentSessionKey: "agent:main:session-b", ...loopback });
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const openedA = await sessionA.execute("open-a", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const openedB = await sessionB.execute("open-b", {
+          action: "open",
+          url: `${origin}/b`,
+          profile: PROFILE,
+        });
+        const tabA = (openedA.details as { targetId?: string }).targetId as string;
+        const tabB = (openedB.details as { targetId?: string }).targetId as string;
+        const before = await listPageTargetIds(cdpPort);
+        await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/a`)}`, {
+          method: "PUT",
+        });
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabA}`);
+        const replacement = (await listPageTargetIds(cdpPort)).find(
+          (id) => id !== tabA && !before.includes(id),
+        );
+        expect(replacement).toBeTypeOf("string");
+
+        const navigated = await sessionA.execute("nav-a", {
+          action: "navigate",
+          url: `${origin}/a-next`,
+          profile: PROFILE,
+        });
+
+        expect(navigated.details).toMatchObject({
+          targetId: replacement,
+          url: `${origin}/a-next`,
+        });
+        const targets = (await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()) as Array<{
+          id: string;
+          url: string;
+        }>;
+        expect(targets.find((target) => target.id === tabB)?.url).toBe(`${origin}/b`);
+
+        await sessionA.execute("close-a", { action: "close", profile: PROFILE });
+        const livePages = await listPageTargetIds(cdpPort);
+        expect(livePages).not.toContain(replacement);
+        expect(livePages).toContain(tabB);
+      } finally {
+        server.close();
+      }
+    }, 90_000);
   },
 );

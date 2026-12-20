@@ -33,6 +33,8 @@ import {
   type VolatileSessionTab as VolatileTab,
   volatileSessionTabTargetKey,
   sessionTabSelectionKey,
+  sessionTabAliases,
+  sessionTabAliasKey,
   sessionTabSelections,
   volatileTabsBySession,
 } from "./session-tab-process-state.js";
@@ -183,12 +185,16 @@ export function sessionBrowserTabAliases(
   if (!sessionKey) {
     return [];
   }
-  const tabKey = volatileSessionTabTargetKey({
-    targetId: params.targetId,
-    route: params.route ?? { kind: "browser-control" },
-    profile: normalizeOptionalLowercaseString(params.profile),
-  });
-  return volatileTabsBySession().get(sessionKey)?.get(tabKey)?.aliases ?? [];
+  return (
+    sessionTabAliases().get(
+      sessionTabAliasKey({
+        sessionKey,
+        targetId: params.targetId,
+        route: params.route ?? { kind: "browser-control" },
+        profile: normalizeOptionalLowercaseString(params.profile),
+      }),
+    ) ?? []
+  );
 }
 
 export async function latestSessionBrowserTabTargetId(
@@ -343,12 +349,12 @@ function upsertVolatile(
     kind: "volatile",
     registration: {},
     ...(ownership ? { ownership } : {}),
-    aliases: normalizeTrimmedStringList(aliases),
     trackedAt: existing?.trackedAt ?? now,
     lastUsedAt: now,
   });
   state.set(identity.sessionKey, tabs);
   rememberVolatileTabAliases(identity, aliases, key, profileAliases);
+  sessionTabAliases().set(sessionTabAliasKey(identity), normalizeTrimmedStringList(aliases));
 }
 
 async function clearDurableForVolatile(
@@ -488,6 +494,10 @@ export async function trackSessionBrowserTab(
             params.aliases ?? [],
             storageKey,
             record.profileAliases,
+          );
+          sessionTabAliases().set(
+            sessionTabAliasKey(identity),
+            normalizeTrimmedStringList(params.aliases ?? []),
           );
           activeDurableStorageKeys().add(storageKey);
           deleteVolatileSessionTab(identity.sessionKey, volatileSessionTabTargetKey(identity));
