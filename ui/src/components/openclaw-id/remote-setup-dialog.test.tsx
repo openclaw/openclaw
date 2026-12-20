@@ -169,8 +169,8 @@ function open(
 it.each([
   ["preparing", "Preparing remote access"],
   ["confirmed", "Address confirmed"],
-  ["switching", "Checking whether the upgrade completed"],
-  ["retiring", "Checking whether the upgrade completed"],
+  ["switching", "If this was interrupted, we’re checking whether it finished."],
+  ["retiring", "Disconnecting old devices"],
 ] as const)("reads progress from %s without repeating confirmation", async (state, text) => {
   const { request } = open(upgrade(state));
   await shows(text);
@@ -547,3 +547,50 @@ it("asks before discarding a list when automation status is still unknown", asyn
   expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
   inventory.resolve({ jobs: [] });
 });
+
+it.each(["preparing", "available"] as const)(
+  "refreshes changed members while %s without replaying the commit",
+  async (state) => {
+    vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+    vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
+      kit: "private",
+      hostname,
+      bindingDigest,
+      expiresAtMs: Date.now() + 60000,
+      prove: async () => "proof",
+    });
+    const latest = upgrade("available");
+    latest.upgrade!.members = [
+      { accountId: "sam", label: "Sam", role: "reader" },
+      { accountId: "new", label: "Avery", role: "operator" },
+    ];
+    const { request } = open(upgrade("available"), latest);
+    await click("Sign in to continue");
+    await click("Download recovery kit");
+    const boxes = () => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    boxes()[0]!.click();
+    flush();
+    await click("Continue");
+    await shows("Confirm and switch");
+    boxes()[0]!.click();
+    flush();
+    request.mockRejectedValueOnce(refusal("upgrade_members_changed"));
+    if (state === "preparing") {
+      request.mockResolvedValueOnce(upgrade("preparing"));
+    }
+    await click("Switch remote access");
+    await shows("The member list changed. Review who to invite back.");
+    expect(document.body.textContent).toContain("Avery · operator");
+    expect(document.body.textContent).not.toContain("Morgan");
+    expect(boxes().map((box) => box.checked)).toEqual([false, true, false]);
+    expect(
+      request.mock.calls.filter(([, params]) => params.action === "setup_commit"),
+    ).toHaveLength(1);
+    expect(
+      request.mock.calls.filter(([, params]) => params.action === "setup_cancel"),
+    ).toHaveLength(state === "preparing" ? 1 : 0);
+    await click("Sign in to continue");
+    await shows("Save your new recovery kit");
+    expect(boxes()[0]?.disabled).toBe(true);
+  },
+);

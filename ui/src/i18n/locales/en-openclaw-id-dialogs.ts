@@ -44,9 +44,9 @@ const enOpenClawIdDialogs = {
     remoteUpgradeSaved: "I saved the new kit somewhere safe",
     remoteKitId: "Kit ID",
     remoteFinal: "Switching ends remote sessions and can’t be undone.",
-    remoteChecking: "Checking whether the upgrade completed…",
+    remoteMembersChanged: "The member list changed. Review who to invite back.",
     remoteDuring:
-      "Local access keeps working. Remote access may pause briefly. There’s no need to unlink or start over.",
+      "If this was interrupted, we’re checking whether it finished. Local access keeps working; there’s no need to unlink or start over.",
     remoteCopy: "Copy address",
     remoteCancelled: "Setup canceled. The kit you downloaded never became active.",
     remoteClearTitle: "Dismiss the reconnect list?",

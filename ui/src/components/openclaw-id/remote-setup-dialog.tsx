@@ -34,6 +34,8 @@ function upgradeFailure(error: unknown) {
   switch (openClawIdErrorCode(error)) {
     case "upgrade_requires_https":
       return "openclawId.remoteRequiresHttps";
+    case "upgrade_members_changed":
+      return "openclawId.remoteMembersChanged";
     case "upgrade_binding_changed":
       return "openclawId.remoteBindingChanged";
     case "upgrade_inventory_unavailable":
@@ -114,12 +116,6 @@ export function showRemoteSetupDialog(options: Options) {
       const [prepared, setPrepared] = createSignal<Setup>();
       const [downloaded, setDownloaded] = createSignal(false);
       const [excluded, setExcluded] = createSignal(new Set<string>());
-      const [checking, setChecking] = createSignal(
-        Boolean(
-          options.status.upgrade &&
-          ["switching", "retiring"].includes(options.status.upgrade.state),
-        ),
-      );
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
       const [saved, setSaved] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
@@ -215,12 +211,41 @@ export function showRemoteSetupDialog(options: Options) {
         }
         setStep("changes");
       };
+      const resetAttempt = () => {
+        attempt = false;
+        switching = false;
+        options.attempt(false);
+        setPrepared(undefined);
+        setDownloaded(false);
+        setSaved(false);
+        setMatched(false);
+        setChecked(null);
+      };
       const reconcile = async (
         next: OpenClawIdStatusResult,
         interrupted: boolean,
         refusal?: ReturnType<typeof upgradeFailure>,
       ) => {
         if (!current()) {
+          return;
+        }
+        if (
+          next.channel === "local_operator" &&
+          next.upgrade?.state === "available" &&
+          refusal === "openclawId.remoteMembersChanged"
+        ) {
+          const reviewed = new Map(selected().map((member) => [member.accountId, member.role]));
+          setExcluded(
+            new Set(
+              (next.upgrade.members ?? [])
+                .filter((member) => reviewed.get(member.accountId) !== member.role)
+                .map((member) => member.accountId),
+            ),
+          );
+          resetAttempt();
+          setStatus(next);
+          setMessage(t(refusal));
+          await changes(next);
           return;
         }
         setStatus(next);
@@ -361,7 +386,6 @@ export function showRemoteSetupDialog(options: Options) {
         if (setup && Date.now() >= setup.expiresAtMs) {
           throw new Error("Expired");
         }
-        setChecking(false);
         switching = true;
         setStep("progress");
         setPrepared(undefined);
@@ -369,7 +393,11 @@ export function showRemoteSetupDialog(options: Options) {
           await client.request("openclawId.authority", {
             ...proof,
             ...(setup && upgrade() && members().length
-              ? { reinvite: { accountIds: selected().map((member) => member.accountId) } }
+              ? {
+                  reinvite: {
+                    accountIds: [...new Set(selected().map((member) => member.accountId))],
+                  },
+                }
               : {}),
             confirmed: true,
             idToken: account.idToken,
@@ -380,7 +408,7 @@ export function showRemoteSetupDialog(options: Options) {
           if (!current()) {
             return;
           }
-          const next = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
+          let next = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
           if (
             attempt &&
             (next.upgrade?.state === "preparing" ||
@@ -388,8 +416,10 @@ export function showRemoteSetupDialog(options: Options) {
           ) {
             switching = false;
             await cancel();
-            await refresh();
-            return;
+            if (!current()) {
+              return;
+            }
+            next = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
           }
           await reconcile(next, true, upgradeFailure(error));
           return;
@@ -459,12 +489,7 @@ export function showRemoteSetupDialog(options: Options) {
         switch (step()) {
           case "failed":
             await cancel();
-            switching = false;
-            setPrepared(undefined);
-            setDownloaded(false);
-            setSaved(false);
-            setMatched(false);
-            setChecked(null);
+            resetAttempt();
             if (status().pendingSetup) {
               setStep("sign");
             } else {
@@ -497,7 +522,6 @@ export function showRemoteSetupDialog(options: Options) {
             }
             return;
           case "progress":
-            setChecking(false);
             await refresh();
             return;
           case "people":
@@ -622,15 +646,13 @@ export function showRemoteSetupDialog(options: Options) {
         );
       const progress = () =>
         t(
-          checking()
-            ? "openclawId.remoteChecking"
-            : upgrade()?.state === "retiring"
-              ? "openclawId.remoteRetiring"
-              : upgrade()?.state === "confirmed"
-                ? "openclawId.remoteConfirmed"
-                : upgrade()?.state === "preparing"
-                  ? "openclawId.remotePreparing"
-                  : "openclawId.remoteSwitching",
+          upgrade()?.state === "retiring"
+            ? "openclawId.remoteRetiring"
+            : upgrade()?.state === "confirmed"
+              ? "openclawId.remoteConfirmed"
+              : upgrade()?.state === "preparing"
+                ? "openclawId.remotePreparing"
+                : "openclawId.remoteSwitching",
         );
       return (
         <openclaw-modal-dialog
