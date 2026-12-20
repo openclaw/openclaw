@@ -1093,7 +1093,8 @@ describe("callGateway error details", () => {
               },
             )
           : Object.assign(new Error(`connect ${code} 127.0.0.1:18789`), { code });
-      const request = callGateway({ method: "health" });
+      const onDispatch = vi.fn();
+      const request = callGateway({ method: "health", onDispatch });
       await waitForFast(() => expect(lastClientOptions).not.toBeNull());
       lastClientOptions?.onClose?.(1006, "", {
         phase: "pre-hello",
@@ -1103,11 +1104,12 @@ describe("callGateway error details", () => {
         connectError: cause,
       });
       const error = await request.catch((caught: unknown) => caught);
+      expect(onDispatch).not.toHaveBeenCalled();
       if (failure === "upgrade rejection") {
         expect(error).toBe(cause);
       } else {
         expect(isGatewayTransportError(error)).toBe(true);
-        expect(error).toMatchObject({ kind: "closed" });
+        expect(error).toMatchObject({ kind: "closed", requestDispatched: false });
         expect(error).not.toHaveProperty("code");
         const message = (error as Error).message;
         expect(message).toContain(`Gateway not reachable at ws://127.0.0.1:18789 (${code}).`);

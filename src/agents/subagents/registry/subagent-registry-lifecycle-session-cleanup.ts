@@ -1,7 +1,8 @@
+import { isGatewayTransportError } from "../../../gateway/transport-error.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
@@ -121,16 +122,23 @@ export function createSubagentChildSessionCleanup(
   };
   const cleanupChildSession = async () => {
     if (cleanup === "delete" && (await prepareChildSessionEffects())) {
-      const currentSession = await loadSessionEntryByKey(
-        entry.childSessionKey,
-        resolveSubagentChildAgentId(entry),
-      );
+      const childAgentId = resolveSubagentChildAgentId(entry);
+      const currentSession = await loadRequesterSessionEntry(entry.childSessionKey, childAgentId);
       if (await prepareChildSessionEffects()) {
-        if (!currentSession && entry.deleteCleanupDispatchedAt !== undefined) {
+        const sameAgent = currentSession.agentId === childAgentId;
+        if (
+          sameAgent &&
+          currentSession.physicalStorePath &&
+          !currentSession.entry &&
+          entry.deleteCleanupDispatchedAt !== undefined
+        ) {
           // Deletion may finish before its registry bookkeeping is retried.
           return true;
         }
-        const childAuthority = resolveSubagentChildAuthority(entry, currentSession ?? null);
+        const childAuthority = resolveSubagentChildAuthority(
+          entry,
+          sameAgent ? (currentSession.entry ?? null) : null,
+        );
         if (childAuthority.status !== "verified") {
           await suppressChildSessionEffects();
         } else {
@@ -185,6 +193,19 @@ export function createSubagentChildSessionCleanup(
             return deferChildDeletion(insertedMarker);
           }
           if (sessionCleanup === "failed") {
+            if (
+              insertedMarker !== undefined &&
+              isGatewayTransportError(cleanupError) &&
+              cleanupError.requestDispatched === false
+            ) {
+              await commit((draft) => {
+                if (draft.deleteCleanupDispatchedAt !== insertedMarker) {
+                  return false;
+                }
+                draft.deleteCleanupDispatchedAt = undefined;
+                return undefined;
+              });
+            }
             throw cleanupError instanceof Error
               ? cleanupError
               : new Error("subagent session cleanup did not complete", { cause: cleanupError });

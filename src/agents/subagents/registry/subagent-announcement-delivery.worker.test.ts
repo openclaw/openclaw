@@ -4,13 +4,17 @@ import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { withinTest, withTestTimeout } from "../../../../test/helpers/promise.js";
+import { getRuntimeConfig } from "../../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
   loadTranscriptEvents,
   readLatestSessionTranscriptReport,
 } from "../../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import * as lifecycleDispatch from "../../../gateway/server-lifecycle-runtime-context.js";
+import { GatewayTransportError } from "../../../gateway/transport-error.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
 import * as sessionControllerQueries from "../../../sessions/session-controller.queries.js";
@@ -59,6 +63,7 @@ import {
   adoptPausedSubagentRunForFollowUp,
   prepareSubagentSessionCleanupRevocation,
   replaceSubagentRunAfterSteerCore,
+  registerSubagentRun,
   resumeSubagentRun,
   retireSubagentObligations,
 } from "./subagent-registry.js";
@@ -916,6 +921,103 @@ it.each([false, true])(
   },
 );
 
+it.each(["retired", "reassigned"] as const)(
+  "suppresses retained-child cleanup when its bare-key owner is %s",
+  async (mode) => {
+    const previousConfig = getRuntimeConfig();
+    const childSessionKey = "retained-child";
+    const store = await writeChildSession(
+      fixture.stateDir,
+      childSessionKey,
+      "original-child",
+      "original-revision",
+    );
+    const activeConfig: OpenClawConfig = {
+      ...previousConfig,
+      session: { ...previousConfig.session, store },
+      agents: {
+        ...previousConfig.agents,
+        ownership: "explicit",
+        entries: { main: {}, other: {} },
+        defaults: { ...previousConfig.agents?.defaults, sessionStore: { agentId: "main" } },
+      },
+    };
+    const runId = "retained-bare-child";
+    let stopObserving = () => {};
+    try {
+      setRuntimeConfigSnapshot(activeConfig);
+      await registerSubagentRun({
+        runId,
+        childSessionKey,
+        childAgentId: "main",
+        sessionEntry: { sessionId: "original-child", lifecycleRevision: "original-revision" },
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        requesterDisplayKey: "main",
+        cleanup: "delete",
+        expectsCompletionMessage: false,
+        task: "retain the original child",
+      });
+      await updateRun(runId, (entry) => {
+        entry.execution = {
+          ...entry.execution,
+          status: "terminal",
+          endedAt: Date.now(),
+          outcome: { status: "ok" },
+        };
+        entry.delivery = { status: "delivered", deliveredAt: Date.now() };
+        entry.deleteCleanupDispatchedAt = 123;
+        entry.cleanupHandled = false;
+      });
+      expect(await announceDelivery.loadSessionEntryByKey(childSessionKey, "main")).toMatchObject({
+        sessionId: "original-child",
+      });
+      setRuntimeConfigSnapshot({
+        ...activeConfig,
+        agents: {
+          ...activeConfig.agents,
+          entries: mode === "retired" ? { other: {} } : { main: {}, other: {} },
+          defaults: {
+            ...activeConfig.agents?.defaults,
+            sessionStore: { agentId: mode === "retired" ? "main" : "other" },
+          },
+        },
+      });
+      const refusedLookup = await announceDelivery.loadRequesterSessionEntry(
+        childSessionKey,
+        "main",
+      );
+      expect(refusedLookup.agentId).toBeUndefined();
+      expect(refusedLookup.entry).toBeUndefined();
+      let suppressed = false;
+      stopObserving = subscribeSubagentRunChanges("persistence", () => {
+        suppressed ||= currentRun(runId)?.execution.suppressSessionEffects === true;
+      });
+      const ended = vi.fn(async () => {});
+      installEndedHook(ended);
+      resumeSubagentRun(runId);
+      await vi.waitFor(() => expect(currentRun(runId)).toBeUndefined(), { timeout: 10_000 });
+      await fixture.settle();
+      expect(suppressed).toBe(true);
+      expect(
+        fixture.gateway.mock.calls.filter(([request]) => request.method === "sessions.delete"),
+      ).toHaveLength(0);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(turns.start).not.toHaveBeenCalled();
+      expect(ended).not.toHaveBeenCalled();
+      setRuntimeConfigSnapshot(activeConfig);
+      expect(await announceDelivery.loadSessionEntryByKey(childSessionKey, "main")).toMatchObject({
+        sessionId: "original-child",
+        lifecycleRevision: "original-revision",
+      });
+    } finally {
+      stopObserving();
+      setRuntimeConfigSnapshot(previousConfig);
+      await fixture.settle();
+    }
+  },
+);
+
 function holdRegistryReadback() {
   const entered = createDeferred();
   const released = createDeferred();
@@ -1242,6 +1344,66 @@ it.each(["known", "lost"] as const)(
       releaseReadback.resolve();
       await fixture.settle();
     }
+  },
+);
+
+it.each([
+  { priorMarker: false, requestDispatched: false },
+  { priorMarker: true, requestDispatched: false },
+  { priorMarker: false, requestDispatched: true },
+])(
+  "keeps deletion intent only after uncertain dispatch (prior=$priorMarker, dispatched=$requestDispatched)",
+  async ({ priorMarker, requestDispatched }) => {
+    const run = await announcementFixture(fixture, false)("failed-child-delete", {
+      cleanup: "delete",
+    });
+    await updateRun(run.runId, (entry) => {
+      entry.execution = {
+        ...entry.execution,
+        status: "terminal",
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      };
+      entry.delivery = { status: "delivered", deliveredAt: Date.now() };
+      entry.deleteCleanupDispatchedAt = priorMarker ? 123 : undefined;
+    });
+    const attempted = createDeferred();
+    fixture.gateway.mockImplementation(async (request) => {
+      expect(request.method).toBe("sessions.delete");
+      await request.prepareDispatchCurrent?.();
+      request.assertDispatchCurrent?.();
+      if (requestDispatched) {
+        request.onDispatch?.();
+      }
+      attempted.resolve();
+      throw new GatewayTransportError({
+        kind: "closed",
+        requestDispatched,
+        message: "Synthetic connection failure",
+        connectionDetails: {
+          url: "ws://localhost:18789",
+          urlSource: "test",
+          message: "Synthetic Gateway",
+        },
+      });
+    });
+    resumeSubagentRun(run.runId);
+    await withTestTimeout(attempted.promise, 10_000, "child deletion was not attempted");
+    await vi.waitFor(() => expect(currentRun(run.runId)?.cleanupHandled).toBe(false));
+    await fixture.settle();
+    const retained = priorMarker || requestDispatched;
+    const marker = currentRun(run.runId)?.deleteCleanupDispatchedAt;
+    if (priorMarker) {
+      expect(marker).toBe(123);
+    } else if (requestDispatched) {
+      expect(marker).toBeTypeOf("number");
+    } else {
+      expect(marker).toBeUndefined();
+    }
+    await updateRun(run.runId, (entry) => {
+      expect(markSubagentRunPausedAfterYield({ entry, endedAt: Date.now() })).toBe(!retained);
+    });
+    expect(fixture.announce).not.toHaveBeenCalled();
   },
 );
 

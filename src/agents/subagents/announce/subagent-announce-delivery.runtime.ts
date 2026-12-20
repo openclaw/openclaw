@@ -81,14 +81,14 @@ function resolveRequesterSessionEntryScope(
 ): Omit<RequesterSessionEntryResult, "entry"> & { storageKey: string } {
   const cfg = getRuntimeConfig();
   const rawStorageKey = requesterSessionKey.trim();
+  const agentId = tryResolveSubagentRequesterAgentId(cfg, rawStorageKey, explicitAgentId);
+  if (!agentId) {
+    return { cfg, canonicalKey: rawStorageKey, storageKey: rawStorageKey };
+  }
   const canonicalKey = resolveRequesterStoreKey(cfg, requesterSessionKey, explicitAgentId);
   const configuredMainKey = normalizeMainKey(cfg.session?.mainKey);
   const storageKey =
     rawStorageKey === "main" || rawStorageKey === configuredMainKey ? canonicalKey : rawStorageKey;
-  const agentId = tryResolveSubagentRequesterAgentId(cfg, rawStorageKey, explicitAgentId);
-  if (!agentId) {
-    return { cfg, canonicalKey, storageKey };
-  }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   return { cfg, canonicalKey, agentId, storePath, storageKey };
 }
