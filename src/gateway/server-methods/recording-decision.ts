@@ -5,6 +5,7 @@ import type {
   ModelsListResult,
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
+import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
@@ -147,6 +148,7 @@ export function recordingDecision(input: {
   const attempt = previewModelFallbackAttempt({
     cfg,
     agentId,
+    agentDir: facts?.params.agentDir ?? resolveEffectiveAgentDir(cfg, agentId),
     sessionKey: scope?.sessionKey,
     sessionId: session?.sessionId,
     provider: requested.provider,
@@ -193,8 +195,10 @@ export function recordingDecision(input: {
   const entry = chosen && findModelInCatalog(chosen.snapshot.entries, provider, model);
   const evaluation = entry && chosen?.evaluateEntry(entry, undefined, choice.agentRuntime?.id);
   if (
-    choice.available === false ||
-    evaluation?.availability === false ||
+    (choice.available === false &&
+      !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
+    (evaluation?.availability === false &&
+      !(attempt.cooldownProbe && evaluation.unavailableReason === "cooldown")) ||
     (named && evaluation?.selectedProfileId !== profile)
   ) {
     return unavailable;

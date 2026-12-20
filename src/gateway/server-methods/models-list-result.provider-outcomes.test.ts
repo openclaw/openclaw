@@ -359,6 +359,47 @@ it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (mana
   }
 });
 
+it("allows recording on a due audio probe without marking the cooling account available", async () => {
+  const provider = "fixture";
+  const context = createModelsListTestContext({
+    cfg: {
+      gateway: { controlUi: { experimental: { audioRecordings: true } } },
+      agents: {
+        defaults: {
+          model: { primary: "fixture/voice", fallbacks: ["fixture/plain"] },
+          models: { "fixture/voice": {}, "fixture/plain": {} },
+        },
+      },
+    },
+    catalog: ["voice", "plain"].map((id) => ({
+      provider,
+      id,
+      name: id,
+      api: "openai-responses",
+      baseUrl: "https://fixture.invalid/v1",
+      input: id === "voice" ? ["text", "audio"] : ["text"],
+    })),
+    catalogComplete: true,
+    preparedAuthStore: {
+      ...modelAuthStore({ key: { type: "api_key", provider, key: "fixture" } }),
+      usageStats: {
+        key: {
+          cooldownReason: "rate_limit",
+          cooldownUntil: Date.now() + 60_000,
+          cooldownModel: "voice",
+        },
+      },
+    },
+  });
+  const response = await requestModelsList(context, { agentId: "main", view: "configured" });
+  expect(response.mock.calls[0]?.[1]).toMatchObject({
+    models: expect.arrayContaining([
+      expect.objectContaining({ id: "voice", available: false, unavailableReason: "cooldown" }),
+    ]),
+    recording: { supported: true },
+  });
+});
+
 it.each([false, true])("projects cooldown only when unavailable (%s)", async (available) => {
   const cooldown = {
     unavailableReason: "cooldown" as const,

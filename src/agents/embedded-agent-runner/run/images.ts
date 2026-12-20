@@ -12,11 +12,15 @@ import type {
   ModelInputContent,
   ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
+import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
+  asOrdinaryAudioUpload,
+  attachRuntimePromptMediaFacts,
+  isRecordedAudioFact,
   isImageMediaFact,
   isVideoMediaFact,
   normalizeMediaFacts,
@@ -34,6 +38,7 @@ import {
 import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
+import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
 import { resolveUserPath } from "../../../utils.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
@@ -592,6 +597,48 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
+function audioUploadPart(
+  fact: MediaFact,
+  transcripts?: ReadonlyMap<string, string>,
+): TextContent | undefined {
+  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
+  if (!ref || ref.type !== "media-uri") {
+    return undefined;
+  }
+  const transcript = transcripts?.get(ref.raw);
+  const text = transcript
+    ? formatAudioTranscriptForAgent(transcript)
+    : buildInboundMediaNoteProjection({
+        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
+      }).text;
+  return text ? { type: "text", text } : undefined;
+}
+
+export function projectAudioUploads(
+  messages: AgentMessage[],
+  transcripts?: ReadonlyMap<string, string>,
+): AgentMessage[] {
+  return messages.map((message) => {
+    if (message.role !== "user") {
+      return message;
+    }
+    const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
+    if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload)) {
+      return message;
+    }
+    const content = Array.isArray(message.content)
+      ? [...message.content]
+      : [{ type: "text" as const, text: message.content }];
+    for (const fact of media) {
+      const part = audioUploadPart(fact, transcripts);
+      if (part) {
+        content.push(part);
+      }
+    }
+    return attachRuntimePromptMediaFacts({ ...message, content }, media.map(asOrdinaryAudioUpload));
+  });
+}
+
 async function materializeAudioFact(
   fact: MediaFact,
   options: PromptMediaOptions,
@@ -599,6 +646,10 @@ async function materializeAudioFact(
   current: boolean,
 ): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
+    const upload = audioUploadPart(fact);
+    if (upload) {
+      return upload;
+    }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }
@@ -731,7 +782,11 @@ async function materializePromptMediaMessages(
         (block): block is TextContent =>
           block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
       );
-      if (nativeAudio && !options.provider && !options.supportsNativeAudio) {
+      if (
+        !options.provider &&
+        !options.supportsNativeAudio &&
+        resolvedMedia.some(isRecordedAudioFact)
+      ) {
         projected.push(unsupportedAudio);
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {

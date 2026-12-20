@@ -4,7 +4,6 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { SessionPlacementRecovery } from "../lib/sessions/session-placement-recovery.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker } from "../test-helpers/select-picker-e2e.ts";
 import {
   createStandardCloudProfile,
@@ -542,7 +541,6 @@ suite.define(() => {
 
   it("resends a pending cloud turn with the same key when composer storage is unavailable", async () => {
     const page = await openPage(createControlUiE2eContextOptions());
-    await page.clock.install();
     const sessionKey = "agent:cloud:storage-recovery";
     const message = "keep this cloud recovery task";
     const gateway = await installMockGateway(page, {
@@ -588,9 +586,13 @@ suite.define(() => {
     });
     await waitForCommittedChatRoute(page);
     await gateway.deferNext("chat.send");
-    await pauseVirtualClock(page);
-    await gateway.rejectDeferred("chat.send", unavailableError("send outcome unknown"));
-    await page.clock.runFor(50);
+    await gateway.resolveDeferred("chat.send", {
+      __mockError: {
+        ...unavailableError("send outcome unknown"),
+        retryable: true,
+        retryAfterMs: 30_000,
+      },
+    });
 
     const retainedTurn = page.locator(".chat-group.user", { hasText: message });
     await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Waiting to send");
@@ -606,7 +608,6 @@ suite.define(() => {
       target: { kind: "profile", profileId: "aws" },
     });
     await replaceGatewayClient(page);
-    await page.clock.resume();
     const replay = await gateway.waitForRequest("chat.send", { after: 1 });
     expect(replay.params).toEqual(firstSend.params);
     await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Sending…");

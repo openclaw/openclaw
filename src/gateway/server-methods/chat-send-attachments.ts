@@ -2,7 +2,12 @@ import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
-import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import {
+  asOrdinaryAudioUpload,
+  isRecordedAudioFact,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
@@ -70,10 +75,7 @@ export async function prepareChatSendAttachments(params: {
     const recordings = normalizedAttachments.flatMap((item, index) =>
       item.type === "native-audio" ? [index] : [],
     );
-    const hasRecording =
-      recordings.length > 0 ||
-      mediaPathOffloads.some((fact) => fact.nativeAudio && !fact.audioUpload);
-    const requiredAudio = hasRecording || mediaPathOffloads.some((fact) => fact.nativeAudio);
+    const hasRecording = recordings.length > 0 || mediaPathOffloads.some(isRecordedAudioFact);
     const recordingError = recordingAdmissionError(cfg, hasRecording);
     if (recordingError) {
       throw new Error(recordingError);
@@ -146,8 +148,14 @@ export async function prepareChatSendAttachments(params: {
     };
     let audioSupport: Promise<boolean> | undefined;
     const supportsAudio = () => (audioSupport ??= readAudioSupport());
-    if (requiredAudio && !(await supportsAudio())) {
-      throw new Error("Choose a model that accepts audio input to send this recording.");
+    if (
+      (hasRecording || mediaPathOffloads.some((fact) => fact.nativeAudio)) &&
+      !(await supportsAudio())
+    ) {
+      if (hasRecording) {
+        throw new Error("Choose a model that accepts audio input to send this recording.");
+      }
+      mediaPathOffloads = mediaPathOffloads.map(asOrdinaryAudioUpload);
     }
     if (normalizedAttachments.length > 0) {
       const deviceFolder = Boolean(sessionEntry?.deviceFolder);

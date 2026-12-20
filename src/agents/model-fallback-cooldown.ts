@@ -73,46 +73,31 @@ export type CooldownProbeAttempt = {
   probeReservation?: ProbeAttemptReservation;
 };
 
-export async function prepareCooldownProbeAttempt(params: {
+type CooldownProbeInput = {
   candidate: ModelFallbackCandidate;
   isPrimary: boolean;
   requestedModel: boolean;
   hasFallbackCandidates: boolean;
-  hasRemainingCandidate: boolean;
-  isAgentHarnessPreflightFailure: boolean;
-  authRuntime: ModelFallbackAuthRuntime;
+  authRuntime: Pick<
+    ModelFallbackAuthRuntime,
+    "isProfileInCooldown" | "getSoonestCooldownExpiry" | "resolveProfilesUnavailableReason"
+  >;
   authStore: AuthProfileStore;
   candidateAuthProfileIds: string[];
-  transientProbeAlreadyUsed: boolean;
   agentDir?: string;
-  sessionId?: string;
-  lane?: string;
-  pushSkippedAttempt: (error: string, reason: FailoverReason, authMode?: string) => void;
-  observeCandidateDecision: (
-    decision: ModelFallbackDecisionParams["decision"],
-    extra?: Partial<ModelFallbackDecisionParams>,
-  ) => Promise<void>;
-  onTerminalSessionSuspension: (reason: FailoverReason) => void;
-}): Promise<CooldownProbeAttempt> {
-  const state: CooldownProbeAttempt = {
-    attemptedDuringCooldown: false,
-    transientProbeProviderForAttempt: null,
-  };
+};
+
+export function readCooldownProbe(params: CooldownProbeInput) {
+  const now = Date.now();
   const profileIds = params.candidateAuthProfileIds;
   const isAnyProfileAvailable = profileIds.some(
     (id) =>
-      !params.authRuntime.isProfileInCooldown(
-        params.authStore,
-        id,
-        undefined,
-        params.candidate.model,
-      ),
+      !params.authRuntime.isProfileInCooldown(params.authStore, id, now, params.candidate.model),
   );
   if (profileIds.length === 0 || isAnyProfileAvailable) {
-    return state;
+    return undefined;
   }
 
-  const now = Date.now();
   const probeThrottleKey = resolveProbeThrottleKey(params.candidate.provider, params.agentDir);
   const decision = resolveCooldownDecision({
     candidate: params.candidate,
@@ -125,6 +110,34 @@ export async function prepareCooldownProbeAttempt(params: {
     authStore: params.authStore,
     profileIds,
   });
+  return { decision, now, probeThrottleKey };
+}
+
+export async function prepareCooldownProbeAttempt(
+  params: CooldownProbeInput & {
+    hasRemainingCandidate: boolean;
+    isAgentHarnessPreflightFailure: boolean;
+    transientProbeAlreadyUsed: boolean;
+    sessionId?: string;
+    lane?: string;
+    pushSkippedAttempt: (error: string, reason: FailoverReason, authMode?: string) => void;
+    observeCandidateDecision: (
+      decision: ModelFallbackDecisionParams["decision"],
+      extra?: Partial<ModelFallbackDecisionParams>,
+    ) => Promise<void>;
+    onTerminalSessionSuspension: (reason: FailoverReason) => void;
+  },
+): Promise<CooldownProbeAttempt> {
+  const state: CooldownProbeAttempt = {
+    attemptedDuringCooldown: false,
+    transientProbeProviderForAttempt: null,
+  };
+  const probe = readCooldownProbe(params);
+  if (!probe) {
+    return state;
+  }
+  const { decision, now, probeThrottleKey } = probe;
+  const profileIds = params.candidateAuthProfileIds;
   const authMode =
     decision.reason === "billing" ||
     decision.reason === "auth" ||

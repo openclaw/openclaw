@@ -46,8 +46,10 @@ describe("embedded provider image handoff", () => {
       );
       await fs.writeFile(audioPath, audio);
       let provider: ProviderContext | undefined;
+      let rawContent: unknown;
       let providerOptions: ProviderStreamOptions | undefined;
       const providerStream: StreamFn = async (_model, context, options) => {
+        rawContent = context.messages[0]?.content;
         providerOptions = options;
         provider = await resolveProviderContext(context, options);
         return createAssistantResultStream(createAssistant(model, "ok"));
@@ -151,6 +153,34 @@ describe("embedded provider image handoff", () => {
         data: image.toString("base64"),
         mimeType: "image/png",
       });
+
+      const url = "media://inbound/clip.wav";
+      const upload = {
+        url,
+        contentType: "audio/wav",
+        nativeAudio: true,
+        audioUpload: true,
+      } as const;
+      const textOnly = await createFixture({ exerciseTerminalMerges: false });
+      const plainSession = textOnly.input.prepared.sessionRuntime.agentSession.activeSession;
+      bindStreamLlmRuntime(plainSession.agent.streamFn!, defaultLlmRuntime);
+      await prepareEmbeddedAttemptTransport({
+        ...transport,
+        session: plainSession,
+        attempt: {
+          ...transport.attempt,
+          config: { tools: { media: { audio: { enabled: false } } } },
+          media: [upload],
+        },
+      });
+      const user = { ...message, content: "listen", __openclaw: { media: [upload] } };
+      await (await plainSession.agent.streamFn!(model, { messages: [user] }, {})).result();
+      const expected = [
+        { type: "text", text: "listen" },
+        { type: "text", text: expect.stringContaining(url) },
+      ];
+      expect(rawContent).toEqual(expected);
+      expect(provider?.messages[0]?.content).toEqual(expected);
     });
   });
 });

@@ -6,11 +6,13 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
+import type { RuntimeMsgContext } from "../../../auto-reply/templating.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
+import { asOrdinaryAudioUpload, isRecordedAudioFact } from "../../../media/media-facts.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
@@ -85,7 +87,7 @@ import {
   waitForCompactionRetryWithAggregateTimeout,
 } from "./compaction-retry-aggregate-timeout.js";
 import { selectCompactionTimeoutSnapshot } from "./compaction-timeout.js";
-import { materializeProviderContext } from "./images.js";
+import { materializeProviderContext, projectAudioUploads } from "./images.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import { wrapStreamFnWithProviderReviewContinuation } from "./provider-review-continuation.js";
@@ -526,21 +528,70 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
-  if (!supportsNativeAudio && attempt.media?.some((fact) => fact.nativeAudio)) {
-    throw new Error("Choose a model that accepts audio input to send this recording.");
+  let audioUploadTranscripts: Map<string, string> | undefined;
+  const needsAudioFallback =
+    !supportsNativeAudio && attempt.media?.some((fact) => fact.nativeAudio);
+  if (needsAudioFallback && attempt.media) {
+    if (attempt.media.some(isRecordedAudioFact)) {
+      throw new Error("Choose a model that accepts audio input to send this recording.");
+    }
+    const cfg = attempt.config;
+    const audio = cfg?.tools?.media?.audio;
+    if (cfg && audio?.enabled !== false && (!attempt.modelSelectionLocked || audio)) {
+      const ctx: RuntimeMsgContext = {
+        SessionKey: attempt.sessionKey,
+        Provider: attempt.messageProvider ?? attempt.messageChannel,
+        ChatType: attempt.chatType,
+        media: attempt.media
+          .filter((fact) => fact.nativeAudio && fact.audioUpload)
+          .map(asOrdinaryAudioUpload),
+      };
+      const { applyMediaUnderstanding } =
+        await import("../../../media-understanding/apply.runtime.js");
+      assertRunCurrent();
+      await applyMediaUnderstanding({
+        ctx,
+        cfg,
+        agentId: input.sessionAgentId,
+        agentDir: input.agentDir,
+        workspaceDir: input.workspaceDir,
+        processingMode: "audio-only",
+        activeModel: { provider: attempt.provider, model: attempt.modelId, api: attempt.model.api },
+        execution: { signal: input.abortSignal, assertCurrent: assertRunCurrent },
+      });
+      assertRunCurrent();
+      for (const output of ctx.MediaUnderstanding ?? []) {
+        const file = ctx.media?.[output.attachmentIndex];
+        if (
+          output.kind === "audio.transcription" &&
+          file?.transcribed &&
+          file.url &&
+          output.text.trim()
+        ) {
+          (audioUploadTranscripts ??= new Map()).set(file.url, output.text);
+        }
+      }
+    }
   }
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
-    attempt.sessionForkRequest?.cachedReply
-      ? (messages) => {
-          const historyEnd = messages.findLastIndex((message) => message.role === "assistant");
-          return messages.map((message, index) =>
-            index > historyEnd && message.role === "user"
-              ? { ...message, cacheCheckpoint: false as const }
-              : message,
-          );
+    (messages) => {
+      const projected = needsAudioFallback
+        ? projectAudioUploads(messages, audioUploadTranscripts)
+        : messages;
+      if (!attempt.sessionForkRequest?.cachedReply) {
+        return projected;
+      }
+      const historyEnd = projected.findLastIndex((message) => message.role === "assistant");
+      const fork = projected.slice();
+      for (let index = historyEnd + 1; index < fork.length; index++) {
+        const message = fork[index];
+        if (message?.role === "user") {
+          fork[index] = { ...message, cacheCheckpoint: false };
         }
-      : (messages) => messages,
+      }
+      return fork;
+    },
     async ({ context, ...provider }) => {
       assertRunCurrent?.();
       const prepared = await materializeProviderContext({

@@ -118,9 +118,10 @@ it.each([
   { enabled: false, recorded: true },
   { enabled: true, recorded: true },
   { enabled: false, recorded: false },
+  { enabled: false, recorded: false, uploaded: true },
 ])(
-  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded)",
-  async ({ enabled, recorded }) => {
+  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded, uploaded: $uploaded)",
+  async ({ enabled, recorded, uploaded }) => {
     await withOpenClawTestState({ label: "restore-recording" }, async (state) => {
       const params = { ...attachmentParams("recovered-audio", "clip.wav", wav), attachments: [] };
       const message = buildPersistedUserTurnMessage({
@@ -129,7 +130,8 @@ it.each([
           {
             url: "media://inbound/clip.wav",
             contentType: "audio/wav",
-            ...(recorded ? { nativeAudio: true as const } : {}),
+            ...(recorded || uploaded ? { nativeAudio: true as const } : {}),
+            ...(uploaded ? { audioUpload: true as const } : {}),
           },
         ],
       });
@@ -154,7 +156,7 @@ it.each([
             context: {
               logGateway: createSubsystemLogger("test/native-audio"),
               getRuntimeConfig: () => enabledConfig(state),
-              readPreparedModelsList: async () => recordingCatalog(),
+              readPreparedModelsList: async () => recordingCatalog(!uploaded),
             },
             abortCleanup: () => {},
           }),
@@ -170,6 +172,9 @@ it.each([
       }
       assert(result.ok);
       expect(result.value.mediaPathOffloads).toMatchObject([{ url: "media://inbound/clip.wav" }]);
+      if (uploaded) {
+        expect(normalizeAttachments(result.value.mediaPathOffloads)).toHaveLength(1);
+      }
     });
   },
 );
@@ -330,15 +335,26 @@ it.each([true, false])(
         }).selected,
       ).toHaveLength(supported ? 0 : 1);
       if (supported) {
-        const message = buildPersistedUserTurnMessage({ text: "", media: mediaPathOffloads });
-        const request = await materializeProviderContext({
-          workspaceDir: state.workspaceDir,
-          context: { messages: [message] },
-          supportsNativeAudio: true,
+        const [upload] = mediaPathOffloads;
+        assert(upload?.audioUpload && upload.url);
+        const message = buildPersistedUserTurnMessage({
+          text: "",
+          media: [{ ...upload, audioCaption: "DISPLAY ONLY" }],
         });
+        const input = { workspaceDir: state.workspaceDir, context: { messages: [message] } };
+        const request = await materializeProviderContext({ ...input, supportsNativeAudio: true });
         expect(request.messages[0]?.content).toEqual([
           { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
         ]);
+        const downgraded = await materializeProviderContext({
+          ...input,
+          supportsNativeAudio: false,
+        });
+        expect(downgraded.messages[0]?.content).toEqual([
+          { type: "text", text: expect.stringContaining(upload.url) },
+        ]);
+        expect(JSON.stringify(downgraded)).not.toContain("DISPLAY ONLY");
+        expect(JSON.stringify(downgraded)).not.toContain(state.stateDir);
       }
     });
   },

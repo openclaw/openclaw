@@ -390,6 +390,16 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
   };
 }
 
+export function isRecordedAudioFact(fact: MediaFact): boolean {
+  return fact.nativeAudio === true && !fact.audioUpload;
+}
+
+export function asOrdinaryAudioUpload(fact: MediaFact): MediaFact {
+  return fact.audioUpload
+    ? { ...fact, nativeAudio: undefined, audioUpload: undefined, audioCaption: undefined }
+    : fact;
+}
+
 export function isWorkspaceMediaCandidate(fact: MediaFactInput): boolean {
   return fact.nativeAudio !== true;
 }

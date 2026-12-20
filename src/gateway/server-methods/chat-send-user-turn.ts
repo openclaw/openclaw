@@ -207,13 +207,20 @@ function buildChatSendPromptMedia(
         url: ref.mediaRef,
         contentType: ref.mimeType,
         ...(ref.nativeAudio ? { nativeAudio: true } : {}),
+        ...(ref.audioUpload ? { audioUpload: true } : {}),
       });
     }
   }
   if (!attachments.offloadedRefs.length) {
-    for (const { path, url, contentType, nativeAudio } of attachments.mediaPathOffloads) {
+    for (const {
+      path,
+      url,
+      contentType,
+      nativeAudio,
+      audioUpload,
+    } of attachments.mediaPathOffloads) {
       if (nativeAudio) {
-        media.push({ path, url, contentType, nativeAudio });
+        media.push({ path, url, contentType, nativeAudio, audioUpload });
       }
     }
   }
