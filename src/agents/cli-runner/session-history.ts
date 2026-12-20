@@ -37,6 +37,7 @@ import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
 } from "../../sessions/input-provenance.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import {
   classifyTranscriptForModel,
@@ -611,13 +612,15 @@ function renderCliPreservedTurns(
     }
     const row = modelRow(entry);
     if (
-      (entry.message.role !== "user" && entry.message.role !== "assistant") ||
       row === "omit" ||
       (cursor && matchCliTranscriptRun(entry.message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }
-    const message = typeof row === "object" ? row : entry.message;
+    const message = typeof row === "object" ? row : projectRecordedModelPrompt(entry.message);
+    if (message.role !== "user" && message.role !== "assistant") {
+      return undefined;
+    }
     const provenance = normalizeInputProvenance(
       "provenance" in message ? message.provenance : undefined,
     );
@@ -945,8 +948,9 @@ export async function loadCliSessionPromptContext(
       }
       entry.message.timestamp = timestamp;
     }
-    const message = projectSessionContextMessage(selected);
-    if (message) {
+    const stored = projectSessionContextMessage(selected);
+    if (stored) {
+      const message = projectRecordedModelPrompt(stored);
       historyMessages.push(
         anchoredOpening &&
           entry.type === "message" &&
