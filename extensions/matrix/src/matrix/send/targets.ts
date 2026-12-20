@@ -1,7 +1,4 @@
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalStringifiedId,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectMatrixDirectRooms, persistMatrixDirectRoomMapping } from "../direct-management.js";
 import { isStrictDirectRoom } from "../direct-room.js";
 import { setBoundedMap } from "../monitor/bounded-cache.js";
@@ -15,10 +12,6 @@ function normalizeTarget(raw: string): string {
     throw new Error("Matrix target is required (room:<id> or #alias)");
   }
   return trimmed;
-}
-
-export function normalizeThreadId(raw?: string | number | null): string | null {
-  return normalizeOptionalStringifiedId(raw) ?? null;
 }
 
 const MAX_DIRECT_ROOM_CACHE_SIZE = 1024;
