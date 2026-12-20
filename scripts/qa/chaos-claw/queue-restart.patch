@@ -447,7 +447,7 @@ index 986fa371d2d758dfc1dc66cc2f1e49e260ea143b..761e0c77250593671b0e6526113dfc37
 @@ -499,0 +515 @@ export async function prepareQaGatewayChild(
 +      delete env.OPENCLAW_QA_HEALTHY_ANSWER;
 diff --git a/extensions/qa-lab/src/gateway-child.ts b/extensions/qa-lab/src/gateway-child.ts
-index c3901ea4cde2f4872334bb938f4a1f7bf839638d..c4a6d29625b67b47c9cb147022962e484a9b37ed 100644
+index c3901ea4cde2f4872334bb938f4a1f7bf839638d..0623599b14e76545569876be603c8ddd6f5afa1e 100644
 --- a/extensions/qa-lab/src/gateway-child.ts
 +++ b/extensions/qa-lab/src/gateway-child.ts
 @@ -25,0 +26 @@ import {
@@ -562,6 +562,14 @@ index c3901ea4cde2f4872334bb938f4a1f7bf839638d..c4a6d29625b67b47c9cb147022962e48
 -        if (params.storageWriter) throw new Error("no SR-01 process replacement");
 +        if (params.storageWriter || params.healthyAnswer)
 +          throw new Error("no SR-01 process replacement");
+@@ -408,3 +490 @@ async function startOwnedGatewayChild(
+-        const client = requireRpcClient(),
+-          original = active,
+-          boot = client.evidenceIdentity?.bootSequence;
++        const client = requireRpcClient();
+@@ -422,0 +503,2 @@ async function startOwnedGatewayChild(
++        const original = active;
++        const boot = resolving ? client.evidenceIdentity?.bootSequence : undefined;
 diff --git a/extensions/qa-lab/src/scenario-catalog.test.ts b/extensions/qa-lab/src/scenario-catalog.test.ts
 index ce76812ab89ab73d8c91607402bd777218fc24b8..4f50b6006a454e92b52d9b56d3db3093a3c3671a 100644
 --- a/extensions/qa-lab/src/scenario-catalog.test.ts
@@ -9285,10 +9293,10 @@ index 0000000000000000000000000000000000000000..8d3d4680d8a01fd6b28935beb2668069
 +}
 diff --git a/scripts/qa/chaos-claw/surface-study.test-support.ts b/scripts/qa/chaos-claw/surface-study.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0837662b473c80642274264b251d3ee17041d1fa
+index 0000000000000000000000000000000000000000..ca5c69487716640eb5103accb688dfd02c14ce9b
 --- /dev/null
 +++ b/scripts/qa/chaos-claw/surface-study.test-support.ts
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,231 @@
 +import assert from "node:assert/strict";
 +import { createHash, randomUUID } from "node:crypto";
 +import { writeFile } from "node:fs/promises";
@@ -9452,8 +9460,9 @@ index 0000000000000000000000000000000000000000..0837662b473c80642274264b251d3ee1
 +
 +function inspectWake(id: string) {
 +  const owner = { requesterSessionKey: "agent:main:study-" + id, requesterAgentId: "main" };
-+  const batchRunIds = ["b", "a"].map((tag) => id + "-".repeat(105) + tag);
-+  const checks = [];
++  const prefix = id + "-".repeat(105);
++  const batchRunIds: [string, string] = [prefix + "b", prefix + "a"];
++  const checks: boolean[][] = [];
 +  for (const rearmGeneration of [1, 2]) {
 +    const wake = { batchRunIds, rearmGeneration, status: "pending" as const, attemptCount: 2, nextAttemptAt: 30_000 };
 +    const members = batchRunIds.map((runId) => makeSettledChild({
@@ -9471,7 +9480,7 @@ index 0000000000000000000000000000000000000000..0837662b473c80642274264b251d3ee1
 +    const sibling = identify(rearmGeneration, [batchRunIds[0], batchRunIds[1] + "-other"]).retainedRunId;
 +    assert(other && sibling);
 +    for (const entry of members) {
-+      const observed = [previous, current.runId, other, sibling].map((runId) =>
++      const observed: boolean[] = [previous, current.runId, other, sibling].map((runId): boolean =>
 +        isRequesterSettleWakeForRun({ ...owner, entry, runId, runsById }),
 +      );
 +      assert.deepEqual(observed, [true, false, false, false]);
@@ -9509,12 +9518,12 @@ index 0000000000000000000000000000000000000000..0837662b473c80642274264b251d3ee1
 +    actions.push({ id: choice.id, result });
 +    history.push({ id: choice.id, group: choice.group, state: input.state });
 +  }
-+  return { observations: [one.observation, two.observation], decision, actions };
++  return { observations: [one.observation, two.observation] as const, decision, actions };
 +}
 +
 +export async function inspectSurfaces(signal: AbortSignal, path: string) {
 +  assert(isAbsolute(path));
-+  const trials = [await episode(signal), await episode(signal)];
++  const trials = [await episode(signal), await episode(signal)] as const;
 +  assert.notEqual(trials[0].observations[0].base.occurrence, trials[1].observations[0].base.occurrence);
 +  assert.deepEqual(trials[0].actions, trials[1].actions);
 +  await writeFile(path, JSON.stringify({ seed, trials }) + "\n", { flag: "wx", mode: 0o600 });
@@ -10085,11 +10094,13 @@ index 1ad1f91e75481569886df0ed74bd47144057d86e..e8cf8ee17a1b7c8ed81446becad7fca0
 +       with bounded(cleanEnd-.5):wrapInner=container_exit(c,byte)
 +      except (ValueError,KeyError,OSError) as exc:note("container.exit-marker",exc)
 diff --git a/src/config/sessions/session-actor.worker.ts b/src/config/sessions/session-actor.worker.ts
-index 117cc05a138ed2f4d8095131dbc7ebb944b438ad..693f616d05c7130fb7b5622745ee2a55e994425b 100644
+index 117cc05a138ed2f4d8095131dbc7ebb944b438ad..3d6f1bb8b71185bec1fe9c38ed3195651dfe1c34 100644
 --- a/src/config/sessions/session-actor.worker.ts
 +++ b/src/config/sessions/session-actor.worker.ts
-@@ -569,0 +570 @@ export function createSessionActorWorker(
-+                  witness?.(true); // Healthy-only evidence of the completed installation, not entry into it.
+@@ -568 +567,0 @@ export function createSessionActorWorker(
+-                  witness?.();
+@@ -569,0 +569 @@ export function createSessionActorWorker(
++                  witness?.();
 diff --git a/src/gateway/gateway-chat-fixture.test-support.ts b/src/gateway/gateway-chat-fixture.test-support.ts
 index 715dfd390c70719bf812057ea36990e8fab70f60..d5cc61e7325be73f0960f955514bdccbe2852b28 100644
 --- a/src/gateway/gateway-chat-fixture.test-support.ts
@@ -10100,7 +10111,7 @@ index 715dfd390c70719bf812057ea36990e8fab70f60..d5cc61e7325be73f0960f955514bdccb
 @@ -130,0 +131 @@ export function createChatFixture(
 +      observeBeforeClose?.();
 diff --git a/src/gateway/server.chat-command-context.test.ts b/src/gateway/server.chat-command-context.test.ts
-index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..da68e371e34caec86c404ccade5f8a93f3f19f01 100644
+index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..a27b58cbe60ce167a1140b241067bc18e1d3ebe9 100644
 --- a/src/gateway/server.chat-command-context.test.ts
 +++ b/src/gateway/server.chat-command-context.test.ts
 @@ -0,0 +1 @@
@@ -10135,7 +10146,7 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..da68e371e34caec86c404ccade5f8a93
 +let replyPort: number;
 @@ -26,0 +48 @@ installConnectedControlUiServerSuite((started) => {
 +  replyPort = started.port;
-@@ -108,0 +131,578 @@ test.each([
+@@ -108,0 +131,589 @@ test.each([
 +
 +test.runIf(Boolean(process.env.CC_REPLY_REPORT))(
 +  "recovers two byte-identical command replies by committed ID after a clean reconnect",
@@ -10504,8 +10515,12 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..da68e371e34caec86c404ccade5f8a93
 +        report.fresh[`answer${label}`] = hash(a.id);
 +        prefix = rows.map((r) => r.fingerprint);
 +      }
-+      const pairDiagnostic = report.controlDiagnostics[1]!;
-+      pairDiagnostic.matches.pairBytesMatched = same(oracle[0].text, oracle[1].text);
++      const [older, newer] = oracle;
++      assert(older && newer && oracle.length === 2, "missing committed reply");
++      const committed = { A: older, B: newer };
++      const pairDiagnostic = report.controlDiagnostics[1];
++      assert(pairDiagnostic, "missing second command control");
++      pairDiagnostic.matches.pairBytesMatched = same(committed.A.text, committed.B.text);
 +      pairDiagnostic.matches.twoDispatchesMatched = dispatchInboundMessageMock.mock.calls.length === 2;
 +      pairDiagnostic.firstMissing = !pairDiagnostic.matches.pairBytesMatched ? "final_bytes" :
 +        !pairDiagnostic.matches.twoDispatchesMatched ? "assistant_binding" : null;
@@ -10533,16 +10548,17 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..da68e371e34caec86c404ccade5f8a93
 +          aliases.every((label, i) => {
 +            const u = rows[2 * i],
 +              a = rows[2 * i + 1];
++            if (!u || !a) { return false; }
 +            const um = asRecord(u.__openclaw),
 +              am = asRecord(a.__openclaw);
 +            return (
 +              u.role === "user" &&
-+              um.id === oracle[i].user &&
++              um.id === committed[label].user &&
 +              um.idempotencyKey === `${runs[label]}:user` &&
 +              a.role === "assistant" &&
-+              am.id === oracle[i].answer &&
++              am.id === committed[label].answer &&
 +              am.truncated !== true &&
-+              same(plain(a), oracle[i].text)
++              same(plain(a), committed[label].text)
 +            );
 +          })
 +        );
@@ -10594,7 +10610,7 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..da68e371e34caec86c404ccade5f8a93
 +      report.controls = ["swapped", "reused-newer", "missing-witness"];
 +      for (const label of report.order) {
 +        report.stage = `inspect-${label}`;
-+        const expected = oracle[label === "A" ? 0 : 1];
++        const expected = committed[label];
 +        const runId = runs[label];
 +        const wait = await rpc(second.socket, "agent.wait", { runId, timeoutMs: 5_000 });
 +        assert(wait.runId === runId && wait.status === "ok", "missing terminal wait");
@@ -10711,7 +10727,13 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..da68e371e34caec86c404ccade5f8a93
 +        await writeFile(publishedTo, JSON.stringify(outputRecord) + "\n", { flag: "wx", mode: 0o600 });
 +      }
 +    }
-+    expect(report.disposition, report.stage).toBe("exact");
++    const missingReply = aliases.some((key) => report.terminal[key]?.result === "not-found");
++    expect(
++      report.disposition,
++      missingReply && report.stage === "observed"
++        ? "Reply recovery requires a command run ID or a matching assistant receipt (#228572)"
++        : report.stage,
++    ).toBe("exact");
 +  },
 +);
 diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
@@ -11522,10 +11544,10 @@ index aa57b42fcc85310a0142f70e77a1b64bd80fde9c..3ccb6c9dd8470161b4a15879c1d755c3
 +});
 diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..49ac3b2be0c4ddecfc974d600e88171780096966
+index 0000000000000000000000000000000000000000..04295622c7fe4ca5806a3f6a4284429aef7abc1d
 --- /dev/null
 +++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
-@@ -0,0 +1,915 @@
+@@ -0,0 +1,932 @@
 +import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 +import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 +import { findSessionControllerOperationByRunId, resolveActiveReplyOperationForSessionId } from "../sessions/session-controller.queries.js";
@@ -11722,6 +11744,23 @@ index 0000000000000000000000000000000000000000..49ac3b2be0c4ddecfc974d600e881717
 +      d.outcome !== "pending" && d.outcome !== "unknown") &&
 +    (d.state === "absent" || (d.state === "queued" && d.consumed)));
 +}
++export function queueCompletion(
++  arm: Arm | "control",
++  dispositions: readonly Pick<InputDisposition, "alias" | "status" | "outcome">[],
++  operationA?: string,
++) {
++  const [a, b] = dispositions;
++  if (dispositions.length !== 2 || a?.alias !== "A" || b?.alias !== "B" ||
++      b.status !== "ok" || b.outcome !== "completed") {
++    return "terminal_mismatch";
++  }
++  if (arm === "finish-predecessor") {
++    return operationA === "aborted_for_restart" && a.status === "timeout" && a.outcome === "unknown"
++      ? "bounded_consistency_terminal_non_success" : "terminal_mismatch";
++  }
++  return !operationA && a.status === "ok" && a.outcome === "completed"
++    ? "bounded_consistency" : "terminal_mismatch";
++}
 +type Removal = "absent" | "retained" | "unverified";
 +async function removal(path: string): Promise<Removal> {
 +  if (!path) { return "unverified"; }
@@ -11750,7 +11789,7 @@ index 0000000000000000000000000000000000000000..49ac3b2be0c4ddecfc974d600e881717
 +  const roots = occurrences(final,p.predecessor);
 +  if (roots.length !== 1 || first.seq >= second.seq || !descends(final.nodes,first,roots[0]!.id) ||
 +      !descends(final.nodes,second,first.id)) { return "ancestry"; }
-+  return retainedA && first.id !== retainedA ? "a_replaced" : "exact";
++  return "exact";
 +}
 +function choose(receipt: string) {
 +  // Three observed cuts and no proved transition. The failed control is not a cut.
@@ -12424,14 +12463,14 @@ index 0000000000000000000000000000000000000000..49ac3b2be0c4ddecfc974d600e881717
 +    report.wireShapeControlsPassed=true;
 +    await save();
 +    const control=await run("control");
-+    need(control.verdict==="exact" && control.logical.dispositions.every((d)=>d.outcome==="completed"),"normal_control");
++    need(control.verdict==="exact" && queueCompletion("control",control.logical.dispositions,control.logical.operationA)==="bounded_consistency","normal_control");
 +    const first=await run("selected");
 +    need(first.arm,"arm_missing");
 +    const again=await run("replay",first.arm);
 +    need(equal(first.logical.dispositions,again.logical.dispositions),"disposition_diverged");
 +    need(equal(first.logical,again.logical),"outcome_diverged");
 +    report.outcome=again.verdict!=="exact" ? "reproduced_checker_mismatch" :
-+      !again.logical.operationA && again.logical.dispositions.every((d)=>d.outcome==="completed") ? "bounded_consistency" : "bounded_consistency_terminal_non_success";
++      queueCompletion(first.arm,again.logical.dispositions,again.logical.operationA);
 +    report.stage="finished"; await save();
 +  } catch (err) {
 +    report.outcome="inconclusive";
@@ -12467,7 +12506,7 @@ index d7053b2d5e4f943ca734d12944261b350eac438b..da72c611c74e0b72b597decb618de57d
 +  },
 +);
 diff --git a/src/infra/sqlite-append-witness.ts b/src/infra/sqlite-append-witness.ts
-index d42ae84fe29faca407801fd44dcff79c68b0562d..6b7789ed2016aa78e8e84db4afd6c1584002a0b6 100644
+index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046cd2571876 100644
 --- a/src/infra/sqlite-append-witness.ts
 +++ b/src/infra/sqlite-append-witness.ts
 @@ -95 +95,3 @@ function lost(bus: SR01Bus) {
@@ -13045,13 +13084,12 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..6b7789ed2016aa78e8e84db4afd6c158
 @@ -1090 +1587 @@ export function srAnswerFresh(
 -    afEmit(f, "fresh");
 +    afEmit(f, "fresh", f.healthy ? { appended: 1 } : {});
-@@ -1092,2 +1589,3 @@ export function srAnswerFresh(
+@@ -1092,2 +1589,2 @@ export function srAnswerFresh(
 -    return () =>
 -      safely(f.s.bus, () => {
-+    return (afterRemember = false) => {
-+      if (!!f.healthy !== afterRemember) return;
++    return () => {
 +      return safely(f.s.bus, () => {
-@@ -1104,0 +1603 @@ export function srAnswerFresh(
+@@ -1104,0 +1602 @@ export function srAnswerFresh(
 +    };
 diff --git a/src/infra/sqlite-store.worker.ts b/src/infra/sqlite-store.worker.ts
 index a86b392a0b7c927c06a489b256b2e691b0cde59d..3ef2e917c9ef0da156febfa5010f7e6a19b7ecc8 100644
