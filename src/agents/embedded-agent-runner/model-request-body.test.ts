@@ -156,6 +156,7 @@ it("keeps Vertex screening failures terminal through the public runtime", async 
       Reflect.set(event.payload, "metadata", { child: event.payload });
       return { payload: event.payload };
     }
+    return undefined;
   });
   const registry = createMockPluginRegistry([]);
   addTestHook({
