@@ -149,31 +149,6 @@ See [llmman provider setup](/providers/llmman#getting-started).
 
 Runtime validation can take up to two minutes per version check and can be cancelled.
 
-### Direct I/O on your own Linux CUDA build
-
-On Linux, OpenClaw adds `load-mode = dio # OpenClaw default` to chat, OCR and
-vision presets when your custom `llama-server` lists a CUDA device and supports
-`--load-mode` (b10105 or later). Managed builds and embeddings are unchanged.
-On a DGX Spark, a cold 16.5 GB model loaded in 4.2 seconds instead of 17.
-Direct I/O rereads disk on every load, so a warm cache can be faster with mmap.
-
-To keep mmap, set `load-mode = mmap` in `[*]`. OpenClaw removes only its marked
-line. It respects load-mode and legacy mmap, mlock and direct-I/O options in
-model sections, `[*]`, `localService.args`, `localService.env` and llama.cpp's
-system and user `config.ini` (global, `[default]` or `[*]`). A read-only preset
-stays usable if only the marked line would change.
-
-The Gateway probes `--list-devices` and `--help` in the background, retrying
-failures on the next preset update. The cache key includes binary path, size,
-modification time, service working directory and environment. CLI setup doesn't
-probe. A cold start drops an unverified default. To avoid interrupting requests,
-existing sections wait for the router to stop before gaining the default. New
-sections can use it immediately.
-
-A path alias or overlapping first requests can still cause a reload. Sections
-outside `provider.models` are rebuilt with load settings at the end. An argument
-value that looks like a load switch also suppresses the default.
-
 ### Managed embedding settings
 
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
@@ -272,6 +247,10 @@ openclaw infer model run --model llama-cpp/my-model --prompt "Hello"
 For embeddings, set `memory.search.provider` to `local` and
 `memory.search.local.modelPath` to your embedding GGUF's absolute path, then run
 `openclaw memory status --deep`. You do not need to run managed setup.
+
+For custom Linux CUDA builds with `--load-mode`, OpenClaw defaults to direct I/O
+for chat, OCR, and vision. Cold loads can be faster, but cached reloads may be slower.
+To opt out, set `load-mode = mmap` in the preset’s `[*]` section.
 
 ### Use another managed GGUF
 
