@@ -18,7 +18,7 @@ import {
   resolveOutboundChannelMessageAdapter,
   resolveOutboundChannelPluginAsync,
 } from "./channel-resolution.js";
-import { prepareDeferredDeliveryAdmission } from "./deferred-delivery-admission.js";
+import { admitLiveOutboundDelivery } from "./deferred-delivery-admission.js";
 import { resolveOutboundDurableFinalDeliverySupport } from "./deliver-channel.js";
 import type {
   DeliverOutboundPayloadsParams,
@@ -309,34 +309,18 @@ async function runOutboundDeliveryWithQueue(
       `Required durable message send is unsupported for ${channel}: unknown-send reconciliation requires exactly one payload`,
     );
   }
-  let deliveryThreadOwnerId: string | null | undefined;
+  let liveAdmission: ChannelMessageDeferredDeliveryAdmissionResult | undefined;
   if (params.deferredDeliveryAdmissionPassed !== true) {
-    let admission: ChannelMessageDeferredDeliveryAdmissionResult;
     try {
-      const resolveAdmission = await prepareDeferredDeliveryAdmission(
-        {
-          cfg: params.cfg,
-          channel,
-          to,
-          accountId: params.accountId,
-          threadId: params.threadId,
-          phase: "live",
-        },
-        {
-          agentId: params.session?.agentId,
-          assertCurrent: assertDeliveryCurrent,
-        },
-      );
-      admission = resolveAdmission();
+      liveAdmission = await admitLiveOutboundDelivery(params, assertDeliveryCurrent);
     } catch (error) {
       emitPreparationFailure(error);
       throw error;
     }
-    if (admission.status === "permanent_rejection") {
-      emitPreQueueFailure();
-      throw new Error(admission.reason);
-    }
-    deliveryThreadOwnerId = admission.deliveryThreadOwnerId;
+  }
+  if (liveAdmission?.status === "permanent_rejection") {
+    emitPreQueueFailure();
+    throw new Error(liveAdmission.reason);
   }
   if (!params.skipQueue && params.accountId === undefined) {
     const plugin = await resolveOutboundChannelPluginAsync({
@@ -391,14 +375,9 @@ async function runOutboundDeliveryWithQueue(
     preparedBatch = existingStableDelivery?.preparedBatch ?? params.preparedBatch;
     if (!preparedBatch) {
       preparedBatch = await prepare(params, {
+        liveAdmission,
         onBeforeFirstModifier: stablePreparationOwner?.beforeFirstModifier,
       });
-      // Only a live producer has the original delivery bindings. Never certify
-      // a reused batch or a migration that prepared already persisted content.
-      preparedBatch.deliveryBindingsApplied = true;
-      if (preparedBatch.threadOwnerId === undefined && deliveryThreadOwnerId !== undefined) {
-        preparedBatch.deliveryThreadOwnerId = deliveryThreadOwnerId;
-      }
     }
     await stablePreparationOwner?.markPrepared();
   } catch (error) {

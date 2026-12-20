@@ -1,4 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ChannelMessageAdapterShape,
+  ChannelMessageDurableFinalAdapter,
+} from "../channels/message/types.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -32,7 +36,7 @@ const {
 } = vi.hoisted(() => ({
   sendDurableMessageBatch: vi.fn(),
   recoveryDeliver: vi.fn(),
-  resolveOutboundChannelMessageAdapter: vi.fn(() => undefined),
+  resolveOutboundChannelMessageAdapter: vi.fn<() => ChannelMessageAdapterShape | undefined>(),
   sleep: vi.fn(async () => {}),
   hookRunner: {
     hasHooks: vi.fn((name?: string) => name === "message_sent"),
@@ -133,7 +137,7 @@ describe("restart sentinel notice recovery", () => {
     setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
     sendBatch.mockReset();
     recover.mockReset();
-    mocks.resolveOutboundChannelMessageAdapter.mockClear();
+    mocks.resolveOutboundChannelMessageAdapter.mockReset();
     mocks.sleep.mockClear();
     hooks.hasHooks.mockClear();
     hooks.hasHooks.mockImplementation((name?: string) => name === "message_sent");
@@ -546,6 +550,80 @@ describe("restart sentinel notice recovery", () => {
       expect(await queue.loadPendingDelivery(queued.id, replacement)).toBeNull();
     },
   );
+
+  it.each([
+    { kind: "restart", owner: "original-endpoint" },
+    { kind: "update", owner: null },
+  ])("retains the live thread owner through a $kind notice", async ({ kind, owner }) => {
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+    let endpoint = owner;
+    const admit = vi.fn<NonNullable<ChannelMessageDurableFinalAdapter["admitDeferredDelivery"]>>(
+      () => ({ status: "allowed", deliveryThreadOwnerId: endpoint }),
+    );
+    mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+      durableFinal: { admitDeferredDelivery: admit },
+    });
+    hooks.hasHooks.mockImplementation((name) => name === "message_sending");
+    hooks.runMessageSending.mockImplementationOnce(async () => {
+      endpoint = "replacement-endpoint";
+      return undefined;
+    });
+    const notice = {
+      ...noticeRequest("matrix", "!operator:example"),
+      accountId: "work",
+      threadId: "89",
+      deliveryIntentId: "owned-notice",
+    };
+    const observed: unknown[] = [];
+    sendBatch.mockImplementationOnce(
+      async (request: DeliveryRequest & { preparedBatch?: unknown }) => {
+        const pending = await queue.loadPendingDelivery(notice.deliveryIntentId);
+        observed.push(pending?.preparedBatch, request.preparedBatch);
+        await markAttempt(request);
+        return { status: "sent", results: [{ channel: "matrix", messageId: "notice" }] };
+      },
+    );
+    if (kind === "restart") {
+      const queued = await enqueueRestartSentinelNotice(notice);
+      await deliverRestartSentinelNotice({
+        ...notice,
+        deps: {},
+        summary: "restart",
+        queueId: queued.id,
+      });
+    } else {
+      await sendGatewayLifecycleNotice({ ...notice, deps: {} });
+    }
+    expect(admit).toHaveBeenCalledExactlyOnceWith({
+      cfg: notice.cfg,
+      channel: notice.channel,
+      to: notice.to,
+      accountId: notice.accountId,
+      threadId: notice.threadId,
+      phase: "live",
+    });
+    expect(hooks.runMessageSending).toHaveBeenCalledOnce();
+    const expected = { deliveryBindingsApplied: true, deliveryThreadOwnerId: owner };
+    expect(observed).toMatchObject([expected, expected]);
+  });
+
+  it("refuses a rejected notice before modifiers or queue publication", async () => {
+    hooks.hasHooks.mockImplementation((name) => name === "message_sending");
+    mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+      durableFinal: {
+        admitDeferredDelivery: () => ({
+          status: "permanent_rejection",
+          reason: "unavailable account",
+        }),
+      },
+    });
+    const deliveryIntentId = "rejected-notice";
+    await expect(
+      enqueueRestartSentinelNotice({ ...noticeRequest(), deliveryIntentId }),
+    ).rejects.toThrow("unavailable account");
+    expect(hooks.runMessageSending).not.toHaveBeenCalled();
+    expect(await queue.loadPendingDelivery(deliveryIntentId)).toBeNull();
+  });
 
   it("serializes stable notice preparation before modifiers can run twice", async () => {
     hooks.hasHooks.mockImplementation((name?: string) => name === "message_sending");

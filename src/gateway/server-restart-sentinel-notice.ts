@@ -13,6 +13,7 @@ import {
   isProvenDeliveryNotSentError,
 } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { admitLiveOutboundDelivery } from "../infra/outbound/deferred-delivery-admission.js";
 import { OUTBOUND_DELIVERY_LOG_SCOPE } from "../infra/outbound/deliver-log.js";
 import { prepareOutboundPayloadBatch } from "../infra/outbound/deliver-prepare.js";
 import { stageAndEnqueueOutboundDelivery } from "../infra/outbound/deliver-queue-admission.js";
@@ -240,7 +241,14 @@ async function enqueueRestartSentinelNoticeClaimed(
     deliveryQueueStateContext: context,
     deliveryQueueStateDir: context.stateDir,
   };
+  const liveAdmission = await admitLiveOutboundDelivery(delivery, () =>
+    context.workerContext.admission.assertCurrent(),
+  );
+  if (liveAdmission.status === "permanent_rejection") {
+    throw new Error(liveAdmission.reason);
+  }
   const preparedBatch = await prepareOutboundPayloadBatch(delivery, {
+    liveAdmission,
     onBeforeFirstModifier: preparationOwner.beforeFirstModifier,
   });
   await preparationOwner.markPrepared();
