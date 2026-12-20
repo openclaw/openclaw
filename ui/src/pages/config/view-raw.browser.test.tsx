@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import type { JsonSchema } from "../../components/config-form.shared.ts";
 import { warmJson5 } from "../../lib/json5-runtime.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
@@ -177,6 +178,26 @@ describe("config raw editing and redaction", () => {
       "1 setting in this config can only be edited as text",
     );
     expect(populated.container.querySelector(".config-raw-field")).not.toBeNull();
+  });
+
+  it("keeps section navigation in Form and restores the selected section after Raw", async () => {
+    const { container, rerender } = setup({
+      settingsLayout: "accordion",
+      activeSection: "storage",
+      includeVirtualSections: false,
+      schema: object({ storage: object({ location: { type: "string" } }) }),
+      formMode: "form",
+    });
+    attach(container);
+    expect(findButton(container, "Storage").getAttribute("aria-current")).toBe("true");
+
+    rerender({ formMode: "raw" });
+    findButton(container, "Raw").focus();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(element(container, "textarea", HTMLTextAreaElement));
+
+    rerender({ formMode: "form" });
+    expect(findButton(container, "Storage").getAttribute("aria-current")).toBe("true");
   });
 
   it("keeps explicit open/save/discard controls in raw mode", () => {

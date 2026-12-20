@@ -222,6 +222,7 @@ export function Config(props: ConfigProps) {
       props.settingsLayout !== "stack" &&
       topTabs.length > 1;
     const showToolbar = showModeToggle || showSectionTabs;
+    const showAccordion = props.settingsLayout === "accordion" && formMode === "form";
     const showValidityWarning = props.valid === false && !viewState.validityDismissed;
     return {
       displayReady: ["__appearance__", "__notifications__"].includes(props.activeSection ?? ""),
@@ -249,13 +250,11 @@ export function Config(props: ConfigProps) {
       formBusy,
       mutationAllowed,
       showSectionTabs,
+      showAccordion,
       showToolbar,
       showValidityWarning,
       showLead:
-        showToolbar ||
-        props.settingsLayout === "accordion" ||
-        showValidityWarning ||
-        Boolean(editorInputs().channelGroup),
+        showToolbar || showAccordion || showValidityWarning || Boolean(editorInputs().channelGroup),
     };
   });
   const schemaRead = createMemo(() => ({ completion: props.schemaRead }), {
@@ -558,7 +557,7 @@ export function Config(props: ConfigProps) {
               ) : null}
             </div>
           ) : null}
-          {props.settingsLayout === "accordion" ? (
+          {state().showAccordion ? (
             <ConfigAccordionNav
               activeSection={props.activeSection}
               onSectionChange={props.onSectionChange}
