@@ -3363,6 +3363,7 @@
     {"path":"apps/ios/Sources/Settings/GatewayProxyLoginSettingsView.swift","kind":"ui-call-multiline","surface":"apple","id":"native.apple.5f00f4791beecf88","source":"Password changes preserve pairing. To change usernames, forget and re-add this Gateway. If chat works but images do not load, update the Gateway and ask the administrator to forward X-OpenClaw-Gateway-Authorization."},
     {"path":"apps/ios/Sources/Settings/GatewayProxyLoginSettingsView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.765006c7d3f81464","source":"Proxy login"},
     {"path":"apps/ios/Sources/Settings/GatewayProxyLoginSettingsView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.623baa4447fe8209","source":"Save proxy login?"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewRowSupport.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.466852cb2348753c","source":"Interrupted"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"conditional-branch","surface":"android","id":"native.android.722b9e16837b77e7","source":"Hide search"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"conditional-branch","surface":"android","id":"native.android.7766c730cfecad64","source":"Load more sessions"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarContent.kt","kind":"conditional-branch","surface":"android","id":"native.android.ccc5760f719f1aac","source":"Loading"},
