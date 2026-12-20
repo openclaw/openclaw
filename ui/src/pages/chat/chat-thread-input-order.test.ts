@@ -557,6 +557,65 @@ describe("transcript input order", () => {
     },
   );
 
+  it.each([undefined, "steer"] as const)(
+    "places a submitted correction before the next turn (mode %s)",
+    (queueMode) => {
+      const runId = "active";
+      const original = nativeMessage("user", "Original", 1, {
+        idempotencyKey: `${runId}:user`,
+        seq: 1,
+      });
+      const next = nativeMessage("user", "Next turn", 3, { idempotencyKey: "next:user", seq: 4 });
+      const correction = {
+        ...queuedInput("Correction", 2, "sending"),
+        queueMode,
+        displayTargetRunId: runId,
+        waitingForInjection: true as const,
+      };
+      const props = createInput({
+        messages: [original, next],
+        runId,
+        runActive: true,
+        runWorking: true,
+        stream: "Reviewing",
+        streamStartedAt: 1,
+        queue: [correction],
+      });
+      const order = () =>
+        buildCachedChatItems({ ...props }).flatMap((item) =>
+          item.kind === "group"
+            ? item.messages.map(({ message }) => extractTextCached(message))
+            : [item.kind],
+        );
+      expect(order()).toEqual([
+        "Original",
+        "stream",
+        "Correction",
+        "reading-indicator",
+        "Next turn",
+      ]);
+      props.queue = [];
+      props.stream = null;
+      props.messages = [
+        original,
+        nativeMessage("assistant", "Reviewing", 1, { runId, seq: 2 }),
+        nativeMessage("user", correction.text, 2, {
+          idempotencyKey: `${correction.sendRunId}:user`,
+          seq: 3,
+          steerTargetRunId: runId,
+        }),
+        next,
+      ];
+      expect(order()).toEqual([
+        "Original",
+        "Reviewing",
+        "Correction",
+        "reading-indicator",
+        "Next turn",
+      ]);
+    },
+  );
+
   it("keeps live text above a correction and the progress row below it until delivery", () => {
     const runId = "active";
     const original = nativeMessage("user", "Original", 1, {

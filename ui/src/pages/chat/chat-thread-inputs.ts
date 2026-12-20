@@ -211,10 +211,11 @@ export function placeChatInputs(
     const block: InputBlock = {
       items: [{ kind: "message", key, message }],
       runId: queued.sendRunId,
-      targetRunId: queued.queueMode === "steer" ? (target ?? undefined) : undefined,
+      targetRunId: target ?? undefined,
       initial: queued.id === props.initialTurnId,
       local: true,
-      bypassesQueue: queued.queueMode === "steer" || queued.queueMode === "interrupt",
+      bypassesQueue:
+        Boolean(target) || queued.queueMode === "steer" || queued.queueMode === "interrupt",
     };
     hideSearchMiss(message, key);
     if (!activeInputKey && !isQueuedSendInlineState(queued)) {
