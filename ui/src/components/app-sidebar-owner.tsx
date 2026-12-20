@@ -308,9 +308,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.ensureAgentIdentities([this.expandedAgentId()]);
   }
 
+  selectableAgents() {
+    return listSelectableAgents(this.context.agents.state.agentsList?.agents ?? []);
+  }
+
   ensureAgentMenuIdentities(): void {
-    const agents = listSelectableAgents(this.context.agents.state.agentsList?.agents ?? []);
-    this.ensureAgentIdentities(agents.map((agent) => agent.id));
+    this.ensureAgentIdentities(this.selectableAgents().map((agent) => agent.id));
   }
 
   private ensureAgentIdentities(agentIds: readonly string[]): void {
