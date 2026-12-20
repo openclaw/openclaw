@@ -158,29 +158,38 @@ it.each([
   },
 );
 
-it("records a write reported during restart before the runner finishes cleanup", async () => {
-  const f = await fixture(false);
-  const timer = onTimer(f.state);
-  try {
-    await f.started.promise;
-    expect(abortActiveCronTaskRuns()).toBe(1);
-    await timer;
-    expect(f.receipt()).toBeDefined();
-    f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
-    await vi.waitFor(() => expect(f.current().state.oneShotEnded).toBe(true));
-    expect(f.current().state.nextRunAtMs).toBeUndefined();
-    expect(f.receipt()).toBeDefined();
-    expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
-    f.execution.resolve({ ...done, hadPotentialSideEffects: true });
-    await waitForCronJobRun(f.state, f.job.id);
-    expect(f.receipt()).toBeUndefined();
-    expect(f.finished()).toHaveLength(1);
-    expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
-  } finally {
-    await f.cleanup();
-    await timer;
-  }
-});
+it.each(["restart", "timeout", "cancellation"] as const)(
+  "records a write reported after %s before the runner finishes cleanup",
+  async (cause) => {
+    const f = await fixture(false);
+    const timer = onTimer(f.state);
+    try {
+      await f.started.promise;
+      if (cause === "restart") {
+        expect(abortActiveCronTaskRuns()).toBe(1);
+      } else if (cause === "timeout") {
+        await vi.advanceTimersByTimeAsync(1_000);
+      } else {
+        expect(requestActiveCronJobCancellation(f.job.id, "cancelled")).toBe(true);
+      }
+      await timer;
+      expect(f.receipt()).toBeDefined();
+      f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
+      await vi.waitFor(() => expect(f.current().state.oneShotEnded).toBe(true));
+      expect(f.current().state.nextRunAtMs).toBeUndefined();
+      expect(f.receipt()).toBeDefined();
+      expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+      f.execution.resolve({ ...done, hadPotentialSideEffects: true });
+      await waitForCronJobRun(f.state, f.job.id);
+      expect(f.receipt()).toBeUndefined();
+      expect(f.finished()).toHaveLength(1);
+      expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+    } finally {
+      await f.cleanup();
+      await timer;
+    }
+  },
+);
 
 it("releases the receipt after grace when a timed-out run already reported changes", async () => {
   const f = await fixture();

@@ -98,7 +98,7 @@ export async function finalizeCompletedCronRunOutcomes(
       outcomes.push(outcome);
       continue;
     }
-    const { executionSettlement, restartEffect, ...result } = outcome;
+    const { executionSettlement, effectReported, ...result } = outcome;
     if (outcome.request && outcome.isolatedAgentSetupTimeout && canPublish(outcome)) {
       maybeNotifyManualIsolatedSetupTimeout(state, {
         jobId: outcome.jobId,
@@ -108,8 +108,8 @@ export async function finalizeCompletedCronRunOutcomes(
     }
     const settlement = trackAsyncWork(async () => {
       const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
-      const settled = restartEffect
-        ? await Promise.race([cleanup, restartEffect.then(() => "effect" as const)])
+      const settled = effectReported
+        ? await Promise.race([cleanup, effectReported.then(() => "effect" as const)])
         : await cleanup;
       let receipt: Promise<void> | undefined;
       await finalizeCompletedCronRunOutcomes(
