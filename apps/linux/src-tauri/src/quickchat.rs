@@ -1681,10 +1681,23 @@ pub async fn quickchat_show_dashboard(
     let (reply, result) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
         let opened = crate::gateway_windows::show_primary(&handle);
-        handle
-            .state::<QuickChatState>()
-            .dashboard_focus_requested
-            .store(keep_reply && opened.is_ok(), Ordering::SeqCst);
+        if keep_reply && opened.is_ok() {
+            #[cfg(target_os = "linux")]
+            if let Ok(window) = webview.window().gtk_window() {
+                use gtk::prelude::*;
+                let pending = handle
+                    .state::<QuickChatState>()
+                    .dashboard_focus_requested
+                    .clone();
+                pending.store(true, Ordering::SeqCst);
+                window.add_tick_callback(move |window, _| {
+                    if window.is_active() {
+                        pending.store(false, Ordering::SeqCst);
+                    }
+                    gtk::glib::ControlFlow::Break
+                });
+            }
+        }
         let _ = reply.send(opened);
     })
     .map_err(|error| error.to_string())?;
