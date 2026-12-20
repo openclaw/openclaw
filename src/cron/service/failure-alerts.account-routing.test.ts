@@ -321,11 +321,22 @@ it.each([
   ).toMatchObject({ mode: "announce", channel: "last", accountId: undefined, target: "owner" });
 });
 
-it("sends a job webhook without a URL to the URL inherited from the global alert", () => {
+it.each([
+  [
+    "job webhook mode with the global URL",
+    { to: "https://hooks.example.test/cron" },
+    { mode: "webhook" },
+  ],
+  [
+    "global webhook mode with the job URL",
+    { mode: "webhook" },
+    { to: "https://hooks.example.test/cron" },
+  ],
+] as const)("combines %s", (_name, failureAlert, jobAlert) => {
   expect(
     resolveFailureAlert(
-      { deps: { cronConfig: { failureAlert: { to: "https://hooks.example.test/cron" } } } },
-      { delivery: primaryDelivery, failureAlert: { mode: "webhook" } },
+      { deps: { cronConfig: { failureAlert } } },
+      { delivery: primaryDelivery, failureAlert: jobAlert },
     ),
   ).toMatchObject({ mode: "webhook", to: "https://hooks.example.test/cron" });
 });

@@ -160,9 +160,9 @@ function hasFailureRepairOwner(
 
 function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accountId?: string }>(
   route: T | undefined,
-  inheritedTo?: string,
+  hasWebhookUrl: boolean,
 ): T | undefined {
-  if (route?.mode !== "webhook" || normalizeOptionalString(route.to) || inheritedTo) {
+  if (route?.mode !== "webhook" || normalizeOptionalString(route.to) || hasWebhookUrl) {
     return route;
   }
   const routable = { ...route };
@@ -201,15 +201,18 @@ export function resolveFailureAlert(
     job,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  const globalConfig = withoutUnroutableWebhook(resolveCronFailureAlertDefaults(defaults));
-  const inheritedTo = normalizeHttpWebhookUrl(globalConfig?.to) ?? undefined;
-  const jobConfig =
-    job.failureAlert === false
-      ? undefined
-      : withoutUnroutableWebhook(job.failureAlert, inheritedTo);
+  const globalDefaults = resolveCronFailureAlertDefaults(defaults);
+  const jobAlert = job.failureAlert === false ? undefined : job.failureAlert;
+  const hasWebhookUrl = [
+    globalDefaults?.to,
+    jobAlert?.to,
+    job.delivery?.failureDestination?.to,
+  ].some((to) => normalizeHttpWebhookUrl(to) !== null);
+  const globalConfig = withoutUnroutableWebhook(globalDefaults, hasWebhookUrl);
+  const jobConfig = withoutUnroutableWebhook(jobAlert, hasWebhookUrl);
   const failureDestination = withoutUnroutableWebhook(
     job.delivery?.failureDestination,
-    inheritedTo,
+    hasWebhookUrl,
   );
   const routedJob =
     job.delivery && failureDestination !== job.delivery.failureDestination
