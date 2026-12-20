@@ -99,19 +99,23 @@ export async function repairLegacySessionTitles(params: {
       agentId: target.agentId,
       path: target.sqlitePath,
       run: () => {
-        const sessions: Array<{ sessionKey: string; sessionId: string }> = [];
+        const sessions: Array<{ sessionKey: string; sessionId: string; displayName?: string }> = [];
         scanDoctorSessionEntriesTolerant(
           scope,
           ({ entry, sessionKey, recoveredFromProjections }) => {
             if (
               !recoveredFromProjections &&
               !entry.incognito &&
-              !entry.titleFallbackReady &&
               !isIncognitoSessionKey(sessionKey) &&
               !isSubagentSessionKey(sessionKey) &&
-              !hasExplicitSessionName(entry)
+              (entry.displayName?.includes("\0") ||
+                (!entry.titleFallbackReady && !hasExplicitSessionName(entry)))
             ) {
-              sessions.push({ sessionKey, sessionId: entry.sessionId });
+              sessions.push({
+                sessionKey,
+                sessionId: entry.sessionId,
+                displayName: entry.displayName,
+              });
             }
           },
         );
@@ -121,14 +125,18 @@ export async function repairLegacySessionTitles(params: {
     if (!scan.ok) {
       continue;
     }
-    for (const { sessionKey, sessionId } of scan.value) {
+    for (const { sessionKey, sessionId, displayName } of scan.value) {
       if (params.apply) {
         assertRepairAuthority();
       }
       try {
         const session = { ...scope, sessionKey, sessionId };
-        const title = readLegacySessionTitle(session);
-        if (!title) {
+        const containsNul = displayName?.includes("\0") === true;
+        // Normalize the stored title itself; never replace a manual name from transcript text.
+        const title = containsNul
+          ? displayName?.replaceAll("\0", " ").replace(/\s+/g, " ").trim() || undefined
+          : readLegacySessionTitle(session);
+        if (!containsNul && !title) {
           continue;
         }
         report.found++;
