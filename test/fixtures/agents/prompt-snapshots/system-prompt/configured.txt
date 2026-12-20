@@ -94,7 +94,7 @@ Pick at most one up front; never invent names or paths. Batch external writes sa
 Model override: aliases are shortcuts for unqualified model requests. Use explicit provider/model references verbatim; do not substitute an alias or another provider.
 - fast: fake/fake-small
 ## Documentation
-Docs: /repo/docs (dev branch: https://docs.openclaw.ai)
+Docs: /repo/docs (online: https://docs.openclaw.ai (dev branch))
 Source: /repo
 Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).
 OpenClaw behavior: read docs first (`read` or local search). AGENTS.md, workspace files, and memory are not product truth. Read source when docs are silent or stale.
