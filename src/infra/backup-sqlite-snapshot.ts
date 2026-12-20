@@ -12,9 +12,9 @@ import {
   type BackupResourcePlan,
 } from "../commands/backup-resource-inventory.js";
 import type { BackupManifestPostgresAnchor } from "../commands/backup-verify-manifest.js";
-import { embedSessionColdArchivesInSnapshot } from "../config/sessions/session-cold-storage-backup.js";
+import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { capturePostgresBackup, readBackupEngineImage } from "../snapshot/database-backup.js";
@@ -212,6 +212,10 @@ export async function createBackupSqliteSnapshotPlan(params: {
     let hasPostgresAnchor: boolean | undefined;
     try {
       const capture = async () => {
+        await using embed = await prepareSessionArchiveSnapshot(
+          canonicalSource?.archiveSourcePath ?? sourceDatabasePath,
+          params.tempDir,
+        );
         const snapshot = await createVerifiedSqliteSnapshot({
           sourcePath: sourceDatabasePath,
           targetPath: sourcePath,
@@ -254,6 +258,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
               }
             : {}),
           requireNonEmptySource: Boolean(canonicalSource),
+          captureSource: embed,
           validate: canonicalSource
             ? (database, pathname) => {
                 hasPostgresAnchor ??= readEngineAnchor(database) !== undefined;
@@ -303,10 +308,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
                   .set({ socket_token: null }),
               );
             }
-            await embedSessionColdArchivesInSnapshot({
-              database,
-              sourceStorePath: canonicalSource?.archiveSourcePath ?? sourceDatabasePath,
-            });
+            await embed.embed(database);
           },
         });
         if (snapshot.deferredContentCheck) {
@@ -405,9 +407,15 @@ export async function createBackupSqliteSnapshotPlan(params: {
       sourcePath,
       archiveSourcePath,
       skippedSourcePaths: new Set(
-        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) =>
-          resolveSqliteDatabaseFilePaths(databasePath).map((pathname) => path.resolve(pathname)),
-        ),
+        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) => {
+          const paths = resolveSqliteDatabaseFilePaths(databasePath).map((pathname) =>
+            path.resolve(pathname),
+          );
+          if (canonicalSource?.role === "agent" && engine.engine === "sqlite") {
+            paths.push(path.resolve(databasePath + ".trajectories"));
+          }
+          return paths;
+        }),
       ),
     });
   }

@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash, type Hash } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, type BigIntStats } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 
@@ -14,7 +14,7 @@ type FrozenSourceEntry = {
 export type FrozenSource = { files: FrozenSourceEntry[]; deleted: string[] };
 export type SourceWitness = { gitDir: string; ref: string; commit: string };
 export type SourceWitnessResult =
-  | { ok: true; witness: SourceWitness; revalidate: () => void }
+  | { ok: true; witness: SourceWitness; revalidate: () => Promise<void>; assertCurrent: () => void }
   | { ok: false; reason: string; error: unknown; unjoined?: true };
 
 const objectId = /^[0-9a-f]{40}$/u;
@@ -75,9 +75,8 @@ function gitRead(
   deadline: number,
   options: {
     absent?: boolean;
-    quiet?: boolean;
     indexPath?: string;
-    failure?: (status: number) => string | undefined;
+    input?: Buffer;
   } = {},
 ): Buffer | undefined {
   const result = spawnSync("git", [...gitOptions, ...location, ...args], {
@@ -85,10 +84,11 @@ function gitRead(
       ...gitEnvironment(),
       ...(options.indexPath ? { GIT_INDEX_FILE: options.indexPath } : {}),
     },
-    stdio: ["ignore", options.quiet ? "ignore" : "pipe", "pipe"],
+    stdio: [options.input ? "pipe" : "ignore", "pipe", "pipe"],
+    input: options.input,
     timeout: remainingTime(deadline),
     killSignal: "SIGKILL",
-    maxBuffer: options.quiet ? 1024 * 1024 : maxMetadataBytes,
+    maxBuffer: maxMetadataBytes,
   });
   if (!result.error && options.absent && result.status === 1) {
     return undefined;
@@ -97,11 +97,7 @@ function gitRead(
     throw workBudgetExceeded();
   }
   if (result.error || result.status !== 0) {
-    const reason =
-      !result.error && typeof result.status === "number"
-        ? options.failure?.(result.status)
-        : undefined;
-    throw new Error(reason ?? `source witness Git ${args[0]} could not verify local objects`);
+    throw new Error(`source witness Git ${args[0]} could not verify local objects`);
   }
   return result.stdout ?? Buffer.alloc(0);
 }
@@ -284,15 +280,27 @@ function validateSource(source: FrozenSource) {
   }
 }
 
-function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadline: number) {
-  const digest = createHash("sha256");
+function storageStamp(stat: BigIntStats) {
+  return `${stat.dev}:${stat.ino}:${stat.mode}:${stat.birthtimeNs}`;
+}
+
+function witnessChanged() {
+  return new Error("source witness changed while preservation was being verified");
+}
+
+function inspectStorage(gitDir: string, payloadRoot: string, ref: string, deadline: number) {
   let count = 0;
   let objectBytes = 0n;
+  const objects = join(gitDir, "objects");
+  const watched = new Map<string, string | undefined>([
+    [gitDir, undefined],
+    [objects, undefined],
+    [join(objects, "pack"), undefined],
+  ]);
   const record = (path: string) => {
     remainingTime(deadline);
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (!stat) {
-      digest.update(`${path}\0missing\0`);
       return undefined;
     }
     if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
@@ -303,9 +311,11 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
     if (++count > 250_000) {
       throw new Error("source witness object storage exceeds its inspection budget");
     }
-    digest.update(
-      `${path}\0${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}\0`,
-    );
+    const stamp = storageStamp(stat);
+    if (watched.has(path) && watched.get(path) === undefined) {
+      watched.set(path, stamp);
+    }
+
     return stat;
   };
   if (
@@ -337,6 +347,11 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
     if (stat && !stat.isFile()) {
       throw new Error("source witness Git metadata is not a regular file");
     }
+    if (name === "config" || name === "config.worktree") {
+      if (stat && stat.size > BigInt(maxMetadataBytes)) {
+        throw new Error("source witness Git configuration exceeds its inspection budget");
+      }
+    }
     if (stat && ["commondir", "shallow", "info/grafts"].includes(name) && stat.size > 0n) {
       throw new Error(
         "source witness needs complete local history without redirected or truncated storage",
@@ -351,7 +366,7 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       const path = join(directory, name);
       const stat = record(path);
       if (!stat) {
-        throw new Error("source witness object storage changed during inspection");
+        continue;
       }
       if ((name === "alternates" || name === "http-alternates") && stat.size > 0n) {
         throw new Error("source witness borrows objects; choose an independent complete store");
@@ -363,17 +378,26 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       }
     }
   };
-  walk(join(gitDir, "objects"), 0);
-  return { identity: digest.digest("hex"), objectBytes };
+  walk(objects, 0);
+  const checkStoragePaths = () => {
+    for (const [path, stamp] of watched) {
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if ((current && storageStamp(current)) !== stamp) {
+        throw witnessChanged();
+      }
+    }
+  };
+  return { objectBytes, checkStoragePaths };
 }
 
-async function verifyBlobs(
+async function verifyObjects(
   location: string[],
-  blobs: string[],
+  objects: Map<string, string>,
   deadline: number,
   signal?: AbortSignal,
 ) {
-  if (blobs.length === 0) {
+  const entries = [...objects];
+  if (entries.length === 0) {
     return;
   }
   const abort = new AbortController();
@@ -382,6 +406,7 @@ async function verifyBlobs(
   let index = 0;
   let remaining = 0;
   let bytes = 0;
+  let metadataBytes = 0;
   let hash: Hash | undefined;
   const consume = (chunk: Buffer) => {
     try {
@@ -395,8 +420,8 @@ async function verifyBlobs(
           remaining -= end - offset;
           offset = end;
         } else if (hash) {
-          if (chunk[offset++] !== 10 || hash.digest("hex") !== blobs[index]) {
-            throw new Error("source witness raw blob identity mismatch");
+          if (chunk[offset++] !== 10 || hash.digest("hex") !== entries[index]?.[0]) {
+            throw new Error("source witness raw object identity mismatch");
           }
           hash = undefined;
           index += 1;
@@ -409,16 +434,24 @@ async function verifyBlobs(
             }
             continue;
           }
-          const match = /^([0-9a-f]{40}) blob (0|[1-9][0-9]*)$/u.exec(header);
-          if (!match || match[1] !== blobs[index]) {
-            throw new Error("source witness raw blob is missing or has the wrong type");
+          const match = /^([0-9a-f]{40}) (blob|tree|commit|tag) (0|[1-9][0-9]*)$/u.exec(header);
+          if (!match || match[1] !== entries[index]?.[0] || match[2] !== entries[index]?.[1]) {
+            throw new Error("source witness raw object is missing or has the wrong type");
           }
-          remaining = Number(match[2]);
-          bytes += remaining;
-          if (!Number.isSafeInteger(remaining) || bytes > maxSourceBytes) {
-            throw new Error("source witness raw blobs exceed the verification byte budget");
+          remaining = Number(match[3]);
+          if (match[2] === "blob") {
+            bytes += remaining;
+          } else {
+            metadataBytes += remaining;
           }
-          hash = createHash("sha1").update(`blob ${remaining}\0`);
+          if (
+            !Number.isSafeInteger(remaining) ||
+            bytes > maxSourceBytes ||
+            metadataBytes > maxMetadataBytes
+          ) {
+            throw new Error("source witness raw objects exceed the verification byte budget");
+          }
+          hash = createHash("sha1").update(`${match[2]} ${remaining}\0`);
           header = "";
         }
       }
@@ -441,11 +474,11 @@ async function verifyBlobs(
         child.stdout!.on("data", consume);
         child.stderr!.resume();
         child.stdin!.on("error", () => {});
-        child.stdin!.end(`${blobs.join("\n")}\n`);
+        child.stdin!.end(`${entries.map(([oid]) => oid).join("\n")}\n`);
       },
     });
-    if (status !== 0 || failure || hash || header || index !== blobs.length) {
-      throw failure ?? new Error("source witness did not supply every complete raw blob");
+    if (status !== 0 || failure || hash || header || index !== entries.length) {
+      throw failure ?? new Error("source witness did not supply every complete raw object");
     }
   } catch (error) {
     if (failure && failure !== error) {
@@ -473,6 +506,28 @@ function supportsNoReferences(location: string[], deadline: number) {
   );
 }
 
+function checkGitPolicy(location: string[], deadline: number) {
+  const unsupported = gitRead(
+    location,
+    [
+      "config",
+      "--no-includes",
+      "--get-regexp",
+      "^(include\\.|includeif\\.|extensions\\.refstorage|fsck\\.)",
+    ],
+    deadline,
+    { absent: true },
+  );
+  if (unsupported) {
+    throw new Error(
+      "source witness uses configuration that prevents independent local verification",
+    );
+  }
+  if (gitText(location, ["rev-parse", "--show-object-format"], deadline) !== "sha1") {
+    throw new Error("source witness requires a SHA-1 Git object store");
+  }
+}
+
 export async function verifySourceWitness(params: {
   source: FrozenSource;
   directories?: string[];
@@ -491,49 +546,71 @@ export async function verifySourceWitness(params: {
     const payloadRoot = realpathSync(params.payloadRoot);
     const gitDir = realpathSync(params.witness.gitDir);
     const location = [`--git-dir=${gitDir}`];
-    const before = storageIdentity(gitDir, payloadRoot, refName, started + baseBudgetMs);
+    const before = inspectStorage(gitDir, payloadRoot, refName, started + baseBudgetMs);
     const deadline =
       started +
       Math.min(
         maxBudgetMs,
         baseBudgetMs + Math.ceil((Number(before.objectBytes) / 1024 ** 3) * budgetPerGiBMs),
       );
-    const unsupported = gitRead(
-      location,
-      [
-        "config",
-        "--no-includes",
-        "--get-regexp",
-        "^(include\\.|includeif\\.|extensions\\.refstorage|fsck\\.)",
-      ],
-      deadline,
-      { absent: true },
-    );
-    if (unsupported) {
-      throw new Error(
-        "source witness uses configuration that prevents independent local verification",
-      );
-    }
-    if (gitText(location, ["rev-parse", "--show-object-format"], deadline) !== "sha1") {
-      throw new Error("source witness requires a SHA-1 Git object store");
-    }
+    checkGitPolicy(location, deadline);
     const ref = resolveRef(location, refName, deadline);
     gitRead(location, ["merge-base", "--is-ancestor", commit, ref.commit], deadline);
     const noReferences = supportsNoReferences(location, deadline);
-    gitRead(
-      location,
-      [
-        "fsck",
-        "--connectivity-only",
-        "--no-dangling",
-        "--no-reflogs",
-        "--no-progress",
-        ...(noReferences ? ["--no-references"] : []),
-        ref.oid,
-      ],
-      deadline,
-      { quiet: true, failure: fsckFailure },
-    );
+    const invalidated = new AbortController();
+    const signal = params.signal
+      ? AbortSignal.any([params.signal, invalidated.signal])
+      : invalidated.signal;
+    const monitor = setInterval(() => {
+      try {
+        before.checkStoragePaths();
+      } catch (error) {
+        invalidated.abort(error);
+      }
+    }, 2_000);
+    monitor.unref();
+    let fsckStatus: number;
+    try {
+      before.checkStoragePaths();
+      fsckStatus = await runManagedCommand({
+        bin: "git",
+        args: [
+          ...gitOptions,
+          ...location,
+          "fsck",
+          "--connectivity-only",
+          "--no-dangling",
+          "--no-reflogs",
+          "--no-progress",
+          ...(noReferences ? ["--no-references"] : []),
+          ref.oid,
+        ],
+        env: gitEnvironment(),
+        stdio: "ignore",
+        timeoutMs: remainingTime(deadline),
+        signal,
+        requireProcessTreeExit: true,
+      });
+    } catch (error) {
+      if (!hasUnjoinedWork(error)) {
+        if (!params.signal?.aborted) {
+          invalidated.signal.throwIfAborted();
+        }
+        if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+          throw workBudgetExceeded();
+        }
+      }
+      throw error;
+    } finally {
+      clearInterval(monitor);
+    }
+    signal.throwIfAborted();
+    before.checkStoragePaths();
+    if (fsckStatus !== 0) {
+      throw new Error(
+        fsckFailure(fsckStatus) ?? "source witness Git fsck could not verify local objects",
+      );
+    }
     const listing = gitRead(
       location,
       ["ls-tree", "-r", "-t", "-z", "--full-tree", commit],
@@ -569,27 +646,86 @@ export async function verifySourceWitness(params: {
         throw new Error(`source witness does not preserve deletion of ${JSON.stringify(path)}`);
       }
     }
-    await verifyBlobs(
-      location,
-      [...new Set(params.source.files.map((entry) => entry.blob))],
-      deadline,
-      params.signal,
+    const objects = new Map<string, string>([
+      [commit, "commit"],
+      [ref.commit, "commit"],
+    ]);
+    objects.set(gitText(location, ["rev-parse", "--verify", `${commit}^{tree}`], deadline), "tree");
+    for (const entry of entries.values()) {
+      if (entry.mode === "040000") {
+        objects.set(entry.blob, "tree");
+      }
+    }
+    for (const entry of params.source.files) {
+      objects.set(entry.blob, "blob");
+    }
+    if (commit !== ref.commit) {
+      const ancestry = gitText(
+        location,
+        ["rev-list", "--ancestry-path", `${commit}..${ref.commit}`],
+        deadline,
+      );
+      for (const oid of ancestry.split("\n")) {
+        if (!objectId.test(oid)) {
+          throw new Error("source witness ancestry has an invalid object identity");
+        }
+        objects.set(oid, "commit");
+      }
+    }
+    let tagged = ref.oid;
+    while (tagged !== ref.commit) {
+      if (objects.has(tagged)) {
+        throw new Error("source witness has cyclic tag objects");
+      }
+      objects.set(tagged, "tag");
+      const tag = gitRead(location, ["cat-file", "tag", tagged], deadline)!;
+      const target = /^object ([0-9a-f]{40})\n/u.exec(tag.toString("utf8"))?.[1];
+      if (!target) {
+        throw new Error("source witness tag has an invalid object identity");
+      }
+      tagged = target;
+    }
+    const expectedObjects = Buffer.from(
+      [...objects].map(([oid, type]) => `${oid} ${type}\n`).join(""),
     );
-    const revalidate = () => {
+    const objectInput = Buffer.from([...objects.keys()].join("\n") + "\n");
+    const assertCurrent = () => {
       params.signal?.throwIfAborted();
       const revalidationDeadline = Date.now() + baseBudgetMs;
-      const currentStorage = storageIdentity(gitDir, payloadRoot, refName, revalidationDeadline);
+      before.checkStoragePaths();
+      inspectStorage(gitDir, payloadRoot, refName, revalidationDeadline);
+      checkGitPolicy(location, revalidationDeadline);
       const after = resolveRef(location, refName, revalidationDeadline);
-      if (
-        currentStorage.identity !== before.identity ||
-        after.oid !== ref.oid ||
-        after.commit !== ref.commit
-      ) {
-        throw new Error("source witness changed while preservation was being verified");
+      if (after.oid !== ref.oid || after.commit !== ref.commit) {
+        throw witnessChanged();
+      }
+      const available = gitRead(
+        location,
+        ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        revalidationDeadline,
+        { input: objectInput },
+      );
+      if (!available?.equals(expectedObjects)) {
+        throw new Error("source witness no longer retains every required object");
       }
     };
-    revalidate();
-    return { ok: true, witness: { gitDir, ref: refName, commit }, revalidate };
+    const revalidate = async () => {
+      assertCurrent();
+      await verifyObjects(
+        location,
+        objects,
+        Date.now() +
+          Math.min(
+            maxBudgetMs,
+            baseBudgetMs + Math.ceil((Number(before.objectBytes) / 1024 ** 3) * budgetPerGiBMs),
+          ),
+        params.signal,
+      );
+      assertCurrent();
+    };
+    await verifyObjects(location, objects, deadline, params.signal);
+    assertCurrent();
+    return { ok: true, witness: { gitDir, ref: refName, commit }, revalidate, assertCurrent };
   } catch (error) {
     return {
       ok: false,

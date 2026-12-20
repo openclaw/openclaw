@@ -13,6 +13,7 @@ export function createSessionActorResidency() {
   >();
   let residentBytes = 0;
   let oversizedKey: string | undefined;
+  let measuring: NodeJS.Immediate | undefined;
   const drop = (key: string) => {
     residentBytes -= residents.get(key)?.bytes ?? 0;
     residents.delete(key);
@@ -31,6 +32,48 @@ export function createSessionActorResidency() {
     oversizedKey = key;
     return 0;
   };
+  const evict = () => {
+    for (const oldest of residents.keys()) {
+      if (
+        residents.size <= MAX_RESIDENT_SESSIONS &&
+        (residents.size <= 1 || residentBytes <= MAX_RESIDENT_BYTES)
+      ) {
+        break;
+      }
+      if (oldest !== oversizedKey || residents.size > MAX_RESIDENT_SESSIONS) {
+        drop(oldest);
+      }
+    }
+  };
+  const measurePending = () => {
+    if (measuring) {
+      clearImmediate(measuring);
+      measuring = undefined;
+    }
+    if (residents.size <= 1) {
+      return;
+    }
+    for (const [key, resident] of residents) {
+      if (resident.bytes === undefined) {
+        resident.bytes = measure(key, resident.state);
+        residentBytes += resident.bytes;
+      }
+    }
+    evict();
+  };
+  const install = (state: SessionActorStoredState) => {
+    const key = state.hot.target.sessionKey;
+    const oversized = oversizedKey === key;
+    drop(key);
+    retainSessionActorTranscriptWindow(state);
+    state.transcript.contextMetadata = projectSessionActorContextMetadata(state);
+    state.transcript.payloads = new Map();
+    if (oversized) {
+      oversizedKey = key;
+    }
+    residents.set(key, { state, bytes: oversized ? 0 : undefined });
+    evict();
+  };
   return {
     get: (key: string) => residents.get(key)?.state,
     touch(key: string) {
@@ -40,39 +83,20 @@ export function createSessionActorResidency() {
     },
     drop,
     remember(state: SessionActorStoredState) {
-      const key = state.hot.target.sessionKey;
-      const oversized = oversizedKey === key;
-      drop(key);
-      retainSessionActorTranscriptWindow(state);
-      state.transcript.contextMetadata = projectSessionActorContextMetadata(state);
-      state.transcript.payloads = new Map();
-      if (residents.size === 1) {
-        for (const [residentKey, resident] of residents) {
-          if (resident.bytes === undefined) {
-            resident.bytes = measure(residentKey, resident.state);
-            residentBytes += resident.bytes;
-          }
-        }
-      }
-      const bytes = oversized ? 0 : residents.size === 0 ? undefined : measure(key, state);
-      if (oversized) {
-        oversizedKey = key;
-      }
-      residents.set(key, { state, bytes });
-      residentBytes += bytes ?? 0;
-      for (const oldest of residents.keys()) {
-        if (
-          residents.size <= MAX_RESIDENT_SESSIONS &&
-          (residents.size <= 1 || residentBytes <= MAX_RESIDENT_BYTES)
-        ) {
-          break;
-        }
-        if (oldest !== oversizedKey || residents.size > MAX_RESIDENT_SESSIONS) {
-          drop(oldest);
-        }
+      install(state);
+      measurePending();
+    },
+    rememberCommitted(state: SessionActorStoredState) {
+      install(state);
+      if (residents.size > 1) {
+        measuring ??= setImmediate(measurePending);
       }
     },
     clear() {
+      if (measuring) {
+        clearImmediate(measuring);
+        measuring = undefined;
+      }
       residents.clear();
       residentBytes = 0;
       oversizedKey = undefined;

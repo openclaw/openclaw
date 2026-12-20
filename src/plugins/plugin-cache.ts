@@ -106,6 +106,12 @@ export function getPluginCacheRetirementSignal(cache: PluginCache): AbortSignal 
   return getPluginCacheRetainers(cache).controller.signal;
 }
 
+export function assertPluginCacheCurrent(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new PluginInventoryRetiredError();
+  }
+}
+
 export function retainPluginCache(cache: PluginCache): () => void {
   const retained = getPluginCacheRetainers(cache);
   if (cache.retirement || retained.retirement) {
@@ -183,12 +189,18 @@ export function invalidatePluginCacheMetadata(cache: PluginCache): void {
   cache.dependencyStatus = new WeakMap();
 }
 
-export function createPluginCache(options: { kind?: PluginCache["kind"] } = {}): PluginCache {
+export function createPluginCache(
+  options: {
+    kind?: PluginCache["kind"];
+    discoveryPermissionPolicy?: PluginCache["discoveryPermissionPolicy"];
+  } = {},
+): PluginCache {
   return {
     async [Symbol.asyncDispose]() {
       await retirePluginCache(this);
     },
     kind: options.kind ?? "operation",
+    discoveryPermissionPolicy: options.discoveryPermissionPolicy ?? "repair",
     roots: new Map(),
     rootAliases: new Map(),
     sdk: createPluginCacheSdk(),
@@ -252,14 +264,14 @@ export async function preparePluginCacheFact<T>(
   read: () => Promise<T>,
 ): Promise<{ value: T; assertCurrent: () => void }> {
   const signal = getPluginCacheRetirementSignal(owner);
-  signal.throwIfAborted();
+  assertPluginCacheCurrent(signal);
   let current = facts.get(key);
   if (!current) {
     const reading = read();
     const pending: { pending: Promise<{ value: T }> } = {
       pending: reading
         .then((value) => {
-          signal.throwIfAborted();
+          assertPluginCacheCurrent(signal);
           const published = facts.get(key);
           if (published && "value" in published) {
             return published;
@@ -282,7 +294,7 @@ export async function preparePluginCacheFact<T>(
   }
   const ready = "pending" in current ? await current.pending : current;
   const assertCurrent = () => {
-    signal.throwIfAborted();
+    assertPluginCacheCurrent(signal);
   };
   assertCurrent();
   return { value: ready.value, assertCurrent };

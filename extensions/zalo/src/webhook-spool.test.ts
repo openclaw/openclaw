@@ -66,7 +66,7 @@ async function expectShutdownWaits(
   expect(stopped).toHaveBeenCalledTimes(1);
 }
 
-function rawEvent(params?: Parameters<typeof createZaloWebhookTestEvent>[0]): string {
+function rawEvent(params: Parameters<typeof createZaloWebhookTestEvent>[0]): string {
   return JSON.stringify(createZaloWebhookTestEvent(params));
 }
 

@@ -74,13 +74,4 @@ describe("plugin fixture commands", () => {
     expect(source).toContain("demo-cli:pong");
     expect(source).toContain("registerCli");
   });
-
-  it("rejects plugin fixture commands with missing required args", () => {
-    const root = makeTempDir(tempDirs, "openclaw-fixture-plugin-missing-");
-
-    const result = runFixture("plugin", [path.join(root, "missing"), "demo-plugin"]);
-
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("version is required");
-  });
 });

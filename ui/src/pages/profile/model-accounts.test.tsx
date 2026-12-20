@@ -123,13 +123,18 @@ async function mount(
       selfUser: { id: "profile-1", name: "Ada" },
     }),
   );
+  let reconnect: string | undefined;
+  const replace = vi.fn(() => {
+    reconnect = undefined;
+  });
   const provider = createSolidApplicationContextProvider({
     gateway,
+    replace,
   } as unknown as ApplicationContext);
   let profileId = "profile-1";
   let pageRefresh = () => {};
   const target: ModelAccountsTargetSource = {
-    read: () => ({ gateway: gateway.snapshot, identityId: "profile-1", profileId }),
+    read: () => ({ gateway: gateway.snapshot, identityId: "profile-1", profileId, reconnect }),
     subscribe: (listener) => gateway.subscribe(listener),
     subscribeRefresh: (listener) => {
       pageRefresh = listener;
@@ -154,6 +159,11 @@ async function mount(
     queryAll: (selector: string) => accounts.querySelectorAll(selector),
     button,
     refresh: () => pageRefresh(),
+    reconnect(providerId: string) {
+      reconnect = providerId;
+      publish(gateway.snapshot);
+    },
+    replace,
     accountPicker,
     accountTrigger,
     current: () => accountTrigger().textContent,
@@ -635,6 +645,29 @@ it("offers a new account chooser when the Gateway reports the attempt unavailabl
   expect(h.calls("users.authConnect.start")).toHaveLength(1);
 });
 
+it.each(["cancel", "expire"])(
+  "opens the requested provider after the active sign-in ends by %s",
+  async (outcome) => {
+    const h = await mount(async () =>
+      outcome === "cancel" ? { status: "cancelled" } : { status: "expired" },
+    );
+    await h.start();
+    h.reconnect("xai");
+    expect(h.query(ui.flow)).not.toBeNull();
+    expect(h.replace).not.toHaveBeenCalled();
+    if (outcome === "cancel") {
+      h.button(auth("connect-cancel")).click();
+    } else {
+      await advance(2_000);
+    }
+    await waitForSolid(() =>
+      expect(h.query(auth("provider .picker-select__trigger"))?.textContent).toContain("Grok"),
+    );
+    expect(h.replace).toHaveBeenCalledOnce();
+    expect(h.calls("users.authConnect.start")).toHaveLength(1);
+  },
+);
+
 it("waits for cancellation and ignores a late completion from the cancelled attempt", async () => {
   const completion = createDeferred<UsersAuthConnectStatusResult>();
   const cancellation = createDeferred<UsersAuthConnectStatusResult>();
@@ -734,6 +767,26 @@ it("keeps repeated failed status checks retryable and retains the answer while c
   completion.resolve(connected);
   await waitForSolid(() => expect(h.text()).toContain(personal.label));
   expect(h.query(ui.alert)).toBeNull();
+});
+
+it("reports that sign-in is still pending when there is no current step", async () => {
+  const detail = "This step has changed.";
+  const h = await mount(
+    async (method) => {
+      if (method === "users.authConnect.status") {
+        return { status: "pending" };
+      }
+      expect(method).toBe("users.authConnect.answer");
+      return { status: "pending", error: detail };
+    },
+    { step: { id: "note", type: "note", message: "Fixture checkpoint" } },
+  );
+  await h.start();
+  h.button(".wizard-step__actions button.primary").click();
+  await waitForSolid(() => expect(h.error()).toBe(`Sign-in is still in progress. ${detail}`));
+  h.expectCall("users.authConnect.answer", { connectId: "connect-1", stepId: "note" });
+  expect(h.query(ui.flow)?.textContent).toContain(t("common.loading"));
+  expect(h.query(ui.answer)).toBeNull();
 });
 
 it("adds a catalog-provided account through its masked auth step without provider-specific controls", async () => {

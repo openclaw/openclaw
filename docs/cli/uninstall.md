@@ -68,9 +68,17 @@ Uninstall reports each requested scope and exits nonzero if any requested cleanu
 
 - Run `openclaw backup create` first for a restorable snapshot before removing
   state or workspaces.
+- Workspace-only removal preserves credentials and session stores. If a retained
+  storage or plugin-discovery path cannot be verified, follow the [same-path recovery steps](/install/uninstall#workspace-only-removal)
+  before retrying; do not substitute a different credential file.
 - Before removing state, `--state` requires exclusive state ownership. If an
   unmanaged or externally supervised Gateway is still running, uninstall
   refuses and asks you to stop it first.
+- On macOS, `--state` keeps the Gateway service and the files OpenClaw needs
+  to remove it. Run `openclaw uninstall --service` to remove both.
+  Running these commands separately keeps the CLI installed by OpenClaw.app,
+  a managed release, or a temporary runner such as `npx`.
+  See [Remove the CLI](/install/uninstall#remove-the-cli).
 - `--state` preserves configured and built-in default workspace directories
   unless `--workspace` is also selected.
 - `--state` has no separate cleanup target for update recovery captures. In the

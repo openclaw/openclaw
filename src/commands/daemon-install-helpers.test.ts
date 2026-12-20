@@ -1063,6 +1063,6 @@ it("returns platform-specific gateway install hints", () => {
   expect(gatewayInstallErrorHint("win32")).toContain("Startup-folder login item");
   expect(gatewayInstallErrorHint("win32")).toContain("elevated PowerShell");
   expect(gatewayInstallErrorHint("linux")).toMatch(
-    /(?:openclaw|openclaw)( --profile isolated)? gateway install/,
+    /openclaw( --profile isolated)? gateway install/,
   );
 });

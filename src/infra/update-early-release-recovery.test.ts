@@ -114,6 +114,7 @@ function install(supervisor: "systemd" | "launchd" = "systemd") {
 
 posix("keeps the built release and starts the runner as a transient user service", async () => {
   const fx = install();
+  fx.deps.env.XDG_CONFIG_HOME = "relative-config";
   const result = await startEarlyGitReleaseRecovery(fx.change, fx.deps);
 
   const job = {

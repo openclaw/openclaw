@@ -1,12 +1,17 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.js";
+import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "../../scripts/lib/package-lifecycle-marker.mjs";
+import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { UpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { resolveBundledNpmCommand } from "../infra/npm-command.js";
 import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
@@ -21,6 +26,8 @@ import {
   useNodeUpdateRuntime,
   writeNodeUpdateCandidate,
 } from "./auto-update.test-support.js";
+
+type CommandOptions = Parameters<typeof import("../process/exec.js").runCommandWithTimeout>[1];
 
 const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
@@ -93,22 +100,11 @@ beforeEach(() => {
   mocks.resolve.mockResolvedValue({ ok: true, metadata });
   mocks.pack.mockImplementation(async ({ cwd }: { cwd: string }) => {
     const archivePath = path.join(cwd, "openclaw.tgz");
-    await fs.writeFile(archivePath, "synthetic npm archive");
+    await writeCandidate(path.join(cwd, "package"));
+    await promisify(execFile)("tar", ["-czf", "openclaw.tgz", "package"], { cwd });
     return { ok: true, archivePath, metadata };
   });
-  mocks.command.mockImplementation(async (argv: string[]) => {
-    if (argv.at(-1) === "--version") {
-      return commandResult("12.0.0\n");
-    }
-    const prefixIndex = argv.indexOf("--prefix");
-    const prefix = argv[prefixIndex + 1];
-    if (argv.includes("i") && prefixIndex >= 0 && prefix) {
-      const layout = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
-      await writeCandidate(path.join(layout.globalRoot, "openclaw"));
-      return commandResult("installed");
-    }
-    throw new Error(`Unexpected external command: ${argv.join(" ")}`);
-  });
+  mocks.command.mockRejectedValue(new Error("Unexpected external command"));
 });
 describe("candidate node runtime and database compatibility", () => {
   useNodeUpdateRuntime();
@@ -385,8 +381,20 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("private node runtime installation", () => {
   useNodeUpdateRuntime("node");
+  const node = requireNodeTool("node");
+  beforeEach(async () => {
+    const { runCommandWithTimeout } =
+      await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
+    mocks.command.mockImplementation((argv: string[], options: CommandOptions) =>
+      runCommandWithTimeout(
+        argv[0] === "npm" ? resolveBundledNpmCommand(argv.slice(1)) : argv,
+        options,
+      ),
+    );
+    Object.defineProperty(process, "execPath", { value: node });
+  });
 
-  it("installs a verified generation without changing the global runtime or live state", async () => {
+  it("unpacks a verified generation once without changing the global runtime or live state", async () => {
     const directory = tempDirs.make("openclaw-node-install-");
     const globalPrefix = path.join(directory, "global");
     const globalRoot = path.join(
@@ -395,8 +403,20 @@ describe("private node runtime installation", () => {
     );
     await writeCandidate(globalRoot, "2026.9.17");
     vi.stubEnv("npm_config_prefix", globalPrefix);
+    const archiveOpens = path.join(directory, "archive-opens");
+    const countOpens = path.join(directory, "count-opens.cjs");
+    await fs.writeFile(
+      countOpens,
+      `const fs = require("node:fs"); const open = fs.open;
+       fs.open = (file, ...rest) => {
+         if (String(file).endsWith(".tgz")) fs.appendFileSync(${JSON.stringify(archiveOpens)}, "x");
+         return open(file, ...rest);
+       };`,
+    );
+    vi.stubEnv("NODE_OPTIONS", `--no-deprecation --require=${JSON.stringify(countOpens)}`);
     const stateDir = path.join(directory, "state");
     const candidate = await prepare(stateDir);
+    expect(await fs.readFile(archiveOpens, "utf8")).toBe("x");
 
     expect(candidate.runtimeRoot.startsWith(path.join(stateDir, "node-runtime", "releases"))).toBe(
       true,
@@ -405,9 +425,9 @@ describe("private node runtime installation", () => {
     expect(await readPackage(candidate.packageRoot)).toMatchObject({ version: VERSION });
     expect(await readPackage(globalRoot)).toMatchObject({ version: "2026.9.17" });
     await expectAbsent(path.join(stateDir, "state", "openclaw.sqlite"));
-    const install = mocks.command.mock.calls.find(([argv]) => argv.includes("i"));
-    expect(install?.[1].env.OPENCLAW_STATE_DIR).not.toBe(stateDir);
-    expect(install?.[1].env.OPENCLAW_CONFIG_PATH).toContain("openclaw-node-update-");
+    const env = mocks.command.mock.calls.find(([argv]) => argv.includes("install"))?.[1].baseEnv;
+    expect(env.OPENCLAW_STATE_DIR).not.toBe(stateDir);
+    expect(env.OPENCLAW_CONFIG_PATH).toContain("openclaw-node-update-");
 
     mocks.pack.mockClear();
     mocks.command.mockClear();
@@ -464,6 +484,67 @@ describe("private node runtime installation", () => {
     },
   );
 
+  it.each([
+    { ignoreScripts: "true", ran: false },
+    { ignoreScripts: "false", ran: true },
+  ])("honors npm ignore-scripts=$ignoreScripts", async ({ ignoreScripts, ran }) => {
+    const directory = tempDirs.make("openclaw-node-scripts-");
+    const trace = path.join(directory, "hook-ran");
+    const ownScripts = path.join(directory, "own-scripts");
+    vi.stubEnv("npm_config_ignore_scripts", ignoreScripts);
+    mocks.pack.mockImplementation(async ({ cwd }: { cwd: string }) => {
+      const packageRoot = path.join(cwd, "package");
+      await writeCandidate(packageRoot);
+      const manifest = await readPackage(packageRoot);
+      await fs.writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ ...Object(manifest), scripts: { postinstall: "node hook.cjs" } }),
+      );
+      await fs.writeFile(
+        path.join(packageRoot, "hook.cjs"),
+        `require("node:fs").writeFileSync(${JSON.stringify(trace)}, "");`,
+      );
+      await fs.writeFile(path.join(packageRoot, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH), "");
+      await fs.mkdir(path.join(packageRoot, "scripts"));
+      for (const name of ["preinstall-package-manager-warning", "postinstall-bundled-plugins"]) {
+        await fs.writeFile(
+          path.join(packageRoot, "scripts", `${name}.mjs`),
+          `import { appendFileSync } from "node:fs";
+           appendFileSync(${JSON.stringify(ownScripts)}, process.env.OPENCLAW_STATE_DIR + "\\n");`,
+        );
+      }
+      await promisify(execFile)("tar", ["-czf", "openclaw.tgz", "package"], { cwd });
+      return { ok: true, archivePath: path.join(cwd, "openclaw.tgz"), metadata };
+    });
+    const stateDir = path.join(directory, "state");
+    const candidate = await prepare(stateDir);
+    expect(candidate.warnings).toBeUndefined();
+    expect((await fs.readdir(directory)).includes("hook-ran")).toBe(ran);
+    const scriptStateDirs = (await fs.readFile(ownScripts, "utf8")).trim().split("\n");
+    expect(scriptStateDirs).toHaveLength(2);
+    expect(scriptStateDirs).not.toContain(stateDir);
+    await expectAbsent(path.join(candidate.packageRoot, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH));
+  });
+
+  it("fails the update when package preparation refuses Windows npm", async () => {
+    const run = mocks.command.getMockImplementation();
+    const pack = mocks.pack.getMockImplementation();
+    const { platform } = process;
+    mocks.pack.mockImplementation(async (params: unknown) => {
+      const packed = await pack?.(params);
+      Object.defineProperty(process, "platform", { value: "win32" });
+      return packed;
+    });
+    mocks.command.mockImplementation(async (argv: string[], options: unknown) => {
+      Object.defineProperty(process, "platform", { value: platform });
+      return argv.at(-1) === "--version" ? commandResult("12.0.1") : await run?.(argv, options);
+    });
+    await expect(prepare(tempDirs.make("openclaw-node-refused-"))).rejects.toThrow(
+      "npm 12.0.1 on Windows",
+    );
+    expect(mocks.command.mock.calls.some(([argv]) => argv.includes("-g"))).toBe(false);
+  });
+
   it("leaves the current selection and old runtime intact when npm fails", async () => {
     const stateDir = tempDirs.make("openclaw-node-install-failure-");
     const runtimeDir = path.join(stateDir, "node-runtime");
@@ -477,7 +558,7 @@ describe("private node runtime installation", () => {
     );
     mocks.command.mockImplementation(async (argv: string[]) =>
       argv.at(-1) === "--version"
-        ? commandResult("12.0.0")
+        ? commandResult("12.1.0")
         : commandResult("", 1, "registry offline"),
     );
 

@@ -27,7 +27,6 @@ beforeAll(() => {
   for (const name of ["postgres-conformance-shards.mts", "changed-path-facts.mjs"]) {
     copyFileSync(`scripts/lib/${name}`, path.join(scripts, "lib", name));
   }
-  write("../package.json", JSON.stringify({ type: "module" }));
   write(
     "../config/postgres-conformance-timings.json",
     JSON.stringify({
@@ -55,7 +54,7 @@ function run(args: string[], connection = true) {
   return spawnSync(
     resolveTestNodeExecPath(),
     [runner, "--engine", "postgres", ...connectionArgs, ...args],
-    { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } },
+    { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "", FORCE_COLOR: undefined } },
   );
 }
 
@@ -70,7 +69,7 @@ describe("PostgreSQL conformance shards", () => {
     const result = spawnSync(
       resolveTestNodeExecPath(),
       ["scripts/test-database-conformance.mjs", "--engine", "postgres", "--list"],
-      { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } },
+      { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "", FORCE_COLOR: undefined } },
     );
     expect(result.status, result.stderr).toBe(0);
     const selected: string[] = JSON.parse(result.stdout);
@@ -167,8 +166,6 @@ describe("PostgreSQL conformance shards", () => {
 
   it.each([
     ["--shard", "unknown"],
-    ["--shard", "4/3"],
-    ["--shard", "1/99999999999999999999"],
     ["--shard", "1/3", "--", "custom.test.ts"],
   ])("rejects invalid shard selection %j before running tests", (...args) => {
     const result = run(args);

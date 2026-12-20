@@ -800,6 +800,7 @@ it("reuses only a bare, unchanged database from an earlier Doctor observation", 
   expect(observe()).toBe(original.size * 2);
   fs.copyFileSync(file, file + ".new");
   fs.renameSync(file + ".new", file);
+  fs.utimesSync(file, 1, 1);
   expect(observe()).toBe(original.size * 2);
   const db = new DatabaseSync(file);
   db.exec("UPDATE receipt SET value='after!'");

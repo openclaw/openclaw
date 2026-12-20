@@ -9,8 +9,22 @@ import { resolveNodeRuntimeExecutable } from "../../src/infra/node-runtime-execu
 import { resolveRuntimeToolingEntrypointUrl } from "../../src/infra/runtime-process-manifest.ts";
 import { createSourceTermMatcher } from "./test-source-term-matcher.mts";
 
-type SourceFile = { file: string; parseImports: boolean };
-export type SourceScan = { files: SourceFile[]; terms: string[]; matchingOnly: boolean };
+type SourceFile =
+  | { file: string; parseImports: boolean; classifyKnownImports?: never }
+  | { file: string; parseImports?: never; classifyKnownImports: string[] };
+export type SourceScan = {
+  files: SourceFile[];
+  terms: string[];
+  matchingOnly: boolean;
+  classifyTypes?: boolean;
+};
+type ImportFacts = {
+  imports: string[];
+  typeOnlyImports: string[];
+  pendingTypeOnlyImports?: "all" | string[];
+  mocks: string[];
+  workerExports: [string, string][];
+};
 const MAX_SCAN_WORKERS = 8;
 const MIN_FILES_PER_SCAN_WORKER = 256;
 type SourceToken = { value: string; literal?: boolean; statementEnd?: boolean; end?: number };
@@ -401,7 +415,7 @@ export function readTestSelectorImportNames(source: string): Map<string, string[
     parsed.possibleJsx ||
     hasUnparsedIdentifierTokens(parsed.tokens)
   ) {
-    const specifiers = new Set(importFacts(source, false).imports);
+    const specifiers = new Set(importFacts(source, "skip").imports);
     for (const match of source.matchAll(CONSERVATIVE_IMPORT_PATTERN)) {
       const specifier = match[1] ?? match[2] ?? match[3]?.replace(/[?#].*$/u, "");
       if (specifier) {
@@ -655,7 +669,7 @@ export function readRuntimeWorkerDescriptorReads(source: string): Map<string, st
     reads.set(specifier, paths);
   };
   if (uncertain || possibleJsx || hasUnparsedIdentifierTokens(tokens)) {
-    for (const specifier of importFacts(source, false).imports) {
+    for (const specifier of importFacts(source, "skip").imports) {
       add(specifier, "*");
     }
     for (const match of source.matchAll(CONSERVATIVE_IMPORT_PATTERN)) {
@@ -848,23 +862,33 @@ function leadingTypeOnlyImports(source: string, tokens: SourceToken[]): string[]
   try {
     const prefix = source.slice(0, end);
     const runtime = new Set(
-      importFacts(nodeModule.stripTypeScriptTypes(prefix, { mode: "strip" }), false).imports,
+      importFacts(nodeModule.stripTypeScriptTypes(prefix, { mode: "strip" }), "skip").imports,
     );
-    return importFacts(prefix, false).imports.filter((specifier) => !runtime.has(specifier));
+    return importFacts(prefix, "skip").imports.filter((specifier) => !runtime.has(specifier));
   } catch {
     return [];
   }
 }
 
+function classifyKnownImports(source: string, candidates: string[], preparedSource?: string) {
+  if (candidates.length === 0) {
+    return [];
+  }
+  let runtimeSource: string;
+  try {
+    runtimeSource = preparedSource ?? nodeModule.stripTypeScriptTypes(source, { mode: "strip" });
+  } catch {
+    return [];
+  }
+  const runtime = new Set(importFacts(runtimeSource, "skip").imports);
+  return candidates.filter((specifier) => !runtime.has(specifier));
+}
+
 function importFacts(
   source: string,
-  classifyTypes = true,
-): {
-  imports: string[];
-  typeOnlyImports: string[];
-  mocks: string[];
-  workerExports: [string, string][];
-} {
+  typeOnlyMode: "eager" | "defer" | "skip" = "eager",
+): ImportFacts {
+  const classifyTypes = typeOnlyMode !== "skip";
   const { tokens, uncertain, possibleJsx } = sourceTokens(source);
   const mocks = mockSpecifiers(tokens);
   if (uncertain || possibleJsx || hasUnparsedIdentifierTokens(tokens)) {
@@ -982,20 +1006,18 @@ function importFacts(
       workerExports: workers.workerExports,
     };
   }
-  try {
-    runtimeSource ??= nodeModule.stripTypeScriptTypes(source, { mode: "strip" });
-  } catch {
+  if (typeOnlyMode === "defer" && !possibleJsx) {
     return {
       imports: [...imports],
       typeOnlyImports: [],
+      pendingTypeOnlyImports: "all",
       mocks,
       workerExports: workers.workerExports,
     };
   }
-  const runtime = new Set(importFacts(runtimeSource, false).imports);
   return {
     imports: [...imports],
-    typeOnlyImports: [...imports].filter((specifier) => !runtime.has(specifier)),
+    typeOnlyImports: classifyKnownImports(source, [...imports], runtimeSource),
     mocks,
     workerExports: workers.workerExports,
   };
@@ -1141,11 +1163,20 @@ function parseFacts(value: unknown) {
     throw new Error("Invalid runtime worker exports in test selector source scan");
   }
   const workerExports: [string, string][] = exported.map((entry) => [entry[0], entry[1]]);
+  const imports = parseStrings(value.imports);
   return {
     workerExports,
-    imports: parseStrings(value.imports),
+    imports,
     mocks: parseStrings(value.mocks),
     typeOnlyImports: parseStrings(value.typeOnlyImports),
+    ...("pendingTypeOnlyImports" in value
+      ? {
+          pendingTypeOnlyImports:
+            value.pendingTypeOnlyImports === "all"
+              ? [...imports]
+              : parseStrings(value.pendingTypeOnlyImports),
+        }
+      : {}),
     matches: parseStrings(value.matches),
     references: parseStrings(value.references),
   };
@@ -1156,7 +1187,7 @@ export function readTestSelectorSourceFacts(
   files: SourceFile[],
   terms: string[],
   maxBuffer: number,
-  options: { matchingOnly?: boolean } = {},
+  options: { matchingOnly?: boolean; classifyTypes?: boolean } = {},
 ) {
   if (files.length === 0) {
     return [];
@@ -1175,6 +1206,7 @@ export function readTestSelectorSourceFacts(
         files,
         terms,
         matchingOnly: options.matchingOnly === true,
+        classifyTypes: options.classifyTypes !== false,
         singleThreaded,
       }),
       encoding: "utf8",
@@ -1225,10 +1257,17 @@ async function readSourceFacts() {
       !value ||
       typeof value !== "object" ||
       !("file" in value) ||
-      typeof value.file !== "string" ||
-      !("parseImports" in value) ||
-      typeof value.parseImports !== "boolean"
+      typeof value.file !== "string"
     ) {
+      throw new Error("Invalid test selector source scan file");
+    }
+    if ("classifyKnownImports" in value) {
+      if ("parseImports" in value) {
+        throw new Error("Invalid test selector source scan file");
+      }
+      return { file: value.file, classifyKnownImports: parseStrings(value.classifyKnownImports) };
+    }
+    if (!("parseImports" in value) || typeof value.parseImports !== "boolean") {
       throw new Error("Invalid test selector source scan file");
     }
     return { file: value.file, parseImports: value.parseImports };
@@ -1237,6 +1276,7 @@ async function readSourceFacts() {
     files,
     terms: parseStrings(request.terms),
     matchingOnly: "matchingOnly" in request && request.matchingOnly === true,
+    classifyTypes: !("classifyTypes" in request) || request.classifyTypes !== false,
   };
   const workerCount =
     "singleThreaded" in request && request.singleThreaded === true
@@ -1288,9 +1328,18 @@ async function scanSourceFactsInWorkers(scan: SourceScan, count: number) {
   return scan.files.map((_file, index) => rows[index % count]![Math.floor(index / count)]);
 }
 
-export async function scanSourceFacts({ files, terms, matchingOnly }: SourceScan) {
+export async function scanSourceFacts({
+  files,
+  terms,
+  matchingOnly,
+  classifyTypes = true,
+}: SourceScan) {
   const matchTerms = createSourceTermMatcher(terms);
-  const readFacts = async ({ file, parseImports }: SourceFile) => {
+  const readFacts = async ({
+    file,
+    parseImports,
+    classifyKnownImports: knownImports,
+  }: SourceFile) => {
     let source: string;
     try {
       source = await readFile(file, "utf8");
@@ -1301,15 +1350,30 @@ export async function scanSourceFacts({ files, terms, matchingOnly }: SourceScan
     if (matchingOnly && matches.length === 0) {
       return null;
     }
-    const facts = parseImports
-      ? importFacts(source)
-      : { imports: [], typeOnlyImports: [], mocks: [], workerExports: [] };
+    const facts: ImportFacts = knownImports
+      ? {
+          imports: [],
+          typeOnlyImports: classifyKnownImports(source, knownImports),
+          mocks: [],
+          workerExports: [],
+        }
+      : parseImports
+        ? importFacts(source, classifyTypes ? "eager" : "defer")
+        : { imports: [], typeOnlyImports: [], mocks: [], workerExports: [] };
     if (parseImports) {
-      const configured = new Set(configuredRuntimeImports(source, file));
-      facts.imports = [...new Set([...facts.imports, ...configured])];
-      facts.typeOnlyImports = facts.typeOnlyImports.filter(
-        (specifier) => !configured.has(specifier),
-      );
+      const configured = configuredRuntimeImports(source, file);
+      if (configured.length > 0) {
+        const runtimeImports = new Set(configured);
+        facts.imports = [...new Set([...facts.imports, ...configured])];
+        facts.typeOnlyImports = facts.typeOnlyImports.filter(
+          (specifier) => !runtimeImports.has(specifier),
+        );
+        if (facts.pendingTypeOnlyImports === "all") {
+          facts.pendingTypeOnlyImports = facts.imports.filter(
+            (specifier) => !runtimeImports.has(specifier),
+          );
+        }
+      }
     }
     const { workerExports, ...rest } = facts;
     return {

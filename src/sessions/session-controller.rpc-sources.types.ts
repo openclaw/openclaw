@@ -1,5 +1,7 @@
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
+import type { WorkerAssignment } from "../gateway/session-send-delivery.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { Deferred } from "../shared/deferred.js";
@@ -23,6 +25,12 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
+  createSessionsAsUser?: {
+    profileId: string;
+    source: WorkerAssignment["source"];
+    assertCurrent: () => void;
+  };
+  workerAssignment?: WorkerAssignment;
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;
@@ -32,6 +40,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   toolErrorSummary?: string;
   projectSessionTerminalPersisted?: boolean;
   terminalOutcomeObserved?: boolean;
+  /** Bounded facts for the reply dispatcher that owns publication of this source's terminal. */
+  terminalErrorDetail?: Extract<ChatEvent, { state: "error" }>["errorDetail"];
   chatErrorDispatchOwned?: true;
   chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;

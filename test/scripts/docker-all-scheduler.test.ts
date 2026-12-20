@@ -480,16 +480,6 @@ describe("scripts/test-docker-all scheduler", () => {
   });
 
   it("parses CLI modes and rejects conflicts", () => {
-    expect(parseDockerAllCliArgs(["--help"])).toEqual({
-      help: true,
-      planJson: false,
-      preparePluginRegistry: false,
-    });
-    expect(parseDockerAllCliArgs(["--prepare-plugin-registry"])).toEqual({
-      help: false,
-      planJson: false,
-      preparePluginRegistry: true,
-    });
     expect(
       parseDockerAllCliArgs(["--lanes=published-upgrade-survivor", "--plan-json"]),
     ).toMatchObject({

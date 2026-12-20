@@ -186,8 +186,8 @@ function privateTargetFixture() {
   return { ...f, installation, target };
 }
 
-function heldEntry(f: ReturnType<typeof fixture>) {
-  const installation = entry(f.cache, "a".repeat(64));
+function heldEntry(f: ReturnType<typeof fixture>, key = "a".repeat(64)) {
+  const installation = entry(f.cache, key);
   expect(hold(f, installation).status).toBe(0);
   return installation;
 }
@@ -383,7 +383,8 @@ function reviewHolds(f: ReturnType<typeof fixture>) {
 }
 function finishedHold() {
   const f = fixture(true, spawnSync(requireNodeTool("node"), ["-e", ""]).pid);
-  return { ...f, installation: heldEntry(f) };
+  const key = createHash("sha256").update(f.home).digest("hex");
+  return { ...f, key, installation: heldEntry(f, key) };
 }
 
 describePosix("operator dependency hold release", () => {
@@ -404,13 +405,13 @@ describePosix("operator dependency hold release", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       state: "released",
-      retained: ["a".repeat(64)],
+      retained: [f.key],
     });
     expect(readPrCacheState(f.installation)).toMatchObject({ settled: false, anchors: [missing] });
     const { args } = reviewHolds(f);
     const last = releaseCommand(f, args);
     expect(last.status, last.stderr).toBe(0);
-    expect(JSON.parse(last.stdout)).toMatchObject({ state: "released", settled: ["a".repeat(64)] });
+    expect(JSON.parse(last.stdout)).toMatchObject({ state: "released", settled: [f.key] });
     expect(readPrCacheState(f.installation)).toMatchObject({ settled: true, anchors: [] });
   });
 
@@ -452,7 +453,7 @@ describePosix("operator dependency hold release", () => {
       kind === "creator" ? "creator-live" : group ? "process-group-live" : "process-references";
     const worker = spawn(
       "/bin/sh",
-      ["-c", group ? "cat <&3 &" : "cat <&3", ...(kind === "argv" ? ["a".repeat(64)] : [])],
+      ["-c", group ? "cat <&3 &" : "cat <&3", ...(kind === "argv" ? [f.key] : [])],
       {
         cwd: kind === "cwd" ? f.anchor : f.home,
         detached: group,
@@ -934,6 +935,31 @@ process.stdout.write(JSON.stringify({ error, code, callbacks, attempts, inspecti
 }
 
 describePosix("frozen PR dependency identity", () => {
+  it("imports the shared input projection without entering either materializer CLI", () => {
+    const moduleUrl = pathToFileURL(resolve("scripts/pr-lib/materialize-dependencies.mjs")).href;
+    const result = spawnSync(
+      requireNodeTool("node"),
+      [
+        "--input-type=module",
+        "-e",
+        `process.argv = [process.execPath, 'projection-import', '--recover'];
+process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION = 'invalid-for-lifetime-import';
+const { projectDependencyInputs } = await import(${JSON.stringify(moduleUrl)});
+console.log(JSON.stringify(projectDependencyInputs([
+  '100644 blob fixture\\tpnpm-lock.yaml',
+  '100644 blob fixture\\tsrc/unrelated.ts',
+], { files: [], directories: [], presence: ['src'] })));`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      inputs: ["100644 blob fixture\tpnpm-lock.yaml"],
+      presence: [true],
+      hasDist: false,
+    });
+  });
+
   it("reuses installs across source heads, invalidates inputs, and isolates unaudited hooks", () => {
     const { root, files, write, key } = dependencyIdentityFixture();
     const first = key();

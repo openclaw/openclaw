@@ -57,12 +57,11 @@ export function resolveChangedDockerSeedLanes(changedPaths: string[]) {
     const normalizedPath = changedPath.replaceAll("\\", "/");
     if (
       (normalizedPath.startsWith("src/update/") && !isTestOnlyPath(normalizedPath)) ||
-      [
-        "src/state/",
-        "src/cli/update-cli/",
-        "src/daemon/",
-        "scripts/e2e/lib/upgrade-survivor/",
-      ].some((prefix) => normalizedPath.startsWith(prefix)) ||
+      (["src/state/", "src/cli/update-cli/"].some((prefix) => normalizedPath.startsWith(prefix)) &&
+        !/\.test\.tsx?$/u.test(normalizedPath)) ||
+      ["src/daemon/", "scripts/e2e/lib/upgrade-survivor/"].some((prefix) =>
+        normalizedPath.startsWith(prefix),
+      ) ||
       [
         "openclaw.mjs",
         "release-launcher-forward.mjs",

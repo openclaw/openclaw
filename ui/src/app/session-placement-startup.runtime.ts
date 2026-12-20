@@ -8,7 +8,10 @@ import {
   createGatewayConnectionLifecycle,
   type GatewayConnectionScope,
 } from "../lib/gateway-connection-lifecycle.ts";
-import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  areStoredUiSessionKeysEquivalent,
+} from "../lib/sessions/session-key.ts";
 import {
   clearSessionPlacementRecovery,
   listSessionPlacementRecoveries,
@@ -359,6 +362,15 @@ export default function createApplicationPlacementStartupRuntime(
         entry.work.kind !== "cancelled" &&
         entry.retainsConnection() &&
         ownsRecovery(entry),
+      );
+    },
+    hasPendingStoredTurn(sessionKey) {
+      return [...entries].some(
+        ([key, entry]) =>
+          areStoredUiSessionKeysEquivalent(key, sessionKey) &&
+          entry.work.kind !== "cancelled" &&
+          entry.retainsConnection() &&
+          ownsRecovery(entry),
       );
     },
     get(sessionKey) {

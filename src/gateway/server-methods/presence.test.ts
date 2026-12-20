@@ -15,6 +15,7 @@ import type { GatewayMethodDispatchResponse } from "../server-in-process-dispatc
 import { createGatewayRequestContext } from "../server-request-context.js";
 import { makeContextParams } from "../server-request-context.test-support.js";
 import { presenceHandlers } from "./presence.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -259,11 +260,7 @@ describe("presence.query", () => {
   ] as PresenceQueryParams[])("rejects incomplete or out-of-range queries %j", async (params) => {
     const result = request(params);
     await result.run;
-    expect(result.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
+    expectRpcError(result.respond, { code: "INVALID_REQUEST" });
   });
 
   it("enriches selected connections on demand and never includes IP unless requested", async () => {

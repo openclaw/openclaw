@@ -64,9 +64,10 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "Surface"
   | "GatewayClientScopes"
   | "TurnGrant"
->;
+> & { workerPermissions?: Pick<SessionEntry, "permissionMode"> };
 
 type WebchatReplyMediaScope = {
+  workerPermissions?: Pick<SessionEntry, "permissionMode">;
   cfg: OpenClawConfig;
   agentId: string;
   sessionEntry: SessionEntry | undefined;
@@ -104,12 +105,13 @@ function webchatReplyMediaAuthority(
     key: JSON.stringify([
       entry?.sessionId,
       entry?.lifecycleRevision,
-      entry?.permissionMode,
       entry?.execNode,
       entry?.repositoryWorkspaceId,
       workspace.remote,
       workspace.workspaceDir,
-      resolveWebchatReplyWorkspaceOnly(scope),
+      ...(scope.workerPermissions
+        ? []
+        : [entry?.permissionMode, resolveWebchatReplyWorkspaceOnly(scope)]),
     ]),
   };
 }
@@ -137,6 +139,7 @@ export async function captureWebchatReplyMediaScope(
     sessionLoadOptions?: Parameters<typeof loadIncognitoGatewaySessionEntryReadOnly>[1];
   },
 ) {
+  const workerPermissions = params.workerPermissions ?? params.requesterContext?.workerPermissions;
   const readPlacement = (entry: SessionEntry | undefined) =>
     entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
       ? resolveSessionWorkerPlacementContext()
@@ -159,7 +162,7 @@ export async function captureWebchatReplyMediaScope(
         const entry = findCanonicalStoreMatch(target.store, target.storeKeys)?.entry;
         retained?.release();
         const selectedAuthority = captureWebchatReplyMediaAuthority(
-          { ...params, sessionEntry: entry },
+          { ...params, workerPermissions, sessionEntry: entry },
           undefined,
         );
         const source = target.capturedReadSource;
@@ -173,8 +176,14 @@ export async function captureWebchatReplyMediaScope(
         }
       },
     });
-    const sessionEntry = loaded.entry;
-    const scope = { ...params, sessionEntry, readSource: loaded.capturedReadSource };
+    const sessionEntry =
+      loaded.entry && workerPermissions ? { ...loaded.entry, ...workerPermissions } : loaded.entry;
+    const scope = {
+      ...params,
+      workerPermissions,
+      sessionEntry,
+      readSource: loaded.capturedReadSource,
+    };
     const placement =
       sessionEntry?.sessionId && !sessionEntry.execNode && !sessionEntry.repositoryWorkspaceId
         ? await readSessionWorkerPlacementAsync({

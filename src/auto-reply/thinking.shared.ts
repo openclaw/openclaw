@@ -41,6 +41,7 @@ export type ThinkingCatalogEntry = {
   baseUrl?: string;
   contextWindow?: number;
   contextTokens?: number;
+  parameterCount?: number;
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextWindowSource?: "synthetic";
@@ -102,7 +103,7 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["adaptive", "auto"],
       ["max", "maximum"],
       ["ultra"],
-      ["persistent"],
+      ["persistent", "persist"],
       ["xhigh", "extrahigh"],
     ]) ??
     normalizeAliasedLevel<ThinkLevel>(key, [

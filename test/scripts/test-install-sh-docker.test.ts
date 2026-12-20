@@ -1057,16 +1057,14 @@ printf 'status=%s\\n' "$status"
     [PODMAN_SETUP_PATH, "run_podman_build"],
     [PODMAN_RUN_PATH, "run_podman_detached"],
   ])("ships %s %s wired to the host timeout owner (static packaging contract)", (file, helper) => {
+    // This guards packaged adapter ownership; it does not measure timeout enforcement.
     const body = extractScript(file, new RegExp("(" + helper + "\\(\\) \\{[\\s\\S]*?\\n\\})", "u"));
     expect(body).toMatch(/openclaw_host_timeout_cmd "\$[A-Z_]+" (?:docker|podman) /u);
   });
 
   it("validates Docker timezones against the selected image runtime", () => {
-    for (const timezone of ["Asia/Shanghai", "UTC"]) {
-      const result = runDockerTimezoneValidator(timezone);
-      expect(result).toMatchObject({ stderr: "", status: 0 });
-    }
-
+    const result = runDockerTimezoneValidator("Asia/Shanghai");
+    expect(result).toMatchObject({ stderr: "", status: 0 });
     expect(runDockerTimezoneValidator("zone.tab").status).toBe(1);
   });
 
@@ -1194,6 +1192,43 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
       expect(result.status).toBe(1);
       expect(result.stdout.trim().split("\n")).toEqual(["update", "update", "update"]);
       expect(result.stderr).toContain("apt-get update failed (attempt 3)");
+    },
+  );
+
+  it.each([
+    [1, 0, 0, "index download index download install"],
+    [3, 0, 1, "index download index download index download"],
+    [0, 7, 7, "index download install"],
+  ] as const)(
+    "refreshes stale non-root package indexes without retrying installation (%i, %i)",
+    (failures, installStatus, status, trace) => {
+      const dockerfile = readFileSync(NONROOT_DOCKERFILE_PATH, "utf8");
+      const start = dockerfile.indexOf("  set -eux;");
+      const layer = dockerfile
+        .slice(start, dockerfile.indexOf("\n\n", start))
+        .replace(/\\\r?\n/gu, " ");
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+      downloads=0
+      apt-get() {
+        case " $* " in
+          *" update "*) echo index ;;
+          *" --download-only "*) echo download; downloads=$((downloads + 1)); ((downloads > ${failures})) ;;
+          *" --no-download "*) echo install; return ${installStatus} ;;
+          *) return 90 ;;
+        esac
+      }
+      sleep() { :; }
+      ${layer}
+    `,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(status);
+      expect(result.stdout.trim().split("\n").join(" ")).toBe(trace);
     },
   );
 

@@ -320,6 +320,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     const { createRequiredWorkerSessionPreparation } = await loadRequiredWorkerPreparation();
     return await createRequiredWorkerSessionPreparation({
       getConfig: getRuntimeConfig,
+      targetError: (profileId) => params.environments.sandboxExecTargetError(profileId),
       dispatch: {
         ensurePlacement: (request) =>
           dispatchService.ensurePlacement({
@@ -368,6 +369,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     reconcileActivePlacement: async (id) => await dispatchService.reconcileActive(id),
     waitForAdmissionNode: runtimeRefresh.wait,
     waitForInitialPlacement: dispatchService.waitForInitialPlacement,
+    dispatchChild: dispatchService.dispatch,
     redispatchPlacement,
     workspaceOperations,
     prepareAcceptedWorkspacePublication,

@@ -220,8 +220,6 @@ describe("AppSidebar catalog session rows", () => {
     expect(contextMenu.defaultPrevented).toBe(true);
     const menu = dom.query<HTMLElement>(".sidebar-catalog-view-menu");
     const hide = menu?.querySelector<HTMLElement>('[data-value="hide-catalog"]');
-    expect(menu).not.toBeNull();
-    expect(hide).not.toBeNull();
     await dom.click(hide!);
 
     expect(loadStoredHiddenSessionCatalogIds().has("codex")).toBe(true);

@@ -1,11 +1,11 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { interrupted as personalReview } from "../../pages/chat/chat-github-publication.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import {
   GitHubPublicationOwner,
@@ -459,11 +459,7 @@ it("does not apply another agent's global-session permission event to a retained
 
 it("recovers pending publication observation when the session event subscription is restored", async () => {
   vi.useFakeTimers();
-  const failure = new GatewayRequestError({
-    code: "UNAVAILABLE",
-    message: "Observer unavailable",
-    retryable: true,
-  });
+  const failure = gatewayRequestError("UNAVAILABLE", "Observer unavailable", { retryable: true });
   const delay = sessionRetryDelayMs(failure);
   expect(delay).not.toBeNull();
   let subscriptions = 0;

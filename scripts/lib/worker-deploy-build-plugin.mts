@@ -197,6 +197,17 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
     version: string;
   };
   const browsersJson = JSON.parse(fs.readFileSync(browsersJsonPath, "utf8")) as unknown;
+  const wasmAssets = {
+    "worker-chunk-photon.wasm": photonWasmPath,
+    "worker-chunk-tree-sitter.wasm": treeSitterWasmPath,
+    "worker-chunk-tree-sitter-bash.wasm": bashWasmPath,
+    "worker-chunk-quickjs.wasm": quickJsWasmPath,
+    "worker-chunk-quickjs-encoding.wasm": quickJsEncodingPath,
+  };
+  const wasmBytes = (fileName: keyof typeof wasmAssets, embed: boolean) =>
+    embed
+      ? `Buffer.from(${JSON.stringify(fs.readFileSync(wasmAssets[fileName]).toString("base64"))}, "base64")`
+      : `process.getBuiltinModule("node:fs").readFileSync(new URL("./${fileName}", import.meta.url))`;
   const replacement = `    packageRoot = __dirname;
     packageJSON = ${JSON.stringify({ name: packageJson.name, version: packageJson.version })};
     binPath = packageRoot;`;
@@ -217,6 +228,16 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
       const manifest = resolveFsSafePackageManifest(rootDir);
       this.addWatchFile(path.join(rootDir, "pnpm-lock.yaml"));
       this.addWatchFile(quickJsManifestPath);
+      const meta = this.meta as typeof this.meta & { openclawStandaloneSource?: boolean };
+      if (meta.openclawStandaloneSource !== true) {
+        for (const [fileName, source] of Object.entries(wasmAssets)) {
+          this.emitFile({
+            type: "asset",
+            fileName: `worker/${fileName}`,
+            source: fs.readFileSync(source),
+          });
+        }
+      }
       nativeAssets = await prepareWorkerDarwinNativeAssets(rootDir, manifest);
       for (const asset of nativeAssets) {
         this.emitFile({
@@ -283,6 +304,7 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
         code: string,
         id: string,
       ) {
+        const embedWasm = this.meta?.openclawStandaloneSource === true;
         const fsSafeTransform = fsSafeAssets.transform.handler.call(this, code, id);
         if (fsSafeTransform !== null) {
           return transformWorkerDarwinNativeLoader(fsSafeTransform, nativeAssets);
@@ -362,8 +384,8 @@ export function resolvePluginCodeModeExecutor(
             .replace(
               QUICKJS_WASM_LOADER,
               `  const [wasmModule, encoding] = await Promise.all([
-    WebAssembly.compile(Buffer.from(${JSON.stringify(fs.readFileSync(quickJsWasmPath).toString("base64"))}, "base64")),
-    WebAssembly.compile(Buffer.from(${JSON.stringify(fs.readFileSync(quickJsEncodingPath).toString("base64"))}, "base64")),
+    WebAssembly.compile(${wasmBytes("worker-chunk-quickjs.wasm", embedWasm)}),
+    WebAssembly.compile(${wasmBytes("worker-chunk-quickjs-encoding.wasm", embedWasm)}),
   ])`,
             )
             .replace(
@@ -438,7 +460,9 @@ export function resolvePluginCodeModeExecutor(
           }
           return code.replace(
             PHOTON_WASM_INIT,
-            `const bytes = Buffer.from(${JSON.stringify(fs.readFileSync(photonWasmPath).toString("base64"))}, "base64");`,
+            embedWasm
+              ? `const bytes = ${wasmBytes("worker-chunk-photon.wasm", true)};`
+              : PHOTON_WASM_INIT.replace("photon_rs_bg.wasm", "worker-chunk-photon.wasm"),
           );
         }
         if (resolvedId === highlightRuntimePath) {
@@ -458,11 +482,11 @@ export function resolvePluginCodeModeExecutor(
           return code
             .replace(
               TREE_SITTER_INIT,
-              `TreeSitter.Parser.init({ wasmBinary: Buffer.from(${JSON.stringify(fs.readFileSync(treeSitterWasmPath).toString("base64"))}, "base64") })`,
+              `TreeSitter.Parser.init({ wasmBinary: ${wasmBytes("worker-chunk-tree-sitter.wasm", embedWasm)} })`,
             )
             .replace(
               TREE_SITTER_BASH_WASM,
-              `Buffer.from(${JSON.stringify(fs.readFileSync(bashWasmPath).toString("base64"))}, "base64")`,
+              wasmBytes("worker-chunk-tree-sitter-bash.wasm", embedWasm),
             );
         }
         if (resolvedId === websocketRuntimePath) {

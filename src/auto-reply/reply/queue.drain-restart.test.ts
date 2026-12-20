@@ -64,8 +64,7 @@ function enqueue(prompt: string, settings = defaults) {
   enqueueFollowupRun(key, createRun({ prompt }), settings);
 }
 const queuedState = () => getExistingFollowupQueue(key);
-const waitForRoots = (count = 0) =>
-  vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(count));
+const waitForRoots = () => vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
 it.each(
   [

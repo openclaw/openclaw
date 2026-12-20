@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -88,10 +88,7 @@ async function acquire() {
   return inspection;
 }
 async function collect() {
-  for (let pass = 0; pass < 4; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
+  await collectGarbage(4);
   return process.memoryUsage().heapUsed;
 }
 function alive(references: WeakRef<Cache>[]) {

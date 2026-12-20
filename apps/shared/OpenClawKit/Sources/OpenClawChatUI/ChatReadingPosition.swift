@@ -287,7 +287,7 @@ struct ChatReadingPolicy {
     mutating func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, glides: Bool) {
         self.setMode(follows ? .latest : .turn(id))
         self.jump = nil
-        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows)
+        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows && rest != .anchor)
         self.glide = glides ? Glide() : nil
     }
 
@@ -1051,15 +1051,16 @@ final class ChatReadingPosition {
 
     /// The sent turn is the last user message; finding it needs no presentation pass.
     func turnSent(in messages: [OpenClawChatMessage], keyboardUp: Bool) {
-        guard let id = messages.last(where: { $0.role.lowercased() == "user" })?.presentationID else {
+        guard let index = messages.lastIndex(where: { $0.role.lowercased() == "user" }) else {
             self.setMode(.latest)
             return
         }
+        let isFirstMessage = index == messages.startIndex
         self.turnSent(
-            id,
-            rest: .aboveComposer(reserve: Self.replyRoom),
+            messages[index].presentationID,
+            rest: isFirstMessage ? .anchor : .aboveComposer(reserve: Self.replyRoom),
             follows: keyboardUp,
-            travels: ChatSendEntrance.takeComposerSend())
+            travels: ChatSendEntrance.takeComposerSend() && !isFirstMessage)
     }
 
     func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, travels: Bool) {

@@ -23,7 +23,7 @@ export async function continueChatAfterPluginInstall(
       method: "plugins.install",
       attemptId: invocation.req.id,
       resource: plugin.id,
-      message: `The plugin ${plugin.name} (${plugin.id}) was just installed from the card in this chat and is now enabled. Its tools and skills are available on this turn. Continue the user's most recent request with it. If the plugin offers a tool for what the user asked, call it now. Do not ask the user to repeat the request.`,
+      outcome: `The plugin ${plugin.name} (${plugin.id}) was just installed from the card in this chat and is now enabled.`,
     });
   });
 }

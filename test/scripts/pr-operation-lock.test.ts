@@ -25,6 +25,7 @@ import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import {
   collectUnusedDependencyCaches,
@@ -817,6 +818,101 @@ describe("scripts/pr process-group platform guard", () => {
 
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 describePosix("scripts/pr per-PR operation lock", () => {
+  it.each([
+    { lookup: "canonical", status: 0 },
+    { lookup: "canonical", status: 1 },
+    { lookup: "git-common", status: 0 },
+    { lookup: "git-common", status: 1 },
+  ])(
+    "releases the real owner after $lookup lookup in an EXIT trap with status $status",
+    async ({ lookup, status }) => {
+      const repoDir = createRepo();
+      // Bash 5.1/5.2 bare return inside EXIT uses the pre-trap status, even
+      // in a nested root lookup. Use the real helpers rather than bashSource's override.
+      const child = spawnDetached(
+        fixtureBash,
+        [
+          "-c",
+          [
+            "set -eu",
+            'source "$1"',
+            'source "$2"',
+            'source "$3"',
+            "unset canonical_repo_root",
+            'script_parent_dir="$4"',
+            'if [ "$5" = canonical ]; then canonical_repo_root="$4"; fi',
+            "acquire_pr_operation_lock 42",
+            'trap \'operation_status=$?; actual_root=$(repo_root); actual_common=$(common_repo_root); printf "%s\\n%s\\n" "$actual_root" "$actual_common"; release_pr_operation_lock; exit "$operation_status"\' EXIT',
+            'exit "$6"',
+          ].join("\n"),
+          "root-exit-fixture",
+          worktreeScript,
+          lockScript,
+          commonScript,
+          repoDir,
+          lookup,
+          String(status),
+        ],
+        {
+          cwd: repoDir,
+          env: withNodeRuntimePath(createIndependentPrFixtureEnv(), resolveTestNodeExecPath()),
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout!.setEncoding("utf8");
+      child.stderr!.setEncoding("utf8");
+      child.stdout!.on("data", (chunk) => (stdout += chunk));
+      child.stderr!.on("data", (chunk) => (stderr += chunk));
+      try {
+        await childCompletion(child, "close");
+        expect(child.exitCode, stdout + stderr).toBe(status);
+        expect(child.signalCode).toBeNull();
+        expect(stderr).toBe("");
+        expect(stdout).toBe(`${repoDir}\n${repoDir}\n`);
+        expect(refExists(repoDir)).toBe(false);
+      } finally {
+        await cleanupChildren(child);
+      }
+    },
+  );
+
+  it.each(["repo_root", "common_repo_root"])(
+    "preserves %s output errors inside an EXIT trap",
+    (lookup) => {
+      const repoDir = createRepo();
+      const result = spawnSync(
+        fixtureBash,
+        [
+          "-c",
+          [
+            "set -eu",
+            'source "$1"',
+            'source "$2"',
+            'canonical_repo_root="$3"',
+            "trap 'exec 1>&-; if \"$4\"; then exit 97; fi' EXIT",
+            "exit 0",
+          ].join("\n"),
+          "root-output-fixture",
+          worktreeScript,
+          commonScript,
+          repoDir,
+          lookup,
+        ],
+        {
+          cwd: repoDir,
+          env: createIndependentPrFixtureEnv(),
+          encoding: "utf8",
+        },
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.signal).toBeNull();
+      expect(result.stdout).toBe("");
+      expect(result.stderr).not.toBe("");
+    },
+  );
+
   it("isolates independent fixtures from inherited maintainer bindings", () => {
     const repoDir = createRepo();
     const result = runLockShell(
@@ -1064,6 +1160,40 @@ describePosix("scripts/pr per-PR operation lock", () => {
     );
     expect(readFileSync(calls, "utf8")).toContain(`rev-parse --verify ${lockRef}`);
   });
+  it.each(["worktree-recovery-plan", "worktree-recover"])(
+    "rejects unsupported Git before locking for %s",
+    (command) => {
+      const repoDir = createRepo();
+      const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
+      installRequiredPrCommandStubs(binDir);
+      commitPrCliFixture(repoDir, wrapperSources);
+      const selected = writeFixtureFile(repoDir, "old-git", [
+        "#!/bin/sh",
+        'if [ "$1" = "--no-lazy-fetch" ]; then echo "unknown option: --no-lazy-fetch" >&2; exit 129; fi',
+        `exec ${shellQuote(realpathSync(join(binDir, "git")))} "$@"`,
+      ]);
+      chmodSync(selected, 0o755);
+      const args = [command, "42", join(repoDir, "recovery-plan.json")];
+      if (command === "worktree-recover") {
+        args.push("--plan-sha256", "a".repeat(64), "--confirmed-operator-recovery");
+      }
+      const result = spawnSync(cli, args, {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...createIndependentPrFixtureEnv(),
+          PATH: binDir + delimiter + (process.env.PATH ?? ""),
+          OPENCLAW_PR_GIT: selected,
+        },
+      });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toContain(
+        "Worktree recovery requires Git with --no-lazy-fetch support",
+      );
+      expect(refExists(repoDir), result.stderr).toBe(false);
+      expect(result.stderr).not.toContain("Retaining the operation lock");
+    },
+  );
   it("does not trust an ambient dedicated-process-group marker", () => {
     const repoDir = createRepo();
     const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
@@ -2433,7 +2563,7 @@ exec ${shellQuote(mktemp)} "$@"
     expect(readFileSync(join(sibling, "marker"), "utf8")).toBe("preserve sibling\n");
     expect(readFileSync(join(siblingAdmin, "gitdir"))).toEqual(siblingBacklink);
   });
-  it("preserves native remove failure after partial deletion", () => {
+  it("preserves branches when completed native removal reports failure", () => {
     const repoDir = createRepo();
     const worktreeDir = join(repoDir, ".worktrees", "pr-42");
     mkdirSync(dirname(worktreeDir), { recursive: true });

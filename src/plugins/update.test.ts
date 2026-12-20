@@ -101,15 +101,15 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
   };
 });
 
-vi.mock("./install.js", () => ({
+vi.mock("./install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install.js")>()),
   installPluginFromNpmSpec: (...args: unknown[]) => installPluginFromNpmSpecMock(...args),
+}));
+vi.mock("./install-paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install-paths.js")>()),
   resolvePluginInstallDir: (pluginId: string, extensionsDir = "/tmp") => {
     const separator = process.platform === "win32" ? "\\" : "/";
     return `${extensionsDir.replace(/[\\/]+$/, "")}${separator}${pluginId}`;
-  },
-  PLUGIN_INSTALL_ERROR_CODE: {
-    NPM_METADATA_FAILURE: "npm_metadata_failure",
-    NPM_PACKAGE_NOT_FOUND: "npm_package_not_found",
   },
 }));
 
@@ -319,8 +319,8 @@ function createEnabledDemoClawHubInstallConfig(): OpenClawConfig {
   return config;
 }
 
-function writeJson(filePath: string, value: Record<string, unknown>, space?: number) {
-  fs.writeFileSync(filePath, JSON.stringify(value, null, space));
+function writeJson(filePath: string, value: Record<string, unknown>) {
+  fs.writeFileSync(filePath, JSON.stringify(value));
 }
 
 const createInstalledPackageDir = createInstalledPackageDirFactory(() =>
@@ -1178,7 +1178,7 @@ describe("updateNpmInstalledPlugins", () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("stable"));
       if (!published) {
         expect(clawHubInstallCall(1)?.spec).toBe(`clawhub:${packageName}@latest`);
-        expect(result.outcomes[0]?.message).toContain("stable channel fallback");
+        expect(result.outcomes[0]?.message).not.toContain("stable channel fallback");
       }
     },
   );
@@ -3031,11 +3031,11 @@ describe("syncPluginsForUpdateChannel", () => {
         version: "2026.8.0",
       });
       expect(result.config.plugins?.load?.paths).toEqual([]);
-      if (source === "npm") {
-        expect(result.summary.warnings).toEqual([]);
-      } else {
-        expect(result.summary.warnings.join("\n")).toContain(clawhubBetaSpec);
-      }
+      expect(result.summary.warnings).toEqual(
+        source === "source-fallback"
+          ? [`${npmSpec}@2026.8.0 unavailable; using ${clawhubSpec} instead.`]
+          : [],
+      );
     },
   );
 

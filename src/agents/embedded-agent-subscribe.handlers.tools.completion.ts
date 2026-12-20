@@ -13,6 +13,7 @@ import {
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
+import { readApplyPatchSummary } from "./apply-patch-summary.js";
 import {
   visibleMessageText,
   progressPostKey,
@@ -55,7 +56,6 @@ import {
   hasMessagingRichContent,
   isMiddlewareToolResultError,
   loadHookRunnerGlobal,
-  readApplyPatchSummary,
   readExecToolDetails,
   readMessagingText,
   resolveFallbackToolTerminalObserver,

@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import { describe, expect, it } from "vitest";
 import {
   readBackupRunFreshness,

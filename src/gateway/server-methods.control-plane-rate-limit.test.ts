@@ -31,8 +31,8 @@ function setup() {
   const handler = vi.fn<GatewayRequestHandler>(({ respond }) => {
     respond(true, undefined, undefined);
   });
-  const request = (method: string) =>
-    sendAuthorizationRequest(method, undefined, {
+  const request = (method: string, params?: unknown) =>
+    sendAuthorizationRequest(method, params, {
       connId: `conn-${clientSequence}`,
       scopes: ["operator.admin"],
       context,
@@ -63,6 +63,19 @@ it.each([
   const { handler, exhaust } = setup();
   expectBudgetResult(await exhaust(method), exempt);
   expect(handler).toHaveBeenCalledTimes(CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS + Number(exempt));
+});
+
+it("keeps reset status and impact readable without consuming the start and cancel budget", async () => {
+  const { request } = setup();
+  const reset = (action: string) => request("openclawId.reset", { action });
+  for (let i = 0; i < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; i++) {
+    expectBudgetResult(await reset("status"), true);
+    expectBudgetResult(await reset(i % 2 ? "start" : "cancel"), true);
+  }
+  expectBudgetResult(await reset("start"));
+  expectBudgetResult(await reset("cancel"));
+  expectBudgetResult(await reset("preview"), true);
+  expectBudgetResult(await reset("status"), true);
 });
 
 it("does not consume the write budget for requests refused during suspension", async () => {
@@ -129,4 +142,16 @@ it("admits current run tools during startup", async () => {
       expect(handler).toHaveBeenCalledOnce();
     },
   );
+});
+
+it("keeps membership reads and exact approval preparation outside the mutation budget", async () => {
+  const { request } = setup();
+  const run = (action: string) => request("openclawId.membership", { action });
+  for (let i = 0; i < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; i++) {
+    expectBudgetResult(await run("list"), true);
+    expectBudgetResult(await run("prepare"), true);
+    expectBudgetResult(await run("removeMember"), true);
+  }
+  expectBudgetResult(await run("approve"));
+  expectBudgetResult(await run("list"), true);
 });

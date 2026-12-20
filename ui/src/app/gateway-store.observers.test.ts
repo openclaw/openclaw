@@ -11,9 +11,17 @@ import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import { resolveAvatar } from "../lib/identity-avatar.ts";
 import { invalidateModelCatalogCache } from "../lib/model-catalog-cache.ts";
-import { loadModelCatalog } from "../lib/model-catalog-store.ts";
-import { requestSessionList } from "../lib/sessions/session-requests.ts";
+import {
+  loadModelCatalog,
+  peekModelCatalog,
+  subscribeModelCatalogCache,
+} from "../lib/model-catalog-store.ts";
+import {
+  buildSessionListParams,
+  requestSessionListParams,
+} from "../lib/sessions/session-requests.ts";
 import { cronJobsListResponse } from "../test-helpers/cron.ts";
+import { resolveBootstrapModelCatalogTarget } from "./bootstrap-location.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import {
   createGatewayEvent,
@@ -122,12 +130,13 @@ describe("createApplicationGateway connection ownership", () => {
       vi.stubGlobal("crypto", undefined);
       const plan = await buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
-        connectNonce: "catalog-challenge",
-        connectChallengeTs: 1_800_000_000_000,
+        nonce: "catalog-challenge",
+        challengeTs: 1_800_000_000_000,
         generation: 1,
         serverCapabilities: advertised ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] : [],
-        nativeSignal: new AbortController().signal,
-        selectAuth: () => ({}),
+        signal: new AbortController().signal,
+        remoteIngress: false,
+        pendingDeviceTokenRetry: false,
       });
       expect(plan.params.modelCatalog).toEqual(advertised ? scope : undefined);
       current().testOptions.onHello?.(HELLO);
@@ -148,6 +157,127 @@ describe("createApplicationGateway connection ownership", () => {
     },
   );
 
+  it.each(["good", "revision", "malformed", "scope", "non-boolean", "short", "short-scope"])(
+    "handles a reconnect snapshot acknowledgment (%s)",
+    async (kind) => {
+      const short = kind === "short" || kind === "short-scope";
+      const bad = kind !== "good" && kind !== "short";
+      vi.useFakeTimers();
+      const gatewayUrl = "ws://127.0.0.1:18789";
+      const route = (pathname: string) =>
+        resolveBootstrapModelCatalogTarget({ pathname, search: "", hash: "" }, "", gatewayUrl);
+      const scope = route(
+        short
+          ? "/chat/main/~key/dashboard/12345678-1234-4123-8123-123456789abc"
+          : "/chat/main/~key/catalog",
+      );
+      if (!scope || !("sessionKey" in scope)) {
+        throw new Error("Expected a canonical session target");
+      }
+      const target = short ? { agentId: "main", shortId: "12345678", slugHint: "saved" } : scope;
+      const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
+      ({ gateway, current } = createStore({
+        getModelCatalogTarget: () => (short ? route("/chat/main/saved-12345678") : scope),
+      }));
+      gateway.start();
+      vi.stubGlobal("crypto", undefined);
+      const plan = (serverCapabilities: string[]) =>
+        buildBrowserGatewayConnectPlan({
+          opts: current().testOptions,
+          nonce: "catalog-challenge",
+          challengeTs: 1_800_000_000_000,
+          generation: 1,
+          serverCapabilities,
+          signal: new AbortController().signal,
+          remoteIngress: false,
+          pendingDeviceTokenRetry: false,
+        });
+      const caps = [
+        GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+        GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+      ];
+      const receiptCatalog = structuredClone(catalog);
+      const client = gateway.snapshot.client!;
+      const stop = subscribeModelCatalogCache(client, (update) => {
+        if (!bad && update.type === "published") {
+          const model = peekModelCatalog(client, scope)?.models[0];
+          if (model) {
+            model.name = "Listener edit";
+          }
+        }
+      });
+      const revision = "a".repeat(43);
+      expect((await plan(caps)).params).toMatchObject({
+        modelCatalog: target,
+        knownModelCatalogRevision: "",
+      });
+      current().testOptions.onHello?.(HELLO);
+      current().testOptions.onEvent?.(
+        createGatewayEvent("models.snapshot", { target, scope, catalog, revision }),
+      );
+      stop();
+      expect(await loadModelCatalog(gateway.snapshot.client!, scope)).toEqual(catalog);
+      if (!bad) {
+        expect(catalog.models[0]).toEqual({
+          id: "current",
+          provider: "fixture",
+          name: "Listener edit",
+        });
+      }
+
+      current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+      expect((await plan(caps)).params.knownModelCatalogRevision).toBe(revision);
+      current().testOptions.onHello?.(HELLO);
+      const fresh = { models: [{ id: "fresh", provider: "fixture", name: "Fresh" }] };
+      current().request.mockResolvedValue(fresh);
+      const read = loadModelCatalog(gateway.snapshot.client!, scope);
+      for (const unrelatedTarget of [42, { ...scope, sessionKey: "agent:main:other" }]) {
+        current().testOptions.onEvent?.(
+          createGatewayEvent("models.snapshot", {
+            target: unrelatedTarget,
+            scope,
+            revision,
+            unchanged: true,
+          }),
+        );
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        current().request.mock.calls.filter(([method]) => method === "models.list"),
+      ).toHaveLength(0);
+      current().testOptions.onEvent?.(
+        createGatewayEvent("models.snapshot", {
+          target,
+          scope:
+            kind === "malformed"
+              ? { sessionKey: 42 }
+              : kind === "scope" || kind === "short-scope"
+                ? { ...scope, sessionKey: "agent:main:other" }
+                : scope,
+          revision: kind === "revision" ? "b".repeat(43) : revision,
+          unchanged: kind === "non-boolean" ? "true" : true,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        current().request.mock.calls.filter(([method]) => method === "models.list"),
+      ).toHaveLength(bad ? 1 : 0);
+      expect(await read).toEqual(bad ? fresh : receiptCatalog);
+      if (kind === "short-scope") {
+        expect(
+          peekModelCatalog(client, { ...scope, sessionKey: "agent:main:other" }),
+        ).toBeUndefined();
+      }
+      expect(
+        current().request.mock.calls.filter(([method]) => method === "models.list"),
+      ).toHaveLength(bad ? 1 : 0);
+      if (bad) {
+        current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+        expect((await plan(caps)).params.knownModelCatalogRevision).toBe("");
+      }
+    },
+  );
+
   it("retires a negotiated catalog target before reconnecting to a peer without snapshots", async () => {
     vi.useFakeTimers();
     const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
@@ -158,12 +288,13 @@ describe("createApplicationGateway connection ownership", () => {
     const plan = (serverCapabilities: string[]) =>
       buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
-        connectNonce: "catalog-challenge",
-        connectChallengeTs: 1_800_000_000_000,
+        nonce: "catalog-challenge",
+        challengeTs: 1_800_000_000_000,
         generation: 1,
         serverCapabilities,
-        nativeSignal: new AbortController().signal,
-        selectAuth: () => ({}),
+        signal: new AbortController().signal,
+        remoteIngress: false,
+        pendingDeviceTokenRetry: false,
       });
     await plan([GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT]);
     current().testOptions.onHello?.(HELLO);
@@ -620,8 +751,8 @@ describe("createApplicationGateway connection ownership", () => {
       const stale = current();
       const row = { key: "agent:main:held", kind: "direct" as const };
       stale.request.mockResolvedValue({ sessions: [row], rowsRevision: "held-revision" });
-      const query = { rowMode: "sidebar" as const };
-      await requestSessionList(gateway.snapshot.client!, query, () => true);
+      const query = buildSessionListParams({ rowMode: "sidebar" });
+      await requestSessionListParams(gateway.snapshot.client!, query, () => true);
       if (observer) {
         gateway.subscribe((snapshot) => {
           if (snapshot.lastError?.startsWith("event gap detected")) {
@@ -641,11 +772,9 @@ describe("createApplicationGateway connection ownership", () => {
           rowsRevision: "held-revision",
           rowsUnchanged: true,
         });
-        expect(await requestSessionList(gateway.snapshot.client!, query, () => true)).toMatchObject(
-          {
-            sessions: [row],
-          },
-        );
+        expect(
+          await requestSessionListParams(gateway.snapshot.client!, query, () => true),
+        ).toMatchObject({ sessions: [row] });
         expect(stale.request).toHaveBeenLastCalledWith(
           "sessions.list",
           expect.objectContaining({ ifRowsRevision: "delta:held-revision" }),

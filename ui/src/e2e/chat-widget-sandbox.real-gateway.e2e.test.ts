@@ -148,7 +148,7 @@ suite.define(() => {
             type: "text",
             text:
               index === 8
-                ? `Cached warm connection transcript.\n\n| Item | Value |\n| --- | --- |\n${Array.from({ length: 24 }, (_, row) => `| Synthetic ${row} | Stored value |`).join("\n")}\n\n[Linked mission](/chat/main/d0effac9)\n\n![Synthetic image](/apple-touch-icon.png)`
+                ? `Cached warm connection transcript.\n\n| Item | Value |\n| --- | --- |\n${Array.from({ length: 24 }, (_, row) => `| Synthetic ${row} | Stored value |`).join("\n")}\n\n[Linked mission](/chat/main/3c4d5e6f)\n\n![Synthetic image](/apple-touch-icon.png)`
                 : `Synthetic tall row ${index}.\n\n${"Cached paragraph.\n\n".repeat(12)}`,
           },
         ]);

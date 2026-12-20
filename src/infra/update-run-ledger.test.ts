@@ -1,4 +1,5 @@
 import { fork } from "node:child_process";
+import { StatementSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -6,6 +7,7 @@ import {
   UPDATE_RUN_PHASES,
 } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -60,6 +62,20 @@ afterEach(async () => {
 });
 
 describe("update run ledger", () => {
+  it("creates a run without rescanning already-admitted shared state", () => {
+    const options = isolatedOptions();
+    openOpenClawStateDatabase(options);
+    const reads = observeSqliteReadSql(StatementSync.prototype);
+
+    const run = createUpdateRun({ trigger: "cli" }, options);
+
+    expect(getUpdateRun(run.runId, options)).toMatchObject({
+      phase: "requested",
+      status: "running",
+    });
+    expect(reads.queries).not.toContain("PRAGMA integrity_check;");
+  });
+
   it("confirms channel-only outages without inheriting a stale core proof", () => {
     const options = isolatedOptions();
     const run = createUpdateRun({ trigger: "cli" }, options);

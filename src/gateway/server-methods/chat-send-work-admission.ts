@@ -18,6 +18,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
+  hasSessionControllerQueuedWork,
   isCompetingSessionControllerWorkActive,
   captureSessionTarget,
   type SessionEffectRef,
@@ -35,15 +36,18 @@ import { ExpectedProfileMismatchError } from "../expected-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
 import { formatForLog } from "../ws-log.js";
-import { readPreRegisteredRun, writePreRegisteredChatAbort } from "./chat-abort-authorization.js";
+import { writePreRegisteredChatAbort } from "./chat-abort-authorization.js";
 import { broadcastChatError } from "./chat-broadcast.js";
-import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
+import { CHAT_SESSION_BUSY, respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
 import {
   prepareChatSendRetryComparison,
   resolveChatSendRequestConflict,
   respondChatSendRetry,
 } from "./chat-send-pre-admission.js";
-import type { ChatSendPreAdmissionParams } from "./chat-send-pre-admission.types.js";
+import type {
+  ChatSendAdmissionParams,
+  ChatSendPreAdmissionParams,
+} from "./chat-send-pre-admission.types.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import type { ChatSendRetryComparison } from "./chat-send-retry-comparison.js";
@@ -84,14 +88,20 @@ export function prepareChatSendAdmissionRetry(params: ChatSendPreAdmissionParams
 }
 
 export function consumeChatSendAdmissionRetry(
-  params: ChatSendPreAdmissionParams,
+  params: ChatSendAdmissionParams,
   prepared: Awaited<ReturnType<typeof prepareChatSendAdmissionRetry>>,
 ) {
   try {
     if (prepared && "error" in prepared) {
       throw prepared.error;
     }
-    return respondChatSendRetry(params, prepared) ? false : prepared;
+    if (respondChatSendRetry(params, prepared)) {
+      return false;
+    }
+    if (params.request.p.requireIdle) {
+      assertChatSendExclusiveAdmission(params.request, params.session);
+    }
+    return prepared;
   } catch (error) {
     if (error instanceof SessionMutationAuthorizationChangedError) {
       throw error;
@@ -161,7 +171,7 @@ export function respondChatSendWorkAdmissionFailure(
   admission: {
     attemptId: string;
     lifecycleGeneration: string;
-    pendingReservation: ReturnType<typeof readPreRegisteredRun>;
+    pendingReservation: Parameters<typeof writePreRegisteredChatAbort>[0]["reservation"];
     requestIdentity?: string;
     runAbort: ReturnType<typeof registerChatAbortController>;
   },
@@ -191,6 +201,8 @@ export function respondChatSendWorkAdmissionFailure(
         runId: clientRunId,
         stopReason,
         attemptId: admission.attemptId,
+        admission: params,
+        reservation: pending,
         requestIdentity: admission.requestIdentity,
       });
     }
@@ -413,7 +425,13 @@ export function createChatSendWorkAdmission(params: {
       this: void,
       failure: Pick<
         Parameters<typeof recordGatewaySessionRunFailure>[0],
-        "runId" | "error" | "errorKind" | "notice"
+        | "runId"
+        | "error"
+        | "errorKind"
+        | "notice"
+        | "desktopNotice"
+        | "sessionRefreshRequired"
+        | "summaryAsTitle"
       >,
     ) {
       if (!terminal) {
@@ -556,21 +574,27 @@ export function assertChatSendExclusiveAdmission(
   request: NormalizedChatSendRequest,
   session: PreparedChatSendSession,
 ): void {
-  if (!request.goalContinuation && !request.providerReviewAcknowledgment) {
+  if (
+    !request.p.requireIdle &&
+    !request.goalContinuation &&
+    !request.providerReviewAcknowledgment
+  ) {
     return;
   }
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;
+  const identities = [sessionKey, backingSessionId];
   if (
-    isCompetingSessionControllerWorkActive(
-      storePath,
-      [sessionKey, backingSessionId],
-      session.agentId,
-    ) ||
+    isCompetingSessionControllerWorkActive(storePath, identities, session.agentId) ||
+    (request.p.requireIdle &&
+      hasSessionControllerQueuedWork(storePath, identities, session.agentId)) ||
     hasPendingFollowupQueueWork([sessionKey, backingSessionId, activeRunScopeKey], {
       storeScope: storePath,
       agentId: session.agentId,
     })
   ) {
+    if (request.p.requireIdle) {
+      throw new Error(CHAT_SESSION_BUSY);
+    }
     throw new Error(
       request.providerReviewAcknowledgment
         ? "The session still has active work. Review its status before continuing."

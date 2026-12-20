@@ -244,7 +244,9 @@ export async function prepareMediaGenerationTask<
         providers: params.resolveProviders(resources),
       }));
     if (!modelConfig) {
-      throw new ToolInputError(`No ${generationLabel}-generation model configured.`);
+      throw new ToolInputError(
+        `No ${generationLabel}-generation model configured. Use action=list to choose a provider/model and pass it as model.`,
+      );
     }
     const effectiveCfg = applyAgentDefaultModelConfig(cfg, generationLabel, modelConfig) ?? cfg;
     signal?.throwIfAborted();

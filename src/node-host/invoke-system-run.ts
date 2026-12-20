@@ -396,7 +396,7 @@ async function evaluateSystemRunPolicyPhase(
     analysisOk,
     segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: parsed.commandText,
+    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
   });
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
@@ -603,6 +603,7 @@ async function evaluateSystemRunPolicyPhase(
     shellCommand: parsed.shellPayload,
     policy,
     segments,
+    segmentSatisfiedBy,
   });
   if (plannedAllowlistArgv === null) {
     return parsed.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
@@ -729,7 +730,8 @@ async function executeSystemRunPhase(
     }
     if (!response) {
       await phase.deny(
-        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable",
+        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable. " +
+          "On the Mac, start OpenClaw with the node's profile using openclaw-mac --profile <name> status --json.",
         "companion-unavailable",
       );
       return;
@@ -752,6 +754,17 @@ async function executeSystemRunPhase(
       capabilities: ["screenRecording"],
       state: "not-determined",
     });
+    return;
+  }
+
+  if (
+    phase.policy.approvalDecision === "allow-always" &&
+    phase.evaluationPolicySnapshot.allowAlways === false
+  ) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: allow-always is disabled by host policy",
+      "approval-required",
+    );
     return;
   }
 

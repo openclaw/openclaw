@@ -7,14 +7,13 @@ import {
   recordUpdateRunMutationAsync,
   type UpdateRunWriteOptions,
 } from "./update-run-mutation.async.js";
-import type { UpdateRunPhasePatch } from "./update-run-mutation.types.js";
+import type { UpdateRunPhasePatch, UpdateRunStepInput } from "./update-run-mutation.types.js";
 import type {
   CreateUpdateRunInput,
   FinishUpdateRunInput,
   UpdateRunDiagnostics,
   UpdateRunPhase,
   UpdateRunRecord,
-  UpdateRunStep,
 } from "./update-run-record.js";
 import { hasUpdateRunDiagnostics } from "./update-run-write.js";
 
@@ -22,7 +21,7 @@ export type { UpdateRunWriteOptions } from "./update-run-mutation.async.js";
 
 export function recordUpdateRunStepAsync(
   runId: string,
-  step: UpdateRunStep & { reason?: string },
+  step: UpdateRunStepInput,
   options: UpdateRunWriteOptions = {},
 ): Promise<UpdateRunRecord | undefined> {
   return recordUpdateRunMutationAsync(

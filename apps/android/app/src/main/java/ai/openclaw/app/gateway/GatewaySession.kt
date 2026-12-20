@@ -4,6 +4,7 @@ import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.i18n.nativeString
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -60,6 +61,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.security.cert.CertificateException
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -126,8 +128,6 @@ sealed interface GatewayLoadedMedia {
   data class Buffered(
     val bytes: ByteArray,
     val mimeType: String,
-    val headers: Map<String, String>,
-    val client: OkHttpClient,
   ) : GatewayLoadedMedia
 
   /** A short-lived gateway capability resolved with the exact socket's HTTP transport policy. */
@@ -448,6 +448,8 @@ class GatewaySession(
   ) {
     var recoveringStoredBootstrap = false
 
+    @Volatile var pendingBrowserProfile: String? = null
+
     // Retry state belongs to this connect intent, not a later target whose socket may already be ready.
     @Volatile var pendingDeviceTokenRetry = false
 
@@ -478,6 +480,12 @@ class GatewaySession(
 
   // Network recovery must interrupt the current backoff without creating a parallel loop.
   private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
+
+  internal fun retireBrowserCredentialEpoch(profileName: String) {
+    synchronized(notificationLock) {
+      if (desired?.pendingBrowserProfile == profileName) disconnect()
+    }
+  }
 
   /** Starts or replaces the desired gateway connection and launches the reconnect loop. */
   fun connect(
@@ -1046,12 +1054,15 @@ class GatewaySession(
     private val connectResponseAccepted = AtomicBoolean(false)
     private val ingressRetirementStarted = AtomicBoolean(false)
     private val ingressCalls = ConcurrentHashMap.newKeySet<Call>()
+
+    @Volatile private var admissionRequest: Request? = null
     private val ingressAuthorization =
       if (target.tls == null) {
         null
       } else {
         try {
           ingressAuthorizationProvider?.invoke(target.endpoint)?.also { authorization ->
+            authorization.pendingBrowserProfile?.let { target.pendingBrowserProfile = it }
             if (authorization.isProxyBasic && !target.tls.requireSystemTrust) {
               throw GatewayExternalAuthorizationException(
                 "Proxy login requires a certificate and hostname verified by Android.",
@@ -1072,7 +1083,8 @@ class GatewaySession(
         }
       }
     val hasBasicProxyAuthorization: Boolean get() = ingressAuthorization?.isProxyBasic == true
-    private var ingressHeaders: Map<String, String> = emptyMap()
+    val retryRotatedCookie: Boolean get() = ingressAuthorization?.retryRotatedCookie == true
+    val deviceCredentialScope = ingressAuthorization?.deviceCredentialScope(target.endpoint.stableId) ?: target.endpoint.stableId
 
     @Volatile
     private var connectHandshakeJob: Job? = null
@@ -1081,7 +1093,7 @@ class GatewaySession(
 
     @Volatile
     private var connectRequestId: String? = null
-    val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(target.tls)
+    val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(if (ingressAuthorization == null) target.tls else target.tls?.copy(requireSystemTrust = true))
     private val client: OkHttpClient = buildClient()
     private val imageLoader by lazy { GatewayImageLoader(client) }
     private var controlUiReadCredentials: List<String> = emptyList()
@@ -1179,9 +1191,7 @@ class GatewaySession(
             }
           check(request.url == original.url) { "Ingress authorization cannot change the Gateway route" }
           ingressAuthorization?.requireCurrent(request)
-          if (ingressAuthorization != null) {
-            ingressHeaders = request.headers.names().associateWith { request.header(it).orEmpty() }
-          }
+          if (ingressAuthorization != null) admissionRequest = request
           // OkHttp can invoke onOpen before newWebSocket returns. Keep publication under the
           // send lock, and reject a retirement that won while this coroutine waited for it.
           var socketToCancel: WebSocket? = null
@@ -1305,13 +1315,13 @@ class GatewaySession(
     fun bufferedMedia(
       bytes: ByteArray,
       mimeType: String,
-    ): GatewayLoadedMedia.Buffered =
-      GatewayLoadedMedia.Buffered(
+    ): GatewayLoadedMedia.Buffered {
+      mediaTransportHeaders()
+      return GatewayLoadedMedia.Buffered(
         bytes = bytes,
         mimeType = mimeType,
-        headers = mediaTransportHeaders(),
-        client = client,
       )
+    }
 
     suspend fun loadTicketedMedia(
       ticketedPath: String,
@@ -1404,25 +1414,12 @@ class GatewaySession(
     }
 
     private fun mediaTransportHeaders(): Map<String, String> {
-      ingressAuthorization?.let { authorization ->
-        if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
-        authorization.requireCurrent(
-          Request
-            .Builder()
-            .url(
-              buildGatewayWebSocketUrl(target.endpoint.host, target.endpoint.port, true, target.endpoint.contextPath),
-            ).build(),
-        )
-      }
-      return if (tlsConfig == null) {
-        emptyMap()
-      } else if (ingressAuthorization != null) {
-        // Media stays bound to the grant admitted for this physical socket. A
-        // later account must never supply credentials to an older capability.
-        ingressHeaders
-      } else {
-        GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
-      }
+      if (tlsConfig == null) return emptyMap()
+      val authorization = ingressAuthorization ?: return GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
+      if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
+      val request = admissionRequest ?: throw GatewayExternalAuthorizationException()
+      authorization.requireCurrent(request)
+      return authorization.mediaHeaders(request.headers.names().associateWith { request.header(it).orEmpty() })
     }
 
     suspend fun sendRequestFrame(
@@ -1483,6 +1480,7 @@ class GatewaySession(
       writeLock.withLock {
         currentCoroutineContext().ensureActive()
         withEnqueue {
+          admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
           if (state.get() == ConnectionState.CLOSED || socket?.send(jsonString) != true) {
             // Closing during the lock wait, like an OkHttp false return, means no frame was queued.
             throw GatewayRequestNotEnqueued("gateway send failed")
@@ -1682,8 +1680,9 @@ class GatewaySession(
           // Media's preparation retry interceptor can call proceed repeatedly.
           // Network interceptors guard each exchange; WebSockets use the guard below.
           if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
-          authorization.requireCurrent(chain.request())
-          chain.proceed(chain.request())
+          val request = authorization.authorizeHttp(chain.request())
+          authorization.requireCurrent(request)
+          chain.proceed(request)
         }
         builder.addInterceptor { chain ->
           val request = chain.request()
@@ -1693,6 +1692,7 @@ class GatewaySession(
           try {
             if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
             authorization.requireCurrent(request)
+            authorization.receiveResponse(response)
             authorization.rejection(response)?.let { throw it }
           } catch (error: Throwable) {
             // A 101 response owns the socket until RealWebSocket adopts it.
@@ -1809,7 +1809,7 @@ class GatewaySession(
 
     private suspend fun sendConnect(connectChallenge: ConnectChallenge) {
       val identity = identityStore.loadOrCreate()
-      val storedEntry = deviceAuthStore.loadEntry(target.endpoint.stableId, identity.deviceId, target.options.role)
+      val storedEntry = deviceAuthStore.loadEntry(deviceCredentialScope, identity.deviceId, target.options.role)
       val storedToken = storedEntry?.token?.trim()
       val selectedAuth =
         selectConnectAuth(
@@ -1832,6 +1832,14 @@ class GatewaySession(
       val res = request(GatewayMethod.Connect.rawValue, payload, timeoutMs = CONNECT_RPC_TIMEOUT_MS)
       if (!res.ok) {
         val error = res.error ?: ErrorShape("UNAVAILABLE", "connect failed")
+        if (error.code == "NOT_PAIRED" && error.details?.code == "PAIRING_REQUIRED") {
+          if (ingressAuthorization?.admitGatewayRole(target.options.role, ::isAdmissionCurrent) == false) {
+            throw GatewayExternalAuthorizationException()
+          }
+          if (target.options.role == "node" && selectedAuth.authSource == GatewayConnectAuthSource.BOOTSTRAP_TOKEN) {
+            ingressAuthorization?.onBootstrapPairing(::isAdmissionCurrent)
+          }
+        }
         // Only implicitly loaded credentials may recover an old install's spent setup code.
         // Never turn a rejection of newly supplied setup auth into access under an older grant.
         if (
@@ -1841,7 +1849,7 @@ class GatewaySession(
           error.details?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID" &&
           shouldPersistBootstrapHandoffTokens(selectedAuth.authSource) &&
           listOf("node", "operator").all { role ->
-            !deviceAuthStore.loadToken(target.endpoint.stableId, identity.deviceId, role).isNullOrBlank()
+            !deviceAuthStore.loadToken(deviceCredentialScope, identity.deviceId, role).isNullOrBlank()
           }
         ) {
           target.recoveringStoredBootstrap = true
@@ -1864,7 +1872,7 @@ class GatewaySession(
               error.details?.code in setOf("AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY")
           )
         ) {
-          deviceAuthStore.clearToken(target.endpoint.stableId, identity.deviceId, target.options.role, onlyIfToken = storedToken)
+          deviceAuthStore.clearToken(deviceCredentialScope, identity.deviceId, target.options.role, onlyIfToken = storedToken)
         }
         throw GatewayConnectFailure(error)
       }
@@ -1921,16 +1929,32 @@ class GatewaySession(
         } else {
           scopes
         }
-      return deviceAuthStore.saveToken(target.endpoint.stableId, deviceId, role, token, persistedScopes, replacesStoredToken)
+      if (!canSettleConnectSuccess(authSource)) return false
+      admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
+      return deviceAuthStore.saveToken(deviceCredentialScope, deviceId, role, token, persistedScopes, replacesStoredToken)
     }
 
-    private fun parseConnectSuccess(
+    private fun isAdmissionCurrent(): Boolean =
+      synchronized(lifecycleLock) {
+        desired === target && currentConnection === this && job?.isActive == true
+      }
+
+    private fun canSettleConnectSuccess(authSource: GatewayConnectAuthSource): Boolean {
+      if (isAdmissionCurrent()) return true
+      if (!shouldPersistBootstrapHandoffTokens(authSource) || (ingressAuthorization != null && !hasBasicProxyAuthorization)) return false
+      return synchronized(lifecycleLock) { desired == null && currentConnection === this }
+    }
+
+    private suspend fun parseConnectSuccess(
       res: RpcResult,
       deviceId: String,
       selectedAuth: SelectedConnectAuth,
     ): ConnectedGateway {
       val payloadJson = res.payloadJson ?: throw IllegalStateException("connect failed: missing payload")
       val obj = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: throw IllegalStateException("connect failed")
+      if (ingressAuthorization?.admitGatewayRole(target.options.role) { canSettleConnectSuccess(selectedAuth.authSource) } == false) {
+        throw GatewayExternalAuthorizationException()
+      }
       target.pendingDeviceTokenRetry = false
       target.deviceTokenRetryBudgetUsed = false
       target.reconnectPausedForAuthFailure = false
@@ -2015,9 +2039,9 @@ class GatewaySession(
         // roles before retiring its rejected bootstrap; this is never a fresh-setup path.
         for (role in listOf("node", "operator")) {
           if (role in persistedRoles) continue
-          val entry = deviceAuthStore.loadEntry(target.endpoint.stableId, deviceId, role) ?: continue
+          val entry = deviceAuthStore.loadEntry(deviceCredentialScope, deviceId, role) ?: continue
           persistedRoles[role] =
-            deviceAuthStore.saveToken(target.endpoint.stableId, deviceId, role, entry.token, entry.scopes, replacesStoredToken = entry.token)
+            deviceAuthStore.saveToken(deviceCredentialScope, deviceId, role, entry.token, entry.scopes, replacesStoredToken = entry.token)
         }
       }
       if (persistedRoles["node"] == true && persistedRoles["operator"] == true) {
@@ -2152,8 +2176,20 @@ class GatewaySession(
       val frame = json.parseToJsonElement(text).asObjectOrNull() ?: return
       // Accepted responses settle this socket's pending requests even after close.
       when (frame["type"].asStringOrNull()) {
-        "res" -> handleResponse(frame)
-        "event" -> if (state.get() != ConnectionState.CLOSED) handleEvent(frame)
+        "res" -> {
+          handleResponse(frame)
+        }
+
+        "event" -> {
+          if (state.get() == ConnectionState.CLOSED) return
+          try {
+            admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
+          } catch (failure: GatewayExternalAuthorizationException) {
+            closeQuietly()
+            throw failure
+          }
+          handleEvent(frame)
+        }
       }
     }
 
@@ -2468,14 +2504,27 @@ class GatewaySession(
             }
 
             is GatewayExternalAuthorizationException -> {
-              ErrorShape(err.code, err.message.orEmpty())
+              if (err.code == "EXTERNAL_AUTH_REQUIRED" && conn?.retryRotatedCookie == true) null else ErrorShape(err.code, err.message.orEmpty())
             }
 
-            is javax.net.ssl.SSLException -> {
-              if (conn?.hasBasicProxyAuthorization == true) {
-                ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
-              } else {
-                null
+            is javax.net.ssl.SSLException,
+            is CertificateException,
+            -> {
+              when {
+                conn?.hasBasicProxyAuthorization == true -> {
+                  ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
+                }
+
+                target.tls?.expectedFromSetupCode == true &&
+                  generateSequence<Throwable>(err) { it.cause }.any {
+                    it is CertificateException && it.message == GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE
+                  } -> {
+                  gatewaySetupTlsMismatchError()
+                }
+
+                else -> {
+                  null
+                }
               }
             }
 
@@ -2621,7 +2670,7 @@ class GatewaySession(
     target: DesiredConnection,
     error: ErrorShape,
   ): Boolean =
-    (error.code.startsWith("PROXY_AUTH_") || error.code in setOf("EXTERNAL_AUTH_REQUIRED", "PROXY_TLS_FAILURE", "PROXY_REDIRECT", "HTTP_UPGRADE_REJECTED")) ||
+    (error.code.startsWith("PROXY_AUTH_") || error.code in setOf("EXTERNAL_AUTH_REQUIRED", "PROXY_TLS_FAILURE", "PROXY_REDIRECT", "HTTP_UPGRADE_REJECTED", GATEWAY_TLS_FINGERPRINT_MISMATCH)) ||
       (
         !(target.recoveringStoredBootstrap && error.details?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID") &&
           shouldPauseGatewayReconnectAfterAuthFailure(
@@ -2643,6 +2692,12 @@ class GatewaySession(
     return tls?.expectedFingerprint?.trim()?.isNotEmpty() == true
   }
 }
+
+internal fun gatewaySetupTlsMismatchError(): ErrorShape =
+  ErrorShape(
+    GATEWAY_TLS_FINGERPRINT_MISMATCH,
+    nativeString("The Gateway’s certificate doesn’t match the setup code. Check that you’re on the right network and connecting to the correct Gateway, then get a fresh setup code."),
+  )
 
 internal fun gatewayNetworkConnectError(
   timedOut: Boolean = false,

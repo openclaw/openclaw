@@ -62,9 +62,10 @@ async function mount(embedded = true, tabsInHeader = true) {
       running: true,
       tabs: [
         createBrowserPanelTestTab("remote:a", "https://example.test/a", "  Example  "),
-        createBrowserPanelTestTab("remote:c", "about:blank", ""),
+        { ...createBrowserPanelTestTab("remote:c", "about:blank", ""), muted: true },
       ],
     },
+    "/tabs/mute": { ok: true, muted: false, audible: true },
     "/screenshot": { path: "/fresh.png", targetId: "raw-remote:a", url: "https://example.test/a" },
     "/act": createBrowserPanelTestMetrics("https://example.test/a", "Example"),
   };
@@ -78,7 +79,7 @@ async function mount(embedded = true, tabsInHeader = true) {
   };
   mountSolid(() => panel);
   await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
-  return { panel };
+  return { panel, request: gateway.request };
 }
 
 it.each([
@@ -124,6 +125,26 @@ it("renders tab labels and keeps simultaneous panels' DOM associations separate"
     const activeTab = query(browser, '.tabstrip-tab[aria-selected="true"]')!;
     expect(viewport.getAttribute("aria-labelledby")).toBe(activeTab.id);
   }
+});
+
+it("unmutes the background tab without selecting it and updates the hosted strip", async () => {
+  const { panel, request } = await mount(true, false);
+  query(panel, 'button[aria-label="Unmute tab: New tab"]')!.click();
+  await waitForSolid(() =>
+    expect(query(panel, 'button[aria-label="Mute tab: New tab"]')).not.toBeNull(),
+  );
+  expect(request).toHaveBeenCalledWith(
+    "browser.request",
+    expect.objectContaining({
+      path: "/tabs/mute",
+      body: { targetId: "raw-remote:c", muted: false },
+    }),
+  );
+  expect(panel.activeHostedTabId).toBe("remote:a");
+  expect(panel.hostedTabs.find((tab) => tab.id === "remote:c")?.audio).toMatchObject({
+    muted: false,
+    audible: true,
+  });
 });
 
 it("publishes selection, title and favicon-only changes but not unrelated renders", async () => {

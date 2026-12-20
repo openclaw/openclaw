@@ -73,16 +73,13 @@ posixIt("releases snapshot and verification databases when backup scratch retire
   openNodeSqliteDatabase(nestedControl, { readOnly: true }).close();
   const before = deletedOpenFiles();
   const remove = scratch.boundary.remove.bind(scratch.boundary);
-  let observedPayloadRemoval = false;
   using removal = vi.spyOn(scratch.boundary, "remove").mockImplementation(async (...args) => {
-    observedPayloadRemoval = true;
     expect(() => acquireSqliteStagingToken(scratch.directory, "reclaim")).toThrow(/locked|busy/i);
     expect(fs.existsSync(path.join(scratch.directory, "owner.sqlite"))).toBe(true);
     return remove(...args);
   });
 
   await expect(finishBackupScratch(scratch, () => {})).resolves.toBeUndefined();
-  expect(observedPayloadRemoval).toBe(true);
   expect(removal).toHaveBeenCalled();
 
   expect(fs.readdirSync(scratchRoot)).toEqual([]);

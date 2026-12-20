@@ -145,6 +145,15 @@ describe("system prompt inventory snapshots", () => {
     );
   });
 
+  it("preserves the full provider interaction-style byte budget", () => {
+    const providerStyle = "x".repeat(4_096);
+    const bytes = measureAgentSystemPromptSections({
+      workspaceDir: "/workspace",
+      promptContribution: { sectionOverrides: { interaction_style: providerStyle } },
+    });
+    expect(bytes.get("interaction_style")).toBe(4_096);
+  });
+
   it("keeps the fresh-install prompt and every section within budget", () => {
     expect(Buffer.byteLength(buildAgentSystemPrompt(freshParams), "utf8")).toBeLessThanOrEqual(
       PROMPT_BUDGET_BYTES.freshInstallSystemPrompt,

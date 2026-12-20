@@ -24,7 +24,7 @@ import {
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { getFreePort } from "../test-utils/ports.js";
+import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
@@ -36,6 +36,7 @@ import type { OperatorScope } from "./operator-scopes.js";
 import { startGatewayServerCore } from "./server-start.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
+import { startClaimedGateway } from "./test-helpers.listener.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 import { listCurrentWebPushTargets } from "./web-push-authority.js";
 
@@ -141,7 +142,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     const origin = "http://scope-matrix.test";
     const tunnelOrigin = "http://scope-member.test";
     const ownerOrigin = "http://scope-owner.test";
-    const port = await getFreePort();
     const model = buildMockOpenAiResponsesProvider(await listenProvider(provider), "scope-matrix");
     const auth: GatewayAuthConfig = proxy
       ? {
@@ -228,7 +228,12 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
       ).toMatchObject({ ok: true });
       await claw.authority.bindToken("scope-seed", "operator", peerKey);
     }
-    server = await startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false });
+    const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4], signal });
+    const { port } = claim;
+    server = await startClaimedGateway(claim, () =>
+      startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false }),
+    );
+    await server.startupSettled;
     if (cloudflare) {
       delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
       process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = path.resolve("extensions");
@@ -353,7 +358,7 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
               idempotencyKey: randomUUID(),
             }),
           )
-        : await settled(sendChatAndWait(connected.client, ownKey, marker, 20_000));
+        : await settled(sendChatAndWait(connected.client, ownKey, marker, signal));
       if (readerAssignment) {
         expect(sent).toEqual({ ok: false, error: `Session "${ownKey}" was not found.` });
       }
@@ -579,13 +584,40 @@ it("healthy proxy with empty header ceiling keeps base health recovery / default
 }, 60_000);
 
 it("shared password companion retains owner authority / catalog", async ({ signal }) => {
-  const f = await fixture("token", "catalog", signal, true);
+  const competitor = createServer();
+  let competingClaim: Awaited<ReturnType<typeof acquireTestPortBlock>> | undefined;
+  let collision: unknown;
+  const start = startGatewayServerCore;
+  const startSpy = vi
+    .spyOn(await import("./server-start.js"), "startGatewayServerCore")
+    .mockImplementation(async (port = 18789, options = {}) => {
+      try {
+        competingClaim = await acquireTestPortBlock({ port, offsets: [0], signal });
+        await new Promise<void>((resolve, reject) => {
+          competitor.once("error", reject);
+          competitor.listen(port, "127.0.0.1", resolve);
+        });
+      } catch (error) {
+        collision = error;
+      }
+      return start(port, options);
+    });
+  let f: Awaited<ReturnType<typeof fixture>> | undefined;
   try {
+    f = await fixture("token", "catalog", signal, true);
+    expect(competingClaim).toBeUndefined();
+    expect(collision).toMatchObject({ code: "EADDRINUSE" });
     const connected = await f.connect();
     const report = { connected: true, ...(await f.exercise(connected)) };
     console.log("SCOPE_PASSWORD", JSON.stringify(report));
     expect(report).toEqual(expected("token", "catalog"));
   } finally {
-    await f.close();
+    startSpy.mockRestore();
+    try {
+      await f?.close();
+    } finally {
+      await closeProvider(competitor);
+      await competingClaim?.release();
+    }
   }
 }, 60_000);

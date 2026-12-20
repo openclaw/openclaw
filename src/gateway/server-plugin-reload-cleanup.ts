@@ -33,7 +33,9 @@ import {
 import { formatPluginReloadDrainReason } from "./plugin-reload-drain-reason.js";
 import type { GatewayPluginReloadStatus } from "./server-plugin-reload-status.types.js";
 
-const PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS = 60_000;
+const PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS = 20_000;
+const PLUGIN_RELOAD_EXTENDED_WAIT_MS = 10 * 60_000;
+const PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS = 60_000;
 
 function logRetainedReferences(
   instances: readonly PluginInstanceHandle[],
@@ -69,7 +71,7 @@ export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredEr
   ) {
     const ids = [...pluginIds].join(", ");
     super(
-      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active. Retry \`openclaw plugins reload ${[...pluginIds].join(" ")}\` after the work finishes, or use --wait for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
+      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active, and new versions or config changes apply once that work finishes. For edited source at the same version, retry after that work or use \`openclaw plugins reload ${[...pluginIds].join(" ")} --wait\` for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
       instances,
       { cause },
     );
@@ -104,7 +106,9 @@ export function createPluginReloadCleanup({
   retainRetirement: (retire: () => Promise<PluginHostCleanupResult>) => void;
 }) {
   let pendingServiceCleanup: ReturnType<typeof getPluginServiceCleanupSettlement>;
-  const admittedWorkTimeoutMs = PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS * (waitForDrain ? 10 : 1);
+  const admittedWorkTimeoutMs = waitForDrain
+    ? PLUGIN_RELOAD_EXTENDED_WAIT_MS
+    : PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS;
   let admittedWorkDeadlineAtMs: number | undefined;
   let retainedWorkQueued = false;
   const quiescedInstances: PluginInstanceHandle[] = [];
@@ -159,7 +163,7 @@ export function createPluginReloadCleanup({
     signal: AbortSignal,
     reportStatus: (status: GatewayPluginReloadStatus) => void,
   ) => {
-    const deadlineAtMs = performance.now() + PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS;
+    const deadlineAtMs = performance.now() + PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS;
     reportStatus({
       phase: "recovering",
       pluginIds: [...changedPluginIds],
@@ -483,6 +487,20 @@ export function createPluginReloadCleanup({
         pendingServiceCleanup = strict ? getPluginServiceCleanupSettlement(error) : undefined;
         throw error;
       }
+    },
+    busyReloadGroups: (groups: readonly (readonly string[])[]) => {
+      const busy = new Set<string>();
+      for (const instance of previousInstances(changedPluginIds)) {
+        const record = instance.owner?.record;
+        if (
+          instance.ordinaryCallCount ||
+          (instance.retainedWorkCount && !pluginHandsOverTurns(record)) ||
+          (record?.generationOverlap && instance.hasRetainedConsumers)
+        ) {
+          busy.add(instance.pluginId);
+        }
+      }
+      return groups.filter((ids) => ids.some((id) => busy.has(id)));
     },
     selectResourceHandoff: (nextRegistry: PluginRegistry, requestedIds: ReadonlySet<string>) => {
       const retainedRecords = new Set(nextRegistry.plugins);

@@ -56,6 +56,16 @@ export function DiscordIdentity() {
               ) : linked() ? (
                 <span class="settings-row__meta">
                   <SettingsStatus kind="ok" label={t("profilePage.discord.verified")} />
+                  <Show when={view.read().selected?.roleDmAccess !== undefined}>
+                    <SettingsStatus
+                      kind={view.read().selected?.roleDmAccess ? "ok" : "muted"}
+                      label={
+                        view.read().selected?.roleDmAccess
+                          ? t("profilePage.discord.roleAllowsDms")
+                          : t("profilePage.discord.noRoleDms")
+                      }
+                    />
+                  </Show>
                   <span class="identity-account">{view.read().selected?.senderIds.join(", ")}</span>
                 </span>
               ) : unavailable() ? (

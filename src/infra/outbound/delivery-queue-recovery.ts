@@ -14,6 +14,7 @@ import {
   getErrnoCode,
   isAmbiguousDeliveryTransportError,
   isDeliveryRecoveryRetryEligible,
+  isDeliveryWaitingForConnection,
   isProvenDeliveryNotSentError,
   resolveDeliveryRecoveryDeadlineMs,
   type DeliveryRecoveryDrainDecision,
@@ -28,6 +29,7 @@ import { buildPayloadSummary } from "./deliver-payload.js";
 import {
   createQueuedDeliveryOwner,
   findTerminalBatchRejection,
+  isProvenBatchNotSent,
   persistQueuedPostSendState,
   type QueuedPostSendState,
   type QueuedDeliveryOwner,
@@ -68,12 +70,13 @@ import {
 import { recoveryCoordinator, recoveryLaneKey } from "./delivery-queue-recovery-coordinator.js";
 import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js";
 import {
-  canReplayAmbiguousFinalText,
+  isAmbiguousFinalTextCandidate,
   isPermanentDeliveryError,
   recoveryPlatformAttemptId,
   resolveMaxRetries,
-  resolveUnknownSendReplay,
+  resolveUnknownSendRecovery,
   shouldInspectQueuedDelivery,
+  type UnknownSendReplay,
 } from "./delivery-queue-recovery-policy.js";
 import {
   claimDeliveryPlatformSendAttempt,
@@ -102,6 +105,8 @@ import {
   preparedOutboundPayloads,
   preparedOutboundSuppressionOutcomes,
 } from "./prepared-batch.js";
+
+const CONNECTION_RETRY_DELAY_MS = 30_000;
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 
@@ -517,7 +522,7 @@ async function drainQueuedEntry(
   opts: EntryRecoveryOptions,
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
-): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
+): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped" | "deferred"> {
   const { entry } = opts;
   const deliver: DeliverFn = internalDeliver
     ? (params) => internalDeliver(params, stateContext)
@@ -531,10 +536,7 @@ async function drainQueuedEntry(
     stateContext,
   );
   const maxRetries = resolveMaxRetries(entry);
-  const attemptBudgetExhausted = resolveDeliveryQueueAttemptCount(entry) >= maxRetries;
-  let reconciledPlatformSendAttemptId: string | undefined;
-  let reconciledPlatformSendStartedAt: number | undefined;
-  let unknownSendReplay: "blind" | "proven" | undefined;
+  let replay: UnknownSendReplay | undefined;
   const ownerState = await resolveCompletedOwnerBeforeRecovery({ ...opts, owner }, stateContext);
   if (ownerState !== "continue") {
     return ownerState;
@@ -549,9 +551,10 @@ async function drainQueuedEntry(
         warn: (message) => opts.log.warn(message),
         assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
       }));
-    if (reconciliation?.status === "sent") {
+    const decision = resolveUnknownSendRecovery(entry, reconciliation);
+    if (decision.status === "sent") {
       try {
-        const result = buildReconciledSentResult(entry, reconciliation);
+        const result = buildReconciledSentResult(entry, decision);
         const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
         const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
         const batch = entry.cronRunReceipt
@@ -578,7 +581,7 @@ async function drainQueuedEntry(
             "Reconciliation did not confirm the complete queued delivery at its destination";
           opts.log.warn(`Delivery entry ${entry.id} ${error}`);
           opts.onFailed?.(entry, error);
-          return attemptBudgetExhausted
+          return resolveDeliveryQueueAttemptCount(entry) >= maxRetries
             ? settleQueuedFailure({ ...opts, error }, stateContext)
             : recordRecoveryFailure(owner, error);
         }
@@ -602,7 +605,7 @@ async function drainQueuedEntry(
         await runReconciledSentCommitHooks({
           entry,
           cfg: opts.cfg,
-          reconciliation,
+          reconciliation: decision,
           log: opts.log,
           assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
         });
@@ -618,36 +621,23 @@ async function drainQueuedEntry(
         const errMsg = `failed to ack reconciled sent delivery: ${formatErrorMessage(ackErr)}`;
         opts.log.warn(`Delivery entry ${entry.id} ${errMsg}`);
         opts.onFailed?.(entry, errMsg);
-        return await recordRecoveryFailure(owner, errMsg);
+        return await recordRecoveryFailure(owner, errMsg, failDeliveryAfterPlatformSend);
       }
     }
-    unknownSendReplay = resolveUnknownSendReplay(entry, reconciliation);
-    if (unknownSendReplay) {
-      reconciledPlatformSendAttemptId = entry.platformSendAttemptId;
-      reconciledPlatformSendStartedAt = entry.platformSendStartedAt;
-      opts.log.info(
-        unknownSendReplay === "blind"
-          ? `Delivery entry ${entry.id} retrying an unconfirmed final text reply`
-          : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
-      );
-    } else {
-      let errMsg = `delivery state is ${entry.recoveryState}; refusing blind replay without adapter reconciliation`;
-      if (reconciliation?.status === "not_sent") {
-        errMsg = `delivery state is ${entry.recoveryState}; refusing full replay after post-send evidence`;
-      } else if (reconciliation?.status === "unresolved" && reconciliation.error) {
-        errMsg = `delivery state is ${entry.recoveryState} and reconciliation is unresolved: ${reconciliation.error}`;
-      }
-      opts.log.warn(`Delivery entry ${entry.id} ${errMsg}`);
-      opts.onFailed?.(entry, errMsg);
-      if (
-        reconciliation?.status === "unresolved" &&
-        reconciliation.retryable === true &&
-        !attemptBudgetExhausted
-      ) {
-        return await recordRecoveryFailure(owner, errMsg);
-      }
-      return settleQueuedFailure({ ...opts, error: errMsg }, stateContext);
+    if (decision.status === "defer" || decision.status === "terminal") {
+      const { error } = decision;
+      opts.log.warn(`Delivery entry ${entry.id} ${error}`);
+      opts.onFailed?.(entry, error);
+      return decision.status === "defer"
+        ? recordRecoveryFailure(owner, error)
+        : settleQueuedFailure({ ...opts, error }, stateContext);
     }
+    replay = decision.mode;
+    opts.log.info(
+      replay === "blind"
+        ? `Delivery entry ${entry.id} retrying an unconfirmed final text reply`
+        : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
+    );
   }
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
   const messageSentEvents: IndexedMessageSentEvent[] = [];
@@ -694,10 +684,10 @@ async function drainQueuedEntry(
     ? await claimDeliveryPlatformSendAttempt(
         entry.id,
         opts.stateDir,
-        reconciledPlatformSendStartedAt,
-        reconciledPlatformSendAttemptId,
+        replay ? entry.platformSendStartedAt : undefined,
+        replay ? entry.platformSendAttemptId : undefined,
         stateContext,
-        unknownSendReplay === "blind" ? true : undefined,
+        replay === "blind" ? true : undefined,
       )
     : undefined;
   if (requiresProducerClaim && !producerClaimId) {
@@ -903,18 +893,6 @@ async function drainQueuedEntry(
     opts.onDelivered?.(results, payloadOutcomes);
     return "recovered";
   } catch (err) {
-    if (isOutboundDeliveryAdmissionClosedError(err)) {
-      await restoreDeliveryAttemptBeforeDispatch(
-        entry,
-        reservation.attemptCount,
-        opts.stateDir,
-        producerClaimId,
-        stateContext,
-      );
-      return "stopped";
-    }
-    const errMsg = formatErrorMessage(err);
-    opts.onFailed?.(entry, errMsg);
     if (isOutboundDeliveryError(err)) {
       if (err.results.length > 0) {
         deliveredResults = [...err.results];
@@ -923,11 +901,34 @@ async function drainQueuedEntry(
         collectPayloadOutcome(outcome);
       }
     }
-    recordAttemptError(err);
     const hasSendEvidence =
       deliveredResults.length > 0 ||
       postSendState !== undefined ||
       (isOutboundDeliveryError(err) && err.sentBeforeError);
+    const stopped = isOutboundDeliveryAdmissionClosedError(err);
+    if (
+      stopped ||
+      (entry.completionRetention !== "permanent" &&
+        !hasSendEvidence &&
+        owner.custody === "held" &&
+        isProvenBatchNotSent(err, payloadOutcomes, isDeliveryWaitingForConnection))
+    ) {
+      await restoreDeliveryAttemptBeforeDispatch(
+        stopped ? entry : { ...entry, connectionRetryAt: Date.now() + CONNECTION_RETRY_DELAY_MS },
+        reservation.attemptCount,
+        opts.stateDir,
+        producerClaimId,
+        stateContext,
+      );
+      if (stopped) {
+        return "stopped";
+      }
+      opts.log.info(`Delivery entry ${entry.id} deferred until the channel connects`);
+      return "deferred";
+    }
+    const errMsg = formatErrorMessage(err);
+    opts.onFailed?.(entry, errMsg);
+    recordAttemptError(err);
     if (hasSendEvidence) {
       try {
         postSendState ??= await persistPostSendState();
@@ -1160,6 +1161,9 @@ async function processQueuedRecovery(
     stateContext,
     internalDeliver,
   );
+  if (result === "deferred" && context.kind === "startup") {
+    context.summary.deferredBackoff += 1;
+  }
   return result === "stopped" ? "stop" : "continue";
 }
 
@@ -1184,7 +1188,7 @@ export async function recoverLiveFinalDelivery(
   stateContext: DeliveryQueueStateContext,
 ): Promise<LiveFinalDeliveryResult> {
   const entry = await loadUnfinishedDelivery(params.entryId, params.stateDir, stateContext);
-  if (!entry || !canReplayAmbiguousFinalText(entry) || entry.settlement) {
+  if (!entry || !isAmbiguousFinalTextCandidate(entry) || entry.settlement) {
     return { status: "not-attempted" };
   }
   const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
@@ -1219,7 +1223,7 @@ export async function recoverLiveFinalDelivery(
     },
     stateContext,
   );
-  if (outcome.value.status === "recovered") {
+  if (outcome.value.status !== "failed") {
     return outcome.value;
   }
   const pending = await loadUnfinishedDelivery(entry.id, params.stateDir, stateContext);
@@ -1228,7 +1232,7 @@ export async function recoverLiveFinalDelivery(
       { ...params, entry: pending, error: pending.lastError ?? "delivery retry budget exhausted" },
       stateContext,
     );
-    if (settled === "moved-to-failed" && outcome.value.status === "failed") {
+    if (settled === "moved-to-failed") {
       outcome.value.error.queueCustody = "released";
     }
   }

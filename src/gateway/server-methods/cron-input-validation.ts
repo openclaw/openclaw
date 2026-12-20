@@ -40,7 +40,7 @@ import {
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import { resolveFailureAlert, retargetFailureDelivery } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -178,20 +178,8 @@ export async function assertValidCronUpdatePatch(params: {
       resolveCronDeliveryAccountRoute(params.currentJob),
       resolveCronDeliveryAccountRoute(nextJob),
     );
-    const failureDestination = nextJob.delivery?.failureDestination;
-    if (
-      failureDestination &&
-      params.patch.delivery.failureDestination &&
-      clearRetargetedCronDeliveryAccount(
-        failureDestination,
-        params.patch.delivery.failureDestination,
-        resolveFailureAlert(alertDeps, { ...params.currentJob, failureAlert: {} }),
-        resolveFailureAlert(alertDeps, { ...nextJob, failureAlert: {} }),
-      )
-    ) {
-      failureDestination.accountId = undefined;
-    }
   }
+  retargetFailureDelivery(alertDeps, params.currentJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -235,12 +223,6 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
-    clearRetargetedCronDeliveryAccount(
-      nextJob.failureAlert,
-      failureAlertPatch,
-      currentAlert,
-      nextAlert,
-    );
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,
@@ -379,11 +361,18 @@ export async function captureCronCreatorSession(
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const directControlUi =
     directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
+  const admittedToolCaller = Boolean(
+    !callerScope &&
+    !caller.client?.internal?.agentRuntimeIdentity &&
+    inheritedAuthority &&
+    caller.client?.internal?.agentToolCaller,
+  );
   const independent =
     !caller.retainExecutionSource &&
     Boolean(
       directGatewayRequester ||
       caller.captureIndependentOperatorSource ||
+      (admittedToolCaller && job.payload.kind === "agentTurn") ||
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||
       job.operatorSource?.source.kind === "gateway" ||
@@ -441,14 +430,13 @@ export async function captureCronCreatorSession(
         { sessionTarget: job.sessionTarget, sourceConversation },
         loaded.canonicalKey,
       );
-    const legacyParent = parentLinked && caller.client?.internal?.agentRuntimeIdentity;
     const operatorSource =
       !caller.retainExecutionSource &&
       operatorAuthority &&
       operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
       (independent ||
         operatorAuthority.participationCeiling ||
-        (legacyParent && job.payload.kind === "agentTurn"))
+        (parentLinked && job.payload.kind === "agentTurn"))
         ? captureScheduledOperatorSource({
             authority: operatorAuthority,
             entry: creatorSession,
@@ -501,7 +489,9 @@ export async function captureCronCreatorSession(
       );
     }
     return {
-      ...(operatorSource ? { operatorSource } : {}),
+      ...(operatorSource
+        ? { operatorSource, directGatewayCapture: directGatewayRequester && !inheritedAuthority }
+        : {}),
       ...(processSource
         ? {
             streamOperatorSource:

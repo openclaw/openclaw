@@ -198,8 +198,31 @@ export async function ensureConfigReady(params: {
     : isManagedNodeRuntime || commandName === "status" || isRestartController
       ? ({ observe: false } as const)
       : undefined;
-  const snapshot =
+  let snapshot =
     preflightResult?.snapshot ?? (await getConfigSnapshot(configSnapshotOptions, params.measure));
+  const isNodeStart =
+    commandName === "node" && (subcommandName === "run" || subcommandName === "worker");
+  if (isNodeStart && !isManagedNodeRuntime && !snapshot.valid) {
+    const { repairNodeStartupConfig } =
+      await import("../../commands/doctor/shared/automatic-config-repair.js");
+    let repair: Awaited<ReturnType<typeof repairNodeStartupConfig>> = null;
+    try {
+      repair = await withSuppressedNotes(() => repairNodeStartupConfig(snapshot));
+    } catch (err) {
+      params.runtime.error(`Automatic config repair failed: ${String(err)}`);
+    }
+    const knownWarnings = new Set(snapshot.warnings.map((warning) => warning.message));
+    for (const { message } of repair?.snapshot.warnings ?? []) {
+      if (!knownWarnings.has(message)) {
+        params.runtime.error(`Config migration warning: ${message}`);
+      }
+    }
+    if (repair?.changes.length) {
+      params.runtime.error(`Migrated config: ${repair.changes.join("; ")}`);
+      configSnapshotPromise = null;
+      snapshot = await getConfigSnapshot(configSnapshotOptions, params.measure);
+    }
+  }
   const isBareGatewayForegroundRun =
     commandName === "gateway" && (subcommandName === undefined || subcommandName.trim() === "");
   const allowInvalid = commandName

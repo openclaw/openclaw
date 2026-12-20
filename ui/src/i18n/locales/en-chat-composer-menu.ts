@@ -52,7 +52,6 @@ const catalog = {
         scopeSession: "This session",
         scopeEverywhere: "Everywhere",
         scopeSessionHint: "Saved for all sessions, but on only in this one.",
-        scopeEverywhereHint: "Saved and on in every session.",
         toolAccess: {
           loading: "Loading tools…",
           loadFailed: registerChatComposerEnglish.catalog.chat.composer.menu.toolAccess.loadFailed,

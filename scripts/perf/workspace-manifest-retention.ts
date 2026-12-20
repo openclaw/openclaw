@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { setImmediate, setTimeout } from "node:timers/promises";
+import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { WorkerWorkspaceManifestEntry } from "../../src/gateway/worker-environments/workspace-manifest.js";
 import { resolveWorkerPoolSize } from "../../src/infra/worker-pool-sizing.js";
@@ -15,6 +15,7 @@ import {
   drainGlobalSingletonLifecycleState,
   readGlobalSingleton,
 } from "../../src/shared/global-singleton.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const scratch = path.resolve(process.argv[2]!);
@@ -245,10 +246,7 @@ if (mode === "prepare" || mode === "hash-prepare") {
     }
   };
   const memory = async () => {
-    for (let i = 0; i < 4; i++) {
-      await setImmediate();
-      global.gc!();
-    }
+    await collectGarbage(4);
     const { heapUsed, arrayBuffers, external, rss } = process.memoryUsage();
     return { heapUsed, arrayBuffers, external, rss };
   };

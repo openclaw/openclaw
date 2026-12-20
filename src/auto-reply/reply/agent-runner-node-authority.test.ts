@@ -265,7 +265,7 @@ describe("webchat admission to plugin node duplex authority", () => {
                   sessionId: params.sessionId,
                   sessionKey: params.sessionKey,
                   sessionTarget,
-                  permissionMode: params.permissionMode,
+                  permissionMode: admittedRunContext.executionGrant?.permissionMode,
                   abortSignal: params.abortSignal,
                   config: params.config,
                   workspaceDir: params.workspaceDir,
@@ -379,6 +379,7 @@ describe("webchat admission to plugin node duplex authority", () => {
       Object.assign(followupRun.run, {
         sessionId: SESSION_ID,
         sessionKey: SESSION_KEY,
+        config: { session: { store: sessionTarget.storePath } },
         agentDir: root,
         workspaceDir: root,
         permissionMode: mode === "workspace" ? "workspace" : "full",

@@ -167,6 +167,7 @@ function resolveAgentScopedMediaAccess(
     sessionKey: requester.sessionKey,
     messageProvider: requester.messageProvider ?? undefined,
     senderId: requester.senderId,
+    senderAliases: params.requesterOrigin?.senderAliases,
     senderName: requester.senderName,
     senderUsername: requester.senderUsername,
     senderE164: requester.senderE164,

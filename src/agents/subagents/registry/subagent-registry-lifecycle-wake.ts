@@ -24,7 +24,11 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
-import { hasConsumedRequesterInput } from "./subagent-delivery-state.js";
+import {
+  cancelLateExecCompletion,
+  hasConsumedRequesterInput,
+  pendingLateExecRunId,
+} from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -103,15 +107,16 @@ export async function retireSubagentObligationsInContext(
   context: SubagentLifecycleWakeContext,
   entry: SubagentRunRecord,
   assertCurrent: () => void,
-  options: { requesterNotified?: boolean } = {},
+  options: { requesterNotified?: boolean; detachRequester?: boolean } = {},
 ): Promise<void> {
   assertCurrent();
   retireSubagentControllerInputs(entry);
-  if (!entry.requesterSettleWake) {
+  const detach = options.detachRequester === true;
+  if (!detach && !entry.requesterSettleWake && !pendingLateExecRunId(entry)) {
     return;
   }
   const requesterNotified =
-    options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
+    detach || options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
   const workerContext = captureOpenClawStateWorkerContext();
   const retirement = await mutateSubagentRuns(
     [entry.runId],
@@ -121,25 +126,42 @@ export async function retireSubagentObligationsInContext(
       if (
         !current ||
         !isSameSubagentRunOwner(current, entry) ||
-        !wake ||
-        current.execution.status !== "terminal" ||
-        isSubagentPausedByYield(current)
+        (!detach && (current.execution.status !== "terminal" || isSubagentPausedByYield(current)))
       ) {
         return { value: undefined };
       }
       const next = { ...current };
+      const cancelled = cancelLateExecCompletion(next, current);
+      if (!wake && !detach) {
+        return {
+          value: undefined,
+          ...(cancelled ? { postimages: new Map([[next.runId, next]]) } : {}),
+        };
+      }
       if (current.delivery && hasConsumedRequesterInput(current)) {
         next.delivery = { ...current.delivery };
         settleRequesterBatchMemberDelivery(next, Date.now());
       }
       const keepsCohort =
         !requesterNotified &&
-        wake.requesterYieldBatch === true &&
+        wake?.requesterYieldBatch === true &&
         Boolean(wake.batchRunIds?.length);
-      if (requesterNotified || keepsCohort) {
+      if (detach) {
+        next.expectsCompletionMessage = false;
+        next.requesterTurnYielded = undefined;
+        next.completion = { ...current.completion, required: false };
+        if (next.delivery?.status !== "delivered") {
+          next.delivery = { status: "not_required" };
+        }
+      }
+      if (
+        (requesterNotified || keepsCohort) &&
+        current.execution.status === "terminal" &&
+        !isSubagentPausedByYield(current)
+      ) {
         next.suppressCompletionDelivery = true;
       }
-      if (keepsCohort) {
+      if (keepsCohort && wake) {
         const { pauseNotice: _retiredNotice, ...cohortWake } = wake;
         next.requesterSettleWake = cohortWake;
       } else {
@@ -156,7 +178,7 @@ export async function retireSubagentObligationsInContext(
       assertCurrent,
       onPublished: (postimages, retired) => {
         const published = postimages.get(entry.runId);
-        if (!retired || !published) {
+        if (!retired?.wake || !published) {
           return;
         }
         const { wake, keepsCohort, scope } = retired;
@@ -178,7 +200,14 @@ export async function retireSubagentObligationsInContext(
             rearmGeneration: wake.rearmGeneration,
           });
         }
-        releaseRequesterSettleWakeBatch(context, [published], wake.rearmGeneration);
+        if (
+          detach &&
+          (published.execution.status !== "terminal" || isSubagentPausedByYield(published))
+        ) {
+          revokeRequesterCronAuthorityBatch([published], wake.rearmGeneration);
+        } else {
+          releaseRequesterSettleWakeBatch(context, [published], wake.rearmGeneration);
+        }
       },
     },
   );
