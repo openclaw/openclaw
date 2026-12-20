@@ -191,50 +191,112 @@ it("releases a newer row without overwriting a slot still occupied on the client
   }
 });
 
-it("recovers a repeatedly delivered roster parent after the row table fills", async () => {
-  const { owner, resets, read, before, close } = await fixture();
-  const decoder = new GatewaySessionRowEvents();
-  const diff = createSessionRowDeltaDiffer();
+it.each([false, true])(
+  "recovers a repeated roster parent at capacity (alternating siblings: %s)",
+  async (alternating) => {
+    const { owner, resets, read, before, close } = await fixture();
+    const decoder = new GatewaySessionRowEvents();
+    const diff = createSessionRowDeltaDiffer();
+    const child = row("agent:main:child", { label: "Active".repeat(40) });
+    const sibling = row("agent:main:new-child", { label: "New".repeat(80) });
+    const parent = row("agent:main:parent", {
+      snapshotAt: 1,
+      childSessions: Array.from({ length: 5000 }, (_, i) => `agent:main:subagent:synthetic-${i}`),
+    });
+    const send = (value: GatewaySessionRow, ancestor?: GatewaySessionRow) => {
+      const plan = owner.prepareDelivery(
+        value,
+        ancestor && [prepareSessionAncestor(ancestor)],
+        undefined,
+        diff,
+        true,
+        undefined,
+        "roster",
+      );
+      const wire = plan.rows!.wire;
+      owner.deliver(plan);
+      const decoded = decoder.project({
+        event: "session.message",
+        payload: { session: wire[0], ancestorSessions: wire.slice(1) },
+      });
+      expect(decoded.missingBaseline).toBe(false);
+      expect(decoded.event.payload.session).toEqual(value);
+      if (ancestor) {
+        expect(decoded.event.payload.ancestorSessions[0]).toMatchObject(ancestor);
+      }
+      return wire;
+    };
+    try {
+      send(child);
+      for (let i = 1; i < SESSION_ROW_DELTA_MAX_ENTRIES; i++) {
+        send(row(`agent:main:slot-${i}`));
+      }
+      if (alternating) {
+        expect(send(sibling, parent)[0]).toHaveProperty("retain", false);
+      }
+      expect(send(child, parent)[1]).toHaveProperty("retain", false);
+      if (alternating) {
+        expect(send(sibling, parent)[0]).not.toHaveProperty("retain");
+      }
+      expect(send(child, parent)[1]).toHaveProperty("full");
+      const changed = send(alternating ? sibling : child, {
+        ...parent,
+        snapshotAt: 2,
+        unread: true,
+      });
+      expect(changed[0]).toHaveProperty("base");
+      expect(changed[1]).toHaveProperty("base");
+      expect(changed[1]).not.toHaveProperty("set.childSessions");
+      expect(send(child)[0]).toHaveProperty("base");
+      expect(send(row("agent:main:slot-3"))[0]).toHaveProperty("base");
+      expect((await read()).entries - before.entries).toBe(SESSION_ROW_DELTA_MAX_ENTRIES);
+      expect(resets).toEqual([{ cause: "evicted", count: alternating ? 2 : 1 }]);
+    } finally {
+      await close();
+    }
+  },
+);
+
+it("invalidates a pending roster ancestor without promoting it on full-message delivery", async () => {
+  const { owner, deliver, close, read, before, resets } = await fixture();
+  const parent = row("agent:main:parent");
   const child = row("agent:main:child");
-  const parent = row("agent:main:parent", {
-    snapshotAt: 1,
-    childSessions: Array.from({ length: 5000 }, (_, i) => `agent:main:subagent:synthetic-${i}`),
-  });
-  const send = (value: GatewaySessionRow, ancestor?: GatewaySessionRow) => {
+  const diff = createSessionRowDeltaDiffer();
+  const publish = (mode: "primary" | "roster") => {
     const plan = owner.prepareDelivery(
-      value,
-      ancestor && [prepareSessionAncestor(ancestor)],
+      child,
+      [prepareSessionAncestor(parent)],
       undefined,
       diff,
       true,
       undefined,
-      "roster",
+      mode,
     );
-    const wire = plan.rows!.wire;
     owner.deliver(plan);
-    const decoded = decoder.project({
-      event: "session.message",
-      payload: { session: wire[0], ancestorSessions: wire.slice(1) },
-    });
-    expect(decoded.missingBaseline).toBe(false);
-    if (ancestor) {
-      expect(decoded.event.payload.ancestorSessions[0]).toMatchObject(ancestor);
-    }
-    return wire;
+    return plan.rows!.wire[1];
   };
   try {
-    send(child);
+    deliver(child);
     for (let i = 1; i < SESSION_ROW_DELTA_MAX_ENTRIES; i++) {
-      send(row(`agent:main:slot-${i}`));
+      deliver(row("agent:main:item-" + i));
     }
-    expect(send(child, parent)[1]).toHaveProperty("retain", false);
-    expect(send(child, parent)[1]).toHaveProperty("full");
-    const changed = send(child, { ...parent, snapshotAt: 2, unread: true });
-    expect(changed[1]).toHaveProperty("base");
-    expect(changed[1]).not.toHaveProperty("set.childSessions");
-    expect(send(row("agent:main:slot-2"))[0]).toHaveProperty("base");
+    expect(publish("roster")).toHaveProperty("retain", false);
+    expect(publish("primary")).toHaveProperty("retain", false);
+    for (const invalidate of [
+      () => owner.clearAncestors(),
+      () => owner.forget(parent.key),
+      () => owner.retire(parent.key, parent.agentId),
+    ]) {
+      const history = owner.history;
+      invalidate();
+      expect(owner.history).not.toBe(history);
+      expect(publish("roster")).toHaveProperty("retain", false);
+    }
+    owner.retire("agent:main:item-2", "main");
+    deliver(row("agent:main:item-1"));
+    expect(publish("roster")).not.toHaveProperty("retain");
     expect((await read()).entries - before.entries).toBe(SESSION_ROW_DELTA_MAX_ENTRIES);
-    expect(resets).toEqual([{ cause: "evicted", count: 1 }]);
+    expect(resets).toEqual([]);
   } finally {
     await close();
   }

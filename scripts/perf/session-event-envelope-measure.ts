@@ -73,7 +73,7 @@ const overflow = values["roster-overflow"];
 const coldEvents = 8;
 if (overflow) {
   assert(values["mixed-events"] && values["reuse-envelope"] && values.compression);
-  assert(clients === 2 && audiences === 2 && sessions === 1 && events > coldEvents);
+  assert(clients === 2 && audiences === 2 && sessions <= 2 && events > coldEvents);
 }
 const owner = path.resolve(values.owner);
 const ownerSha256 = createHash("sha256").update(readFileSync(owner)).digest("hex");
@@ -642,12 +642,15 @@ try {
     const diff = createSessionRowDeltaDiffer();
     const roster = peers[1]!.rows;
     for (let index = 0; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
-      const slot = {
-        key: "agent:main:slot-" + index,
-        agentId: "main",
-        kind: "direct" as const,
-        updatedAt: 1,
-      };
+      const slot =
+        index === 0 && sessions === 2
+          ? materializedRows[1]!
+          : {
+              key: "agent:main:slot-" + index,
+              agentId: "main",
+              kind: "direct" as const,
+              updatedAt: 1,
+            };
       roster.deliver(roster.prepareDelivery(slot, undefined, undefined, diff));
     }
   };

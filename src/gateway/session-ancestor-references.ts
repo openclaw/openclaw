@@ -82,6 +82,7 @@ export class ConnectionSessionRows {
   #wireBytes = 0;
   #version = 0;
   #lastMiss: { identity: string; version: number } | undefined;
+  #ancestorMiss: { key: string; identity: string; version: number } | undefined;
   #history: object = EMPTY_HISTORY;
 
   get history(): object {
@@ -108,13 +109,15 @@ export class ConnectionSessionRows {
     this.#wireVectors = 0;
     this.#wireBytes = 0;
     this.#lastMiss = undefined;
+    this.#ancestorMiss = undefined;
     this.#rows.clear();
     this.#chars = 0;
     this.#invalidateHistory(histories);
   }
 
   clearAncestors(histories?: Map<object, object>): void {
-    if (this.#rows.size) {
+    if (this.#rows.size || this.#ancestorMiss) {
+      this.#ancestorMiss = undefined;
       this.#rows.clear();
       this.#chars = 0;
       this.#invalidateHistory(histories);
@@ -153,7 +156,10 @@ export class ConnectionSessionRows {
   }
 
   #forget(key: string): boolean {
-    let changed = false;
+    let changed = this.#ancestorMiss?.key === key;
+    if (changed) {
+      this.#ancestorMiss = undefined;
+    }
     for (const [identity, row] of this.#rows) {
       if (row.key === key) {
         this.#delete(identity);
@@ -184,7 +190,15 @@ export class ConnectionSessionRows {
     let bytes = this.#wireBytes;
     let version = this.#version;
     let lastMiss = this.#lastMiss;
+    let ancestorMiss = this.#ancestorMiss;
     let allowAncestorMiss = admission === "roster";
+    const recordMiss = (primary: boolean, identity: string, key: string) => {
+      if (primary) {
+        lastMiss = { identity, version };
+      } else {
+        ancestorMiss = { key, identity, version };
+      }
+    };
     let generations = 0;
     let evictions = 0;
     const encoded: Array<string | undefined> = [];
@@ -206,7 +220,8 @@ export class ConnectionSessionRows {
         allowAncestorMiss = false;
       }
       const header = { key: row.key, agentId: row.agentId, version: ++version };
-      const missVersion = lastMiss?.identity === identity ? lastMiss.version : 0;
+      const miss = primary ? lastMiss : ancestorMiss;
+      const missVersion = miss?.identity === identity ? miss.version : 0;
       const oldest =
         candidate && !previous && (missVersion || (primary && count !== vectors))
           ? leastRecentlyUsedForAdmission(this.#wireRows, missVersion)
@@ -219,7 +234,7 @@ export class ConnectionSessionRows {
           : undefined;
       if (!previous && !victim && count === SESSION_ROW_DELTA_MAX_ENTRIES) {
         if (candidate) {
-          lastMiss = { identity, version };
+          recordMiss(primary, identity, row.key);
         }
         encoded.push(undefined);
         return { ...header, full: row, retain: false };
@@ -284,11 +299,24 @@ export class ConnectionSessionRows {
         update(identity, retain ? { version, fields, bytes: charge } : undefined);
       }
       if (candidate && !retain) {
-        lastMiss = { identity, version };
+        recordMiss(primary, identity, row.key);
+      } else if (retain && ancestorMiss?.identity === identity) {
+        ancestorMiss = undefined;
       }
       return result ?? { ...header, full: row, ...(!retain ? { retain: false as const } : {}) };
     });
-    return { wire, encoded, updates, vectors, bytes, version, lastMiss, generations, evictions };
+    return {
+      wire,
+      encoded,
+      updates,
+      vectors,
+      bytes,
+      version,
+      lastMiss,
+      ancestorMiss,
+      generations,
+      evictions,
+    };
   }
 
   #prepareAncestors(
@@ -385,6 +413,7 @@ export class ConnectionSessionRows {
       this.#wireVectors = rows.vectors;
       this.#version = rows.version;
       this.#lastMiss = rows.lastMiss;
+      this.#ancestorMiss = rows.ancestorMiss;
       if (rows.vectors !== previousCount || rows.bytes !== previousBytes) {
         updateSessionEventRowRetention(rows.vectors - previousCount, rows.bytes - previousBytes);
       }
