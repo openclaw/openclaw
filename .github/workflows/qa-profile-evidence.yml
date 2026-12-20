@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == a6e91370c96b184c071fade70784d1a835b3c8be && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 89633b539f5e7e0c7d4288ac1d55a3ca0184c0f8 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,7 +897,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo '2e07b2ee4177c10d2857989534e3654c23b4cb271ea588d626d88c9701530578  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo '86c070a947ce5fa57cd46716a125b3706ce913fe9cec2ef565864551669be5bf  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -967,17 +967,17 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "2e07b2ee4177c10d2857989534e3654c23b4cb271ea588d626d88c9701530578  $box/fixture.patch" | sha256sum -c -
+          echo "86c070a947ce5fa57cd46716a125b3706ce913fe9cec2ef565864551669be5bf  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           test ! -e scripts/qa/chaos-claw/lineage-planner.ts && test ! -L scripts/qa/chaos-claw/lineage-planner.ts || exit 1
           install -D -m 0644 "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
           git add -- scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == 6812a442c4926a0001738eac7c8b7d274e31e524 ]]
+          [[ "$(git write-tree)" == a32e24fb48e0f1407583a7550a23a6c8ccc19604 ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"6812a442c4926a0001738eac7c8b7d274e31e524","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"991ebf4fa99e39b4180f19bd4092f73b620cfc92b569dc85da91c985eacec177","src/gateway/gateway-chat-fixture.test-support.ts":"2957e5394cdb642212a736ca86be5212539a9660b30c48043dc8b553f8dd7d44","src/gateway/session-restart-resume.queue-pair.test-support.ts":"f5e177f427b73cd31419191508831aac21ea58598d2b6a9c5e7732903c669acb","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"preserves accepted followup input identity and FIFO across a selected graceful restart","seed":"cc-queue-clean-v1","report":"CC_QUEUE_REPORT","patch":"2e07b2ee4177c10d2857989534e3654c23b4cb271ea588d626d88c9701530578"}
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"a32e24fb48e0f1407583a7550a23a6c8ccc19604","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"991ebf4fa99e39b4180f19bd4092f73b620cfc92b569dc85da91c985eacec177","src/gateway/gateway-chat-fixture.test-support.ts":"2957e5394cdb642212a736ca86be5212539a9660b30c48043dc8b553f8dd7d44","src/gateway/session-restart-resume.queue-pair.test-support.ts":"c0df90d4673c7ca60fd69f68862c6ea17256def2de58df852fd8b90f77eb55bd","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"preserves accepted followup input identity and FIFO across a selected graceful restart","seed":"cc-queue-clean-v1","report":"CC_QUEUE_REPORT","patch":"86c070a947ce5fa57cd46716a125b3706ce913fe9cec2ef565864551669be5bf"}
           SPEC
       - name: Run one offline selector in a private network
         timeout-minutes: 19
@@ -1301,7 +1301,8 @@ jobs:
           def seal(x):return digest(json.dumps(x,separators=(',',':')))
           def hex64(x):return isinstance(x,str) and bool(re.fullmatch('[0-9a-f]{64}',x))
           def exact(x):
-              assert x['version']==2 and x['seed']==spec['seed']=='cc-queue-clean-v1'
+              assert x['version']==3 and x['seed']==spec['seed']=='cc-queue-clean-v1'
+              assert x['senderMarkerControlsPassed'] is True
               assert x['stage']=='finished' and x['outcome'] in ('bounded_consistency','bounded_consistency_terminal_non_success')
               runs=x['runs']
               assert [r['tag'] for r in runs]==['control','selected','replay']
@@ -1310,6 +1311,11 @@ jobs:
               ids=set()
               for i,r in enumerate(runs):
                   assert r['gatewayHomeRemoved'] is True and r['outerRootRemoved'] is True
+                  assert r['gatewayHomeStatus']==r['outerRootStatus']=='absent' and r['stateOwnerError'] is False
+                  assert 'stoppedAt' not in r
+                  assert r['rootAckMatched'] is True and r['currentPromptMatched'] is True and r['matchedResponseOpen'] is True
+                  assert type(r['providerRequestCount'])==int and 1<=r['providerRequestCount']<=255
+                  assert type(r['providerErrorCount'])==int and r['providerErrorCount']==0
                   assert r['closed'] is True and r['restartCount']==int(i>0) and r['ackCount']==2
                   assert r['check']=='exact' and r['predecessorCount']==1
                   assert r['checkerControls']==dict(missing='receipt_binding',swapped='receipt_binding',duplicate='occurrence_count',pendingB='not_settled',bareTimeoutB='not_settled')
@@ -1362,15 +1368,16 @@ jobs:
               if type(v) in (int,bool):return 0<=v<2**53
               if isinstance(v,str):return v in VALUES or hex64(v)
               if isinstance(v,list):return len(v)<=512 and all(sanitized(x) for x in v)
-              return isinstance(v,dict) and all(k in KEYS and sanitized(x) for k,x in v.items())
-          KEYS=set("""version seed outcome stage runs tag ackCount restartCount closed mixedObserved custody origin sourceMatches
+              return isinstance(v,dict) and all(k in KEYS and (sanitized(x) or (k=='matchedResponseOpen' and x is None)) for k,x in v.items())
+          KEYS=set("""version seed senderMarkerControlsPassed outcome stage runs tag ackCount restartCount closed mixedObserved custody origin sourceMatches
+          rootAckMatched providerRequestCount providerErrorCount currentPromptMatched matchedResponseOpen gatewayHomeStatus outerRootStatus stateOwnerError
           senderMatches prefix alias input run seq content approvedEnvelope sourceKind sourceMatchesSelf session decision chosen
           ranks receipt eligibleArms qualifiedArmsWithoutPrefix frozenMenuWinnerChanged id outstanding alternatives knownCutWidth
           transitions classTries operandTries tie close queued retained checked dispositions status ended state cause consumed
           final events parent event predecessorCount resumeMarkerInProvider rootResumeUserRows check checkerControls missing swapped
           gatewayHomeRemoved outerRootRemoved pendingError yielded pendingB bareTimeoutB duplicate logical verdict arm byInput count bytes receipts fifo descends stoppedAt""".split())
-          VALUES=set("""cc-queue-clean-v1 control selected replay bounded_consistency reproduced_checker_mismatch inconclusive initial
-          start authenticated_source predecessor accept prefix mixed_window close_checkpoint settlement finished cleanup home_isolation
+          VALUES=set("""cc-queue-clean-v1 control selected replay bounded_consistency reproduced_checker_mismatch inconclusive initial sender_marker_controls
+          start authenticated_source predecessor_send provider_witness session_read provider_wait_timeout state_owner retained unverified accept prefix mixed_window close_checkpoint settlement finished cleanup home_isolation
           physical_binding raw_bound event_identity ambiguous_identity two_inputs unsupported_source queued_binding prefix_order
           decision_check checker_controls database_location predecessor_not_active root_ack root_window physical_isolation input_ack
           replay_decision both_at_close mixed_at_close reconnect_principal physical_changed wait_binding terminal_cause provider_error
