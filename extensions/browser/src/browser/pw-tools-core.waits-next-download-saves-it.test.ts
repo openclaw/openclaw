@@ -224,49 +224,43 @@ describe("pw-tools-core", () => {
     "temporary DNS failure",
     "guard cleanup failure",
     "guard cleanup cancellation",
-  ])(
-    "continues recovery after a %s",
-    async (mode) => {
-      createDownloadEventHarness();
-      const first = downloadEvent(writer("first"), "first.bin");
-      const next = downloadEvent(writer("next"), "next.bin");
-      Object.assign(sessionMocks.ensurePageState(), {
-        unreportedDownloads: [
-          await savedDownload(first, "first"),
-          await savedDownload(next, "next"),
-        ],
+  ])("continues recovery after a %s", async (mode) => {
+    createDownloadEventHarness();
+    const first = downloadEvent(writer("first"), "first.bin");
+    const next = downloadEvent(writer("next"), "next.bin");
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [await savedDownload(first, "first"), await savedDownload(next, "next")],
+    });
+    const controller = new AbortController();
+    const failure =
+      mode === "policy denial"
+        ? new SsrFBlockedError("download URL blocked by policy")
+        : mode === "temporary DNS failure"
+          ? Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" })
+          : new Error("Browser navigation did not settle before authority cleanup");
+    if (mode === "guard cleanup failure" || mode === "guard cleanup cancellation") {
+      sessionMocks.withPageNavigationRequestGuard.mockImplementationOnce(async ({ action }) => {
+        const result = await action("https://example.test/");
+        if (mode === "guard cleanup cancellation") {
+          controller.abort(failure);
+          return result;
+        }
+        throw failure;
       });
-      const controller = new AbortController();
-      const failure =
-        mode === "policy denial"
-          ? new SsrFBlockedError("download URL blocked by policy")
-          : mode === "temporary DNS failure"
-            ? Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" })
-            : new Error("Browser navigation did not settle before authority cleanup");
-      if (mode === "guard cleanup failure" || mode === "guard cleanup cancellation") {
-        sessionMocks.withPageNavigationRequestGuard.mockImplementationOnce(async ({ action }) => {
-          const result = await action("https://example.test/");
-          if (mode === "guard cleanup cancellation") {
-            controller.abort(failure);
-            return result;
-          }
-          throw failure;
-        });
-      } else {
-        navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(failure);
-      }
+    } else {
+      navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(failure);
+    }
 
-      await expect(
-        waitForDownload({ ssrfPolicy: strictPolicy, signal: controller.signal }),
-      ).rejects.toBe(failure);
-      const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
-      const expected = mode === "policy denial" ? "next" : "first";
-      expect(recovered.suggestedFilename).toBe(`${expected}.bin`);
-      await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe(expected);
-      expect(first.saveAs).not.toHaveBeenCalled();
-      expect(next.saveAs).not.toHaveBeenCalled();
-    },
-  );
+    await expect(
+      waitForDownload({ ssrfPolicy: strictPolicy, signal: controller.signal }),
+    ).rejects.toBe(failure);
+    const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
+    const expected = mode === "policy denial" ? "next" : "first";
+    expect(recovered.suggestedFilename).toBe(`${expected}.bin`);
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe(expected);
+    expect(first.saveAs).not.toHaveBeenCalled();
+    expect(next.saveAs).not.toHaveBeenCalled();
+  });
 
   it("keeps the original export recoverable after a validation timeout", async () => {
     createDownloadEventHarness();
