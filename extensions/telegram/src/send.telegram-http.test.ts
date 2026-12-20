@@ -36,6 +36,7 @@ import {
 } from "./runtime.test-support.js";
 import { sendLogger } from "./send-context.js";
 import {
+  controlForumTopicTelegram,
   createForumTopicTelegram,
   deleteMessageTelegram,
   editForumTopicTelegram,
@@ -673,8 +674,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(load).toHaveBeenCalledTimes(1);
     await unpinMessageTelegram("@fixture", undefined, opts);
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(load).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
     expect(requests.map(({ method }) => method)).toEqual([
       "getChat",
       "sendChatAction",
@@ -846,13 +847,20 @@ describe("Telegram physical send acceptance over HTTP", () => {
   it.each([
     ["create", "createForumTopic", "parent"],
     ["edit", "editForumTopic", "topic"],
+    ["close", "closeForumTopic", "topic"],
+    ["reopen General", "reopenGeneralForumTopic", "general"],
+    ["message deletion", "deleteMessage", "unknown"],
+    ["message reaction", "setMessageReaction", "unknown"],
+    ["message pin", "pinChatMessage", "unknown"],
+    ["message unpin", "unpinChatMessage", "unknown"],
+    ["boolean edit", "editMessageText", "unknown"],
     ["forum message", "editMessageText", "topic"],
     ["General message", "editMessageCaption", "general"],
     ["ordinary reply", "editMessageReplyMarkup", "parent"],
     ["implicit forum reply", "sendMessage", "topic"],
     ["implicit General reply", "sendMessage", "general"],
     ["ordinary group reply", "sendMessage", "parent"],
-  ] as const)("saves the selected destination on topic %s", async (mode, operation, selected) => {
+  ] as const)("checks destination evidence for topic %s", async (mode, operation, selected) => {
     await withTopicStore(async (state) => {
       const to = "@fixture";
       const numeric = "-100123";
@@ -890,7 +898,12 @@ describe("Telegram physical send acceptance over HTTP", () => {
         if (method === "createForumTopic") {
           return { message_thread_id: 77, name: "Builds", icon_color: 7322096 };
         }
-        if (method === "editForumTopic") {
+        if (
+          selected === "unknown" ||
+          method === "editForumTopic" ||
+          method === "closeForumTopic" ||
+          method === "reopenGeneralForumTopic"
+        ) {
           return true;
         }
         return {
@@ -917,6 +930,21 @@ describe("Telegram physical send acceptance over HTTP", () => {
         expect(await createForumTopicTelegram(to, "Builds", opts)).toMatchObject({ topicId: 77 });
       } else if (operation === "editForumTopic") {
         await editForumTopicTelegram(to, 77, { ...opts, name: "Builds" });
+      } else if (operation === "closeForumTopic" || operation === "reopenGeneralForumTopic") {
+        const close = operation === "closeForumTopic";
+        await controlForumTopicTelegram(
+          close ? "thread-close" : "thread-reopen",
+          { chatId: to, threadId: close ? 77 : 1 },
+          opts,
+        );
+      } else if (operation === "deleteMessage") {
+        await deleteMessageTelegram(to, 321, opts);
+      } else if (operation === "setMessageReaction") {
+        await reactMessageTelegram(to, 321, "👍", opts);
+      } else if (operation === "pinChatMessage") {
+        await pinMessageTelegram(to, 321, opts);
+      } else if (operation === "unpinChatMessage") {
+        await unpinMessageTelegram(to, 321, opts);
       } else if (operation === "editMessageReplyMarkup") {
         await editMessageReplyMarkupTelegram(to, 321, [], opts);
       } else {
@@ -1080,7 +1108,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
     "already deleted",
     "deleted",
     "allowed",
-  ] as const)("only persists a named destination on action success for %s", async (decision) => {
+  ] as const)("retains a named destination without message placement for %s", async (decision) => {
     const { read, load } = observeTargetWriteback();
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;
@@ -1118,8 +1146,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
     const action = deleting
       ? deleteMessageTelegram("@fixture", 321, options)
       : reactMessageTelegram("@fixture", 321, "👍", options);
-    const confirmed = decision === "allowed" || decision === "deleted";
-    const accepted = confirmed || decision === "already deleted";
+    const accepted =
+      decision === "allowed" || decision === "deleted" || decision === "already deleted";
     if (decision === "veto" || decision === "abort") {
       await expect(action).rejects.toBe(refused);
       expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
@@ -1139,8 +1167,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
         deleting ? "deleteMessage" : "setMessageReaction",
       ]);
     }
-    expect(read).toHaveBeenCalledTimes(confirmed ? 1 : 0);
-    expect(load).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
   });
 
   it.each([

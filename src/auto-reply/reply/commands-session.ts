@@ -20,7 +20,10 @@ import { formatThreadBindingDurationLabel } from "../../channels/thread-bindings
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import { extractDeliveryInfo } from "../../config/sessions.js";
 import { logVerbose } from "../../globals.js";
-import { captureRestartNoticeThread } from "../../infra/outbound/lifecycle-notice-route.js";
+import {
+  captureRestartNoticeThread,
+  restartNoticeDelivery,
+} from "../../infra/outbound/lifecycle-notice-route.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import {
@@ -76,20 +79,20 @@ async function buildRestartCommandSentinel(
     return null;
   }
   const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey, { cfg: params.cfg });
+  const noticeThread = await captureRestartNoticeThread(params.cfg, deliveryContext, threadId);
   return {
     kind: "restart",
     status: "ok",
     ts: Date.now(),
     sessionKey,
-    deliveryContext,
-    threadId,
+    ...restartNoticeDelivery(deliveryContext, threadId, noticeThread),
     message: "/restart",
     continuation: null,
     doctorHint: formatDoctorNonInteractiveHint(),
     stats: {
       mode: "gateway.restart",
       reason: "/restart",
-      noticeThread: await captureRestartNoticeThread(params.cfg, deliveryContext, threadId),
+      noticeThread,
     },
   };
 }

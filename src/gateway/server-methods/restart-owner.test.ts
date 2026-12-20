@@ -98,12 +98,15 @@ it.each(["owner", "restart-policy"])(
 );
 
 it.each([
+  ["inherited", undefined, "91"],
   ["channel", { channel: "telegram" }, "89"],
   ["recipient", { channel: "telegram", to: "123", threadId: "90" }, "90"],
 ] as const)(
-  "captures the merged restart notice for a partial %s request",
+  "persists the merged restart route with its owner for a %s request",
   async (_, deliveryContext, threadId) => {
-    const sessionKey = "agent:main:restart-notice:thread:89";
+    const sessionKey = deliveryContext
+      ? "agent:main:restart-notice:thread:89"
+      : "agent:main:restart-notice";
     const lookup = await import("../session-utils-store-worker.js");
     using read = vi
       .spyOn(lookup, "loadGatewaySessionEntryReadOnlyInWorker")
@@ -112,8 +115,9 @@ it.each([
           sessionId: key,
           updatedAt: 1,
           delivery: normalizeSessionDeliveryState({
-            context:
-              key === sessionKey
+            context: !deliveryContext
+              ? { channel: "telegram", accountId: "work", to: "123", threadId }
+              : key === sessionKey
                 ? { channel: "telegram", accountId: "work" }
                 : { channel: "telegram", to: "123" },
           }),
@@ -134,14 +138,16 @@ it.each([
     await done.promise;
     expect(capture).toHaveBeenCalledExactlyOnceWith(
       config,
-      expect.objectContaining(target),
-      threadId,
+      expect.objectContaining(deliveryContext ? target : { ...target, threadId }),
+      deliveryContext ? threadId : undefined,
     );
-    expect(read.mock.calls.map(([request]) => request.key)).toEqual([
-      sessionKey,
-      "agent:main:restart-notice",
-    ]);
-    expect((await readRestartSentinel())?.payload.stats?.noticeThread).toEqual(noticeThread);
+    expect(read.mock.calls.map(([request]) => request.key)).toEqual(
+      deliveryContext ? [sessionKey, "agent:main:restart-notice"] : [sessionKey],
+    );
+    const payload = (await readRestartSentinel())?.payload;
+    expect(payload?.stats?.noticeThread).toEqual(noticeThread);
+    expect(payload?.deliveryContext).toEqual(target);
+    expect(payload?.threadId).toBe(threadId);
     expect(emitted).toHaveBeenCalledOnce();
   },
 );

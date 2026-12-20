@@ -12,9 +12,11 @@ import {
   captureRestartNoticeThread,
   resolveLifecycleNoticeAccount,
   resolveLifecycleNoticeRoute,
+  restartNoticeDelivery,
 } from "../infra/outbound/lifecycle-notice-route.js";
 import type { SessionDeliveryRoute } from "../infra/session-delivery-queue.records.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import type { LifecycleNoticeThread } from "../infra/update-run-schema.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
@@ -140,6 +142,17 @@ async function prepareUpdateRunNoticeTarget(
     : { kind: "none", reason: "target is not a current command owner" };
 }
 
+export function checkCapturedNoticeTarget(
+  target: NoticeTarget,
+  captured?: LifecycleNoticeThread,
+): NoticeTarget {
+  // External delivery verifies the owner at enqueue. Internal appends bypass
+  // that check and can never consume a captured external notice.
+  return captured && target.kind === "internal"
+    ? { kind: "none", reason: "the captured thread cannot be delivered to an internal session" }
+    : target;
+}
+
 export function authorizeUpdateRunNoticeTarget(
   cfg: OpenClawConfig,
   target: NoticeTarget,
@@ -217,12 +230,16 @@ export async function prepareRestartNotice(params: NoticeOriginParams) {
   const resolved = params.sessionKey
     ? await resolveNoticeOrigin(params).catch(() => undefined)
     : undefined;
+  const noticeThread = resolved
+    ? await captureRestartNoticeThread(cfg, resolved.origin, resolved.threadId)
+    : undefined;
   return {
-    deliveryContext: explicitDeliveryContext ?? resolved?.origin,
-    threadId: resolved?.threadId ?? threadId,
-    noticeThread: resolved
-      ? await captureRestartNoticeThread(cfg, resolved.origin, resolved.threadId)
-      : undefined,
+    ...restartNoticeDelivery(
+      resolved?.origin ?? explicitDeliveryContext,
+      resolved?.threadId ?? threadId,
+      noticeThread,
+    ),
+    noticeThread,
   };
 }
 

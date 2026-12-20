@@ -116,7 +116,7 @@ describe("handleRestartCommand", () => {
       const lifecycle = await import("../../infra/outbound/lifecycle-notice-route.js");
       const noticeThread = {
         channel: "telegram",
-        to: "telegram:123",
+        to: "123",
         accountId: "default",
         threadId: "thread-1",
         ownerId: "original-bot",
@@ -148,6 +148,8 @@ describe("handleRestartCommand", () => {
         sessionKey: "agent:main:telegram:direct:123:thread:thread-1",
         continuation: null,
         stats: { noticeThread },
+        deliveryContext: { channel: "telegram", to: "123", accountId: "default" },
+        threadId: "thread-1",
       });
     });
   });

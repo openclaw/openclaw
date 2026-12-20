@@ -47,6 +47,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 import { runStartupTasks, type StartupTask } from "./startup-tasks.js";
 import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
+  checkCapturedNoticeTarget,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
@@ -303,14 +304,18 @@ async function loadRestartSentinelStartupTask(
       entry,
       legacyKey: match?.key !== canonicalKey ? match?.key : undefined,
     };
-    const target = await resolveUpdateRunNoticeTarget({
-      cfg,
-      sessionKey,
-      session,
-      env,
-      explicitDeliveryContext: sessionKey ? payload.deliveryContext : undefined,
-      threadId: sessionKey ? payload.threadId : undefined,
-    });
+    const noticeThread = updateRun?.origin.noticeThread ?? payload.stats?.noticeThread;
+    const target = checkCapturedNoticeTarget(
+      await resolveUpdateRunNoticeTarget({
+        cfg,
+        sessionKey,
+        session,
+        env,
+        explicitDeliveryContext: sessionKey ? payload.deliveryContext : undefined,
+        threadId: sessionKey ? payload.threadId : undefined,
+      }),
+      noticeThread,
+    );
     queueContext.admission.assertCurrent();
     const skipNotice = async (reason: string) => {
       await recordUpdateRunNoticeSkipped(updateRunId, reason, env);
@@ -366,7 +371,7 @@ async function loadRestartSentinelStartupTask(
           message: noticeMessage,
           sessionKey: canonicalKey,
           revision: sentinelRevision,
-          noticeThread: updateRun?.origin.noticeThread ?? payload.stats?.noticeThread,
+          noticeThread,
           onThreadOwnerUnavailable,
           ...(updateRunId ? { deliveryIntentId: `update-run-finished:${updateRunId}` } : {}),
         },

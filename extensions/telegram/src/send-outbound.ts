@@ -85,16 +85,14 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
     const messageId = messageIdInput === undefined ? undefined : normalizeMessageId(messageIdInput);
     const request: typeof runRequest = async (fn, label, options) => {
       const result = await runRequest(fn, label, options);
-      if (result === true) {
-        await persist({
-          chatId,
-          messageThreadId: opts.topicTarget ? messageId : undefined,
-        });
-      } else {
-        const confirmed = resolveTelegramMessageWritebackTarget(result);
-        if (confirmed) {
-          await persist(confirmed);
-        }
+      // Only topic-addressed operations identify a destination on boolean success.
+      // A message ID alone says nothing about its parent, forum or inbox topic.
+      const confirmed =
+        result === true && opts.topicTarget && messageId !== undefined
+          ? { chatId, messageThreadId: messageId }
+          : resolveTelegramMessageWritebackTarget(result);
+      if (confirmed) {
+        await persist(confirmed);
       }
       return result;
     };

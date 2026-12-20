@@ -49,6 +49,37 @@ describe("host-owned update notices", () => {
       lifecycleRevision,
     });
 
+  it.each(["origin", "startup"])(
+    "keeps captured %s notices out of an internal transcript",
+    async (source) => {
+      await seedSession();
+      const noticeThread = {
+        channel: "telegram",
+        to: "123",
+        accountId: "work",
+        threadId: "89",
+        ownerId: "original-bot",
+      };
+      const initial = createUpdateRun({
+        trigger: "chat",
+        origin: {
+          sessionKey: target().sessionKey,
+          ...(source === "origin" ? { noticeThread } : {}),
+        },
+      });
+      const finished = expectDefined(
+        finishUpdateRun(initial.runId, { status: "succeeded" }),
+        "finished update",
+      );
+      const notify = await createUpdateRunNotifier(initial, () => ({}), {});
+      expect(
+        await notify(finished, "finished", source === "startup" ? { noticeThread } : undefined),
+      ).toEqual({ delivered: false, owned: true });
+      expect(await messages()).toEqual([]);
+      expect(getUpdateRun(initial.runId)?.verification.noticeDelivered).toBe(false);
+    },
+  );
+
   it.each([
     ["succeeded", "verifying", "OpenClaw updated."],
     ["failed", "requested", "OpenClaw couldn’t finish the update."],

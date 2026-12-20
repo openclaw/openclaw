@@ -99,7 +99,14 @@ it.each(["work", "other"])(
       }),
       agentId: "main",
     });
-    using capture = vi.spyOn(lifecycle, "captureRestartNoticeThread").mockResolvedValue(undefined);
+    const destination = { channel: "telegram", to: "123", accountId: "work" };
+    const noticeThread =
+      accountId === "work"
+        ? { ...destination, threadId: "89", ownerId: "original-bot" }
+        : undefined;
+    using capture = vi
+      .spyOn(lifecycle, "captureRestartNoticeThread")
+      .mockResolvedValue(noticeThread);
     const result = await resolveGatewayConfigRestartWriteResult({
       requestParams: { sessionKey, deliveryContext: { channel: "telegram", accountId } },
       kind: "config-patch",
@@ -120,6 +127,11 @@ it.each(["work", "other"])(
       expect.objectContaining({ key: sessionKey, cfg: runtimeConfig }),
     );
     expect(result.sentinelPersisted).toBe(true);
+    expect(result.payload.stats?.noticeThread).toEqual(noticeThread);
+    expect(result.payload.deliveryContext).toEqual(
+      noticeThread ? destination : { channel: "telegram", accountId },
+    );
+    expect(result.payload.threadId).toBe(noticeThread?.threadId);
   },
 );
 

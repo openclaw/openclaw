@@ -34,6 +34,7 @@ import {
 import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   authorizeUpdateRunNoticeTarget,
+  checkCapturedNoticeTarget,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
@@ -123,7 +124,11 @@ export async function createUpdateRunNotifier(
           { env },
         );
       const cfg = getConfig();
-      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      const noticeThread = initial.origin.noticeThread ?? startup?.noticeThread;
+      const currentTarget = checkCapturedNoticeTarget(
+        authorizeUpdateRunNoticeTarget(cfg, noticeTarget),
+        noticeThread,
+      );
       const message = renderUpdateRunNotice(
         run,
         kind,
@@ -179,7 +184,7 @@ export async function createUpdateRunNotifier(
             ...currentTarget.route,
             cfg,
             deps,
-            noticeThread: initial.origin.noticeThread ?? startup?.noticeThread,
+            noticeThread,
             onThreadOwnerUnavailable: startup?.onThreadOwnerUnavailable,
             sessionKey,
             message,

@@ -889,6 +889,61 @@ describe("scheduleRestartSentinelWake", () => {
     }
   });
 
+  it.each(["internal", "external", "incomplete"])(
+    "honors the original topic when the startup route is %s",
+    async (mode) => {
+      const sessionKey = "agent:main:main";
+      const destination = { channel: "whatsapp", to: "+15550002", accountId: "acct-2" };
+      const delivery = { ...destination, threadId: "89" };
+      const saved = sentinelFixture({
+        kind: "restart",
+        status: "ok",
+        ts: 123,
+        sessionKey,
+        ...(mode === "incomplete"
+          ? {}
+          : { deliveryContext: destination, threadId: delivery.threadId }),
+        stats: { noticeThread: { ...delivery, ownerId: "original" } },
+      });
+      mocks.readRestartSentinel.mockResolvedValue(saved);
+      mocks.deliveryContextFromSession.mockReturnValue(
+        mode === "external"
+          ? { channel: "whatsapp", to: "+15550003", accountId: "acct-3", threadId: "90" }
+          : { channel: "webchat" },
+      );
+      const admission = await import("../infra/outbound/deferred-delivery-admission.js");
+      const prepare = vi.fn(async () => "original");
+      vi.spyOn(admission, "admitLiveOutboundDelivery").mockResolvedValue({
+        status: "allowed",
+        prepareDeliveryThreadOwner: prepare,
+      });
+      await wakeRestartSentinel();
+      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+      if (mode === "incomplete") {
+        expect(prepare).not.toHaveBeenCalled();
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          expect.stringContaining("captured thread"),
+          expect.anything(),
+        );
+        expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+        return;
+      }
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(mocks.resolveOutboundTarget).toHaveBeenCalledWith(
+        expect.objectContaining(destination),
+      );
+      expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(delivery),
+        "restart-sentinel-notice:" + sessionKey + ":123",
+      );
+      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(delivery),
+      );
+    },
+  );
+
   it.each([
     "restored",
     "replaced",

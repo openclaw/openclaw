@@ -149,17 +149,15 @@ export const restartHandlers: GatewayRequestHandlers = {
     const { sessionKey, deliveryContext, threadId, note } =
       parseRestartRequestParams(restartParams);
     assertOwnerCurrent();
-    const noticeThread = sessionKey
-      ? (
-          await (
-            await import("../update-run-notice-target.js")
-          ).prepareRestartNotice({
-            cfg: configAtRequest,
-            sessionKey,
-            explicitDeliveryContext: deliveryContext,
-            threadId,
-          })
-        ).noticeThread
+    const notice = sessionKey
+      ? await (
+          await import("../update-run-notice-target.js")
+        ).prepareRestartNotice({
+          cfg: configAtRequest,
+          sessionKey,
+          explicitDeliveryContext: deliveryContext,
+          threadId,
+        })
       : undefined;
     let revision: number | undefined;
     const clearNotice = async () => {
@@ -178,7 +176,7 @@ export const restartHandlers: GatewayRequestHandlers = {
             emitHooks: {
               assertCurrent: assertOwnerCurrent,
               beforeEmit: async () => {
-                if (!sessionKey) {
+                if (!sessionKey || !notice) {
                   return;
                 }
                 revision = (
@@ -187,11 +185,11 @@ export const restartHandlers: GatewayRequestHandlers = {
                     status: "ok",
                     ts: Date.now(),
                     sessionKey,
-                    deliveryContext,
-                    threadId,
+                    deliveryContext: notice.deliveryContext,
+                    threadId: notice.threadId,
                     message: note ?? "Gateway restarted.",
                     continuation: null,
-                    stats: { mode: "gateway.restart", reason, noticeThread },
+                    stats: { mode: "gateway.restart", reason, noticeThread: notice.noticeThread },
                   })
                 ).revision;
               },

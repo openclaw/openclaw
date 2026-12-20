@@ -84,6 +84,21 @@ export async function captureLifecycleNoticeThread(
   }
 }
 
+export function restartNoticeDelivery(
+  deliveryContext: DeliveryContext | undefined,
+  threadId: string | undefined,
+  noticeThread: LifecycleNoticeThread | undefined,
+) {
+  // The sentinel stores the logical thread separately. Its transport can use a
+  // reply ID, and the session or default account can change before startup.
+  return {
+    deliveryContext: noticeThread
+      ? { channel: noticeThread.channel, to: noticeThread.to, accountId: noticeThread.accountId }
+      : deliveryContext,
+    threadId: threadId ?? stringifyRouteThreadId(deliveryContext?.threadId),
+  };
+}
+
 export async function captureRestartNoticeThread(
   cfg: OpenClawConfig,
   deliveryContext?: DeliveryContext,
