@@ -102,10 +102,12 @@ export function hasOpenAICompletionsDeltaContent(delta: ChatCompletionChunk.Choi
   );
 }
 
-export function createOpenAICompletionsToolCallDeltaNormalizer(): (
+export type OpenAICompletionsToolCallDeltaNormalizer = ((
   delta: ChatCompletionChunk.Choice.Delta,
   finishReason: ChatCompletionChunk.Choice["finish_reason"],
-) => NormalizedOpenAICompletionsDelta[] {
+) => NormalizedOpenAICompletionsDelta[]) & { settle: () => void };
+
+export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompletionsToolCallDeltaNormalizer {
   let sawModernToolCall = false;
   let pendingLegacyArgumentBytes = 0;
   let pendingFollowingDeltaBytes = 0;
@@ -121,12 +123,19 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
 
   // `null` means "no arguments yet" while the stream is open. A call that only
   // ever carried `null` still settles with no arguments, so keep the same
-  // malformed-arguments rejection the re-encode path produced before.
+  // malformed-arguments rejection the re-encode path produced before. Called at
+  // a finish_reason and again at the end of the stream, because managed streams
+  // may terminate on a clean [DONE] without one.
+  const settle = () => {
+    if ([...new Set(modernArguments.values())].some((state) => state.nullOnly)) {
+      parseTerminalToolCallArguments(null);
+    }
+  };
   const rejectSettledNullArguments = (
     finishReason: ChatCompletionChunk.Choice["finish_reason"],
   ) => {
-    if (finishReason && [...new Set(modernArguments.values())].some((state) => state.nullOnly)) {
-      parseTerminalToolCallArguments(null);
+    if (finishReason) {
+      settle();
     }
   };
 
@@ -135,13 +144,15 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     return pendingFollowingDeltas.splice(0).map((delta) => ({ delta, toolCalls: [] }));
   };
 
-  return (delta, finishReason) => {
+  const normalize: OpenAICompletionsToolCallDeltaNormalizer = (delta, finishReason) => {
     const normalized = normalizeDelta(delta, finishReason);
     // Evaluate after this delta updated the per-call state, so a finish delta
     // that carries the real arguments in the same chunk is not rejected.
     rejectSettledNullArguments(finishReason);
     return normalized;
   };
+  normalize.settle = settle;
+  return normalize;
 
   function normalizeDelta(
     delta: ChatCompletionChunk.Choice.Delta,
@@ -177,13 +188,16 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
         if (toolCall.id) {
           modernArguments.set(toolCall.id, state);
         }
+        const argumentDelta = toolCall.function?.arguments ?? "";
+        // Presence follows the normalized argument text: an object continuation
+        // is serialized before this point, so it counts as received arguments
+        // rather than leaving the call stuck in the null-only state.
         if (rawArguments === null) {
           state.nullOnly = !state.sawArguments;
-        } else if (typeof rawArguments === "string" && rawArguments.length > 0) {
+        } else if (argumentDelta.length > 0) {
           state.sawArguments = true;
           state.nullOnly = false;
         }
-        const argumentDelta = toolCall.function?.arguments ?? "";
         const append = measureUtf8AppendBytes(state.pendingHighSurrogate, argumentDelta);
         state.bytes += append.bytes;
         if (state.bytes > MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES) {
