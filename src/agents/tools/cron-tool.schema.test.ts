@@ -5,6 +5,7 @@ import {
 import { validateToolArguments } from "@openclaw/llm-core/validation";
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
+import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import { getToolTerminalPresentation } from "../tool-terminal-presentation.js";
 import { createCronToolSchema } from "./cron-tool-schema.js";
 import { createCronTool } from "./cron-tool.js";
@@ -315,6 +316,21 @@ describe("cron model schema regressions", () => {
     expect(propertyAt(defaults.parameters, "job.trigger.script")).toMatchObject({ type: "string" });
     expect(propertyAt(defaults.parameters, "job.schedule.kind")?.enum).toContain("stream");
     expect(propertyAt(defaults.parameters, "job.payload.kind")?.enum).toContain("script");
+  });
+
+  it("offers only file conditions supported by the session tools", () => {
+    const tool = createCronTool();
+    const accepts = (trigger: object) =>
+      Value.Check(tool.parameters, { action: "update", jobId: "job", job: { trigger } });
+    const presence = { path: "report", exists: true };
+    const content = { path: "report", contains: "done" };
+    finalizeAgentToolAvailability([tool, { ...tool, name: "ls" }]);
+    expect([accepts(presence), accepts(content)]).toEqual([true, false]);
+    finalizeAgentToolAvailability([tool, { ...tool, name: "read" }]);
+    expect([accepts(presence), accepts(content)]).toEqual([false, true]);
+    finalizeAgentToolAvailability([tool]);
+    expect([accepts(presence), accepts(content)]).toEqual([false, false]);
+    expect(accepts({ script: "return {fire:false};" })).toBe(true);
   });
 });
 

@@ -80,6 +80,7 @@ const CRON_DELIVERY_MODES = ["none", "announce", "webhook"] as const;
 const CRON_RUN_MODES = ["due", "force"] as const;
 
 type CronToolSchemaOptions = {
+  offeredTools?: Pick<ReadonlyMap<string, unknown>, "has">;
   agentSessionKey?: string;
   management?: boolean;
   allowCommandJobs?: boolean;
@@ -287,7 +288,7 @@ function createCronPayloadSchema(params: {
   );
 }
 
-function createCronTriggerSchema(): TSchema {
+function createCronTriggerSchema(tools: CronToolSchemaOptions["offeredTools"]): TSchema {
   const trigger = Type.Object(
     {
       script: Type.String({ minLength: 1, maxLength: 65_536 }),
@@ -296,17 +297,21 @@ function createCronTriggerSchema(): TSchema {
     { additionalProperties: false },
   );
   const file = { path: Type.String({ minLength: 1 }), once: Type.Optional(Type.Boolean()) };
-  return Type.Optional(
-    Type.Union([
-      trigger,
+  const variants: TSchema[] = [trigger];
+  if (!tools || tools.has("ls")) {
+    variants.push(
       Type.Object({ ...file, exists: Type.Boolean() }, { additionalProperties: false }),
+    );
+  }
+  if (!tools || tools.has("read")) {
+    variants.push(
       Type.Object(
         { ...file, contains: Type.String({ minLength: 1 }) },
         { additionalProperties: false },
       ),
-      Type.Null(),
-    ]),
-  );
+    );
+  }
+  return Type.Optional(Type.Union([...variants, Type.Null()]));
 }
 
 function createCronDeliverySchema(): TSchema {
@@ -415,6 +420,8 @@ const cronToolSchemas = createCachedToolSchema({
   key: (options?: CronToolSchemaOptions) =>
     JSON.stringify([
       options?.triggersEnabled !== false,
+      options?.offeredTools?.has("ls") !== false,
+      options?.offeredTools?.has("read") !== false,
       options?.management === true,
       options?.allowCommandJobs !== false,
       options?.selfRemoveOnly === true,
@@ -491,7 +498,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
               "True waits for agent-wide quiet, including other cron jobs and foreground sessions, not just the target session; continuations may defer indefinitely on busy shared agents. False/unset uses normal admission; null clears.",
           }),
         ),
-        ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
+        ...(triggersEnabled ? { trigger: createCronTriggerSchema(options?.offeredTools) } : {}),
         payload: createCronPayloadSchema({
           triggersEnabled,
           management: management && options?.allowCommandJobs !== false,

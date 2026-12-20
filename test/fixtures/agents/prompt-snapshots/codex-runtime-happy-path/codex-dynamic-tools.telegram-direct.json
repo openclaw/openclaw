@@ -1569,47 +1569,6 @@
                       "type": "object"
                     },
                     {
-                      "additionalProperties": false,
-                      "properties": {
-                        "exists": {
-                          "type": "boolean"
-                        },
-                        "once": {
-                          "type": "boolean"
-                        },
-                        "path": {
-                          "minLength": 1,
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "path",
-                        "exists"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "additionalProperties": false,
-                      "properties": {
-                        "contains": {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "once": {
-                          "type": "boolean"
-                        },
-                        "path": {
-                          "minLength": 1,
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "path",
-                        "contains"
-                      ],
-                      "type": "object"
-                    },
-                    {
                       "type": "null"
                     }
                   ]

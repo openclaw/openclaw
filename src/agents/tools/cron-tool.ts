@@ -1,3 +1,4 @@
+import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -20,6 +21,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
@@ -147,6 +149,15 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
+  const schemaOptions = {
+    allowCommandJobs,
+    agentSessionKey: opts?.agentSessionKey,
+    triggersEnabled,
+    selfRemoveOnly,
+    activeRun,
+    nextCheckEnabled,
+    management: !callerScoped,
+  };
   const tool: AnyAgentTool = {
     label: "Automations",
     name: AUTOMATIONS_TOOL_NAME,
@@ -165,15 +176,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         }) !== undefined,
     }),
     outputSchema: CronToolOutputSchema,
-    parameters: createCronToolSchema({
-      allowCommandJobs,
-      agentSessionKey: opts?.agentSessionKey,
-      triggersEnabled,
-      selfRemoveOnly,
-      activeRun,
-      nextCheckEnabled,
-      management: !callerScoped,
-    }),
+    parameters: createCronToolSchema(schemaOptions),
     prepareArguments: prepareCronToolArguments,
     execute: async (_toolCallId, args, operationSignal) => {
       operationSignal?.throwIfAborted();
@@ -727,5 +730,15 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       return await executePlannedCronMutation(executeAction, slot?.release);
     },
   };
+  if (triggersEnabled && !selfRemoveOnly) {
+    bindAgentToolAvailability(tool, {
+      prepareBeforeNormalization: true,
+      prepare(current, _callableTools, offeredTools) {
+        if (!getPublishedRuntimeToolInputSchema(current.parameters)) {
+          current.parameters = createCronToolSchema({ ...schemaOptions, offeredTools });
+        }
+      },
+    });
+  }
   return setToolTerminalPresentation(tool, formatCronTerminalPresentation);
 }

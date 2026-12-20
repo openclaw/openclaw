@@ -97,7 +97,6 @@ import type {
   SilentReplyPromptMode,
   SystemPromptRuntimeInfo,
 } from "./system-prompt.types.js";
-import { watchExample } from "./tool-description-presets.js";
 import { listToolPromptGuidance } from "./tool-prompt-guidance.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { buildUiPresentationPrompt } from "./ui-presentation-prompt.js";
@@ -511,8 +510,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         hasAutomations && [
           dispatchAutomations
             ? [
-                `For alerts call \`${resolveToolName(TOOL_CALL_RAW_TOOL_NAME)}\` (id=${AUTOMATIONS_TOOL_NAME}) to plan then add. Confirm only saved jobs. If you lack access, say what to connect and stop.`,
-                availableTools.has("ls") && watchExample(AUTOMATIONS_TOOL_NAME),
+                `For alerts call \`${resolveToolName(TOOL_CALL_RAW_TOOL_NAME)}\` (id=${AUTOMATIONS_TOOL_NAME}) with args {action:"plan",names:[name]} then {action:"add",job}. Confirm saves only. If unavailable, say what to connect and stop.`,
+                "Use the requested source. Set job.deleteAfterRun=false for every match, true for one alert. Use a catalog event or an every schedule (everyMs >= 30000) with a read-only trigger and agentTurn payload.",
+                availableTools.has("ls") && "File triggers take path and exists or contains.",
+                availableTools.has("web_fetch") &&
+                  "Public URLs use trigger.script with (await web_fetch({url})).text.",
               ]
             : !isCronSessionKey(runtimeInfo?.sessionKey) &&
               `For a future alert use \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\`. Use a connected event, stream or read-only condition. If no connected tool can read the requested account, tell the user what to connect and stop. Otherwise call plan then add before replying. Report only a confirmed save or why it failed. Never substitute a background process.`,
