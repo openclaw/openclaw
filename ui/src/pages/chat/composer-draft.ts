@@ -4,6 +4,12 @@ import type {
   ChatReplyTarget,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
+
+export const goalEditDrafts = new WeakMap<
+  ChatGoalDraftMode,
+  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall" | "chatAttachments">
+>();
 
 export function normalizeChatComposerDraft(value: string): string {
   return value.trim().length === 0 ? "" : value;

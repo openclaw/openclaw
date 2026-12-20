@@ -17,6 +17,7 @@ export type DurableChatComposerSnapshot = Omit<
   Parameters<typeof writeDurableComposerDraft>[2] & {
     scope: DurableComposerDraftScope;
     storedAttachments: StoredAttachment[] | null;
+    storedGoalAttachments?: StoredAttachment[] | null;
   };
 
 type RestoreBaseline = {
@@ -31,6 +32,7 @@ type RestoredDraft = Pick<
   "revision" | "attachmentVersion" | "text" | "mentions" | "goalMode" | "replyTarget"
 > & {
   attachments: ChatAttachment[];
+  goalAttachments: ChatAttachment[];
   writeId?: string;
 };
 
@@ -84,6 +86,7 @@ export function captureDurableChatAttachments(
 
 export async function hydrateDurableComposerAttachments(
   stored: readonly DurableComposerDraftAttachment[],
+  ids = new Map<Blob, string>(),
 ): Promise<ChatAttachment[]> {
   const restored = await Promise.all(
     stored.map(async ({ blob, selectionAnnotation, ...metadata }) => {
@@ -91,11 +94,13 @@ export async function hydrateDurableComposerAttachments(
         return undefined;
       }
       const annotation = readChatSelectionAnnotation(selectionAnnotation);
+      const id = ids.get(blob) ?? generateAttachmentId();
+      ids.set(blob, id);
       const source =
         blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
       return {
         ...metadata,
-        id: generateAttachmentId(),
+        id,
         ...(annotation ? { selectionAnnotation: annotation } : {}),
         dataUrl: await readBlobAsDataUrl(source),
       };
@@ -122,6 +127,9 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
       ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
       attachments: snapshot.storedAttachments ?? [],
+      ...(snapshot.storedGoalAttachments
+        ? { goalAttachments: snapshot.storedGoalAttachments }
+        : {}),
     },
     {
       expectedRevision: snapshot.expectedRevision,
@@ -236,9 +244,15 @@ export class DurableChatComposerPersistence {
         return;
       }
       let attachments: ChatAttachment[] = [];
+      let goalAttachments: ChatAttachment[] = [];
       if (draft) {
         try {
-          attachments = await hydrateDurableComposerAttachments(draft.attachments);
+          const ids = new Map<Blob, string>();
+          attachments = await hydrateDurableComposerAttachments(draft.attachments, ids);
+          goalAttachments = await hydrateDurableComposerAttachments(
+            draft.goalAttachments ?? [],
+            ids,
+          );
         } catch {
           if (isCurrent()) {
             this.onStorageError("restore");
@@ -258,6 +272,7 @@ export class DurableChatComposerPersistence {
         ...(draft?.goalMode ? { goalMode: draft.goalMode } : {}),
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
+        goalAttachments,
       });
     })();
   }
