@@ -588,7 +588,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     entries: SignalInboundEntry[],
     createFlush: SignalInboundFlushFactory,
   ): SignalInboundFlush => {
-    const { lifecycle, settle } = fanInChannelIngressLifecycles(
+    const { lifecycle, settle, cancel } = fanInChannelIngressLifecycles(
       entries.map((entry) => entry.turnAdoptionLifecycle),
     );
     return createFlush({
@@ -596,6 +596,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       dispatch: async (admissionLifecycle) => {
         const hasActiveEnqueue = entries.some((entry) => activeEnqueueEntries.has(entry));
         if (!hasActiveEnqueue && deps.abortSignal?.aborted) {
+          await cancel();
           return;
         }
         try {
@@ -643,7 +644,16 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       }),
     onFlush: flushNormalSignalInboundEntries,
     onError: reportSignalInboundFlushError,
-    onCancel: pendingInboundRegistry.cancelled,
+    onCancel: (entries) => {
+      pendingInboundRegistry.cancelled(entries);
+      const { settle, cancel } = fanInChannelIngressLifecycles(
+        entries.map((entry) => entry.turnAdoptionLifecycle),
+      );
+      const settlement = (deps.abortSignal?.aborted ? cancel() : settle()).catch((err: unknown) => {
+        deps.runtime.error?.(`signal ingress cancellation failed: ${String(err)}`);
+      });
+      deps.runTrackedTask?.(() => settlement);
+    },
   });
   const { debouncer: controlDebouncer } = createChannelInboundDebouncer<SignalInboundEntry>({
     cfg: deps.cfg,
