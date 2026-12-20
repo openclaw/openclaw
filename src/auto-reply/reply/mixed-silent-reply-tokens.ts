@@ -1,8 +1,23 @@
+import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../tokens.js";
 
 const MODEL_FRAMING_MARKER_RE =
   /^(?:<\|[^\s|<>]{0,32}\|>|<｜[^\s｜<>]{0,32}｜>|<\|(?:thought|channel|turn)>|<(?:thought|channel|turn)\|>)/iu;
 const HALF_MARKERS = ["<thought|>", "<channel|>", "<turn|>"];
+
+function startsInCode(text: string): boolean {
+  // Framing inside a code example (inline, fenced, or indented) is literal
+  // text the user asked to see, not model framing around a silent reply.
+  // Reuse the Markdown code-region ownership the delivery stripping uses.
+  if (!/[`~\t]| {4}/u.test(text)) {
+    return false;
+  }
+  const first = text.search(/\S/u);
+  return (
+    first >= 0 &&
+    findMarkdownCodeSpans(text).some(([start, end]) => first >= start && first < end)
+  );
+}
 
 function consumeFramingMarkers(text: string): { rest: string; framed: boolean } {
   let rest = text.trimStart();
@@ -30,7 +45,7 @@ export function isModelFramedSilentReplyText(text?: string): boolean {
   if (isSilentReplyText(text)) {
     return true;
   }
-  if (!text || text.length > 256 || text.trimStart().startsWith("`")) {
+  if (!text || text.length > 256 || startsInCode(text)) {
     return false;
   }
   const leading = consumeFramingMarkers(text);
@@ -45,7 +60,7 @@ export function isModelFramedSilentReplyText(text?: string): boolean {
 }
 
 export function couldBeModelFramedSilentReplyText(text: string): boolean {
-  if (text.length > 256 || text.trimStart().startsWith("`")) {
+  if (text.length > 256 || startsInCode(text)) {
     return false;
   }
   const leading = consumeFramingMarkers(text);

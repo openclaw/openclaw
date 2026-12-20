@@ -400,6 +400,15 @@ it("holds model-framed silence inside a split final envelope", () => {
   expect(accumulator.consume("", { final: true })).toBeNull();
 });
 
+it("streams split indented code framing as visible text", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["    <chan", "nel|>NO_", "REPLY"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(
+    chunks.join(""),
+  );
+});
+
 it("releases split model framing when visible text follows", () => {
   const accumulator = createStreamingDirectiveAccumulator();
   expect(accumulator.consume("<chan")).toBeNull();

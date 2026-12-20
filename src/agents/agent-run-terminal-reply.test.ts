@@ -78,6 +78,9 @@ describe("prepareAgentRunTerminalReply", () => {
 
   it.each([
     "`<channel|>NO_REPLY`",
+    "    <channel|>NO_REPLY",
+    "\t<channel|>NO_REPLY",
+    "```\n<channel|>NO_REPLY\n```",
     "<example|>NO_REPLY",
     "<channel|>NO_REPLY is a token",
     "<channel|>Here is your answer",
