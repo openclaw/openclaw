@@ -191,6 +191,12 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   free_tier_client_restricted: {
     title: FREE_TIER_INLINE_TITLE,
   },
+  persistent_chain_lost: {
+    title: "Persistent lost the response chain",
+    description:
+      "OpenClaw couldn't match this step to the previous response. Try again to check completed actions and continue from there.",
+    recoveries: ["retry"],
+  },
   item_conflict: {
     title: "Conversation state unavailable",
     description: "The AI service could not recover its saved state for this conversation.",

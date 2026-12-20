@@ -4,6 +4,7 @@ const OVERRIDE_CODES = [
   "api_key_rejected",
   "free_tier_client_restricted",
   "item_conflict",
+  "persistent_chain_lost",
 ] as const;
 
 export const REQUEST_REASONS = [

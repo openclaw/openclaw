@@ -55,6 +55,51 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
+  it("explains a lost Persistent response chain and offers continuation", async () => {
+    const runId = "interrupted-tool-turn";
+    const receipt = projectChatDisplayMessage({
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content: "Your request couldn't be completed.",
+      display: true,
+      details: { runId, cause: { provider: "openai", code: "persistent_chain_lost" } },
+      __openclaw: { id: "failure", seq: 2, runId },
+      timestamp: 2,
+    });
+    assert(receipt);
+    await suite.withPage(diagnosticContext, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey,
+        sessions: [{ key: sessionKey, status: "failed", lastRunId: runId }],
+        historyMessages: [
+          {
+            role: "user",
+            content: "Publish the reviewed changes and verify the result.",
+            timestamp: 1,
+            __openclaw: { id: "input", seq: 1, runId },
+          },
+          receipt,
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const notice = page.locator(".chat-run-failure");
+      await notice.getByRole("button", { name: "Try again" }).waitFor();
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [notice], {
+          elements: [notice],
+          animations: "disabled",
+        });
+        await writeFile(path.join(suite.artifactDir, "persistent-chain.png"), frame.png);
+        await writeFile(
+          path.join(suite.artifactDir, "persistent-bounds.json"),
+          JSON.stringify(frame.elements[0]?.bounds),
+        );
+      }
+      expect(await notice.textContent()).toContain("Persistent lost the response chain");
+      expect(await notice.textContent()).toContain("completed actions");
+    });
+  });
+
   it.each([true, false])(
     "offers card navigation only with Models read access: %s",
     async (canRead) => {

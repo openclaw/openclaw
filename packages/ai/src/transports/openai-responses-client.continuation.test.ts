@@ -1533,9 +1533,12 @@ describe("native OpenAI Responses SSE continuation", () => {
     { store: true, stored: true },
     { store: true, stored: false },
     { store: true, stored: true, maxTokens: 1024 },
+    { store: true, stored: true, interrupt: "degenerate_output" },
+    { store: false, stored: false, interrupt: "degenerate_output" },
+    { store: true, stored: true, interrupt: "cancelled" },
   ])(
     "checks Persistent tool continuation after Fast Auto expires: %o",
-    async ({ store, stored, maxTokens }) => {
+    async ({ store, stored, maxTokens, interrupt }) => {
       const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const call = { ...wireCall("lookup", "lookup"), status: "completed" };
       const timing = [
@@ -1568,7 +1571,11 @@ describe("native OpenAI Responses SSE continuation", () => {
         persistent: true,
         effectiveContextTokenBudget: 272_000,
       });
-      const send = async (overrides: { serviceTier?: "priority"; maxTokens?: number }) => {
+      const send = async (overrides: {
+        serviceTier?: "priority";
+        maxTokens?: number;
+        signal?: AbortSignal;
+      }) => {
         const options = {
           ...overrides,
           apiKey: "synthetic-key",
@@ -1600,15 +1607,29 @@ describe("native OpenAI Responses SSE continuation", () => {
         isError: false,
         timestamp: 2,
       });
+      if (interrupt) {
+        const controller = new AbortController();
+        sseState.outcomes.unshift({
+          response: new Response(null, { status: 200 }),
+          data: (async function* () {
+            yield outputItem("added", { ...wireCall("partial", "lookup"), arguments: "" });
+            controller.abort(Object.assign(new Error("Interrupted"), { code: interrupt }));
+            throw controller.signal.reason;
+          })(),
+        });
+        expect((await send({ signal: controller.signal })).stopReason).toBe("aborted");
+        messages.push(userMessage("Continue from the saved results.", 3));
+      }
       const second = await send({ maxTokens });
-      if (maxTokens) {
+      if (maxTokens || interrupt === "cancelled") {
         expect(second.errorMessage).toContain("Persistent lost the response chain");
-        expect(sseState.requests).toHaveLength(1);
+        expect(second.errorCode).toBe("persistent_chain_lost");
+        expect(sseState.requests).toHaveLength(interrupt ? 2 : 1);
         return;
       }
       expect(second.errorMessage).toBeUndefined();
       expect(second.stopReason).toBe("stop");
-      expect(sseState.requests).toHaveLength(2);
+      expect(sseState.requests).toHaveLength(interrupt ? 3 : 2);
       expect(sseState.requests[1]).not.toHaveProperty("service_tier");
       for (const request of sseState.requests) {
         expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
@@ -1617,14 +1638,15 @@ describe("native OpenAI Responses SSE continuation", () => {
         expect(request).not.toHaveProperty("temperature");
         expect(request).not.toHaveProperty("top_p");
       }
-      const followup = sseState.requests[1];
+      const followup = sseState.requests.at(-1);
       const result = { type: "function_call_output", call_id: "call_lookup", output: "42" };
+      const tail = interrupt ? [result, { role: "user" }] : [result];
       if (stored) {
-        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: [result] });
+        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: tail });
       } else {
         expect(followup).not.toHaveProperty("previous_response_id");
         expect(sseState.requests[0]?.include).toContain("reasoning.encrypted_content");
-        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, result]);
+        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, ...tail]);
       }
     },
   );
