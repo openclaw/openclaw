@@ -339,6 +339,7 @@ try {
       ...releaseAiRegistryArgs(
         process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR,
         fixture.previous.version,
+        fixture.previous.commit,
       ),
     ],
     "registry.log",
