@@ -28,6 +28,7 @@ export type UpdateRestartSentinelMeta = {
     accountId?: string;
   };
   threadId?: string;
+  noticeThread?: NonNullable<RestartSentinelPayload["stats"]>["noticeThread"];
   handoffId?: string;
   note?: string | null;
   continuationMessage?: string | null;
@@ -91,6 +92,7 @@ export function buildUpdateRestartSentinelPayload(params: {
         : formatDoctorNonInteractiveHint(),
     stats: {
       ...(meta.runId || result.runId ? { runId: meta.runId ?? result.runId } : {}),
+      ...(meta.noticeThread ? { noticeThread: meta.noticeThread } : {}),
       mode: result.mode,
       ...(meta.root || result.root ? { root: meta.root ?? result.root } : {}),
       ...(meta.target ? { target: meta.target } : {}),

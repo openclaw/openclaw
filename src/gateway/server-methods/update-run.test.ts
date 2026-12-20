@@ -611,7 +611,8 @@ it("reports skipped completion notices when an owner updates from a Discord guil
     entry,
   );
   const transport = await import("../server-restart-sentinel-notice.js");
-  vi.spyOn(transport, "resolveGatewayLifecycleNoticeRoute").mockResolvedValue(route);
+  const routing = await import("../../infra/outbound/lifecycle-notice-route.js");
+  vi.spyOn(routing, "resolveLifecycleNoticeRoute").mockResolvedValue(route);
   const send = vi.spyOn(transport, "sendGatewayLifecycleNotice").mockResolvedValue(false);
   const result = await withGatewayToolCallerIdentity(
     {

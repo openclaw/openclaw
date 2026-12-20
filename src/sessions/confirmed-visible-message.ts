@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { deliveryRoutesShareConversation } from "../channels/conversation-resolution.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
 import {
@@ -61,27 +62,34 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
 
 const pluginActionScope = new AsyncLocalStorage<{
   producer?: OutboundSessionContext;
-  recorded: boolean;
+  handled: boolean;
 }>();
 
 export function runPluginActionHistoryScope<T>(
   producer: OutboundSessionContext | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
-  return pluginActionScope.run({ producer, recorded: false }, run);
+  return pluginActionScope.run({ producer, handled: false }, run);
 }
 
-export function pluginActionSendRecorded(): boolean {
-  return pluginActionScope.getStore()?.recorded === true;
+export function pluginActionHistoryHandled(): boolean {
+  return pluginActionScope.getStore()?.handled === true;
 }
 
 export async function commitConfirmedVisibleMessage(
   params: ConfirmedVisibleMessageParams,
 ): Promise<BackgroundPayloadsCommit> {
+  const scope = pluginActionScope.getStore();
+  const expectedOwner =
+    params.expectedThreadOwnerId !== undefined
+      ? params.expectedThreadOwnerId
+      : params.route?.threadOwnerId;
+  if (scope && expectedOwner !== undefined) {
+    scope.handled = true;
+  }
   if (params.stateDir !== undefined && resolveStateDir(process.env) !== params.stateDir) {
     return skipped("state root changed after the delivery began");
   }
-  const scope = pluginActionScope.getStore();
   const producer = scope?.producer ?? params.producer;
   const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });
@@ -94,13 +102,10 @@ export async function commitConfirmedVisibleMessage(
     return skipped(resolved.skip);
   }
   const { destination, route, bindOnlyIfMissing } = resolved;
-  if (
-    params.expectedThreadOwnerId !== undefined &&
-    destination.threadOwnerId !== params.expectedThreadOwnerId
-  ) {
-    return skipped(
-      "Conversation context skipped: the thread owner changed or could not be confirmed.",
-    );
+  const ownerChanged =
+    "Conversation context skipped: the thread owner changed or could not be confirmed.";
+  if (expectedOwner !== undefined && destination.threadOwnerId !== expectedOwner) {
+    return skipped(ownerChanged);
   }
   const destinationKey = toStoreKey(destination.sessionKey);
   if (producerKey === destinationKey) {
@@ -118,7 +123,7 @@ export async function commitConfirmedVisibleMessage(
   }
 
   params.assertCurrent?.();
-  const existing =
+  let existing =
     route && !bindOnlyIfMissing
       ? undefined
       : await readSessionEntryInWorker({
@@ -136,20 +141,51 @@ export async function commitConfirmedVisibleMessage(
       (bindOnlyIfMissing === "deliveryTarget" &&
         !hasDeliveryTargetFields(deliveryContextFromSession(existing))))
   ) {
-    await bindOutboundSessionEntry({
+    existing = await bindOutboundSessionEntry({
       cfg: params.config,
       channel: params.channel,
       accountId: params.accountId,
       route,
       sourceSessionKey: producerKey,
+      onlyIfUnbound: expectedOwner !== undefined,
       workerGuard: { assertMutationAllowed: () => params.assertCurrent?.() },
     });
+  }
+  let expectedPrimaryConversationRef: string | undefined;
+  if (expectedOwner !== undefined) {
+    const current = existing?.sessionId
+      ? await resolveCurrentSessionPrimaryConversation({
+          agentId,
+          storePath,
+          sessionId: existing.sessionId,
+          sessionKey: destinationKey,
+        })
+      : undefined;
+    const to = (route?.to ?? params.to).trim();
+    const threadId = route?.threadId ?? params.threadId;
+    if (
+      !current ||
+      current.channel !== params.channel ||
+      current.accountId !== normalizeAccountId(params.accountId) ||
+      current.threadId !== String(threadId) ||
+      (current.target !== to &&
+        deliveryRoutesShareConversation({
+          channel: params.channel,
+          left: { to: current.target, threadId: current.threadId },
+          right: { to, threadId, transport: true },
+        }) !== true) ||
+      (current.threadOwnerId ?? null) !== expectedOwner
+    ) {
+      return skipped(ownerChanged);
+    }
+    expectedPrimaryConversationRef = current.conversationRef;
   }
   const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
       agentId,
       sessionKey: destinationKey,
+      expectedPrimaryConversationRef,
       payloads: [params.payload],
       idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
       provenance:
@@ -161,7 +197,7 @@ export async function commitConfirmedVisibleMessage(
     }),
   );
   if (scope && result.ok && !result.skipped) {
-    scope.recorded = true;
+    scope.handled = true;
   }
   return result;
 }

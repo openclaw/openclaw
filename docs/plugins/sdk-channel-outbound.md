@@ -582,32 +582,23 @@ terminal queue row replayable again.
 
 ## Deferred delivery admission
 
-Use `message.durableFinal.admitDeferredDelivery(...)` when a resolved account
-cannot safely accept core-managed outbound or deferred delivery. Core calls
-this hook synchronously before live outbound work, including paths that skip
-queue persistence, and again before replaying a recovered intent. The context
-includes `cfg`, `channel`, `to`, `accountId`, and a `phase` of `live` or
-`recovery`.
+Core calls `message.durableFinal.admitDeferredDelivery` before live sends
+(including unqueued sends) and recovery. Check `cfg`, `channel`, `to`,
+`accountId` and `threadId` synchronously using loaded state. Omit the hook
+or return `{ status: "allowed" }` to proceed.
 
-Return `{ status: "allowed" }` to continue. Return
-`{ status: "permanent_rejection", reason }` when the delivery must not be
-persisted, sent directly, or replayed. A live rejection fails before queue
-creation, message hooks, or platform work. A recovery rejection marks the
-queued record failed and skips reconciliation and replay. Omitting the hook
-means allowed.
+Return `{ status: "permanent_rejection", reason }` to stop before hooks,
+queue creation or dispatch. During recovery this fails the row before
+reconciliation or replay.
 
-The hook is a synchronous admission decision, not a send path. Read only
-already-loaded config or runtime state; do not perform network, filesystem, or
-other asynchronous I/O. Contract tests should exercise both phases and both
-result variants through `ChannelMessageDurableFinalAdapter` from
-`openclaw/plugin-sdk/channel-outbound`.
+For bot-specific or server-specific topics, an allowed live result can supply
+`prepareDeliveryThreadOwner`. Return a non-secret ID, `null` for a verified
+default endpoint, or throw if verification fails. Core captures the owner
+before message hooks when the route lacks one. Restart notices also verify
+the original destination and owner before enqueue. Recovery uses the saved ID.
 
-When a thread belongs to a particular bot or endpoint, an allowed live result
-can return `prepareDeliveryThreadOwner`. Core runs this callback during fresh
-batch preparation only when the route has no owner. Resolve the configured
-identity there, before message hooks. Return a non-secret ID, or `null` for
-a verified default endpoint. Throw if identity is required and unavailable.
-Recovery uses the saved owner without calling this callback again.
+Test both phases (`live`, `recovery`) and outcomes via
+`ChannelMessageDurableFinalAdapter` from `openclaw/plugin-sdk/channel-outbound`.
 
 ## Compatibility dispatch
 

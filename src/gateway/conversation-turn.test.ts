@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
@@ -45,20 +46,23 @@ import { runGatewayConversationTurn } from "./conversation-turn.js";
 
 async function createDeps() {
   const store = await createConversationDeliveryTestStore();
-  const entry = await upsertSessionEntryCore(
-    { ...store.scope, sessionKey: conversation.sessionKey },
-    {
-      sessionId: conversation.sessionId,
-      updatedAt: conversation.lastSeenAt,
-      chatType: "direct",
-      delivery: normalizeSessionDeliveryState({
-        context: {
-          channel: conversation.channel,
-          accountId: conversation.accountId,
-          to: conversation.target,
-        },
-      }),
-    },
+  const entry = expectDefined(
+    await upsertSessionEntryCore(
+      { ...store.scope, sessionKey: conversation.sessionKey },
+      {
+        sessionId: conversation.sessionId,
+        updatedAt: conversation.lastSeenAt,
+        chatType: "direct",
+        delivery: normalizeSessionDeliveryState({
+          context: {
+            channel: conversation.channel,
+            accountId: conversation.accountId,
+            to: conversation.target,
+          },
+        }),
+      },
+    ),
+    "seeded conversation session",
   );
   return {
     ...store,
@@ -84,7 +88,10 @@ async function createDeps() {
       })),
     bindOutboundSessionEntry: vi
       .spyOn(outboundSession, "bindOutboundSessionEntry")
-      .mockImplementation(async () => undefined),
+      .mockImplementation(async (params) => {
+        params.workerGuard?.assertCurrent?.();
+        return entry;
+      }),
     runMessageAction: vi
       .spyOn(messageActionRunner, "runMessageAction")
       .mockImplementation(async () => sentResult()),
@@ -246,7 +253,7 @@ describe("runGatewayConversationTurn", () => {
       await writer.entered;
       replaceSessionEntrySync(
         { ...deps.scope, sessionKey: conversation.sessionKey },
-        { ...deps.entry!, sessionId: "replacement" },
+        { ...deps.entry, sessionId: "replacement" },
       );
       deps.readConversation.mockResolvedValue({ ...conversation, sessionId: "replacement" });
       await setImmediate();
@@ -269,9 +276,6 @@ describe("runGatewayConversationTurn", () => {
     deps.readConversation
       .mockResolvedValueOnce(unboundConversation())
       .mockResolvedValue(conversation);
-    deps.bindOutboundSessionEntry.mockImplementationOnce(async (params) => {
-      params.workerGuard?.assertCurrent?.();
-    });
     deps.runMessageAction.mockImplementation(async (input) => {
       await persistIntent(input);
       return sentResult();
@@ -295,9 +299,6 @@ describe("runGatewayConversationTurn", () => {
 
   it("rejects a route-owner change at the outbound session binding commit", async () => {
     deps.readConversation.mockResolvedValue(unboundConversation());
-    deps.bindOutboundSessionEntry.mockImplementationOnce(async (params) => {
-      params.workerGuard?.assertCurrent?.();
-    });
     const readCurrentConfig = vi
       .fn()
       .mockReturnValueOnce(deps.config)

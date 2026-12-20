@@ -1,7 +1,6 @@
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { sleepWithAbort } from "@openclaw/retry";
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
-import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -38,76 +37,30 @@ import {
   loadPendingDelivery,
   reserveDeliveryAttempt,
 } from "../infra/outbound/delivery-queue-storage.js";
+import type { LifecycleNoticeRoute } from "../infra/outbound/lifecycle-notice-route.js";
 import {
   createMessageSentEmitter,
   type MessageSentEvent,
 } from "../infra/outbound/message-sent-hook.js";
 import { acceptedPreparedOutboundEntries } from "../infra/outbound/prepared-batch.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
-import { resolveOutboundTarget } from "../infra/outbound/targets.js";
+import type { LifecycleNoticeThread } from "../infra/update-run-schema.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
-import type { DeliveryContext } from "../utils/delivery-context.shared.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
 const RESTART_NOTICE_RECOVERY_DELAY_MS = process.env.VITEST ? 1 : 1_000;
 const RESTART_NOTICE_MAX_ATTEMPTS = 45;
 const RESTART_NOTICE_RECOVERY_MAX_CYCLES = RESTART_NOTICE_MAX_ATTEMPTS + 1;
 
-type RestartSentinelNoticeRoute = {
-  channel: string;
-  to: string;
-  accountId?: string;
-  replyToId?: string;
-  threadId?: string;
-};
-
-type GatewayLifecycleNotice = RestartSentinelNoticeRoute & {
+type GatewayLifecycleNotice = LifecycleNoticeRoute & {
   cfg: OpenClawConfig;
   message: string;
+  noticeThread?: LifecycleNoticeThread;
   sessionKey?: string;
 };
-
-export async function resolveGatewayLifecycleNoticeRoute(params: {
-  cfg: OpenClawConfig;
-  deliveryContext?: DeliveryContext;
-  threadId?: string;
-}): Promise<RestartSentinelNoticeRoute | undefined> {
-  const origin = params.deliveryContext;
-  const channel = origin?.channel ? normalizeChannelId(origin.channel) : null;
-  if (!channel || !origin?.to) {
-    return undefined;
-  }
-  const resolved = await resolveOutboundTarget({
-    cfg: params.cfg,
-    channel,
-    to: origin.to,
-    accountId: origin.accountId,
-    mode: "implicit",
-  });
-  if (!resolved.ok) {
-    return undefined;
-  }
-  const threadId = params.threadId ?? stringifyRouteThreadId(origin.threadId);
-  const transport = getChannelPlugin(channel)?.threading?.resolveReplyTransport?.({
-    cfg: params.cfg,
-    accountId: origin.accountId,
-    threadId,
-  });
-  return {
-    channel,
-    to: resolved.to,
-    accountId: origin.accountId,
-    replyToId: transport?.replyToId ?? undefined,
-    threadId:
-      transport && Object.hasOwn(transport, "threadId")
-        ? stringifyRouteThreadId(transport.threadId)
-        : threadId,
-  };
-}
 
 export async function sendGatewayLifecycleNotice(
   params: GatewayLifecycleNotice & {
@@ -274,8 +227,31 @@ async function enqueueRestartSentinelNoticeClaimed(
   if (liveAdmission.status === "permanent_rejection") {
     return { id: deliveryIntentId, created: false, rejectionReason: liveAdmission.reason };
   }
+  const captured = params.noticeThread;
+  const prepareOwner = liveAdmission.prepareDeliveryThreadOwner;
+  if (
+    (captured || prepareOwner) &&
+    (!captured ||
+      captured.ownerId === undefined ||
+      !prepareOwner ||
+      captured.channel !== params.channel ||
+      captured.accountId !== params.accountId ||
+      captured.to !== params.to ||
+      captured.threadId !== params.threadId ||
+      captured.ownerId !== prepareOwner())
+  ) {
+    return {
+      id: deliveryIntentId,
+      created: false,
+      rejectionReason: "The original notice thread owner or destination could not be confirmed.",
+    };
+  }
+  const ownerId = captured?.ownerId;
   const preparedBatch = await prepareOutboundPayloadBatch(delivery, {
-    liveAdmission,
+    liveAdmission:
+      ownerId !== undefined
+        ? { ...liveAdmission, prepareDeliveryThreadOwner: () => ownerId }
+        : liveAdmission,
     onBeforeFirstModifier: preparationOwner.beforeFirstModifier,
   });
   await preparationOwner.markPrepared();

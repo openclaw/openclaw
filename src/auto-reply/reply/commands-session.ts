@@ -20,6 +20,7 @@ import { formatThreadBindingDurationLabel } from "../../channels/thread-bindings
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import { extractDeliveryInfo } from "../../config/sessions.js";
 import { logVerbose } from "../../globals.js";
+import { captureRestartNoticeThread } from "../../infra/outbound/lifecycle-notice-route.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import {
@@ -74,7 +75,7 @@ async function buildRestartCommandSentinel(
   if (!sessionKey) {
     return null;
   }
-  const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey);
+  const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey, { cfg: params.cfg });
   return {
     kind: "restart",
     status: "ok",
@@ -88,6 +89,7 @@ async function buildRestartCommandSentinel(
     stats: {
       mode: "gateway.restart",
       reason: "/restart",
+      noticeThread: await captureRestartNoticeThread(params.cfg, deliveryContext, threadId),
     },
   };
 }

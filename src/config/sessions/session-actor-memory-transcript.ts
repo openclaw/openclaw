@@ -294,8 +294,10 @@ export function createSessionActorMemoryTranscript(options: {
         throw new SessionTranscriptWriterClaimReboundError();
       }
       if (
-        !opts.initialSessionEntry &&
-        !sessionMatchesExpectedTranscriptTurn(previous ? { entry: previous } : undefined, opts)
+        (opts.expectedPrimaryConversationRef !== undefined &&
+          state.primaryConversationRef !== opts.expectedPrimaryConversationRef) ||
+        (!opts.initialSessionEntry &&
+          !sessionMatchesExpectedTranscriptTurn(previous ? { entry: previous } : undefined, opts))
       ) {
         throw new SessionTranscriptWriterClaimReboundError();
       }

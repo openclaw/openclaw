@@ -221,6 +221,7 @@ type OutboundSessionEntryParams = {
   creation?: MsgContext["SessionCreation"];
   sourceSessionKey?: string;
   workerGuard?: SessionEntryPatchGuard;
+  onlyIfUnbound?: boolean;
 };
 
 type CapturedOutboundSessionBinding = {
@@ -351,6 +352,7 @@ async function persistOutboundSessionEntry(
     accountId: params.accountId ?? undefined,
     threadId: params.route.threadId,
     threadOwnerId: params.route.threadOwnerId,
+    onlyIfUnbound: params.onlyIfUnbound,
     ctx,
     ...(params.workerGuard ? { workerGuard: params.workerGuard } : {}),
   };
@@ -402,9 +404,10 @@ export async function ensureOutboundSessionEntry(
 export async function bindOutboundSessionEntry(
   params: OutboundSessionEntryParams,
   prepared?: PreparedOutboundSessionBinding,
-): Promise<void> {
+): Promise<SessionEntry> {
   const entry = await persistOutboundSessionEntry(params, prepared);
   if (!entry) {
     throw new Error(`Failed to bind outbound session ${params.route.sessionKey}`);
   }
+  return entry;
 }

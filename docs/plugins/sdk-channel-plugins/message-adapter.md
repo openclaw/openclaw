@@ -132,7 +132,7 @@ Use the same ID on entries returned by `listPeers` or `listGroups`, in the inbou
 
 When handling `send` in a plugin, forward `ctx.transcriptRoute` to `sendDurableMessageBatch`. Core saves the route's `threadOwnerId` with the prepared batch and passes it to the send adapter on each attempt. Check it before each platform request, including retries. If the owner changed, report that the message was not dispatched. Keep the same identity when only the credential changes.
 
-A separate thread ID can also mean an ordinary reply chain. When delivery needs a specific bot or endpoint, return `prepareDeliveryThreadOwner` with the live `allowed` result from `message.durableFinal.admitDeferredDelivery`. Core calls it once for a fresh batch without a route owner, before message hooks. Return a non-secret owner ID or throw if the owner cannot be verified. Core saves the result for dispatch and retries. This leaves the directory and conversation history unchanged.
+A separate thread ID can also identify an ordinary reply chain. To pin delivery to a bot or endpoint without registering a topic or claiming its history, return [`prepareDeliveryThreadOwner`](/plugins/sdk-channel-outbound#deferred-delivery-admission) from live admission.
 
 For a malformed parent or a disabled chat, throw `params.inputError(message)` from either directory callback. The Gateway returns `INVALID_REQUEST`. Let provider and storage failures propagate so callers receive `UNAVAILABLE` and can retry.
 

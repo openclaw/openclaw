@@ -7,8 +7,10 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
+import { extractDeliveryInfo } from "../../config/sessions/delivery-info.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
+import { captureRestartNoticeThread } from "../../infra/outbound/lifecycle-notice-route.js";
 import {
   createSafeGatewayRestartPreflight,
   scheduleSafeGatewayRestart,
@@ -131,9 +133,9 @@ export const restartHandlers: GatewayRequestHandlers = {
     }
     const requester = restartParams.requester;
     const chat = requester?.channel && !isInternalMessageChannel(requester.channel);
-    const owner = chat
-      ? await prepareCommandOwnerAuthority(options.context.getRuntimeConfig(), requester)
-      : undefined;
+    const configAtRequest =
+      chat || restartParams.sessionKey ? options.context.getRuntimeConfig() : {};
+    const owner = chat ? await prepareCommandOwnerAuthority(configAtRequest, requester) : undefined;
     const assertOwnerCurrent = () => {
       if (!chat) {
         return;
@@ -148,6 +150,18 @@ export const restartHandlers: GatewayRequestHandlers = {
     };
     const { sessionKey, deliveryContext, threadId, note } =
       parseRestartRequestParams(restartParams);
+    assertOwnerCurrent();
+    const sessionDelivery =
+      sessionKey && (!deliveryContext?.to || !threadId)
+        ? await extractDeliveryInfo(sessionKey, { cfg: configAtRequest })
+        : undefined;
+    const noticeThread = sessionKey
+      ? await captureRestartNoticeThread(
+          configAtRequest,
+          deliveryContext ?? sessionDelivery?.deliveryContext,
+          threadId ?? sessionDelivery?.threadId,
+        )
+      : undefined;
     let revision: number | undefined;
     const clearNotice = async () => {
       if (revision !== undefined) {
@@ -178,7 +192,7 @@ export const restartHandlers: GatewayRequestHandlers = {
                     threadId,
                     message: note ?? "Gateway restarted.",
                     continuation: null,
-                    stats: { mode: "gateway.restart", reason },
+                    stats: { mode: "gateway.restart", reason, noticeThread },
                   })
                 ).revision;
               },

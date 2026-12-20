@@ -19,8 +19,11 @@ import {
 } from "../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { importedForumThread } from "../config/sessions/conversation-delivery-store.test-support.js";
+import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { updateSessionLastRouteInScope } from "../config/sessions/session-accessor.sqlite-entry.js";
 import {
   readTranscriptEventId,
   readTranscriptEventMessage,
@@ -65,10 +68,9 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-async function createTarget() {
+async function createTarget(sessionKey = "agent:main:webchat:direct:owner") {
   const dir = tempDirs.make("openclaw-background-result-");
   const storePath = path.join(dir, "agents", "main", "sessions", "sessions.json");
-  const sessionKey = "agent:main:webchat:direct:owner";
   const sessionId = "source-session";
   await replaceSessionEntry(
     { agentId: "main", sessionKey, storePath },
@@ -667,6 +669,34 @@ it.each([false, true])(
     });
   },
 );
+
+it("rejects a background result after its primary conversation changes during preparation", async () => {
+  const { identity, route, sessionKey } = importedForumThread("first");
+  const target = await createTarget(sessionKey);
+  const bind = async (threadOwnerId: string) => {
+    const entry = await updateSessionLastRouteInScope(target.scope, { ...route, threadOwnerId });
+    expect(entry).toMatchObject(target.generation);
+    const current = await resolveCurrentSessionPrimaryConversation(target.scope);
+    expect(current).toMatchObject({ sessionId: target.sessionId, threadOwnerId });
+    return current?.conversationRef;
+  };
+  expect(await bind("first")).toBe(identity.conversationRef);
+  const next = importedForumThread("second").identity.conversationRef;
+  expect(next).not.toBe(identity.conversationRef);
+
+  const result = await target.commit({
+    expectedPrimaryConversationRef: identity.conversationRef,
+    prepareDisplayContent: async () => {
+      expect(await bind("second")).toBe(next);
+      return undefined;
+    },
+  });
+  expect(result).toEqual({ ok: false, reason: "session-rebound" });
+  expect(await loadTranscriptEvents(target.scope)).toEqual([]);
+  await expect(target.commit({ expectedPrimaryConversationRef: next })).resolves.toEqual({
+    ok: true,
+  });
+});
 
 it("does not commit when cancelled during display preparation", async () => {
   const target = await createTarget();

@@ -19,6 +19,7 @@ import {
 } from "../../config/runtime-write-application.js";
 import { extractDeliveryInfo } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { captureRestartNoticeThread } from "../../infra/outbound/lifecycle-notice-route.js";
 import {
   formatDoctorNonInteractiveHint,
   type RestartSentinelPayload,
@@ -351,7 +352,9 @@ export async function resolveGatewayConfigRestartWriteResult(params: {
   const { sessionKey, note, restartDelayMs, deliveryContext, threadId } = parseRestartRequestParams(
     params.requestParams,
   );
-  const sessionDelivery = await extractDeliveryInfo(sessionKey);
+  const sessionDelivery = await extractDeliveryInfo(sessionKey, { cfg: params.previousConfig });
+  const target = deliveryContext ?? sessionDelivery.deliveryContext;
+  const topic = threadId ?? sessionDelivery.threadId;
   const actor = resolveControlPlaneActor(params.client);
   const restartRequirement = resolveConfigRestartRequirement({
     ...params,
@@ -362,14 +365,15 @@ export async function resolveGatewayConfigRestartWriteResult(params: {
     status: "ok",
     ts: Date.now(),
     sessionKey,
-    deliveryContext: deliveryContext ?? sessionDelivery.deliveryContext,
-    threadId: threadId ?? sessionDelivery.threadId,
+    deliveryContext: target,
+    threadId: topic,
     message: note ?? null,
     doctorHint: formatDoctorNonInteractiveHint(),
     stats: {
       mode: params.mode,
       root: params.configPath,
       requiresRestart: restartRequirement.requiresRestart,
+      noticeThread: await captureRestartNoticeThread(params.previousConfig, target, topic),
     },
   };
   const sentinelPersisted = await writeRestartSentinel(payload).then(

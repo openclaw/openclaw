@@ -4,11 +4,14 @@ import {
   prepareCommandOwnerAuthority,
 } from "../auto-reply/command-owner-facts.js";
 import { createAccountActionGate } from "../channels/plugins/account-action-gate.js";
-import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getChannelPlugin } from "../channels/plugins/index.js";
 import { resolveSessionThreadInfo } from "../channels/plugins/session-conversation.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  resolveLifecycleNoticeAccount,
+  resolveLifecycleNoticeRoute,
+} from "../infra/outbound/lifecycle-notice-route.js";
 import type { SessionDeliveryRoute } from "../infra/session-delivery-queue.records.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
@@ -26,7 +29,6 @@ import {
   mergeDeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import { isInternalMessageChannel } from "../utils/message-channel.js";
-import { resolveGatewayLifecycleNoticeRoute } from "./server-restart-sentinel-notice.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 type NoticeSession = Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
@@ -45,16 +47,9 @@ type NoticeTarget =
     })
   | Exclude<NoticeDestination, { kind: "route" }>;
 
-function resolveUpdateNoticeAccount(cfg: OpenClawConfig, route: SessionDeliveryRoute): string {
-  const plugin = route.accountId ? undefined : getChannelPlugin(route.channel);
-  return normalizeAccountId(
-    route.accountId ?? (plugin ? resolveChannelDefaultAccountId({ plugin, cfg }) : undefined),
-  );
-}
-
 function isUpdateNoticeSendEnabled(cfg: OpenClawConfig, route: SessionDeliveryRoute): boolean {
   const channel = asOptionalRecord(cfg.channels?.[route.channel]);
-  const accountId = resolveUpdateNoticeAccount(cfg, route);
+  const accountId = resolveLifecycleNoticeAccount(cfg, route);
   const account = asOptionalRecord(
     resolveChannelAccountEntry(
       asOptionalRecord(channel?.accounts),
@@ -126,7 +121,7 @@ async function prepareUpdateRunNoticeTarget(
   if (target.kind !== "route") {
     return target;
   }
-  const route = { ...target.route, accountId: resolveUpdateNoticeAccount(cfg, target.route) };
+  const route = { ...target.route, accountId: resolveLifecycleNoticeAccount(cfg, target.route) };
   if (!isUpdateNoticeSendEnabled(cfg, route)) {
     return {
       kind: "none",
@@ -222,7 +217,7 @@ export async function resolveUpdateRunNoticeTarget(params: {
     params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId,
   );
   const deliveryContext = { ...origin, threadId: capturedThread };
-  const route = await resolveGatewayLifecycleNoticeRoute({
+  const route = await resolveLifecycleNoticeRoute({
     cfg: params.cfg,
     deliveryContext,
     threadId: capturedThread,

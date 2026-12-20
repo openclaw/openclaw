@@ -113,19 +113,41 @@ describe("handleRestartCommand", () => {
   it("prepares the routed sentinel only when SIGUSR2 restart emits", async () => {
     await withRestartSignal(async () => {
       const params = restartParams();
+      const lifecycle = await import("../../infra/outbound/lifecycle-notice-route.js");
+      const noticeThread = {
+        channel: "telegram",
+        to: "telegram:123",
+        accountId: "default",
+        threadId: "thread-1",
+        ownerId: "original-bot",
+      };
+      using capture = vi
+        .spyOn(lifecycle, "captureRestartNoticeThread")
+        .mockResolvedValue(noticeThread);
       const result = await handleRestartCommand(params, true);
       expect(result?.reply?.text).toContain("SIGUSR2");
+      expect(capture).toHaveBeenCalledExactlyOnceWith(
+        params.cfg,
+        {
+          channel: "telegram",
+          to: "telegram:123",
+          accountId: "default",
+        },
+        "thread-1",
+      );
       expect(mocks.write).not.toHaveBeenCalled();
       expect(mocks.trigger).not.toHaveBeenCalled();
       const scheduledArgs = mocks.schedule.mock.calls.at(-1)?.[0];
       expect(scheduledArgs).toMatchObject({ sessionKey: params.sessionKey });
       await scheduledArgs?.emitHooks?.beforeEmit?.();
+      expect(capture).toHaveBeenCalledOnce();
       expect(mocks.write).toHaveBeenCalledOnce();
       expect(mocks.write.mock.calls[0]?.[0]).toMatchObject({
         kind: "restart",
         status: "ok",
         sessionKey: "agent:main:telegram:direct:123:thread:thread-1",
         continuation: null,
+        stats: { noticeThread },
       });
     });
   });

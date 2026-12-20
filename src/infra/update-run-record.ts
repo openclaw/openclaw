@@ -113,6 +113,7 @@ export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean 
 
 export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecord {
   const origin = { ...record.origin };
+  delete origin.noticeThread;
   delete origin.updateRecoveryCapture;
   delete origin.windowsUserSid;
   delete origin.managedHandoff;

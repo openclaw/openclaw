@@ -32,7 +32,7 @@ vi.mock("../../media/read-capability.js", () => ({
 // mock-isolation: Capture destination history without a session store.
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commit,
-  pluginActionSendRecorded: () => false,
+  pluginActionHistoryHandled: () => false,
   runPluginActionHistoryScope: (_producer: unknown, run: () => Promise<unknown>) => run(),
 }));
 
@@ -364,7 +364,7 @@ it.each(["owner", null])(
     const params = { ...destination, transcriptRoute: { ...route, threadOwnerId: "untrusted" } };
     await send({ params, transcriptRoute: route }, { threadId: "42" });
     expectCall(mocks.dispatch, { transcriptRoute: route });
-    expectCall(mocks.commit, { route });
+    expectCall(mocks.commit, { route, expectedThreadOwnerId: threadOwnerId });
   },
 );
 

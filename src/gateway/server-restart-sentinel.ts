@@ -337,6 +337,7 @@ async function loadRestartSentinelStartupTask(params: {
           message: noticeMessage,
           sessionKey: canonicalKey,
           revision: sentinelRevision,
+          noticeThread: updateRun?.origin.noticeThread ?? payload.stats?.noticeThread,
           ...(updateRunId ? { deliveryIntentId: `update-run-finished:${updateRunId}` } : {}),
         },
         noticeContext,

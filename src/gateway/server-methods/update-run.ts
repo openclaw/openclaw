@@ -2,6 +2,7 @@ import { isControlUiClient } from "../../../packages/gateway-protocol/src/client
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
+import { captureLifecycleNoticeThread } from "../../infra/outbound/lifecycle-notice-route.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import {
@@ -129,6 +130,14 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     : noticeInApp || isBrowserOperatorUiClient(client?.connect.client)
       ? "control-ui"
       : "api";
+  const target =
+    requester?.channel && !internalChat
+      ? await (
+          await import("../update-run-notice-target.js")
+        ).resolveUpdateRunNoticeTarget({ cfg: config, sessionKey })
+      : undefined;
+  const noticeThread =
+    target?.kind === "route" ? await captureLifecycleNoticeThread(config, target.route) : undefined;
   const run = await createUpdateRunAsync({
     trigger: campaign ? "campaign" : trigger,
     origin: {
@@ -137,6 +146,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       ...(requester ? { requester } : {}),
       ...(sessionKey ? { sessionKey } : {}),
       ...(internalChat ? { deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL } } : {}),
+      ...(target?.kind === "route" && noticeThread
+        ? { deliveryContext: target.deliveryContext, noticeThread }
+        : {}),
     },
     before: { version: VERSION },
     ...(sha ? { target: { kind: "git", sha } } : {}),
@@ -157,7 +169,12 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     `update.run ${run.runId} ${formatControlPlaneActor(resolveControlPlaneActor(client))}`,
   );
   const { createUpdateRunNotifier } = await import("../update-run-notice.runtime.js");
-  const notify = await createUpdateRunNotifier(run, () => context.getRuntimeConfig(), context.deps);
+  const notify = await createUpdateRunNotifier(
+    run,
+    () => context.getRuntimeConfig(),
+    context.deps,
+    target,
+  );
   const ack = await notify(run, "ack");
   respond(true, {
     runId: run.runId,

@@ -164,6 +164,7 @@ export async function createUpdateRunNotifier(
             ...currentTarget.route,
             cfg,
             deps,
+            noticeThread: initial.origin.noticeThread,
             sessionKey,
             message,
             deliveryIntentId,

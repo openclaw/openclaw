@@ -39,6 +39,7 @@ export async function finalizeRestartUpdateRun(
         {
           origin: {
             sessionKey: payload.sessionKey,
+            ...(payload.stats?.noticeThread ? { noticeThread: payload.stats.noticeThread } : {}),
             ...(payload.deliveryContext
               ? {
                   deliveryContext: {

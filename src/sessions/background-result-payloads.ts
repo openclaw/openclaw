@@ -39,6 +39,7 @@ export type BackgroundPayloadsCommit =
 export type BackgroundPayloadsCommitParams = {
   agentId: string;
   sessionKey: string;
+  expectedPrimaryConversationRef?: string;
   payloads: readonly ReplyPayload[];
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
@@ -65,6 +66,7 @@ export async function commitBackgroundPayloadsToSession(
     return await commitBackgroundResultToSession({
       agentId: params.agentId,
       sessionKey: params.sessionKey,
+      expectedPrimaryConversationRef: params.expectedPrimaryConversationRef,
       text,
       prepareDisplayContent: async () => {
         preparedContent = await buildResultDisplayContent({

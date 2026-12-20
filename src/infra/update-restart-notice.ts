@@ -29,6 +29,7 @@ export function resolveUpdateRestartNoticeMeta(
   return {
     ...resolvedMeta,
     deliveryContext,
+    ...(run?.origin.noticeThread ? { noticeThread: run.origin.noticeThread } : {}),
     ...(threadId != null ? { threadId: String(threadId) } : {}),
   };
 }

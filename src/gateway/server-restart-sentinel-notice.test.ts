@@ -569,10 +569,23 @@ describe("restart sentinel notice recovery", () => {
       endpoint = "replacement-endpoint";
       return undefined;
     });
-    const notice = {
-      ...noticeRequest("matrix", "!operator:example"),
+    const { captureLifecycleNoticeThread } =
+      await import("../infra/outbound/lifecycle-notice-route.js");
+    const target = {
+      channel: "matrix",
+      to: "!operator:example",
       accountId: "work",
       threadId: "89",
+    };
+    const noticeThread = await captureLifecycleNoticeThread({}, target);
+    expect(noticeThread).toEqual({ ...target, ownerId: owner });
+    expect(prepareDeliveryThreadOwner).toHaveBeenCalledOnce();
+    admit.mockClear();
+    prepareDeliveryThreadOwner.mockClear();
+    const notice = {
+      noticeThread,
+      ...noticeRequest(target.channel, target.to),
+      ...target,
       deliveryIntentId: "owned-notice",
     };
     const observed: unknown[] = [];
@@ -608,6 +621,115 @@ describe("restart sentinel notice recovery", () => {
     const expected = { deliveryBindingsApplied: true, deliveryThreadOwnerId: owner };
     expect(observed).toMatchObject([expected, expected]);
   });
+
+  it.each([
+    { scenario: "bot changed", saved: "bot-a", current: "bot-b" },
+    { scenario: "custom server removed", saved: "custom", current: null },
+    { scenario: "custom server added", saved: null, current: "custom" },
+    { scenario: "missing capture", saved: undefined, current: null },
+    { scenario: "another topic", saved: "bot-a", current: "bot-a", moved: true },
+  ])(
+    "rejects an unconfirmed notice before queue preparation ($scenario)",
+    async ({ saved, current, moved }) => {
+      useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+      hooks.hasHooks.mockImplementation((name) => name === "message_sending");
+      mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "allowed",
+            prepareDeliveryThreadOwner: () => current,
+          }),
+        },
+      });
+      const target = {
+        channel: "matrix",
+        to: "!operator:example",
+        accountId: "work",
+        threadId: "89",
+      };
+      const deliveryIntentId = "unconfirmed-notice";
+      const notice = {
+        ...noticeRequest(target.channel, target.to),
+        ...target,
+        deliveryIntentId,
+        noticeThread: saved === undefined ? undefined : { ...target, ownerId: saved },
+        threadId: moved ? "90" : target.threadId,
+      };
+      expect(await enqueueRestartSentinelNotice(notice)).toMatchObject({
+        created: false,
+        rejectionReason: expect.stringContaining("original notice thread"),
+      });
+      expect(await queue.findDeliveryIntentOwner(deliveryIntentId)).toMatchObject({
+        namespace: "preparing",
+        status: "completed",
+      });
+      expect(await queue.loadPendingDelivery(deliveryIntentId)).toBeNull();
+      expect(hooks.runMessageSending).not.toHaveBeenCalled();
+      expect(sendBatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a failed capture unverified when the next bot becomes available", async () => {
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+    const target = {
+      channel: "matrix",
+      to: "!operator:example",
+      accountId: "work",
+      threadId: "89",
+    };
+    const prepare = vi
+      .fn<() => string>()
+      .mockImplementationOnce(() => {
+        throw new Error("unavailable bot");
+      })
+      .mockReturnValue("new-bot");
+    mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+      durableFinal: {
+        admitDeferredDelivery: () => ({ status: "allowed", prepareDeliveryThreadOwner: prepare }),
+      },
+    });
+    const { captureLifecycleNoticeThread } =
+      await import("../infra/outbound/lifecycle-notice-route.js");
+    const noticeThread = await captureLifecycleNoticeThread({}, target);
+    expect(noticeThread).toEqual(target);
+    const result = await enqueueRestartSentinelNotice({
+      ...noticeRequest(),
+      ...target,
+      noticeThread,
+    });
+    expect(result).toMatchObject({
+      created: false,
+      rejectionReason: expect.stringContaining("original notice thread"),
+    });
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(await queue.loadPendingDelivery(result.id)).toBeNull();
+  });
+
+  it.each([null, "bot-a"])(
+    "persists notice owner %s from the update ledger through the restart handoff",
+    async (ownerId) => {
+      const { resolveUpdateRestartNoticeMeta } = await import("../infra/update-restart-notice.js");
+      const deliveryContext = {
+        channel: "matrix",
+        to: "!operator:example",
+        accountId: "work",
+        threadId: "89",
+      };
+      const noticeThread = { ...deliveryContext, ownerId };
+      const run = runs.createUpdateRun({
+        trigger: "chat",
+        origin: { sessionKey: "agent:main:example", deliveryContext, noticeThread },
+      });
+      const { toPublicUpdateRun } = await import("../infra/update-run-record.js");
+      expect(toPublicUpdateRun(run).origin).not.toHaveProperty("noticeThread");
+      const saved = runs.getUpdateRun(run.runId);
+      expect(saved?.origin.noticeThread).toEqual(noticeThread);
+      expect(resolveUpdateRestartNoticeMeta(saved, {})).toMatchObject({ noticeThread });
+      expect(
+        resolveUpdateRestartNoticeMeta(saved, { sessionKey: "agent:main:elsewhere" }),
+      ).not.toHaveProperty("noticeThread");
+    },
+  );
 
   it("settles a rejected notice before modifiers or queue publication", async () => {
     hooks.hasHooks.mockImplementation((name) => name === "message_sending");
