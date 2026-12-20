@@ -1,10 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
 import { extractInboundSenderLabel } from "../auto-reply/reply/strip-inbound-meta.js";
-import {
-  stripUserEnvelopeForDisplay,
-  stripUserEnvelopePartsForDisplay,
-} from "../auto-reply/reply/user-envelope-display.js";
+import { stripUserEnvelopeForDisplay } from "../auto-reply/reply/user-envelope-display.js";
 import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 
@@ -38,23 +35,7 @@ function extractMessageSenderLabel(entry: Record<string, unknown>): string | nul
 
 function stripEnvelopeFromContentWithRole(content: unknown[], role: string): unknown[] {
   const stripUserEnvelope = role === "user";
-  const userParts = stripUserEnvelope
-    ? stripUserEnvelopePartsForDisplay(
-        content.map((item) => {
-          if (!item || typeof item !== "object") {
-            return "";
-          }
-          const entry = item as Record<string, unknown>;
-          return (entry.type === "text" || entry.type === "input_text") &&
-            typeof entry.text === "string"
-            ? entry.text
-            : "";
-        }),
-      )
-    : undefined;
-  let index = 0;
   return mapChatDisplayMessages(content, (item) => {
-    const userText = userParts?.[index++];
     if (!item || typeof item !== "object") {
       return item;
     }
@@ -66,7 +47,9 @@ function stripEnvelopeFromContentWithRole(content: unknown[], role: string): unk
     if (!isRoleTextBlock || typeof entry.text !== "string") {
       return item;
     }
-    const stripped = userText ?? stripInternalMetadataForDisplay(entry.text);
+    const stripped = stripUserEnvelope
+      ? stripUserEnvelopeForDisplay(entry.text)
+      : stripInternalMetadataForDisplay(entry.text);
     return stripped === entry.text ? item : { ...entry, text: stripped };
   });
 }

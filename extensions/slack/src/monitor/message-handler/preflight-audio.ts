@@ -5,6 +5,7 @@ import {
   createChannelPreflightAudio,
   formatAudioTranscriptForAgent,
 } from "openclaw/plugin-sdk/media-understanding-runtime";
+import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import type { SlackChatType } from "../channel-type.js";
 import { MAX_SLACK_MEDIA_FILES, type SlackMediaResult } from "../media-types.js";
@@ -45,36 +46,46 @@ export function formatSlackAudioTranscriptForAgent(params: {
 
 export async function resolveSlackPreflightAudioTranscript(params: {
   media: readonly SlackMediaResult[];
+  rawBody: string;
   cfg: OpenClawConfig;
   chatType: SlackChatType;
   accountId: string;
   originatingTo: string;
   sessionKey: string;
   messageThreadId?: string;
-}): Promise<{ transcript: string; mediaIndex: number } | null> {
+}): Promise<{
+  transcript: string;
+  mediaIndex: number;
+  MediaUnderstandingTranscriptText?: string;
+} | null> {
   const mediaIndex = params.media.findIndex((entry) =>
     entry.contentType?.toLowerCase().startsWith("audio/"),
   );
   if (mediaIndex < 0) {
     return null;
   }
+  const ctx: MsgContext = {
+    RawBody: params.rawBody,
+    media: [...params.media],
+    Provider: "slack",
+    Surface: "slack",
+    OriginatingChannel: "slack",
+    OriginatingTo: params.originatingTo,
+    AccountId: params.accountId,
+    MessageThreadId: params.messageThreadId,
+    ChatType: params.chatType,
+    SessionKey: params.sessionKey,
+  };
   const transcript = await slackPreflightAudio.resolve({
-    request: {
-      ctx: {
-        media: [...params.media],
-        Provider: "slack",
-        Surface: "slack",
-        OriginatingChannel: "slack",
-        OriginatingTo: params.originatingTo,
-        AccountId: params.accountId,
-        MessageThreadId: params.messageThreadId,
-        ChatType: params.chatType,
-        SessionKey: params.sessionKey,
-      },
-      cfg: params.cfg,
-    },
+    request: { ctx, cfg: params.cfg },
   });
-  return transcript ? { transcript, mediaIndex } : null;
+  return transcript
+    ? {
+        transcript,
+        mediaIndex,
+        MediaUnderstandingTranscriptText: ctx.MediaUnderstandingTranscriptText,
+      }
+    : null;
 }
 
 export const sendSlackPreflightAudioTranscriptEcho =

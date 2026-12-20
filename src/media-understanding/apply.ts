@@ -4,6 +4,7 @@ import type { ActiveMediaModel } from "../../packages/media-understanding-common
 import {
   applyAttachmentMarkerBudget,
   type AttachmentContextBlock,
+  formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
   formatMediaUnderstandingBody,
   renderMediaAttachmentDisposition,
@@ -66,6 +67,25 @@ export async function applyMediaUnderstanding(params: {
 
   const media = normalizeMediaFacts(ctx.media);
   const attachments = normalizeMediaAttachments(ctx);
+  const caption = ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody;
+  const hasQuotedPreflightAudio = attachments.some(
+    (attachment) =>
+      attachment.alreadyTranscribed &&
+      resolveAttachmentKind(attachment) === "audio" &&
+      media[attachment.index]?.source === "quote",
+  );
+  const preflightTranscriptText =
+    ctx.MediaUnderstandingTranscriptText ??
+    (ctx.Transcript?.trim()
+      ? formatAudioTranscriptForDisplay({
+          caption: hasQuotedPreflightAudio ? undefined : caption,
+          transcript: hasQuotedPreflightAudio ? "" : ctx.Transcript,
+        })
+      : undefined);
+  if (preflightTranscriptText !== undefined) {
+    ctx.MediaUnderstandingTranscriptText = preflightTranscriptText || caption || "";
+  }
+
   let builtProviderRegistry: ReturnType<typeof buildProviderRegistry> | undefined;
   let providerRegistryError: { error: unknown } | undefined;
   const providerRegistry = (): ReturnType<typeof buildProviderRegistry> => {
@@ -180,6 +200,22 @@ export async function applyMediaUnderstanding(params: {
       const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
       if (audioOutputs.length > 0) {
         const transcript = formatAudioTranscripts(audioOutputs);
+        const currentTranscript = formatAudioTranscripts(
+          audioOutputs.filter(
+            (output) =>
+              audioAttachmentIndexes.has(output.attachmentIndex) &&
+              media[output.attachmentIndex]?.source !== "quote",
+          ),
+        );
+        ctx.MediaUnderstandingTranscriptText = [
+          preflightTranscriptText,
+          formatAudioTranscriptForDisplay({
+            caption: preflightTranscriptText ? undefined : caption,
+            transcript: currentTranscript,
+          }),
+        ]
+          .filter((text) => text !== undefined && text !== "")
+          .join("\n\n");
         ctx.Transcript = transcript;
         // Real STT outputs only; the synthetic too-small placeholder is not a transcription.
         if (audioAttachmentIndexes.size > 0) {
@@ -279,7 +315,7 @@ export async function applyMediaUnderstanding(params: {
         return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
       const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
-      if (mediaMarkers.length > 0) {
+      if (mediaMarkers.length > 0 && ctx.MediaUnderstandingTranscriptText === undefined) {
         ctx.MediaUnderstandingTranscriptText = enrich(
           ctx.MediaUnderstandingTranscriptText ?? agentBody,
           applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),

@@ -7,7 +7,7 @@ import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
-import { stripUserEnvelopePartsForDisplay } from "../../../../src/auto-reply/reply/user-envelope-display.js";
+import { stripUserEnvelopeForDisplay } from "../../../../src/auto-reply/reply/user-envelope-display.js";
 import {
   extractCanvasShortcodes,
   isCanvasBoardWidgetName,
@@ -400,22 +400,17 @@ function stripMessageDisplayMetadata(
   items: MessageContentItem[],
   role: string,
 ): MessageContentItem[] {
-  const userParts =
-    role.toLowerCase() === "user"
-      ? stripUserEnvelopePartsForDisplay(
-          items.map((item) =>
-            item.type === "text" && typeof item.text === "string" ? item.text : "",
-          ),
-        )
-      : undefined;
   return items
-    .map((item, index) => {
+    .map((item) => {
       if (item.type !== "text" || typeof item.text !== "string") {
         return item;
       }
       return {
         ...item,
-        text: userParts?.[index] ?? stripInboundMetadata(item.text),
+        text:
+          role.toLowerCase() === "user"
+            ? stripUserEnvelopeForDisplay(item.text)
+            : stripInboundMetadata(item.text),
       };
     })
     .filter((item) => item.type !== "text" || Boolean(item.text?.trim()));

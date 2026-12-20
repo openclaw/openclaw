@@ -254,6 +254,12 @@ process.stdout.write(process.argv[3] === "empty" && name === "first.wav" ? "  \\
           ];
         }
         const transcript = await transcribeAudioAttachments({ ctx, cfg });
+        const canonicalTranscript = ctx.MediaUnderstandingTranscriptText;
+        if (transcript) {
+          expect(canonicalTranscript).toBe(`Transcript:\n${transcript}\n\n${caption}`);
+        } else {
+          expect(canonicalTranscript).toBeUndefined();
+        }
         expect(ctx.media?.map((fact) => fact.transcribed === true)).toEqual([
           false,
           ...media.map(
@@ -269,6 +275,9 @@ process.stdout.write(process.argv[3] === "empty" && name === "first.wav" ? "  \\
         const agentText = [preparedText, ...markers].join("\n\n");
         expect(ctx).toMatchObject({ ...captionFields, agentText, BodyForAgent: agentText });
         expect(ctx.MediaUnderstanding).toBeUndefined();
+        if (transcript) {
+          expect(ctx.MediaUnderstandingTranscriptText).toBe(canonicalTranscript);
+        }
       });
     },
   );

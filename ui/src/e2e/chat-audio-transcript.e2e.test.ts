@@ -28,9 +28,11 @@ suite.define(() => {
         if (captureUiProof) {
           await page.screenshot({ path: path.join(suite.artifactDir, "audio-transcripts.png") });
         }
-        expect(
-          (await messages.locator("blockquote").allTextContents()).map((text) => text.trim()),
-        ).toEqual(transcripts);
+        for (const transcript of transcripts) {
+          expect((await messages.allTextContents()).map((text) => text.trim())).toContain(
+            `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(transcript)}`,
+          );
+        }
       },
     );
   });

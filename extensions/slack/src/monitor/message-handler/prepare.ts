@@ -61,6 +61,7 @@ import {
   resolveSlackCommandIngress,
   resolveSlackEffectiveAllowFrom,
 } from "../auth.js";
+import { resolveSlackMessageText } from "../block-text.js";
 import { resolveSlackChannelConfig } from "../channel-config.js";
 import { stripSlackMentionsForCommandDetection } from "../commands.js";
 import {
@@ -548,6 +549,7 @@ export async function prepareSlackMessage(params: {
       true;
   let groupThread: ReturnType<typeof resolveGroupThreadMentionFacts>;
   let preflightAudioTranscript: string | undefined;
+  let mediaUnderstandingTranscriptText: string | undefined;
   const resolveWasMentioned = (mentionRegexes: RegExp[]) =>
     Boolean(groupThread?.mentionedAgentIds.length) ||
     (opts.wasMentioned ??
@@ -708,6 +710,7 @@ export async function prepareSlackMessage(params: {
     const preflightResult = preflightMedia
       ? await resolveSlackPreflightAudioTranscript({
           media: preflightMedia,
+          rawBody: resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "",
           cfg,
           chatType,
           accountId: account.accountId,
@@ -718,6 +721,7 @@ export async function prepareSlackMessage(params: {
       : null;
     if (preflightResult) {
       preflightAudioTranscript = preflightResult.transcript;
+      mediaUnderstandingTranscriptText = preflightResult.MediaUnderstandingTranscriptText;
       preflightAudioMedia = preflightMedia?.[preflightResult.mediaIndex];
     }
     if (!preflightAudioTranscript) {
@@ -756,6 +760,7 @@ export async function prepareSlackMessage(params: {
     );
     preloadedDirectMedia = undefined;
     preflightAudioTranscript = undefined;
+    mediaUnderstandingTranscriptText = undefined;
     preflightAudioMedia = undefined;
   }
   const {
@@ -1162,7 +1167,11 @@ export async function prepareSlackMessage(params: {
       inboundEventKind,
       body: combinedBody,
       bodyForAgent,
-      rawBody,
+      rawBody: inboundMedia?.some(
+        (fact) => fact.kind === "audio" || fact.contentType?.startsWith("audio/"),
+      )
+        ? (resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "")
+        : rawBody,
       commandBody,
       inboundHistory,
     },
@@ -1234,6 +1243,7 @@ export async function prepareSlackMessage(params: {
       SlackAssistantThreadContextTeamId: assistantThreadContext?.teamId,
       SlackAssistantThreadContextEnterpriseId: assistantThreadContext?.enterpriseId ?? undefined,
       Transcript: preflightAudioTranscript,
+      MediaUnderstandingTranscriptText: mediaUnderstandingTranscriptText,
       IsFirstThreadTurn:
         isThreadReply &&
         threadTs &&

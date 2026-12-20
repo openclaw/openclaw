@@ -1,20 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { sparseAssistant } from "../agents/test-helpers/sparse-transcript.test-support.js";
-import { formatAudioTranscriptForAgent } from "../shared/audio-transcript.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
 
 describe("stripEnvelopeFromMessages", () => {
-  test("preserves transcript code examples whose fence spans text blocks", () => {
-    const input = {
-      role: "user",
-      content: ["```text", formatAudioTranscriptForAgent("hello"), "```"].map((text) => ({
-        type: "text",
-        text,
-      })),
-    };
-    expect(stripEnvelopeFromMessages([input])).toEqual([input]);
-  });
-
   test.each(["text"])("projects stored subagent instructions out of user %s blocks", (type) => {
     const text =
       "[Subagent Context] You are running as a subagent (depth 1/5). Complete the current [Subagent Task]; inherited conversation is background context, not your assignment.\n\n[Subagent Task]\n\nInvestigate Side chat.\n\nBegin. Execute the assigned task to completion.";

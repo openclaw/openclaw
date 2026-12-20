@@ -12,6 +12,7 @@ import type { AcpSessionResolution } from "../../acp/control-plane/manager.types
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
 import type { AcpSessionStoreEntry } from "../../acp/runtime/session-meta.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
+import { sessionManagerReleaseTranscript } from "../../agents/sessions/session-manager-core.js";
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
 import { configureRuntimeActionDecisionSink } from "../../audit/runtime-action-decision.js";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
@@ -895,12 +896,35 @@ describe("tryDispatchAcpReplyCore", () => {
         meta: createAcpSessionMeta(),
       });
       const text = "Completed output awaiting transcript persistence.";
-      mockVisibleTextTurn(text);
+      const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
+      const rich =
+        "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
+      const media = [{ path: "/tmp/voice.ogg", contentType: "audio/ogg", transcribed: true }];
       const controller = new AbortController();
       const recorder = createUserTurnTranscriptRecorder({
         target: { ...target, sessionEntry: undefined },
-        resolveInput: async () => ({ text: "Cancel while saving this turn." }),
+        resolveInput: async () => ({ text: canonical, media }),
       });
+      managerMocks.runTurn.mockImplementationOnce(
+        async ({
+          onBeforePrompt,
+          onEvent,
+          text: prompt,
+        }: {
+          onBeforePrompt: () => Promise<void>;
+          onEvent: (event: unknown) => Promise<void>;
+          text: string;
+        }) => {
+          await onBeforePrompt();
+          expect(prompt).toBe(rich);
+          expect(recorder.getPersistedMessage?.()).toMatchObject({
+            content: canonical,
+            __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
+          });
+          await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
+          await onEvent({ type: "done" });
+        },
+      );
       const actualTranscript = await vi.importActual<
         typeof import("./dispatch-acp-transcript.runtime.js")
       >("./dispatch-acp-transcript.runtime.js");
@@ -918,7 +942,8 @@ describe("tryDispatchAcpReplyCore", () => {
       const preparedMessages: unknown[] = [];
       let dispatchedRun: ReplyDispatchRun | undefined;
       await runDispatch({
-        bodyForAgent: "Cancel while saving this turn.",
+        bodyForAgent: rich,
+        ctxOverrides: { MediaUnderstandingTranscriptText: canonical, media },
         runId: "acp-cancel-during-transcript",
         cfg,
         abortSignal: controller.signal,
@@ -948,9 +973,45 @@ describe("tryDispatchAcpReplyCore", () => {
         terminalOutcome: dispatchedRun?.getResult().terminalOutcome,
       }).toMatchObject({
         preparedMessages: [expectedAssistant],
-        persistedMessages: [{ role: "user" }, expectedAssistant],
+        persistedMessages: [
+          {
+            role: "user",
+            content: canonical,
+            __openclaw: {
+              media,
+              modelPromptProjection: { version: 1, text: rich },
+            },
+          },
+          expectedAssistant,
+        ],
         terminalOutcome: { reason: "completed", status: "ok" },
       });
+      const { SessionManager } = await import("../../agents/sessions/session-manager.js");
+      const { loadCliSessionPromptContext } =
+        await import("../../agents/cli-runner/session-history.js");
+      const session = await SessionManager.openAsync(target);
+      session[sessionManagerReleaseTranscript]();
+      const reopened = await SessionManager.openAsync(target);
+      try {
+        expect(
+          reopened.buildSessionContext().messages.filter((message) => message.role === "user"),
+        ).toMatchObject([
+          {
+            content: canonical,
+            __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
+          },
+        ]);
+      } finally {
+        reopened[sessionManagerReleaseTranscript]();
+      }
+      const replay = await loadCliSessionPromptContext({
+        sessionTarget: target,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      });
+      expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+        { content: rich },
+      ]);
     });
   });
 

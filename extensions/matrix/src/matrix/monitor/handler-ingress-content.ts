@@ -411,6 +411,7 @@ export async function resolveMatrixIngressContent(config: {
   ) {
     bodyText = preflightMedia.placeholder;
   }
+  const caption = bodyText === media?.placeholder ? "" : bodyText;
   if (preflightAudioTranscript) {
     const transcriptBody = formatAudioTranscriptForAgent(preflightAudioTranscript);
     bodyText =
@@ -483,6 +484,7 @@ export async function resolveMatrixIngressContent(config: {
     inboundHistory,
     senderName,
     bodyText,
+    caption,
     commandBodyText,
     media,
     preflightAudioTranscript,

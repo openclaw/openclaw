@@ -243,6 +243,7 @@ export async function resolveTelegramInboundBody(params: {
   const senderAllowedForAudioPreflight = !allowForCommands.hasEntries || commandAuthorized;
 
   let preflightTranscript: string | undefined;
+  let mediaUnderstandingTranscriptText: string | undefined;
   const needsPreflightTranscription =
     materializedAudioIndex >= 0 &&
     !hasUserText &&
@@ -256,6 +257,7 @@ export async function resolveTelegramInboundBody(params: {
     try {
       const { transcribeFirstAudio } = await loadMediaUnderstandingRuntime();
       const tempCtx: MsgContext = {
+        RawBody: rawBody,
         Provider: "telegram",
         Surface: "telegram",
         OriginatingChannel: "telegram",
@@ -272,6 +274,7 @@ export async function resolveTelegramInboundBody(params: {
         cfg,
         agentDir: undefined,
       });
+      mediaUnderstandingTranscriptText = tempCtx.MediaUnderstandingTranscriptText;
     } catch (err) {
       logVerbose(`telegram: audio preflight transcription failed: ${String(err)}`);
     }
@@ -456,6 +459,8 @@ export async function resolveTelegramInboundBody(params: {
     nativeCommandBody,
     executableSource,
     ...(audioTranscribedMediaIndex !== undefined ? { audioTranscribedMediaIndex } : {}),
+    Transcript: preflightTranscript,
+    MediaUnderstandingTranscriptText: mediaUnderstandingTranscriptText,
     stickerCacheHit,
     locationData: nonTextBody?.kind === "location" ? nonTextBody.location : undefined,
   };

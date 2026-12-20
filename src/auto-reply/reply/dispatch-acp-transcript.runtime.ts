@@ -15,6 +15,7 @@ export async function persistAcpDispatchTranscript(params: {
   agentId: string;
   expectedSessionId?: string;
   promptText: string;
+  transcriptPromptText?: string;
   finalText: string;
   terminalOutcome: AgentRunTerminalOutcome;
   meta?: SessionAcpMeta;
@@ -23,9 +24,10 @@ export async function persistAcpDispatchTranscript(params: {
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   assistantIdempotencyKey?: string;
 }): Promise<ReplyDispatchAssistantTranscript | undefined> {
-  const promptText = params.promptText.trim();
+  const promptText = params.promptText;
+  const transcriptPromptText = (params.transcriptPromptText ?? promptText).trim();
   const finalText = params.finalText.trim();
-  if (!promptText && !finalText) {
+  if (!promptText.trim() && !finalText) {
     return undefined;
   }
 
@@ -48,7 +50,7 @@ export async function persistAcpDispatchTranscript(params: {
 
   const result = await persistAcpTurnTranscript({
     body: promptText,
-    transcriptBody: promptText,
+    transcriptBody: transcriptPromptText,
     finalText,
     terminalOutcome: params.terminalOutcome,
     sessionId,

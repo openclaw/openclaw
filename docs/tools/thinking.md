@@ -18,7 +18,7 @@ title: "Thinking levels"
   - max → provider max reasoning (Anthropic Claude Opus 4.7+; Ollama maps this to its highest native `think` effort)
   - ultra → harness-level planning, execution, verification, and proactive sub-agent orchestration; available for every model on the OpenClaw and Claude Code runtimes, and supported native reasoning models on Codex
   - `x-high`, `x_high`, `extra-high`, `extra high`, and `extra_high` map to `xhigh`.
-  - `highest` maps to `high`; `maximum` maps to `max`.
+  - Aliases: `highest` → `high`, `maximum` → `max`, `persist` → `persistent`.
 - Provider notes:
   - Thinking menus and pickers are provider-profile driven. Provider plugins declare the exact level set for the selected model, including labels such as binary `on`.
   - The Control UI Effort picker offers only levels confirmed for the selected model, route, and runtime by a provider profile, catalog row, or explicit model config (`compat.thinkingLevels`, `thinkingLevelMap`, `compat.supportedReasoningEfforts`, or `compat.reasoningEffortMap`). When none are confirmed, it shows **Default** only; typed `/think` levels still work. Ultra appears as a separate toggle, not as a step on the effort slider.

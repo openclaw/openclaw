@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
   formatDecisionSummary,
   formatMediaUnderstandingBody,
@@ -142,4 +143,26 @@ it.each([
   [{ provider: " ", model: "whisper-1" }, undefined],
 ])("labels %j as %s", (decision, label) => {
   expect(formatModelDecisionLabel(decision)).toBe(label);
+});
+
+describe("formatAudioTranscriptForDisplay", () => {
+  it.each([
+    "",
+    "A genuine caption",
+    "[Telegram example 2026-01-01T12:00Z] authored caption",
+    "    indented code",
+    "```text\n[Audio]\nUser text:\ncaption\nTranscript:\nexample\n```",
+  ])("preserves authored caption %j without parsing or escaping", (caption) => {
+    const transcript = 'Say **hello**, `world`, and "goodbye".\nSecond line.';
+    expect(formatAudioTranscriptForDisplay({ caption, transcript })).toBe(
+      `Transcript:\n${transcript}${caption ? `\n\n${caption}` : ""}`,
+    );
+  });
+
+  it("does not invent speech for silence", () => {
+    expect(formatAudioTranscriptForDisplay({ caption: "    Keep this\n", transcript: "  " })).toBe(
+      "    Keep this\n",
+    );
+    expect(formatAudioTranscriptForDisplay({ transcript: "" })).toBe("");
+  });
 });
