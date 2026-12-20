@@ -273,28 +273,50 @@ it("restarts a turned-off scribe's automation in its existing conversation", asy
   expect(calls.find(([method]) => method === "cron.add")![1]!.sessionKey).toBe("s-conv");
 });
 
-it("keeps the start dialog open with the error when the Gateway rejects the start", async () => {
-  const { render, request, page } = fixture({});
-  const view = await render();
-  request.mockImplementationOnce(async () => {
-    throw new Error("missing scope: operator.write");
-  });
-  buttonNamed(view, "Copy memories…").click();
-  const dialog = page.querySelector("dialog")!;
-  expect(dialog.textContent).toContain("8 KB in Main’s workspace.");
-  expect(dialog.textContent).toContain("This agent’s saved memories and MEMORY.md");
-  buttonNamed(dialog, "Copy to Knowledge").click();
-  await vi.waitFor(() =>
-    expect(dialog.querySelector(".knowledge-error")?.textContent).toContain(
-      "Couldn’t confirm the scribe started. Your choices and prompt are still here.",
-    ),
-  );
-  expect(dialog.textContent).not.toContain("missing scope");
-  expect(dialog.open).toBe(true);
-  expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]?.toolBindings).toEqual({
-    knowledge_scribe: { kind: "memory", sources: defaultOptions("memory").sources },
-  });
-});
+it.each([false, true])(
+  "keeps a fresh app-driven Memory start editable after refusal (edited=%s)",
+  async (edited) => {
+    const { render, request, page } = fixture({});
+    const view = await render();
+    request.mockImplementationOnce(async () => {
+      throw new Error("missing scope: operator.write");
+    });
+    buttonNamed(view, "Copy memories…").click();
+    const dialog = page.querySelector("dialog")!;
+    expect(dialog.textContent).toContain("8 KB in Main’s workspace.");
+    expect(dialog.textContent).toContain("This agent’s saved memories and MEMORY.md");
+    const guidance = "Keep only notebook decisions. Preserve uncertainty.";
+    if (edited) {
+      const history = dialog.querySelector<HTMLInputElement>("#scribe-memory-sessions");
+      expect(history).not.toBeNull();
+      history!.click();
+      const prompt = dialog.querySelector("textarea")!;
+      prompt.value = guidance;
+      prompt.dispatchEvent(new Event("input"));
+    }
+    buttonNamed(dialog, "Copy to Knowledge").click();
+    await vi.waitFor(() =>
+      expect(dialog.querySelector(".knowledge-error")?.textContent).toContain(
+        "Couldn’t confirm the scribe started. Your choices and prompt are still here.",
+      ),
+    );
+    expect(dialog.textContent).not.toContain("missing scope");
+    expect(dialog.open).toBe(true);
+    expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]?.message).toBe(
+      edited ? guidance : automaticMemoryPrompt(),
+    );
+    expect(
+      request.mock.calls.find(([method]) => method === "chat.send")?.[1]?.toolBindings,
+    ).toEqual({
+      knowledge_scribe: {
+        kind: "memory",
+        sources: [...defaultOptions("memory").sources, ...(edited ? ["sessions"] : [])],
+        automatic: true,
+        ...(edited && { instructionsFromInput: true }),
+      },
+    });
+  },
+);
 
 it("retries a failed start in the conversation it already created", async () => {
   const { render, request, create, calls, page } = fixture({});
@@ -822,8 +844,8 @@ const statusLine = (state: string, summary: string) => ({
 });
 
 it.each([
-  { second: "daily-notes", automatic: undefined, edit: "unchanged" },
-  { second: "lancedb", automatic: undefined, edit: "unchanged" },
+  { second: "daily-notes", automatic: undefined, edit: "unmarked" },
+  { second: "lancedb", automatic: undefined, edit: "restored" },
   { second: "sessions", automatic: true, edit: "unchanged" },
   { second: "sessions", automatic: true, edit: "edited" },
   { second: "sessions", automatic: true, edit: "reset" },
@@ -842,36 +864,42 @@ it.each([
         : "Review only the notebook naming decisions.\nPreserve uncertainty.";
     const metadata = {
       id: "memory-prompt",
-      knowledgeMemorySources: [...sources, "dreams"],
+      ...(edit !== "unmarked" && { knowledgeMemorySources: [...sources, "dreams"] }),
       ...(automatic !== undefined ? { knowledgeMemoryAutomatic: automatic } : {}),
-      ...(edit === "restored" || edit === "missing"
+      ...(automatic === true && (edit === "restored" || edit === "missing")
         ? { knowledgeMemoryInstructionsFromInput: true }
         : {}),
     };
+    const originalText =
+      edit === "missing"
+        ? ""
+        : edit === "restored"
+          ? custom
+          : setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC"));
+    const originalInput = {
+      ...userText(edit === "restored" ? originalText.slice(0, 8_000) : originalText),
+      idempotencyKey: "knowledge:scribe:memory:s-mem:first:user",
+      __openclaw: {
+        ...metadata,
+        ...(edit === "restored" ? { truncated: true } : {}),
+      },
+    };
+    const before = structuredClone(originalInput);
     const { render, ui, calls, create, page } = fixture({
       sessions: { [label]: { key: "s-mem", sessionId: "memory-session", displayName: label } },
       fullMessages: {
         "memory-prompt": {
           ok: true,
-          message: { ...userText(edit === "missing" ? "" : custom), __openclaw: metadata },
+          message: {
+            ...userText(originalText),
+            idempotencyKey: originalInput.idempotencyKey,
+            __openclaw: metadata,
+          },
         },
       },
       history: {
         "s-mem": [
-          {
-            ...userText(
-              edit === "missing"
-                ? ""
-                : edit === "restored"
-                  ? custom.slice(0, 8_000)
-                  : setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
-            ),
-            idempotencyKey: "knowledge:scribe:memory:s-mem:first:user",
-            __openclaw: {
-              ...metadata,
-              ...(edit === "restored" ? { truncated: true } : {}),
-            },
-          },
+          originalInput,
           statusLine("failed", "Store was not writable"),
           userText("What went wrong?"),
         ],
@@ -889,10 +917,30 @@ it.each([
     const history = dialog.querySelector<HTMLInputElement>("#scribe-memory-sessions");
     if (second === "sessions") {
       expect(history?.checked).toBe(true);
-      if (automatic !== true) {
-        expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
-        history!.click();
-      }
+    }
+    if (automatic === "true") {
+      expect(dialog.querySelector("textarea")!.value).toBe("");
+      expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
+      expect(calls.some(([method]) => method === "chat.message.get")).toBe(false);
+      buttonNamed(dialog, "Use generated prompt").click();
+    }
+    if (automatic === undefined) {
+      expect(dialog.querySelector("textarea")!.value).toBe(originalText);
+      expect(dialog.textContent).toContain("Restored from your previous import");
+    }
+    if (edit === "unmarked") {
+      expect(dialog.querySelector("input:checked")).toBeNull();
+      expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
+      dialog.querySelector<HTMLInputElement>("#scribe-memory-md")!.click();
+      dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
+      expect(dialog.querySelector("textarea")!.value).toBe(originalText);
+      const restored = dialog.querySelector("textarea")!;
+      restored.value = `${originalText}\nOnly durable facts.`;
+      restored.dispatchEvent(new Event("input"));
+      expect(dialog.textContent).toContain("Edited by hand.");
+      restored.value = originalText;
+      restored.dispatchEvent(new Event("input"));
+      expect(dialog.textContent).toContain("Restored from your previous import.");
     }
     if (edit === "restored") {
       expect(custom.length).toBeGreaterThan(8_000);
@@ -931,48 +979,51 @@ it.each([
     buttonNamed(dialog, "Copy to Knowledge").click();
     await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
     expect(create).not.toHaveBeenCalled();
-    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const expectedSources =
       edit === "restored"
-        ? (["memory-md", "daily-notes", "sessions"] as const)
-        : second === "sessions" && automatic !== true
-          ? (["memory-md"] as const)
-          : sources;
+        ? second === "lancedb"
+          ? (["memory-md", "lancedb", "daily-notes"] as const)
+          : (["memory-md", "daily-notes", "sessions"] as const)
+        : sources;
     expect(calls.at(-1)![1]).toEqual({
       sessionKey: "s-mem",
       agentId: "main",
       message:
         edit === "edited" || edit === "restored" || edit === "missing"
           ? custom
-          : automatic === true
-            ? automaticMemoryPrompt()
-            : setupPrompt(
-                scribeSetup("memory", "once", { sources: [...expectedSources] }, timezone),
-              ),
+          : automatic === undefined
+            ? originalText
+            : automaticMemoryPrompt(),
       toolBindings: {
         knowledge_scribe: {
           kind: "memory",
           sources: expectedSources,
-          ...(automatic === true ? { automatic: true } : {}),
-          ...(edit === "edited" || edit === "restored" || edit === "missing"
+          automatic: true,
+          ...(automatic === undefined ||
+          edit === "edited" ||
+          edit === "restored" ||
+          edit === "missing"
             ? { instructionsFromInput: true }
             : {}),
         },
       },
       idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
     });
+    expect(originalInput).toEqual(before);
   },
 );
 
-it.each(["refused", "incomplete", "missing-id"] as const)(
+it.each(["refused", "incomplete", "missing-id", "legacy-refused", "legacy-internal"] as const)(
   "does not resume with %s restored instructions",
   async (failure) => {
     const label = "Scribe · Learn from Memory";
     const metadata = {
       id: "marked-prompt",
       knowledgeMemorySources: ["memory-md", "sessions"],
-      knowledgeMemoryAutomatic: true,
-      knowledgeMemoryInstructionsFromInput: true,
+      ...(!failure.startsWith("legacy-") && {
+        knowledgeMemoryAutomatic: true,
+        knowledgeMemoryInstructionsFromInput: true,
+      }),
     };
     const { render, ui, page, calls } = fixture({
       sessions: { [label]: { key: "s-mem", sessionId: "memory-session", displayName: label } },
@@ -991,16 +1042,21 @@ it.each(["refused", "incomplete", "missing-id"] as const)(
         ],
       },
       fullMessages: {
-        "marked-prompt":
-          failure === "refused"
-            ? new Error("Access denied")
-            : {
-                ok: true,
-                message: {
-                  ...userText("Still incomplete."),
-                  __openclaw: { ...metadata, truncated: true },
+        "marked-prompt": failure.endsWith("refused")
+          ? new Error("Access denied")
+          : {
+              ok: true,
+              message: {
+                ...userText("Still incomplete."),
+                ...(failure === "legacy-internal" && {
+                  provenance: { kind: "internal_system", sourceTool: "restart" },
+                }),
+                __openclaw: {
+                  ...metadata,
+                  ...(failure === "incomplete" && { truncated: true }),
                 },
               },
+            },
       },
     });
     ui.s.scribe = "memory";
@@ -1029,7 +1085,7 @@ it.each(["refused", "incomplete", "missing-id"] as const)(
         ],
       ]);
     }
-    if (failure === "refused") {
+    if (failure.endsWith("refused")) {
       edit.value = "Keep only decisions. Never save contact details.";
       edit.dispatchEvent(new Event("input"));
     } else {
@@ -1038,7 +1094,7 @@ it.each(["refused", "incomplete", "missing-id"] as const)(
     buttonNamed(dialog, "Copy to Knowledge").click();
     await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
     expect(calls.at(-1)![1]?.message).toBe(
-      failure === "refused"
+      failure.endsWith("refused")
         ? "Keep only decisions. Never save contact details."
         : automaticMemoryPrompt(),
     );
@@ -1048,7 +1104,7 @@ it.each(["refused", "incomplete", "missing-id"] as const)(
         kind: "memory",
         sources: ["memory-md", "daily-notes", "sessions"],
         automatic: true,
-        ...(failure === "refused" ? { instructionsFromInput: true } : {}),
+        ...(failure.endsWith("refused") ? { instructionsFromInput: true } : {}),
       },
     });
   },
@@ -1119,7 +1175,8 @@ it.each([false, true])("requires a new Memory choice (retired automatic=%s)", as
     knowledge_scribe: {
       kind: "memory",
       sources: ["memory-md"],
-      ...(retired && { automatic: true, instructionsFromInput: true }),
+      automatic: true,
+      instructionsFromInput: true,
     },
   });
 });

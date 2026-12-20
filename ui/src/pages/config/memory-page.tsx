@@ -586,6 +586,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     setUpgradeNotice(undefined);
     const current = () => upgrade === operation;
     const sameAgent = () => application.settingsAgentSelection.state.selectedId === id;
+    const canDispatch = () => current() && sameAgent() && canDispatchPluginMutation(connection);
     let failure: string | undefined;
     let blockedHash: string | undefined;
     const patchSettings = async (
@@ -640,9 +641,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           const saved = await patchSettings(client, snapshot.hash, "knowledge");
           return { ...saved, restore: previous.kind === "pinned" ? previous.pluginId : null };
         },
-        { canDispatch: () => current() && sameAgent() && canDispatchPluginMutation(connection) },
+        { canDispatch },
       );
-      if (!value) {
+      if (!value || !current()) {
         return;
       }
       let reason: string | undefined;
@@ -659,16 +660,17 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             isCurrent: current,
           });
         } catch (error) {
-          reason =
-            error instanceof Error && error.name === "MemoryImportError"
-              ? formatUiError(error)
-              : t("memoryPage.upgrade.incomplete");
+          if (!(error instanceof Error && error.name === "MemoryImportError")) {
+            failure = t("memoryPage.upgrade.incomplete");
+            return;
+          }
+          reason = formatUiError(error);
         }
       } else {
         reason = t("memoryPage.upgrade.deferred");
       }
       if (!reason) {
-        if (current() && sameAgent() && activeTab(props.admittedRoute.read()) === "overview") {
+        if (canDispatch() && activeTab(props.admittedRoute.read()) === "overview") {
           const target = pluginPageLocation(
             application.gateway.snapshot.hello?.controlUiTabs,
             "knowledge",
@@ -685,6 +687,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           application.runtimeConfig,
           connection.client,
           (client) => patchSettings(client, value.hash, value.restore),
+          { canDispatch },
         );
         failure = t(
           restored.value.applied

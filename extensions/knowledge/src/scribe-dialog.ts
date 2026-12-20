@@ -36,7 +36,6 @@ export type StartDialogInput = {
   agentName: string;
   detection: ScribeDetection;
   memorySources?: MemorySource[];
-  memoryAutomatic?: true;
   memoryInstructions?: string | null;
   canWrite: boolean;
   canAdmin: boolean;
@@ -397,7 +396,7 @@ function reviewFields(changed: () => void) {
 }
 
 function memoryFields(
-  { detection, agentName, memorySources, memoryAutomatic }: StartDialogInput,
+  { detection, agentName, memorySources }: StartDialogInput,
   changed: () => void,
 ) {
   const sources = new Set<MemorySource>(memorySources ?? defaultOptions("memory").sources);
@@ -468,26 +467,20 @@ function memoryFields(
       sources.has("daily-notes"),
     ),
   );
-  if (memoryAutomatic || sources.has("sessions")) {
-    picks.append(
-      choice(
-        "checkbox",
-        "scribe-memory-sessions",
-        t("knowledge.scribeDialog.memory.history"),
-        t(
-          memoryAutomatic
-            ? "knowledge.scribeDialog.memory.historyHint"
-            : "knowledge.scribeDialog.memory.historyManualHint",
-        ),
-        false,
-        toggle("sessions"),
-        sources.has("sessions"),
-      ),
-    );
-  }
+  picks.append(
+    choice(
+      "checkbox",
+      "scribe-memory-sessions",
+      t("knowledge.scribeDialog.memory.history"),
+      t("knowledge.scribeDialog.memory.historyHint"),
+      false,
+      toggle("sessions"),
+      sources.has("sessions"),
+    ),
+  );
   return {
     nodes: [picks],
-    valid: () => sources.size > 0 && (memoryAutomatic === true || !sources.has("sessions")),
+    valid: () => sources.size > 0,
     options: () => ({
       sources: (["memory-md", "lancedb", "daily-notes", "sessions"] as const).filter((s) =>
         sources.has(s),
@@ -535,7 +528,11 @@ function promptField(generate: () => string, changed: () => void, initial?: stri
       text.value = generate();
     }
     note.textContent = edited
-      ? t("knowledge.scribeDialog.promptEdited")
+      ? t(
+          initial?.trim() && text.value === initial
+            ? "knowledge.scribeDialog.promptRestored"
+            : "knowledge.scribeDialog.promptEdited",
+        )
       : t("knowledge.scribeDialog.promptGenerated");
     reset.hidden = !edited;
   };
@@ -549,10 +546,8 @@ function promptField(generate: () => string, changed: () => void, initial?: stri
     "knowledge-quiet knowledge-small",
   );
   text.addEventListener("input", () => {
-    if (!edited) {
-      edited = true;
-      sync();
-    }
+    edited = true;
+    sync();
     changed();
   });
   const foot = el("span", undefined, "scribe-prompt-foot");
@@ -617,13 +612,13 @@ export function openStartDialog(input: StartDialogInput) {
   const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
     () =>
-      scribe.id === "memory" && input.memoryAutomatic
+      scribe.id === "memory"
         ? automaticMemoryPrompt()
         : mode() === "once"
           ? setupPrompt(setup())
           : runPrompt(setup()),
     refresh,
-    input.memoryAutomatic
+    scribe.id === "memory"
       ? input.memoryInstructions === null
         ? ""
         : input.memoryInstructions
@@ -694,7 +689,7 @@ export function openStartDialog(input: StartDialogInput) {
     frame.feedback.textContent = "";
     frame.feedback.className = "knowledge-dialog-feedback";
     try {
-      if (scribe.id === "memory" && input.memoryAutomatic) {
+      if (scribe.id === "memory") {
         await input.start(setup(), prompt.value(), {
           automatic: true,
           ...(prompt.edited() && { instructionsFromInput: true }),

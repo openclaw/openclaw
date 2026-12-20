@@ -183,7 +183,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
     throw failure(unsupported.id, "importStore");
   }
   if (!agents.length) {
-    throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+    throw new MemoryImportError(t("knowledge.scribes.actionFailed"));
   }
   const scribe = scribeById("memory")!;
   const setup = scribeSetup("memory", "once", {
@@ -204,15 +204,19 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         { automatic: true },
       );
       if (!run?.runId) {
-        throw incomplete();
+        throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
       }
       while (true) {
         const result = await host.request<{
           status: string;
           endedAt?: number;
           pendingError?: boolean;
+          stopReason?: string;
           terminalReply?: { text?: string };
         }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
+        if (result.stopReason === "restart") {
+          throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+        }
         if (result.status === "pending" || result.pendingError) {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 1000);
@@ -222,16 +226,20 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         if (result.status === "timeout" && result.endedAt === undefined) {
           continue;
         }
-        if (
-          result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-        ) {
+        if (result.status === "error" || result.status === "timeout") {
+          throw incomplete();
+        }
+        const report = statusFromText(result.terminalReply?.text ?? "");
+        if (result.status !== "ok" || !report) {
+          throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+        }
+        if (report.state !== "done") {
           throw incomplete();
         }
         break;
       }
     } catch (error) {
-      throw error instanceof MissingScribeTools ? failure(id, "importTools") : incomplete();
+      throw error instanceof MissingScribeTools ? failure(id, "importTools") : error;
     }
   }
 }

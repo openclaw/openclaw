@@ -1,9 +1,21 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, onTestFinished, vi } from "vitest";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
+import type { ControlUiPlugin } from "../../../../src/plugin-sdk/control-ui.js";
+import { loadBundledPluginFacade } from "../../../../src/test-utils/bundled-plugin-public-surface.js";
+import { createApplicationConfigCapability } from "../../app/config.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
+import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
+import {
+  createTestSessionCapability,
+  sessionsResult,
+} from "../../lib/sessions/session-capability.test-support.ts";
+import * as controlUiActions from "../../plugins/control-ui-actions.ts";
+import { ControlUiPluginRuntime } from "../../plugins/control-ui-runtime.ts";
 import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -196,6 +208,343 @@ it("restores Memory Core at the switched revision if any import fails", async ()
   expect(context.navigate).not.toHaveBeenCalled();
   await waitText(element, "Switch to Knowledge", false);
 });
+
+async function createImportPage(
+  reply?: (method: string, params: Record<string, unknown>) => Promise<unknown> | undefined,
+) {
+  const waiting = Promise.withResolvers<unknown>();
+  const patches: Array<{ baseHash: string; raw: string }> = [];
+  let stored: Record<string, unknown> = {};
+  let revision = 1;
+  const hash = () => `hash-${revision}`;
+  const page = buildPage({
+    configObject: stored,
+    routeData: memoryTabRoute("overview"),
+    agents: [{ id: "main" }, { id: "ember" }],
+    methods: [
+      "config.get",
+      "config.patch",
+      "config.schema",
+      "plugins.controlUi.list",
+      "sessions.create",
+      "sessions.list",
+      "plugins.sessionAction",
+      "chat.send",
+      "agent.wait",
+    ],
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: async (method, payload) => {
+      const params = asOptionalRecord(payload) ?? {};
+      const override = reply?.(method, params);
+      if (override) {
+        return override;
+      }
+      if (method === "config.get") {
+        return configSnapshot(structuredClone(stored), hash());
+      }
+      if (method === "config.patch") {
+        assert(typeof params.baseHash === "string" && typeof params.raw === "string");
+        patches.push({ baseHash: params.baseHash, raw: params.raw });
+        if (params.baseHash !== hash()) {
+          throw new Error("Config changed since last load");
+        }
+        const patch = asOptionalRecord(JSON.parse(params.raw));
+        assert(patch);
+        stored = { ...stored, ...patch };
+        revision += 1;
+        return { hash: hash() };
+      }
+      if (method === "config.schema.lookup") {
+        return { type: "object" };
+      }
+      if (method === "config.schema") {
+        return { schema: { type: "object", properties: {} }, uiHints: {}, version: "test" };
+      }
+      if (method === "memory.knowledgeImport.check") {
+        return { blocked: null };
+      }
+      if (method === "plugins.controlUi.list") {
+        return {
+          revision: "knowledge-test",
+          diagnostics: [],
+          plugins: [
+            {
+              pluginId: "knowledge",
+              name: "Knowledge",
+              revision: "test",
+              entryUrl: "/__openclaw__/plugins/control-ui/knowledge/test/index.js",
+              styles: [],
+            },
+          ],
+        };
+      }
+      if (method === "plugins.controlUi.report") {
+        return { ok: true };
+      }
+      if (method === "plugins.sessionAction") {
+        return {
+          ok: true,
+          result:
+            params.actionId === "stores_snapshot"
+              ? { agents: [{ id: "main", binding: "agent:main" }], stores: [] }
+              : { missing: [] },
+        };
+      }
+      if (method === "sessions.create") {
+        return { key: "agent:main:dashboard:import", entry: { sessionId: "import-session" } };
+      }
+      if (method === "sessions.list") {
+        return sessionsResult([]);
+      }
+      if (method === "chat.send") {
+        return { runId: "import-run" };
+      }
+      if (method === "agent.wait") {
+        return waiting.promise;
+      }
+      throw new Error(`Unexpected import request: ${method}`);
+    },
+  });
+  const { context, element } = page;
+  const client = context.gateway.snapshot.client;
+  assert(client);
+  Object.defineProperties(client, {
+    gatewayUrl: { configurable: true, value: location.origin.replace(/^http/u, "ws") },
+    auth: { configurable: true, get: () => context.gateway.snapshot.hello?.auth ?? null },
+  });
+  const config = createApplicationConfigCapability({ resourceBasePath: "" });
+  const bootstrap = vi.spyOn(config, "refresh").mockResolvedValue(config.current);
+  const runtimeConfig = createRuntimeConfigCapability(context.gateway);
+  const plugins = new ControlUiPluginRuntime(() => context);
+  plugins.loadSettingsView = context.plugins.loadSettingsView;
+  Object.assign(context, {
+    resourceBasePath: "",
+    config,
+    runtimeConfig,
+    plugins,
+    sessions: createTestSessionCapability(context.gateway),
+  });
+  const { default: knowledge } = await loadBundledPluginFacade<{ default: ControlUiPlugin }>({
+    pluginId: "knowledge",
+    artifactBasename: "src/control-ui.js",
+  });
+  const entryUrl = new URL(
+    "/__openclaw__/plugins/control-ui/knowledge/test/index.js",
+    window.location.href,
+  ).href;
+  vi.doMock(entryUrl, () => ({ default: knowledge }));
+  const action = vi.spyOn(controlUiActions, "runControlUiPluginAction");
+  const mutations = vi.spyOn(runtimeConfig, "runExternalMutation");
+  const syncConfig = () => {
+    const current = currentConfigObject(runtimeConfig.state);
+    if (current) {
+      element.configObject = current;
+    }
+  };
+  const unsubscribe = runtimeConfig.subscribe(syncConfig);
+  onTestFinished(() => {
+    element.remove();
+    unsubscribe();
+    plugins.dispose();
+    runtimeConfig.dispose();
+    vi.doUnmock(entryUrl);
+    action.mockRestore();
+    mutations.mockRestore();
+    bootstrap.mockRestore();
+  });
+  await runtimeConfig.ensureLoaded();
+  mountMemoryPage(element);
+  plugins.start();
+  await waitForSolid(() => expect(plugins.registrations("actions")).toHaveLength(1));
+  await waitText(element, "Switch to Knowledge");
+  const button = element.querySelector<HTMLButtonElement>(".memory-upgrade button");
+  assert(button && !button.disabled);
+  button.click();
+  await waitForSolid(() => expect(action).toHaveBeenCalledOnce());
+  const settle = async () => {
+    const result = action.mock.results[0];
+    assert(result?.type === "return");
+    await Promise.allSettled([result.value]);
+    await Promise.allSettled(mutations.mock.results.map((entry) => entry.value));
+    flush();
+  };
+  return {
+    ...page,
+    waiting,
+    patches,
+    mutations,
+    settle,
+    runtimeConfig,
+    stored: () => stored,
+    newerSettings: () => {
+      stored = { ...stored, tools: { profile: "minimal" } };
+      revision += 1;
+    },
+  };
+}
+
+it.each(["transport", "restart", "missing report", "missing run", "preflight"] as const)(
+  "keeps Knowledge and asks for reconciliation after an unconfirmed import: %s",
+  async (observation) => {
+    let waitCalls = 0;
+    const page = await createImportPage((method, params) => {
+      if (observation === "transport" && method === "agent.wait" && waitCalls++ === 0) {
+        return Promise.resolve({ status: "timeout" });
+      }
+      if (observation === "missing run" && method === "chat.send") {
+        return Promise.resolve({});
+      }
+      if (
+        observation === "preflight" &&
+        method === "plugins.sessionAction" &&
+        params.actionId === "scribe_preflight"
+      ) {
+        return Promise.reject(new Error("Preflight reply unavailable"));
+      }
+      return undefined;
+    });
+    if (observation !== "missing run" && observation !== "preflight") {
+      await waitForSolid(() =>
+        expect(page.request.mock.calls.filter(([name]) => name === "agent.wait")).toHaveLength(
+          observation === "transport" ? 2 : 1,
+        ),
+      );
+      expect(page.patches).toHaveLength(1);
+      expect(page.element.textContent).toContain("Switching to Knowledge");
+      if (observation === "transport") {
+        page.waiting.reject(new Error("Transport reply unavailable"));
+      } else {
+        page.waiting.resolve(
+          observation === "restart"
+            ? { status: "timeout", endedAt: 123, stopReason: "restart" }
+            : { status: "ok", endedAt: 123 },
+        );
+      }
+    }
+    await page.settle();
+    expect(page.patches).toHaveLength(1);
+    expect(page.stored()).toEqual({ plugins: { slots: { memory: "knowledge" } } });
+    await waitText(page.element, "Couldn’t confirm the import");
+    expect(page.context.navigate).not.toHaveBeenCalled();
+    expect(page.element.textContent).toContain("Knowledge → Scribes");
+    expect(page.element.textContent).not.toContain("Memory Core is back on");
+  },
+);
+
+it.each(["same-client reconnect", "page teardown"] as const)(
+  "does not restore Memory Core for a late wait rejection after %s",
+  async (retirement) => {
+    const page = await createImportPage();
+    await waitForSolid(() =>
+      expect(page.request.mock.calls.some(([name]) => name === "agent.wait")).toBe(true),
+    );
+    const client = page.context.gateway.snapshot.client;
+    if (retirement === "page teardown") {
+      page.element.remove();
+    } else {
+      page.setPhase("disconnected");
+      page.setPhase("connected");
+      await page.runtimeConfig.ensureLoaded();
+      expect(page.context.gateway.snapshot.client).toBe(client);
+    }
+    page.waiting.reject(new Error("Late wait reply unavailable"));
+    await page.settle();
+    expect(page.patches).toHaveLength(1);
+    expect(page.context.navigate).not.toHaveBeenCalled();
+    expect(page.stored()).toEqual({ plugins: { slots: { memory: "knowledge" } } });
+  },
+);
+
+it("rechecks the original switch before dispatching a queued failure restore", async () => {
+  const page = await createImportPage();
+  await waitForSolid(() =>
+    expect(page.request.mock.calls.some(([name]) => name === "agent.wait")).toBe(true),
+  );
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  onTestFinished(() => release.resolve());
+  const blocker = page.runtimeConfig.runExternalMutation(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  page.waiting.resolve({
+    status: "ok",
+    endedAt: 123,
+    terminalReply: { text: "Scribe status: needs attention — One source could not be read." },
+  });
+  await waitForSolid(() => expect(page.mutations).toHaveBeenCalledTimes(3));
+  page.element.remove();
+  release.resolve();
+  await blocker;
+  await page.settle();
+  expect(page.patches).toHaveLength(1);
+  expect(page.stored()).toEqual({ plugins: { slots: { memory: "knowledge" } } });
+  expect(page.context.navigate).not.toHaveBeenCalled();
+});
+
+it.each(["report", "user Stop", "tools", "store", "no agents", "newer settings"] as const)(
+  "restores only confirmed import failure and preserves the switched revision: %s",
+  async (failure) => {
+    const newer = failure === "newer settings";
+    const page = await createImportPage((method, params) => {
+      if (method !== "plugins.sessionAction") {
+        return undefined;
+      }
+      if (failure === "tools" && params.actionId === "scribe_preflight") {
+        return Promise.resolve({ ok: true, result: { missing: ["knowledge_remember"] } });
+      }
+      if (
+        (failure === "store" || failure === "no agents") &&
+        params.actionId === "stores_snapshot"
+      ) {
+        return Promise.resolve({
+          ok: true,
+          result: {
+            agents: failure === "store" ? [{ id: "main", binding: null }] : [],
+            stores: [],
+          },
+        });
+      }
+      return undefined;
+    });
+    if (failure === "report" || failure === "user Stop" || newer) {
+      await waitForSolid(() =>
+        expect(page.request.mock.calls.some(([name]) => name === "agent.wait")).toBe(true),
+      );
+    }
+    if (newer) {
+      page.newerSettings();
+      await page.runtimeConfig.refresh();
+    }
+    page.waiting.resolve(
+      failure === "user Stop"
+        ? { status: "timeout", endedAt: 123, stopReason: "rpc" }
+        : {
+            status: "ok",
+            endedAt: 123,
+            terminalReply: {
+              text: "Scribe status: needs attention — One source could not be read.",
+            },
+          },
+    );
+    await page.settle();
+    await waitText(
+      page.element,
+      newer ? "couldn’t confirm that Memory Core was restored" : "Memory Core is back on",
+    );
+    expect(page.patches).toEqual([
+      { baseHash: "hash-1", raw: JSON.stringify({ plugins: { slots: { memory: "knowledge" } } }) },
+      { baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots: { memory: null } } }) },
+    ]);
+    expect(page.stored()).toEqual(
+      newer
+        ? { plugins: { slots: { memory: "knowledge" } }, tools: { profile: "minimal" } }
+        : { plugins: { slots: { memory: null } } },
+    );
+    expect(page.context.navigate).not.toHaveBeenCalled();
+  },
+);
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));

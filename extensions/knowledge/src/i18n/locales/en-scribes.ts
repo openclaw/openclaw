@@ -318,8 +318,6 @@ export default {
         "Notes in memory/ and your configured memory folders, including daily and reset notes.",
       history: "Chat history",
       historyHint: "Past conversations selected for memory search.",
-      historyManualHint:
-        "To include chat history, start the full Memory import from Knowledge settings.",
     },
     effect: {
       once: "Knowledge sends the prompt to {session}, creating the session if needed. Nothing is scheduled.",
@@ -331,6 +329,7 @@ export default {
     },
     prompt: "Prompt",
     promptEdited: "Edited by hand. Changing a choice above no longer updates it.",
+    promptRestored: "Restored from your previous import. Changing choices leaves it unchanged.",
     promptGenerated: "Generated from your choices. Edit it to change what the scribe is told.",
     useGenerated: "Use generated prompt",
     promptUnavailable:

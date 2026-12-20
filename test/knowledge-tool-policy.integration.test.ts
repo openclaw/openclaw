@@ -2038,6 +2038,8 @@ it.each([
       (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
     ).toBe(mode === "accepted" ? "accepted" : "published");
     if (mode === "accepted") {
+      const mutationsBefore = (await f.tool("knowledge_history", {})).mutations;
+      request.mockClear();
       request.mockResolvedValue({
         sessionId: activity.sessionId,
         messages: [
@@ -2047,12 +2049,14 @@ it.each([
           },
         ],
       });
-      expect(await f.tool(progress, { operation: "import" })).toMatchObject({
-        importSummary: { complete: false, unfinished: 1, saved: 0 },
-      });
+      await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+        "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",
+      );
+      expect(request).toHaveBeenCalledOnce();
       expect(
-        (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
-      ).toBe("accepted");
+        (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
+      ).toMatchObject({ requestId, state: "accepted" });
+      expect((await f.tool("knowledge_history", {})).mutations).toEqual(mutationsBefore);
       expect(await checkpoints.lookup(pendingKey)).toEqual(state);
       expect(await checkpoints.lookup(key)).toBeUndefined();
       expect(complete).not.toHaveBeenCalled();
@@ -2313,8 +2317,8 @@ it.each([
       expect(request.mock.calls.length).toBeLessThanOrEqual(duplicateId ? 3 : 2);
     }
     expect(
-      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
-    ).toBe("published");
+      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
+    ).toMatchObject({ requestId, state: "published" });
     expect(await checkpoints.lookup(key)).toBe(file.sha256);
     expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject(
       mode.startsWith("withdrawn duplicate")

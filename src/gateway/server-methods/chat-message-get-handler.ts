@@ -88,11 +88,20 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           const original = asOptionalRecord(source);
           const metadata = asOptionalRecord(original?.["__openclaw"]);
           const visible = asOptionalRecord(displayed);
+          const inputKey = original?.idempotencyKey ?? metadata?.idempotencyKey;
+          const legacyMemoryInput =
+            (Array.isArray(metadata?.knowledgeMemorySources) ||
+              (typeof inputKey === "string" &&
+                inputKey.startsWith(`knowledge:scribe:memory:${canonicalKey}:`))) &&
+            (!metadata ||
+              (!Object.hasOwn(metadata, "knowledgeMemoryAutomatic") &&
+                !Object.hasOwn(metadata, "knowledgeMemoryInstructionsFromInput")));
           if (
             !visible ||
             visible.display === false ||
-            metadata?.knowledgeMemoryAutomatic !== true ||
-            metadata.knowledgeMemoryInstructionsFromInput !== true
+            (!legacyMemoryInput &&
+              (metadata?.knowledgeMemoryAutomatic !== true ||
+                metadata.knowledgeMemoryInstructionsFromInput !== true))
           ) {
             respondMessage(displayed, applyModelPolicy);
             return;
@@ -106,7 +115,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
             original?.role !== "user" ||
             original.excludeFromContext === true ||
             (original.provenance !== undefined && provenance?.kind !== "external_user") ||
-            metadata.truncated === true ||
+            metadata?.truncated === true ||
             !text?.trim()
           ) {
             respondMessage(undefined);

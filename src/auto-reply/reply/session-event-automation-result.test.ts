@@ -1377,7 +1377,7 @@ it.for(["retained", "missing"] as const)(
             runId: executionRunIds.at(-1) ?? originalRunId,
           },
         });
-        expect(recorder.message?.__openclaw?.runId).toBeUndefined();
+        expect(recorder.message?.["__openclaw"]?.runId).toBeUndefined();
         executionRunIds.push(params.runId);
         const current = await readSessionEntryInWorker(fixture.target);
         expect(current?.resumeAfterRestart).toMatchObject({
@@ -1460,7 +1460,9 @@ it.for(["retained", "missing"] as const)(
             },
           ]);
           const humanInput = running.messages[0];
-          expect(asOptionalRecord(asOptionalRecord(humanInput)?.__openclaw)?.runId).toBeUndefined();
+          expect(
+            asOptionalRecord(asOptionalRecord(humanInput)?.["__openclaw"])?.runId,
+          ).toBeUndefined();
           await persistRunningSessionsForRestart({ cfg });
           const first = await readSessionEntryInWorker(fixture.target);
           expect(first?.resumeAfterRestart?.inputIdempotencyKey).toBe(inputIdempotencyKey);

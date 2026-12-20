@@ -272,7 +272,6 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   openStartDialog({
     scribe: snapshot.scribe,
     memorySources: snapshot.memorySources,
-    memoryAutomatic: snapshot.memoryAutomatic,
     memoryInstructions: snapshot.memoryInstructions,
     agentName,
     detection,

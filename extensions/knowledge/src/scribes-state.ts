@@ -109,7 +109,6 @@ export type ScribeSnapshot = {
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
   memorySources?: MemorySource[];
-  memoryAutomatic?: true;
   memoryInstructions?: string | null;
 };
 
@@ -503,7 +502,21 @@ async function readMemoryInstructions(
 ): Promise<string | null> {
   const metadata = isRecord(input) ? input["__openclaw"] : undefined;
   const messageId = isRecord(metadata) ? metadata.id : undefined;
+  const inputKey = isRecord(input)
+    ? (input.idempotencyKey ?? (isRecord(metadata) ? metadata.idempotencyKey : undefined))
+    : undefined;
+  const legacy =
+    isRecord(metadata) &&
+    (Array.isArray(metadata.knowledgeMemorySources) ||
+      (typeof inputKey === "string" &&
+        inputKey.startsWith(setupIdempotencyKey("memory", session.key, "")))) &&
+    !Object.hasOwn(metadata, "knowledgeMemoryAutomatic") &&
+    !Object.hasOwn(metadata, "knowledgeMemoryInstructionsFromInput");
   if (
+    !isRecord(metadata) ||
+    (!legacy &&
+      (metadata.knowledgeMemoryAutomatic !== true ||
+        metadata.knowledgeMemoryInstructionsFromInput !== true)) ||
     !history.sessionId ||
     (session.sessionId && session.sessionId !== history.sessionId) ||
     typeof messageId !== "string" ||
@@ -532,10 +545,16 @@ async function readMemoryInstructions(
     !isRecord(full) ||
     full.id !== messageId ||
     full.truncated === true ||
-    full.knowledgeMemoryAutomatic !== true ||
-    full.knowledgeMemoryInstructionsFromInput !== true ||
-    !isRecord(metadata) ||
-    JSON.stringify(full.knowledgeMemorySources) !== JSON.stringify(metadata.knowledgeMemorySources)
+    (legacy
+      ? Object.hasOwn(full, "knowledgeMemoryAutomatic") ||
+        Object.hasOwn(full, "knowledgeMemoryInstructionsFromInput")
+      : full.knowledgeMemoryAutomatic !== true ||
+        full.knowledgeMemoryInstructionsFromInput !== true) ||
+    JSON.stringify(full.knowledgeMemorySources) !==
+      JSON.stringify(metadata.knowledgeMemorySources) ||
+    (legacy &&
+      !Array.isArray(metadata.knowledgeMemorySources) &&
+      (message.idempotencyKey ?? full.idempotencyKey) !== inputKey)
   ) {
     return null;
   }
@@ -673,14 +692,16 @@ function selectMemoryReport(
     retainedSources.every((source) => source === "dreams");
   const answer = {
     memorySources,
-    ...((memorySources.length || retiredOnly) &&
-    isRecord(metadata) &&
-    metadata.knowledgeMemoryAutomatic === true
+    ...(setup !== undefined &&
+    !(
+      (memorySources.length || retiredOnly) &&
+      isRecord(metadata) &&
+      metadata.knowledgeMemoryAutomatic === true &&
+      !Object.hasOwn(metadata, "knowledgeMemoryInstructionsFromInput")
+    )
       ? {
-          memoryAutomatic: true as const,
-          ...(metadata.knowledgeMemoryInstructionsFromInput === true
-            ? { memoryInstructions: null, memoryInput: setup }
-            : {}),
+          memoryInstructions: null,
+          memoryInput: setup,
         }
       : {}),
     ...parseScribeResult(messages, { answers }),
@@ -851,11 +872,8 @@ export async function loadScribes(
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (scribe.id === "memory" && session) {
         snapshot.memorySources = imported?.memorySources ?? [];
-        if (imported?.memoryAutomatic) {
-          snapshot.memoryAutomatic = true;
-          if (imported.memoryInstructions !== undefined) {
-            snapshot.memoryInstructions = imported.memoryInstructions;
-          }
+        if (imported?.memoryInstructions !== undefined) {
+          snapshot.memoryInstructions = imported.memoryInstructions;
         }
       }
       if (feature && verifiesSaves(result)) {

@@ -354,11 +354,11 @@ Expand **Prompt** to read or edit the once or scheduled run's instructions.
 Changing choices preserves your edits. **Use generated prompt** or switching
 between once and ongoing discards them.
 
-For automatic Memory imports, source choices control what gets imported. Edits
-guide newly read facts. They don't redo finished work or replace work already
-being saved. **Start again** restores your edits and resumes the full import.
-If the full prompt can't be restored, enter your instructions or choose
-**Use generated prompt** before starting.
+OpenClaw reads Memory sources and saves progress. Models extract facts.
+Edits guide new facts without redoing finished work or replacing work being saved.
+**Start again** restores available sources and prompts, including older imports.
+Choose missing sources. Review the prompt or choose **Use generated prompt**.
+If unavailable, enter instructions or use the generated prompt.
 
 1. Knowledge creates a session titled `Scribe · <title>` for the viewed agent,
    or reuses the scribe's session (restoring it if archived).

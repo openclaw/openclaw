@@ -211,7 +211,7 @@ export function resolveCommittedPendingInputRequestHash(
     sanitizeTranscriptMessageForStorage(prepared),
     committedMessage,
   );
-  const executionRunId = committedMessage.__openclaw?.runId;
+  const executionRunId = committedMessage["__openclaw"]?.runId;
   const annotationRunId = typeof executionRunId === "string" ? executionRunId : options.runId;
   const annotation = readUserTurnTranscriptAnnotation(committedMessage, annotationRunId);
   const { timestamp: _preparedTimestamp, ...stablePrepared } = annotation

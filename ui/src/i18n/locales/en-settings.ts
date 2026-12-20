@@ -2532,7 +2532,7 @@ const enSettings = {
       notes:
         "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
       deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
-      incomplete: "The import couldn’t finish. Try again when your agents are available.",
+      incomplete: "Couldn’t confirm the import. Check each agent under Knowledge → Scribes.",
       restored: "Memory Core is back on. {reason} Your originals are safe.",
       restorePending: "{reason} Your original memories are safe.",
       switch: "Switch to Knowledge",

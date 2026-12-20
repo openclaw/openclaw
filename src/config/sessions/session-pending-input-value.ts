@@ -52,12 +52,12 @@ export function withPendingInputOperationalMetadata(
   const runId = asOptionalRecord(projected?.["__openclaw"])?.runId;
   const excludeFromContext =
     accepted.excludeFromContext !== true && projected?.excludeFromContext === true;
-  const bindRun = typeof runId === "string" && runId !== accepted.__openclaw?.runId;
+  const bindRun = typeof runId === "string" && runId !== accepted["__openclaw"]?.runId;
   return excludeFromContext || bindRun
     ? {
         ...accepted,
         ...(excludeFromContext ? { excludeFromContext: true as const } : {}),
-        ...(bindRun ? { __openclaw: { ...accepted.__openclaw, runId } } : {}),
+        ...(bindRun ? { __openclaw: { ...accepted["__openclaw"], runId } } : {}),
       }
     : accepted;
 }
