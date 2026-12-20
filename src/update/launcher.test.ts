@@ -743,6 +743,35 @@ describe("resident update launcher", () => {
     },
   );
 
+  it("only lets the owning profile commit a pending trial with $include", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = {
+      ...(await pending(prefix)),
+      config: path.join(state, "primary", "openclaw.json"),
+    };
+    await writeTrial(trial, prefix);
+    for (const profile of ["rescue", "primary"]) {
+      const dir = path.join(state, profile);
+      const config = path.join(dir, "openclaw.json");
+      await fs.mkdir(dir);
+      await fs.writeFile(config, JSON.stringify({ $include: "settings.json" }));
+      await fs.writeFile(path.join(dir, "settings.json"), '{"gateway":{"mode":"local"}}');
+      const run = start(launcher, undefined, undefined, {
+        OPENCLAW_HOME: state,
+        OPENCLAW_STATE_DIR: dir,
+        OPENCLAW_CONFIG_PATH: config,
+      });
+      await output(run.child, "READY", run.stdout);
+      run.child.kill();
+      await run.exited;
+      if (profile === "rescue") {
+        expect(await readTrial(prefix)).toEqual(trial);
+        expect(run.stdout()).toContain("OLD");
+      }
+    }
+    expect(await readTrial(prefix)).toMatchObject({ phase: "committed", attempts: 1 });
+  });
+
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);
