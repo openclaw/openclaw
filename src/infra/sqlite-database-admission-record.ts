@@ -39,6 +39,7 @@ const decodedValue = Symbol.for("openclaw.sqliteDatabaseAdmission.decodedValue")
 
 export type AdmissionFactValue = {
   value: unknown;
+  mapUpdate?: { capacity: number; preserveExisting: boolean; writeRevision?: number };
   [decodedValue]?: { value: unknown };
 };
 
@@ -46,6 +47,9 @@ export function readSqliteDatabaseAdmissionFact<T>(
   fact: AdmissionFactValue,
   key: SqliteDatabaseFactKey<T>,
 ): T | undefined {
+  if (fact.mapUpdate) {
+    return undefined;
+  }
   fact[decodedValue] ??= { value: key.read ? key.read(fact.value) : fact.value };
   // SAFETY: Each key names its typed publisher's value; boundary keys retain their decoder.
   return fact[decodedValue].value as T | undefined;
@@ -156,6 +160,7 @@ export type SqliteDatabaseAdmissionKey<T> = {
   schemaDependent?: boolean;
   lifetime?: "process";
   writer?: "host" | "connection";
+  mapCapacity?: number;
 };
 export type SqliteDatabaseAdmissionLocation = { identity: string; canonicalPath: string };
 export type SqliteDatabaseAdmissionExchange = (
@@ -217,6 +222,7 @@ export function publishSqliteDatabaseFact(
   value: AdmissionFactValue,
   revision: number,
   publication: string,
+  normalizeMapUpdates = threadId === 0,
 ): boolean {
   if (
     isSqliteDatabaseAdmissionRetired(record) ||
@@ -227,14 +233,19 @@ export function publishSqliteDatabaseFact(
   if (key.writer === "host") {
     advanceSqliteDatabaseGeneration(record, "hostRevision");
   }
+  const published =
+    value.mapUpdate && normalizeMapUpdates
+      ? mergeSqliteDatabaseMapFact(record, key.name, value)
+      : value;
   const previous = record.facts.get(key.name);
-  if (previous) {
+  if (previous && previous !== published && !published.mapUpdate) {
     Atomics.store(new Int32Array(previous.current), 0, 0);
   }
-  const current = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+  const current =
+    previous === published ? previous.current : new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
   Atomics.store(new Int32Array(current), 0, 1);
   record.facts = new Map(record.facts).set(key.name, {
-    ...value,
+    ...published,
     revision,
     schemaDependent: key.schemaDependent === true,
     lifetime: key.lifetime,
@@ -243,6 +254,50 @@ export function publishSqliteDatabaseFact(
   });
   advanceSqliteDatabaseGeneration(record, "publicationRevision");
   return true;
+}
+
+function mergeSqliteDatabaseMapFact(
+  record: Admission,
+  name: string,
+  update: AdmissionFactValue,
+): AdmissionFactValue {
+  if (!update.mapUpdate || !(update.value instanceof Map)) {
+    throw new Error("SQLite admission map update requires a Map");
+  }
+  const previous = record.facts.get(name);
+  const retained =
+    previous &&
+    !previous.mapUpdate &&
+    isSqliteDatabaseAdmissionFactCurrent(record, previous) &&
+    previous.value instanceof Map
+      ? previous
+      : undefined;
+  if (update.mapUpdate.writeRevision !== undefined) {
+    for (const references of record.references.values()) {
+      if (Atomics.load(new Int32Array(references), 1) > 0) {
+        return retained ?? { value: new Map() };
+      }
+    }
+    if (update.mapUpdate.writeRevision !== readSqliteDatabaseGeneration(record, "writeRevision")) {
+      return retained ?? { value: new Map() };
+    }
+  }
+  const rows = new Map<unknown, unknown>(
+    retained?.value instanceof Map ? retained.value : undefined,
+  );
+  let changed = false;
+  for (const [key, value] of update.value) {
+    if (update.mapUpdate.preserveExisting && rows.has(key)) {
+      continue;
+    }
+    changed = true;
+    rows.delete(key);
+    rows.set(key, value);
+  }
+  while (rows.size > update.mapUpdate.capacity) {
+    rows.delete(rows.keys().next().value);
+  }
+  return !changed && retained ? retained : { value: rows };
 }
 
 export function revokeSqliteDatabaseAdmissionFacts(record: Admission | undefined): void {
@@ -774,9 +829,23 @@ export class SqliteDatabaseAdmissionRegistry {
       let facts: Map<string, AdmissionFact> | undefined;
       for (const [key, fact] of incoming.facts) {
         if (
-          record.facts.get(key)?.publication !== fact.publication &&
+          (record.facts.get(key)?.publication !== fact.publication ||
+            (threadId === 0 && fact.mapUpdate)) &&
           isSqliteDatabaseAdmissionFactCurrent(incoming, fact)
         ) {
+          if (threadId === 0 && fact.mapUpdate) {
+            record.facts = facts ?? record.facts;
+            publishSqliteDatabaseFact(
+              record,
+              { name: key, schemaDependent: fact.schemaDependent, lifetime: fact.lifetime },
+              mergeSqliteDatabaseMapFact(record, key, fact),
+              fact.revision,
+              fact.publication + ":merged",
+            );
+            Atomics.store(new Int32Array(fact.current), 0, 0);
+            facts = new Map(record.facts);
+            continue;
+          }
           (facts ??= new Map(record.facts)).set(key, fact);
         }
       }
