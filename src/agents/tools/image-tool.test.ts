@@ -919,11 +919,15 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://model.example",
     },
     {
-      name: "provider URL after a model timeout",
-      models: [modelEntry, providerEntry],
+      name: "provider URL and headers after model-only settings",
+      models: [
+        { ...modelEntry, headers: { Authorization: "Bearer model-token" } },
+        { ...providerEntry, headers: { Authorization: "Bearer provider-token" } },
+      ],
       imageUrl: undefined,
       timeoutMs: 300_000,
       baseUrl: providerEntry.baseUrl,
+      headers: { Authorization: "Bearer provider-token" },
     },
     {
       name: "image defaults when a duplicate model entry supplies a URL",
@@ -954,8 +958,11 @@ describe("image tool implicit imageModel config", () => {
         await expectImageToolExecOk(tool, imagePath);
         expect(firstImageRequest(describeImage)).toMatchObject({
           timeoutMs,
-          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
+          requestEndpoint: { baseUrl },
         });
+        if (headers) {
+          expect(firstImageRequest(describeImage).requestEndpoint?.headers).toEqual(headers);
+        }
       });
     });
   });

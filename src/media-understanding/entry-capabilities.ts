@@ -93,12 +93,16 @@ export function preferredMediaModelRank(
   if (!model) {
     return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 4 : 0;
   }
-  const provider = normalizeMediaExecutionProviderId(entry.provider ?? "");
+  const configuredProvider = entry.provider?.trim() ?? "";
+  if (preferred === `${configuredProvider}/${model}`) {
+    return 4;
+  }
+  const provider = normalizeMediaExecutionProviderId(configuredProvider);
   const slash = preferred.indexOf("/");
   if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
     const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
     if (match) {
-      return match + 2;
+      return 3;
     }
   }
   return mediaModelMatchRank(provider, model, preferred);

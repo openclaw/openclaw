@@ -78,17 +78,17 @@ describe("resolveModelEntries", () => {
     expect(endpoint("default", [implicit, exact])).toBe(exact.baseUrl);
   });
 
-  it.each(["pin", "qualified preference", "bare preference"] as const)(
+  it.each(["pin", "qualified preference", "bare preference", "provider preference"] as const)(
     "keeps the configured account for a literal %s ahead of equivalent aliases",
     (mode) => {
       const model = "gemini-3-flash-preview";
       const alias: MediaUnderstandingModelConfig = {
-        provider: "google",
-        model: "gemini-3-flash",
+        provider: mode === "provider preference" ? "gemini" : "google",
+        model: mode === "provider preference" ? model : "gemini-3-flash",
         profile: "google:alias",
         capabilities: ["audio"],
       };
-      const models = [alias, { ...alias, model, profile: "google:canonical" }];
+      const models = [alias, { ...alias, provider: "google", model, profile: "google:canonical" }];
       const pin = mode === "pin" ? { provider: "google", model } : undefined;
       const preferred =
         mode === "pin" ? undefined : mode === "bare preference" ? model : `google/${model}`;
