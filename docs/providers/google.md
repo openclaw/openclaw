@@ -345,7 +345,11 @@ OpenClaw maps these models and `gemini-*-latest` alias reasoning controls to
 
 `/think adaptive` is supported only on Gemini 2.5 (`thinkingBudget: -1`).
 Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use discrete `thinkingLevel`
-values. Saved `adaptive` preferences fall back to a supported level such as `medium`.
+values. Saved `adaptive` preferences fall back to the supported model default.
+
+Gemini Hydrogen and Helium default to `high` across `google`, `google-vertex`,
+and `google-gemini-cli`. Gemini Neon, Carbon, and Gemini 3 default to `medium`.
+Use `/think medium` or `/think low` to reduce reasoning effort.
 
 Gemini 4 Carbon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
 `off` to `low`, because thinking cannot be fully disabled on this model.
