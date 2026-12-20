@@ -15,17 +15,25 @@ function canonicalCommandPath(path: string): string {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
+function isBundledThrongCommand(command: string[] | undefined): boolean {
+  if (!command?.[0] || command[1] !== "acp") {
+    return false;
+  }
+  const bundled = resolveBundledThrongLaunch();
+  return !!bundled && canonicalCommandPath(command[0]) === canonicalCommandPath(bundled[0]);
+}
+
+export const THRONG_CONFIGURED_MODEL = "configured";
+
+export function usesConfiguredThrongModel(agent: string, command: string[]): boolean {
+  return agent === "throng" && command.length === 2 && isBundledThrongCommand(command);
+}
+
 export function throngCompletionNotice(
   command: string[] | undefined,
   meta: unknown,
 ): string | undefined {
-  const bundled = resolveBundledThrongLaunch();
-  if (
-    !bundled ||
-    !command?.[0] ||
-    command[1] !== "acp" ||
-    canonicalCommandPath(command[0]) !== canonicalCommandPath(bundled[0])
-  ) {
+  if (!isBundledThrongCommand(command)) {
     return undefined;
   }
   const result = readThrongAcpVerification(meta);
