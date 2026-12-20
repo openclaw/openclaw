@@ -74,9 +74,13 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     },
   });
   private readonly transcripts = new Map<string, { role: "assistant" | "user"; text: string }>();
-  private closing = false;
+  private aborting = false;
   private completed = false;
   private closeTask?: Promise<void>;
+
+  private get closing(): boolean {
+    return this.closeTask !== undefined;
+  }
 
   constructor(
     private readonly session: RealtimeTalkWebRtcSdpSessionResult,
@@ -249,6 +253,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
           if (reconnect && !this.closing) connection.detach();
         }
         this.connection = undefined;
+        if (this.aborting) return;
         if (!reconnect || this.closing) {
           throw new DuplexBrowserError(
             "Gemini Live Duplex disconnected before acknowledging completion",
@@ -341,7 +346,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
   private async finish(
     options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean },
   ): Promise<void> {
-    this.closing = true;
+    this.aborting = options?.disposition === "abort";
     this.firstReady.resolve("cancelled");
     this.nextConnection?.resolve(undefined);
     globalThis.clearTimeout(this.ackTimer);

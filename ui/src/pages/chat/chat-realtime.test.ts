@@ -252,6 +252,23 @@ it.each([true, false])(
   },
 );
 
+it.each([false, true])(
+  "shows a failed End Talk only while the retired session owns the view (replacement: %s)",
+  async (replacement) => {
+    await start();
+    const ending = createDeferred();
+    stopSpy.mockReturnValueOnce(ending.promise);
+    await state.toggleRealtimeTalk();
+    if (replacement) await state.toggleRealtimeTalk();
+    ending.reject(new Error("Provider did not acknowledge completion"));
+    await Promise.resolve();
+    expect(read().realtimeTalkDetail).toBe(
+      replacement ? null : "Provider did not acknowledge completion",
+    );
+    expect(read().realtimeTalkStatus === "error").toBe(!replacement);
+  },
+);
+
 it("requires explicit one-shot consent and preserves the saved microphone for later calls", async () => {
   configure({ realtimeTalkInputDeviceId: "usb-mic" });
   startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());

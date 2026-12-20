@@ -268,6 +268,20 @@ describe("Google Duplex WebRTC Talk", () => {
     expect(callbacks.onTalkEvent).toHaveBeenCalledExactlyOnceWith({ type: "session.closed" });
   });
 
+  it("ends an explicit abort without waiting for a completion event", async () => {
+    const { transport, callbacks } = await setup();
+    const first = leg();
+    first.cancel.mockImplementationOnce(first.drain);
+    sdk.connect.mockResolvedValueOnce(first);
+    const starting = transport.start();
+    await first.emit({ event_type: "interaction.connected" });
+    await starting;
+    await transport.stop({ disposition: "abort" });
+    expect(first.cancel).toHaveBeenCalledOnce();
+    expect(first.complete).not.toHaveBeenCalled();
+    expect(callbacks.onStatus).not.toHaveBeenCalledWith("error", expect.anything());
+  });
+
   it.each([401, 429])(
     "exposes safe HTTP %s on WebRTC refusal and releases the microphone",
     async (httpStatus) => {
