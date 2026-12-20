@@ -81,6 +81,33 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it.for([
+    ["user turn", "main", () => ({})],
+    ["internal event", "main", () => ({ internalEventExecution: createEventExecution() })],
+    [
+      "restart event",
+      "restart-recovery",
+      () => ({
+        inputProvenance: { kind: "internal_system" as const, sourceTool: "restart" },
+        internalEventExecution: createEventExecution(),
+      }),
+    ],
+    [
+      "scheduled event",
+      "cron-nested",
+      () => ({
+        scheduledAutomation: createScheduledAutomation(),
+        internalEventExecution: createEventExecution(),
+      }),
+    ],
+  ] as const)("admits a %s through the %s lane", async ([, lane, overrides]) => {
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(
+      createMinimalRunAgentTurnParams({ followupRun: createFollowupRun(overrides()) }),
+    );
+    expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
+  });
+
   it("saves a confirmed late result before publishing the continuation completion", async ({
     signal,
     onTestFinished,

@@ -193,7 +193,7 @@ Tool calls group into activity rows that name the action and target, such as **R
 - Workflow and Code Mode calls show their children nested under the operation. Native Codex Code Mode calls show **run JavaScript** without a purpose; **Tool input** shows the source and **Raw details** the original response.
 - Retries stay in the working row (**Retrying…**, **Retrying in …s**, **Trying fallback model…**).
 
-In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Live turns, turns without an answer, and turns that handed off with `sessions_yield` stay expanded.
+In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Work stays expanded until the answer arrives, even across pauses and resumes.
 
 #### Inline command trail
 

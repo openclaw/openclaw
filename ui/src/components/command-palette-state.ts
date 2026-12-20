@@ -148,6 +148,7 @@ export class CommandPaletteState {
   private sessionSearchFailed = false;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
+  private sessionSearchTruncation: "more" | "none-recent" | null = null;
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private sessionSearchId = 0;
@@ -419,6 +420,7 @@ export class CommandPaletteState {
     this.sessionSearchFailed = false;
     this.sessionSearchPartial = false;
     this.sessionSearchIndexing = false;
+    this.sessionSearchTruncation = null;
   }
 
   private clearCatalogSearch() {
@@ -649,6 +651,12 @@ export class CommandPaletteState {
       }
       this.sessionSearchPartial = transcriptResult === null;
       this.sessionSearchIndexing = transcriptResult?.indexing === true;
+      this.sessionSearchTruncation =
+        transcriptResult?.truncated !== true
+          ? null
+          : transcriptResult.results.length > 0
+            ? "more"
+            : "none-recent";
       this.sessionItems =
         listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
           ? listed
@@ -790,6 +798,7 @@ export class CommandPaletteState {
       sessionSearchFailed: this.sessionSearchFailed,
       sessionSearchPartial: this.sessionSearchPartial,
       sessionSearchIndexing: this.sessionSearchIndexing,
+      sessionSearchTruncation: this.sessionSearchTruncation,
       onToggle: this.togglePalette,
       onQueryChange: (query: string, event: InputEvent) => {
         this.draft.setMessage(

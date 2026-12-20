@@ -89,7 +89,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "composerCapabilities",
     "paneWidth",
     "desktopFocus",
-    "deferredSessionHydration",
+    "sessionHydration",
     "dashboardControls",
     "replyNavigationSessionKey",
     "replyNavigationId",
@@ -316,6 +316,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         {
           equals: (a, b) =>
+            a.deferred === b.deferred &&
             a.store === b.store &&
             a.client === b.client &&
             a.hello === b.hello &&

@@ -5,7 +5,10 @@ import { expect, it } from "vitest";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { parseModelRef } from "../../agents/model-selection-normalize.js";
 import { resolveCatalogOwnedModelCompat } from "../../agents/model-thinking-compat.js";
-import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
+import {
+  resolveThinkingProfile,
+  resolveThinkingSelectionForModel,
+} from "../../auto-reply/thinking.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { modelKey } from "../../shared/model-key.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
@@ -468,3 +471,66 @@ it("adds no provider thinking hook where catalog rows can own the profile", asyn
     "Put the thinking profile on manifest rows (compat.defaultThinkingLevel / compat.thinkingLevels; src/plugins/AGENTS.md). A hook needs a reason rows cannot express; then update this list.",
   ).toEqual([...PLUGINS_WITH_THINKING_HOOKS].toSorted((a, b) => a.localeCompare(b)));
 }, 120_000);
+
+it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptive on level-based models", () => {
+  const manifest = loadPluginManifest(path.join(repoRoot, "extensions/google"));
+  if (!manifest.ok) {
+    throw new Error(`failed to load google manifest: ${manifest.error}`);
+  }
+  const catalog: ThinkingCatalogEntry[] = [
+    { provider: "google", id: "gemma-4-26b-a4b-it", reasoning: true },
+  ];
+  for (const model of manifest.manifest.modelCatalog?.providers?.google?.models ?? []) {
+    catalog.push({ ...model, provider: "google" });
+  }
+
+  for (const modelId of ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]) {
+    const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
+    expect(profile.levels.map(({ id }) => id)).toContain("adaptive");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "google",
+        model: modelId,
+        catalog,
+        level: "adaptive",
+      }),
+    ).toEqual({
+      requestedLevel: "adaptive",
+      level: "adaptive",
+      supported: true,
+    });
+  }
+
+  for (const modelId of [
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-argon",
+    "gemini-helium",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemma-4-26b-a4b-it",
+  ]) {
+    const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
+    expect(profile.levels.map(({ id }) => id)).not.toContain("adaptive");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "google",
+        model: modelId,
+        catalog,
+        level: "adaptive",
+      }),
+    ).toEqual({
+      requestedLevel: "adaptive",
+      level: "medium",
+      supported: false,
+    });
+  }
+});

@@ -261,7 +261,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       isScopeCurrent: publicationScope
         ? () => this.isConnectionScopeCurrent(publicationScope)
         : undefined,
-      isPresented: () => this.presented,
+      isPresented: () => this.presented && !this.sessionDetailsDeferred,
       participationBlocked: sessionParticipationBlocked,
       runActive: hasAbortableSessionRun(state),
       workspaceConflict: Boolean(workspaceConflict),
