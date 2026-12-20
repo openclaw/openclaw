@@ -14,17 +14,18 @@ function sameArgv(a: readonly string[] | undefined, b: readonly string[]): boole
 // and supply its current-authority check and output-suppressed executor.
 export function createGatewayProtectedCommandGate(options: {
   manager: ExecApprovalManager;
+  claim: symbol;
   approved: ProtectedCommandBinding;
   assertCurrent: () => void;
   openApprovedStdin: (binding: ProtectedCommandBinding) => Writable;
 }) {
-  const { manager, assertCurrent, openApprovedStdin } = options;
+  const { manager, claim, assertCurrent, openApprovedStdin } = options;
   const approved = Object.freeze({
     ...options.approved,
     argv: Object.freeze([...options.approved.argv]),
   });
   const record = manager.getLocalSnapshot(approved.approvalId);
-  if (!record) {
+  if (!record || !manager.isProtectedStdinClaim(record, claim)) {
     return null;
   }
   const expiresAtMs = record.expiresAtMs;
@@ -50,7 +51,7 @@ export function createGatewayProtectedCommandGate(options: {
     expiresAtMs,
     assertCurrent: checkBinding,
     consumeAllowOnce: (binding) =>
-      manager.consumeAllowOnce(binding.approvalId, "protected-command-stdin"),
+      manager.consumeAllowOnce(binding.approvalId, "protected-command-stdin", claim),
     openApprovedStdin,
   });
 }

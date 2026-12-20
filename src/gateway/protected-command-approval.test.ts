@@ -32,21 +32,27 @@ describe("protected stdin with the Gateway approval manager", () => {
         ],
         cwd: process.cwd(),
       };
-      const record = manager.create(
+      const { record, claim } = manager.createProtectedStdinApproval(
         {
           command: JSON.stringify([approved.executable, ...approved.argv]),
           commandArgv: [approved.executable, ...approved.argv],
           resolvedPath: approved.executable,
           cwd: approved.cwd,
           host: "gateway",
-          warningText: "One synthetic credential will be delivered over stdin.",
-          allowedDecisions: ["allow-once", "deny"],
         },
         60_000,
         approved.approvalId,
       );
       record.requestedByProfileId = approved.requesterId;
       await manager.register(record, 60_000);
+      if (scenario === "approved") {
+        await expect(manager.resolveAutoReview(record.id)).rejects.toThrow(
+          "Protected stdin requires an explicit, single-use approval.",
+        );
+        await expect(manager.resolve(record.id, "allow-always")).rejects.toThrow(
+          "Protected stdin requires an explicit, single-use approval.",
+        );
+      }
       if (scenario !== "pending") {
         const verdict = scenario === "denied" ? "deny" : "allow-once";
         expect(
@@ -55,7 +61,19 @@ describe("protected stdin with the Gateway approval manager", () => {
         ).toBe("resolved");
       }
       if (scenario === "already consumed") {
-        expect(await manager.consumeAllowOnce(record.id, "another-consumer")).toBe(true);
+        expect(await manager.consumeAllowOnce(record.id, "prior-protected-consumer", claim)).toBe(
+          true,
+        );
+      }
+      if (scenario === "approved") {
+        expect(await manager.consumeAllowOnce(record.id)).toBe(false);
+        expect(
+          await manager.consumeAllowOnce(
+            record.id,
+            "wrong-claim",
+            Symbol("unrelated approval claim"),
+          ),
+        ).toBe(false);
       }
       let exit: Promise<unknown[]> | undefined;
       const openApprovedStdin = vi.fn((binding: typeof approved) => {
@@ -66,8 +84,24 @@ describe("protected stdin with the Gateway approval manager", () => {
         exit = once(child, "exit");
         return child.stdin;
       });
+      if (scenario === "approved") {
+        const ordinary = manager.create(record.request, 60_000, "ordinary-approval");
+        ordinary.requestedByProfileId = approved.requesterId;
+        await manager.register(ordinary, 60_000);
+        expect(
+          createGatewayProtectedCommandGate({
+            manager,
+            claim,
+            approved: { ...approved, approvalId: ordinary.id },
+            assertCurrent: () => test.signal.throwIfAborted(),
+            openApprovedStdin: (binding) =>
+              openApprovedStdin({ ...binding, argv: [...binding.argv] }),
+          }),
+        ).toBeNull();
+      }
       const gate = createGatewayProtectedCommandGate({
         manager,
+        claim,
         approved: scenario === "wrong record" ? { ...approved, argv: ["--version"] } : approved,
         assertCurrent: () => test.signal.throwIfAborted(),
         openApprovedStdin: (binding) => openApprovedStdin({ ...binding, argv: [...binding.argv] }),
