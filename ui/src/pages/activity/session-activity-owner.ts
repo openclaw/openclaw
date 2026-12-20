@@ -11,6 +11,7 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { createSessionEventRefreshCoordinator } from "../../lib/sessions/event-refresh-coordinator.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-query.ts";
 import { requestSessionListParams } from "../../lib/sessions/session-requests.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import {
@@ -28,6 +29,7 @@ import {
 
 export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
 const SUMMARY_BATCH_SIZE = 20;
+const ACTIVITY_WORKER_FILTERS = { excludeSubagents: true, excludeCron: true } as const;
 
 function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
   const { agentId, key } = row;
@@ -376,6 +378,16 @@ export function createSessionActivity(notify: () => void) {
       if (forbidden) {
         return;
       }
+      if (
+        currentFilters.query &&
+        currentResult &&
+        canApplySessionListSnapshot(currentResult, payload, {
+          ...ACTIVITY_WORKER_FILTERS,
+          search: currentFilters.query,
+        })
+      ) {
+        return;
+      }
       const change = readSessionActivityChange(payload);
       const key = change?.key ?? event?.sessionKey;
       if (
@@ -403,7 +415,11 @@ export function createSessionActivity(notify: () => void) {
           return;
         }
       }
-      eventRefresh.schedule();
+      eventRefresh.schedule({
+        waitForQuiet: Boolean(
+          currentFilters.query && typeof key === "string" && event?.catalogChanged !== true,
+        ),
+      });
     }
   }
 
@@ -607,8 +623,7 @@ export function createSessionActivity(notify: () => void) {
       includeLastMessage: true,
       limit: 100,
       includePeople: true,
-      excludeSubagents: true,
-      excludeCron: true,
+      ...ACTIVITY_WORKER_FILTERS,
       excludeSystem: true,
       includeActivitySummary: true,
       sortBy: "activity",
