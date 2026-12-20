@@ -362,7 +362,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
-    displayTargetRunId: (item.sendAttempts ?? 0) === 1 ? item.displayTargetRunId : undefined,
+    displayTargetRunId: item.displayTargetRunId,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {

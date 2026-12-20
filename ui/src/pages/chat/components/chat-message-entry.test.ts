@@ -177,7 +177,9 @@ describe("chat transcript entry lifecycle", () => {
   it.each([
     { target: null, mode: "steer" as const, busy: false },
     { target: "working", mode: undefined, busy: true },
-    { target: "earlier", mode: "steer" as const, busy: false },
+    { target: "earlier", mode: "steer" as const, busy: true },
+    { target: "earlier", mode: undefined, busy: true },
+    { target: null, mode: undefined, busy: false },
   ])(
     "restores the original target on a cold replay ($target, $mode)",
     async ({ target, mode, busy }) => {
@@ -275,6 +277,33 @@ describe("chat transcript entry lifecycle", () => {
           seq: 3,
           idempotencyKey: correction.sendRunId,
           steerTargetRunId: "working",
+        }),
+      ],
+    });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+  });
+
+  it("waits for the receipt after a correction is replayed without its original run", async () => {
+    const view = await setupEntryTranscript();
+    const correction = {
+      ...pendingSend("Still waiting"),
+      sendAttempts: 2,
+      displayTargetRunId: "finished",
+    };
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.childElementCount).toBe(1);
+    view.set({
+      queue: [],
+      messages: [
+        saved("user", correction.text, correction.createdAt, {
+          seq: 4,
+          idempotencyKey: correction.sendRunId,
+          steerTargetRunId: "finished",
         }),
       ],
     });
