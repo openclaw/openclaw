@@ -23,6 +23,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
   runId: string;
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responsePrefix?: string;
   responseUsageLine?: string;
   mediaUrls: readonly string[];
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
@@ -56,6 +57,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
         message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
@@ -116,6 +118,7 @@ export type BoundCommittedMediaSettlement = (
     | "messageId"
     | "content"
     | "mediaBySource"
+    | "responsePrefix"
     | "responseUsageLine"
     | "mediaUrls"
     | "scope"
