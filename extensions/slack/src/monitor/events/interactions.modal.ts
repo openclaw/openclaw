@@ -1,8 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AllMiddlewareArgs } from "@slack/bolt";
-import {
-  getSessionBindingService,
-  isPluginOwnedSessionBindingRecord,
-} from "openclaw/plugin-sdk/conversation-binding-runtime";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import {
   parseAgentSessionKey,
   parseThreadSessionSuffix,
@@ -15,13 +13,13 @@ import {
 } from "../../interactive-dispatch.js";
 import { parseSlackModalPrivateMetadata } from "../../modal-metadata.js";
 import { parseSlackTarget } from "../../target-parsing.js";
-import { normalizeSlackThreadTsCandidate } from "../../thread-ts.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { authorizeSlackSystemEventSender } from "../auth.js";
 import { parseSlackChannelType } from "../channel-type.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
+import { readSlackThreadBinding, type SlackThreadBinding } from "../system-event-session.js";
 import {
   enqueueSlackInteractionEvent,
   resolveSlackInteractionDestination,
@@ -57,7 +55,7 @@ function resolveSlackModalSession(sessionKey: string, teamId: string) {
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(sessionKey);
   const route = parseAgentSessionKey(baseSessionKey)?.rest;
   if (!threadId && route && /^fork:[^:]+$/.test(route)) {
-    return { forkKey: sessionKey };
+    return { isFork: true };
   }
   const peer = route && /^slack:(?:channel|group):(.+)$/i.exec(route)?.[1];
   if (!peer) {
@@ -85,26 +83,30 @@ function resolveSlackModalSession(sessionKey: string, teamId: string) {
   }
 }
 
-async function resolveSlackModalThread(accountId: string, sessionKey: string, room?: string) {
-  const bindings = await getSessionBindingService()
-    .listBySessionAsync(sessionKey)
-    .catch(() => []);
-  const matches = bindings.filter(
-    (binding) =>
-      binding.targetKind === "session" &&
-      binding.targetSessionKey === sessionKey &&
-      binding.status === "active" &&
-      (binding.expiresAt === undefined || binding.expiresAt > Date.now()) &&
-      !isPluginOwnedSessionBindingRecord(binding) &&
-      binding.conversation.channel === "slack" &&
-      binding.conversation.accountId === accountId,
+async function resolveSlackModalThread(
+  accountId: string,
+  keys: ReadonlySet<string>,
+  room?: string,
+) {
+  const service = getSessionBindingService();
+  const lists = await Promise.all(Array.from(keys, (key) => service.listBySessionAsync(key))).catch(
+    () => [],
   );
-  const conversation = matches.length === 1 ? matches[0]?.conversation : undefined;
-  const channelId = conversation?.parentConversationId;
-  const threadId = normalizeSlackThreadTsCandidate(conversation?.conversationId);
-  return channelId && (!room || room === channelId) && /^[CG][A-Z0-9]+$/.test(channelId) && threadId
-    ? { channelId, threadId }
-    : undefined;
+  let match: SlackThreadBinding | undefined;
+  for (const binding of lists.flat()) {
+    if (!keys.has(normalizeSessionKeyForComparison(binding.targetSessionKey))) {
+      continue;
+    }
+    const thread = readSlackThreadBinding(binding, accountId);
+    if (!thread) {
+      continue;
+    }
+    if ((room && thread.channelId !== room) || (match && !isDeepStrictEqual(match, thread))) {
+      return undefined;
+    }
+    match = thread;
+  }
+  return match;
 }
 
 function resolveSlackPluginSystemEventPayload(
@@ -289,20 +291,25 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      if (session?.forkKey) {
+      const keys = new Set<string>();
+      if (metadata.sessionKey) {
+        keys.add(metadata.sessionKey);
+        keys.add(normalizeSessionKeyForComparison(metadata.sessionKey));
+        if (!eventScope && session?.workspaceKey) {
+          keys.add(session.workspaceKey);
+        }
+      }
+      let boundThread: SlackThreadBinding | undefined;
+      if (session?.isFork) {
         if (eventScope || userId !== metadata.userId) {
           return;
         }
-        const fork = await resolveSlackModalThread(
-          runtimeCtx.accountId,
-          session.forkKey,
-          channelId,
-        );
-        if (!fork) {
+        boundThread = await resolveSlackModalThread(runtimeCtx.accountId, keys, channelId);
+        if (!boundThread) {
           return;
         }
-        channelId = fork.channelId;
-        threadTs = fork.threadId;
+        channelId = boundThread.channelId;
+        threadTs = boundThread.threadId;
       }
       const senderAuthentication = resolveSlackSenderAuthentication(args.context);
       const auth = await authorizeSlackSystemEventSender({
@@ -323,46 +330,41 @@ export function registerModalLifecycleHandler(params: {
       }
 
       const isRoom = auth.channelType === "channel" || auth.channelType === "group";
-      if (session?.forkKey && !isRoom) {
+      if (session?.isFork && !isRoom) {
         return;
       }
       const resolveTarget = () =>
-        resolveSlackInteractionDestination(runtimeCtx, auth, {
-          channelId,
-          senderId: userId,
-          threadTs,
-          eventScope,
-          interaction: metadata.sessionKey ? "revalidate" : "capture",
-        });
+        resolveSlackInteractionDestination(
+          runtimeCtx,
+          auth,
+          {
+            channelId,
+            senderId: userId,
+            threadTs,
+            eventScope,
+            interaction: metadata.sessionKey ? "revalidate" : "capture",
+          },
+          boundThread,
+        );
       let target = await resolveTarget();
       if (metadata.sessionKey) {
-        if (!target) {
-          return;
-        }
         const agentId = resolveAgentIdFromSessionKey(metadata.sessionKey);
-        const requestedKey = normalizeSessionKeyForComparison(metadata.sessionKey);
-        const matches = (route: NonNullable<typeof target>) => {
-          const liveKey = normalizeSessionKeyForComparison(route.sessionKey);
-          return (
-            route.agentId === agentId &&
-            (liveKey === requestedKey || (!eventScope && liveKey === session?.workspaceKey))
-          );
-        };
-        if (!matches(target)) {
-          if (eventScope || !isRoom || !channelId || threadTs || target.bindingPluginId) {
+        const matches = () =>
+          target &&
+          target !== "unassigned" &&
+          target.agentId === agentId &&
+          keys.has(normalizeSessionKeyForComparison(target.sessionKey));
+        if (!matches()) {
+          if (!target || eventScope || !isRoom || !channelId || threadTs) {
             return;
           }
-          const thread = await resolveSlackModalThread(
-            runtimeCtx.accountId,
-            metadata.sessionKey,
-            channelId,
-          );
-          if (!thread) {
+          boundThread = await resolveSlackModalThread(runtimeCtx.accountId, keys, channelId);
+          if (!boundThread) {
             return;
           }
-          threadTs = thread.threadId;
+          threadTs = boundThread.threadId;
           target = await resolveTarget();
-          if (!target || target.bindingPluginId || !matches(target)) {
+          if (!matches()) {
             return;
           }
         }

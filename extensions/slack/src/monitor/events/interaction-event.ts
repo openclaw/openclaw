@@ -22,6 +22,7 @@ import { resolveSlackChatType } from "../channel-type.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
 import type { SlackEventScope } from "../event-scope.js";
+import type { SlackThreadBinding } from "../system-event-session.js";
 
 const SLACK_INTERACTION_EVENT_PREFIX = "Slack interaction: ";
 const REDACTED_INTERACTION_VALUE = "[redacted]";
@@ -218,17 +219,25 @@ export async function resolveSlackInteractionDestination(
   ctx: SlackMonitorContext,
   auth: Extract<Awaited<ReturnType<typeof authorizeSlackSystemEventSender>>, { allowed: true }>,
   event: Omit<Parameters<SlackMonitorContext["resolveSlackSystemEventRoute"]>[0], "channelType">,
+  expectedThread?: SlackThreadBinding,
 ) {
   if (auth.missingProfileScope && event.interaction === "capture") {
     return undefined;
   }
   try {
-    const { agentId, sessionKey, bindingPluginId } = await ctx.resolveSlackSystemEventRoute({
-      ...event,
-      channelType: auth.channelType,
-    });
-    return { agentId, sessionKey, bindingPluginId, auth };
-  } catch {
+    const { agentId, sessionKey, bindingPluginId, threadBinding } =
+      await ctx.resolveSlackSystemEventRoute({
+        ...event,
+        channelType: auth.channelType,
+      });
+    if (expectedThread && !isDeepStrictEqual(expectedThread, threadBinding)) {
+      return undefined;
+    }
+    return { agentId, sessionKey, bindingPluginId, auth, expectedThread };
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "AGENT_SELECTION_REQUIRED") {
+      return "unassigned" as const;
+    }
     ctx.runtime.log?.("slack:interaction could not confirm the current conversation binding");
     return undefined;
   }
@@ -280,7 +289,7 @@ async function captureSlackInteractionEventRoute(
     threadTs?: string;
   },
 ): Promise<SlackInteractionEventRoute | undefined> {
-  if (!route) {
+  if (!route || route === "unassigned") {
     return undefined;
   }
   const { ctx, eventScope, senderId, threadTs, channelId } = source;
@@ -340,6 +349,8 @@ async function captureSlackInteractionEventRoute(
     if (
       destination.agentId !== agentId ||
       normalizeSessionKeyForComparison(destination.sessionKey) !== resolvedKey ||
+      (route.expectedThread &&
+        !isDeepStrictEqual(route.expectedThread, destination.threadBinding)) ||
       !ctx.isInstallationCurrent() ||
       !current.isRuntimePolicyCurrent()
     ) {

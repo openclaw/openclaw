@@ -642,7 +642,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           await shortcut.close();
         }
       }
-      for (const { channelId, requested, sessionKey } of [
+      for (const { channelId, requested, sessionKey, parent } of [
         { channelId: "C99", requested: threadedModal, sessionKey: threadedModal },
         { channelId: undefined, requested: threadedModal, sessionKey: threadedModal },
         {
@@ -652,8 +652,28 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         },
         { channelId: "C99", requested: fork, sessionKey: fork },
         { channelId: "C99", requested: main, sessionKey: main },
+        { channelId: "C99", requested: main, sessionKey: main, parent: "plugin" },
+        { channelId: "C99", requested: main, sessionKey: main, parent: "unassigned" },
+        {
+          channelId: "C99",
+          requested: "agent:main:slack:channel:team:T1:channel:C99",
+          sessionKey: modal,
+          parent: "unassigned",
+        },
       ]) {
         enqueue.mockClear();
+        const previous = config;
+        if (parent === "unassigned") {
+          config = {
+            ...config,
+            agents: {
+              ...config.agents,
+              ownership: "explicit",
+              entries: { ...config.agents?.entries, ops: {} },
+            },
+          };
+          setRuntimeConfigSnapshot(config);
+        }
         const form = instance.run(() =>
           createSlackShortcut({
             runtime: api.runtime,
@@ -665,8 +685,22 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             modal: { channelId, sessionKey: requested },
           }),
         );
-        let threadBindingId: string | undefined;
+        const bindingIds: string[] = [];
         try {
+          if (parent === "plugin") {
+            const room = await bindings.bind({
+              targetKind: "session",
+              targetSessionKey: "agent:main:plugin:room",
+              placement: "current",
+              conversation: { channel, accountId, conversationId: "C99" },
+              metadata: {
+                pluginBindingOwner: "plugin",
+                pluginId: "room-owner",
+                pluginRoot: stateDir,
+              },
+            });
+            bindingIds.push(room.bindingId);
+          }
           if (sessionKey !== threadedModal) {
             const binding = await bindings.bind({
               targetKind: "session",
@@ -679,7 +713,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 parentConversationId: channelId,
               },
             });
-            threadBindingId = binding.bindingId;
+            bindingIds.push(binding.bindingId);
           }
           using captured = vi.spyOn(sessionEvents, "captureChannelInteractionTargetV1");
           using finalReply = vi
@@ -801,8 +835,12 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             expect(finalReply).not.toHaveBeenCalled();
           }
         } finally {
-          if (threadBindingId) {
-            await bindings.unbind({ bindingId: threadBindingId, reason: "test cleanup" });
+          if (parent === "unassigned") {
+            config = previous;
+            setRuntimeConfigSnapshot(config);
+          }
+          for (const bindingId of bindingIds.toReversed()) {
+            await bindings.unbind({ bindingId, reason: "test cleanup" });
           }
           await form.close();
         }

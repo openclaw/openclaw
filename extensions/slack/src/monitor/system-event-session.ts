@@ -1,15 +1,42 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveRuntimeConversationBindingRouteAsync } from "openclaw/plugin-sdk/conversation-binding-runtime";
+import {
+  isPluginOwnedSessionBindingRecord,
+  resolveRuntimeConversationBindingRouteAsync,
+  type SessionBindingRecord,
+} from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeSlackRouteBindingConfig,
   resolveSlackConversationBindingRouteAsync,
 } from "../conversation-binding-route.js";
+import { normalizeSlackThreadTsCandidate } from "../thread-ts.js";
 import type { SlackMessageEvent } from "../types.js";
 import { normalizeSlackChannelType, resolveSlackChatType } from "./channel-type.js";
 import type { SlackEventScope } from "./event-scope.js";
 import { qualifySlackConversationId, resolveSlackAgentRoute } from "./workspace-routing.js";
+
+export function readSlackThreadBinding(binding: SessionBindingRecord, accountId: string) {
+  const { conversation, bindingId, boundAt } = binding;
+  const channelId = conversation.parentConversationId;
+  const threadId = normalizeSlackThreadTsCandidate(conversation.conversationId);
+  if (
+    binding.targetKind !== "session" ||
+    binding.status !== "active" ||
+    (binding.expiresAt !== undefined && !(binding.expiresAt > Date.now())) ||
+    isPluginOwnedSessionBindingRecord(binding) ||
+    conversation.channel !== "slack" ||
+    conversation.accountId !== accountId ||
+    !channelId ||
+    !/^[CG][A-Z0-9]+$/.test(channelId) ||
+    !threadId
+  ) {
+    return undefined;
+  }
+  return { bindingId, boundAt, channelId, threadId };
+}
+
+export type SlackThreadBinding = NonNullable<ReturnType<typeof readSlackThreadBinding>>;
 
 export function createSlackSystemEventRouteResolver(params: {
   cfg: OpenClawConfig;
@@ -29,7 +56,12 @@ export function createSlackSystemEventRouteResolver(params: {
     threadTs?: string | null;
     eventScope?: SlackEventScope;
     interaction?: "capture" | "revalidate";
-  }): Promise<{ agentId: string; sessionKey: string; bindingPluginId?: string }> => {
+  }): Promise<{
+    agentId: string;
+    sessionKey: string;
+    bindingPluginId?: string;
+    threadBinding?: SlackThreadBinding;
+  }> => {
     const channelId = normalizeOptionalString(event.channelId) ?? "";
     const senderId = normalizeOptionalString(event.senderId) ?? "";
     const channelType = normalizeSlackChannelType(
@@ -98,6 +130,17 @@ export function createSlackSystemEventRouteResolver(params: {
         runtimeRoute.boundSessionKey || configuredRoute?.boundSessionKey
           ? route
           : withThread(route);
+      if (
+        event.interaction === "revalidate" &&
+        threadTs &&
+        runtimeRoute.boundSessionKey &&
+        runtimeRoute.bindingRecord
+      ) {
+        const threadBinding = readSlackThreadBinding(runtimeRoute.bindingRecord, params.accountId);
+        if (threadBinding?.channelId === channelId && threadBinding.threadId === threadTs) {
+          return { ...destination, threadBinding };
+        }
+      }
       return runtimeRoute.pluginId
         ? { ...destination, bindingPluginId: runtimeRoute.pluginId }
         : destination;

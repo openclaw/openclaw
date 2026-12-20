@@ -616,6 +616,163 @@ describe("Slack interaction lifecycle", () => {
     expect(touched).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "unassigned room",
+    "plugin room",
+    "normalized",
+    "local",
+    "duplicate",
+    "ambiguous",
+    "partial outage",
+    "room outage",
+    "thread outage",
+    "plugin thread",
+    "stale thread",
+    "wrong room",
+  ])("checks the current thread owner for a modal with %s", async (state) => {
+    const teamId = "T11111111";
+    const qualified = ["normalized", "local", "duplicate", "ambiguous", "partial outage"].includes(
+      state,
+    );
+    const requested = qualified
+      ? `agent:ops:slack:channel:team:${teamId}:channel:C1`
+      : "agent:ops:main";
+    const local = qualified ? "agent:ops:slack:channel:c1" : requested;
+    const normalized = requested.toLowerCase();
+    const sessionKey = state === "normalized" ? normalized : local;
+    const service = getSessionBindingService();
+    const thread = {
+      bindingId: "thread",
+      targetKind: "session" as const,
+      targetSessionKey: sessionKey,
+      conversation: {
+        channel: "slack",
+        accountId: "default",
+        conversationId: "200.100",
+        parentConversationId: "C1",
+      },
+      status: "active" as const,
+      boundAt: 1,
+    };
+    const plugin = { pluginBindingOwner: "plugin", pluginId: "forms", pluginRoot: "/test" };
+    using listed = vi.spyOn(service, "listBySessionAsync").mockImplementation(async (key) => {
+      if (state === "partial outage" && key === normalized) {
+        throw new Error("unavailable");
+      }
+      if (state === "ambiguous" && key === normalized) {
+        return [
+          {
+            ...thread,
+            bindingId: "second",
+            targetSessionKey: key,
+            conversation: { ...thread.conversation, conversationId: "200.200" },
+          },
+        ];
+      }
+      return key === sessionKey || state === "duplicate" ? [thread] : [];
+    });
+    let current = state;
+    using inspected = vi
+      .spyOn(service, "inspectByConversationAsync")
+      .mockImplementation(async (conversation) => {
+        const room = conversation.conversationId === "C1";
+        if (room ? state === "room outage" : current === "thread outage") {
+          return { status: "unavailable" };
+        }
+        if (room && state !== "plugin room") {
+          return { status: "available", binding: null };
+        }
+        return {
+          status: "available",
+          binding: {
+            ...thread,
+            bindingId: room ? "room" : thread.bindingId,
+            boundAt: current === "stale thread" ? 2 : 1,
+            conversation:
+              current === "wrong room"
+                ? { ...conversation, parentConversationId: "C2" }
+                : conversation,
+            metadata: room || current === "plugin thread" ? plugin : undefined,
+          },
+        };
+      });
+    const { ctx, getViewHandler, resolveSessionKey } = setupInteractions({
+      installationIdentity: { kind: "workspace", teamId },
+    });
+    Object.assign(ctx, { teamId });
+    resolveSessionKey.mockImplementation(
+      createMonitorTestContext({
+        teamId,
+        cfg:
+          state === "unassigned room"
+            ? { agents: { ownership: "explicit", entries: { main: {}, ops: {} } } }
+            : {},
+      }).resolveSlackSystemEventRoute,
+    );
+    await getViewHandler()({
+      ack,
+      body: {
+        user: { id: "U123" },
+        view: {
+          callback_id: "openclaw:routing_form",
+          private_metadata: JSON.stringify({
+            userId: "U123",
+            sessionKey: requested,
+            channelId: "C1",
+          }),
+        },
+      },
+    });
+    expect(ack).toHaveBeenCalledOnce();
+    expect(inspected).toHaveBeenCalledWith({
+      channel: "slack",
+      accountId: "default",
+      conversationId: "C1",
+    });
+    expect(listed).toHaveBeenCalledTimes(state === "room outage" ? 0 : qualified ? 3 : 1);
+    if (
+      [
+        "ambiguous",
+        "partial outage",
+        "room outage",
+        "thread outage",
+        "plugin thread",
+        "stale thread",
+        "wrong room",
+      ].includes(state)
+    ) {
+      expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+      expect(captureInteraction).not.toHaveBeenCalled();
+      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      return;
+    }
+    expect(dispatchPluginInteractiveHandlerMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        conversation: expect.objectContaining({ threadId: "200.100", parentConversationId: "C1" }),
+      }),
+    );
+    expect(enqueueSessionEventMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({
+        sessionKey,
+        deliveryContext: expect.objectContaining({ threadId: "200.100", to: "channel:C1" }),
+      }),
+    );
+    const source = captureInteraction.mock.calls[0]?.[2];
+    await expect(source?.reauthorize()).resolves.toBeTruthy();
+    for (current of ["plugin thread", "stale thread", "wrong room"]) {
+      if (state === "unassigned room" && current === "plugin thread") {
+        await expect(source?.reauthorize()).rejects.toMatchObject({
+          code: "AGENT_SELECTION_REQUIRED",
+        });
+      } else {
+        await expect(source?.reauthorize(), current).resolves.toBe(false);
+      }
+    }
+    current = "thread outage";
+    await expect(source?.reauthorize()).rejects.toThrow("current conversation binding");
+  });
+
   it("keeps a matching workspace room binding without inferring a thread", async () => {
     const sessionKey = "agent:ops:main";
     using inspected = inspectRoomBinding("C1", () => sessionKey);
