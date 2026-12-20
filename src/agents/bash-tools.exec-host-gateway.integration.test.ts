@@ -2,6 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
@@ -99,6 +103,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
     const open = vi.fn(async () => ({ status: "exited" as const, exitCode: 0 }));
     const unbind = bindProtectedExecRuntime(open);
+    setRuntimeConfigSnapshot({ channels: { discord: { enabled: true } } });
     try {
       vi.mocked(callGatewayTool).mockImplementation(async (method, _options, payload) => {
         if (method === "exec.approval.request") {
@@ -135,6 +140,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       }
     } finally {
       unbind();
+      clearRuntimeConfigSnapshot();
     }
   });
 

@@ -195,6 +195,7 @@ describe("protected stdin with the Gateway approval manager", () => {
         };
         let results;
         if (scenario === "approved") {
+          vi.spyOn(Date, "now").mockReturnValue(record.resolvedAtMs! + 16_000);
           expect(send).toHaveBeenCalledExactlyOnceWith(
             `Enter the one-time command value in OpenClaw: <https://gateway.example/ask/${prompt.id}>. Do not reply with the value.`,
           );
@@ -221,6 +222,9 @@ describe("protected stdin with the Gateway approval manager", () => {
       } finally {
         spawnProtected?.mockRestore();
         clock?.mockRestore();
+        if (scenario === "approved") {
+          vi.mocked(Date.now).mockRestore();
+        }
         submissions.close();
       }
     });

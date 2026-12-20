@@ -33,12 +33,29 @@ export async function offerProtectedCommandInput(
   if (!gate) {
     return null;
   }
+  const release = options.manager.retainForHandoff(approval.id);
+  if (!release) {
+    return null;
+  }
   const prompt = options.submissions.issue({
     binding: options.approved,
     gate,
     expiresAtMs: approval.expiresAtMs,
   });
   if (!prompt) {
+    release();
+    return null;
+  }
+  const timer = setTimeout(prompt.cancel, Math.max(0, approval.expiresAtMs - Date.now()));
+  timer.unref();
+  options.signal?.addEventListener("abort", prompt.cancel, { once: true });
+  void prompt.result.then(() => {
+    release();
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", prompt.cancel);
+  });
+  if (options.signal?.aborted) {
+    prompt.cancel();
     return null;
   }
   try {

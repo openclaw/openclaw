@@ -218,25 +218,14 @@ export function createGatewayAuxHandlers(
     if (!prompt) {
       return { status: "denied" };
     }
-    const timer = setTimeout(prompt.cancel, Math.max(0, approval.expiresAtMs - Date.now()));
-    timer.unref();
-    options.signal?.addEventListener("abort", prompt.cancel, { once: true });
-    if (options.signal?.aborted) {
-      prompt.cancel();
+    const status = await prompt.result;
+    if (status === "written") {
+      const exitCode = await exit;
+      return typeof exitCode === "number"
+        ? { status: "exited", exitCode }
+        : { status: "unconfirmed" };
     }
-    try {
-      const status = await prompt.result;
-      if (status === "written") {
-        const exitCode = await exit;
-        return typeof exitCode === "number"
-          ? { status: "exited", exitCode }
-          : { status: "unconfirmed" };
-      }
-      return { status: status === "unconfirmed" ? "unconfirmed" : "denied" };
-    } finally {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", prompt.cancel);
-    }
+    return { status: status === "unconfirmed" ? "unconfirmed" : "denied" };
   });
   const questionManager = new QuestionManager(params.scheduler, () =>
     params.log.warn?.("Question terminal publication failed; answer state retained."),
