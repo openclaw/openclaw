@@ -198,9 +198,9 @@ export async function loadCronJobsStore(storePath?: string): Promise<CronStoreFi
   return (await loadCronJobsStoreWithConfigJobs(storePath)).store;
 }
 
-type SaveCronStoreOptions = {
-  stateOnly?: boolean;
-};
+type SaveCronStoreOptions =
+  | { stateOnly?: boolean; previous?: never }
+  | { stateOnly?: false; previous: CronStoreFile };
 
 type SaveCronJobsStoreOptions = CronStoreSaveOptions & {
   transactionHooks?: CronStoreTransactionHooks;
@@ -455,5 +455,10 @@ export async function saveCronStore(
   store: CronStoreFile,
   opts?: SaveCronStoreOptions,
 ) {
+  // A plugin editing a loaded target must not replace unrelated jobs or newer runtime state.
+  if (opts?.previous) {
+    await saveCronJobsStoreChanges(storePath, opts.previous, store);
+    return;
+  }
   await saveCronJobsStore(storePath, store, opts);
 }

@@ -1,4 +1,3 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { maybePersistResolvedTelegramTarget } from "./target-writeback.js";
 
@@ -116,7 +115,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
 
     it("skips writeback when target is already numeric", async () => {
       await maybePersistResolvedTelegramTarget({
-        cfg: {} as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "-100123",
         resolvedChatId: "-100123",
         gatewayClientScopes: ["operator.admin"],
@@ -128,9 +128,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
 
     it("skips config and cron writeback for gateway callers missing operator.admin", async () => {
       await maybePersistResolvedTelegramTarget({
-        cfg: {
-          cron: { store: "/tmp/cron/jobs.json" },
-        } as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "t.me/mychannel",
         resolvedChatId: "-100123",
         gatewayClientScopes: ["operator.write"],
@@ -144,9 +143,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
 
     it("does not let internal writeback override non-admin gateway scopes", async () => {
       await maybePersistResolvedTelegramTarget({
-        cfg: {
-          cron: { store: "/tmp/cron/jobs.json" },
-        } as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "t.me/mychannel",
         resolvedChatId: "-100123",
         gatewayClientScopes: ["operator.write"],
@@ -161,9 +159,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
 
     it("skips config and cron writeback for gateway callers with an empty scope set", async () => {
       await maybePersistResolvedTelegramTarget({
-        cfg: {
-          cron: { store: "/tmp/cron/jobs.json" },
-        } as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "t.me/mychannel",
         resolvedChatId: "-100123",
         gatewayClientScopes: [],
@@ -177,9 +174,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
 
     it("skips config and cron writeback when gateway scopes are missing", async () => {
       await maybePersistResolvedTelegramTarget({
-        cfg: {
-          cron: { store: "/tmp/cron/jobs.json" },
-        } as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "t.me/mychannel",
         resolvedChatId: "-100123",
         gatewayClientScopes: undefined,
@@ -194,9 +190,12 @@ export function installMaybePersistResolvedTelegramTargetTests() {
     it("writes back for gateway callers with operator.admin", async () => {
       readConfigFileSnapshotForWrite.mockResolvedValue({
         snapshot: {
-          config: {
+          valid: true,
+          hash: "original",
+          runtimeConfig: {
             channels: {
               telegram: {
+                botToken: "fixture",
                 defaultTo: "t.me/mychannel",
               },
             },
@@ -210,9 +209,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       });
 
       await maybePersistResolvedTelegramTarget({
-        cfg: {
-          cron: { store: "/tmp/cron/jobs.json" },
-        } as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "t.me/mychannel",
         resolvedChatId: "-100123",
         gatewayClientScopes: ["operator.admin"],
@@ -220,14 +218,23 @@ export function installMaybePersistResolvedTelegramTargetTests() {
 
       expect(writeConfigFile).toHaveBeenCalledTimes(1);
       expect(saveCronStore).toHaveBeenCalledTimes(1);
+      expect(saveCronStore.mock.calls[0]?.[2]).toEqual({
+        previous: {
+          version: 1,
+          jobs: [{ id: "a", delivery: { channel: "telegram", to: "t.me/mychannel" } }],
+        },
+      });
     });
 
     it("writes back matching config and cron targets", async () => {
       readConfigFileSnapshotForWrite.mockResolvedValue({
         snapshot: {
-          config: {
+          valid: true,
+          hash: "original",
+          runtimeConfig: {
             channels: {
               telegram: {
+                botToken: "fixture",
                 defaultTo: "t.me/mychannel",
                 accounts: {
                   alerts: {
@@ -249,9 +256,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       });
 
       await maybePersistResolvedTelegramTarget({
-        cfg: {
-          cron: { store: "/tmp/cron/jobs.json" },
-        } as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "t.me/mychannel",
         resolvedChatId: "-100123",
         gatewayClientScopes: undefined,
@@ -283,9 +289,12 @@ export function installMaybePersistResolvedTelegramTargetTests() {
         );
         readConfigFileSnapshotForWrite.mockResolvedValue({
           snapshot: {
-            config: {
+            valid: true,
+            hash: "original",
+            runtimeConfig: {
               channels: {
                 telegram: {
+                  botToken: "fixture",
                   defaultTo: testCase.matchingTarget,
                   accounts: unmatchedAccounts,
                 },
@@ -303,7 +312,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
         });
 
         await maybePersistResolvedTelegramTarget({
-          cfg: {} as OpenClawConfig,
+          accountId: "default",
+          apiRoot: undefined,
           rawTarget: testCase.rawTarget,
           resolvedChatId: "-100123",
           gatewayClientScopes: undefined,
@@ -322,12 +332,108 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       },
     );
 
+    it.each(["switch", "removal", "loading the schedule"] as const)(
+      "leaves aliases untouched after a server change during %s",
+      async (stage) => {
+        const apiRoot = "https://example.org/a";
+        const defaultTo = "@mychannel:topic:77";
+        const work = { apiRoot, defaultTo };
+        const config = (accounts: Record<string, typeof work>) => {
+          const value = { channels: { telegram: { apiRoot, defaultTo, accounts } } };
+          return { snapshot: { config: value, runtimeConfig: value, valid: true, hash: "ready" } };
+        };
+        const switched = config({ work: { ...work, apiRoot: "https://example.org/b" } });
+        if (stage === "loading the schedule") {
+          readConfigFileSnapshotForWrite.mockResolvedValueOnce(config({ work }));
+        }
+        readConfigFileSnapshotForWrite.mockResolvedValue(
+          stage === "removal" ? config({}) : switched,
+        );
+        loadCronStore.mockResolvedValue({
+          version: 1,
+          jobs: [{ id: "a", delivery: { channel: "telegram", accountId: "work", to: defaultTo } }],
+        });
+
+        await maybePersistResolvedTelegramTarget({
+          accountId: "work",
+          apiRoot,
+          rawTarget: defaultTo,
+          resolvedChatId: "-100123",
+          gatewayClientScopes: ["operator.admin"],
+        });
+
+        expect(writeConfigFile).toHaveBeenCalledTimes(stage === "loading the schedule" ? 1 : 0);
+        expect(saveCronStore).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["inherited", "explicit"] as const)(
+      "keeps %s defaults and scheduled aliases local to their server",
+      async (mode) => {
+        const defaultTo = "@mychannel:topic:77";
+        const apiRoot = "https://example.org/a";
+        const config = {
+          channels: {
+            telegram: {
+              apiRoot,
+              defaultTo,
+              defaultAccount: "other",
+              accounts: {
+                work: { defaultTo },
+                peer: { apiRoot: "https://EXAMPLE.org:443/a/", defaultTo },
+                other: {
+                  apiRoot: "https://example.org/b",
+                  ...(mode === "explicit" ? { defaultTo } : {}),
+                },
+              },
+            },
+          },
+        };
+        readConfigFileSnapshotForWrite.mockResolvedValue({
+          snapshot: { config, runtimeConfig: config, valid: true, hash: "original" },
+          writeOptions: { expectedConfigPath: "openclaw.json" },
+        });
+        loadCronStore.mockResolvedValue({
+          version: 1,
+          jobs: [
+            { id: "a", delivery: { channel: "telegram", to: defaultTo } },
+            { id: "b", delivery: { channel: "telegram", accountId: "other", to: defaultTo } },
+          ],
+        });
+
+        await maybePersistResolvedTelegramTarget({
+          accountId: "work",
+          apiRoot,
+          rawTarget: defaultTo,
+          resolvedChatId: "-100123",
+          gatewayClientScopes: ["operator.admin"],
+        });
+
+        const written = requireWriteConfigCall()[0].channels?.telegram;
+        const resolved = "-100123:topic:77";
+        expect(written?.accounts?.work?.defaultTo).toBe(resolved);
+        expect(written?.accounts?.peer?.defaultTo).toBe(resolved);
+        expect(written?.accounts?.other?.defaultTo).toBe(
+          mode === "explicit" ? defaultTo : undefined,
+        );
+        expect(written?.defaultTo).toBe(mode === "explicit" ? resolved : defaultTo);
+        expect(saveCronStore).not.toHaveBeenCalled();
+        expect(replaceConfigFile).toHaveBeenCalledWith(
+          expect.objectContaining({ baseHash: "original" }),
+        );
+        expect(replaceConfigFile.mock.calls[0]?.[0]).not.toHaveProperty("snapshot");
+      },
+    );
+
     it("matches username targets case-insensitively", async () => {
       readConfigFileSnapshotForWrite.mockResolvedValue({
         snapshot: {
-          config: {
+          valid: true,
+          hash: "original",
+          runtimeConfig: {
             channels: {
               telegram: {
+                botToken: "fixture",
                 defaultTo: "https://t.me/mychannel",
               },
             },
@@ -341,7 +447,8 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       });
 
       await maybePersistResolvedTelegramTarget({
-        cfg: {} as OpenClawConfig,
+        accountId: "default",
+        apiRoot: undefined,
         rawTarget: "@MyChannel",
         resolvedChatId: "-100123",
         gatewayClientScopes: undefined,

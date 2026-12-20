@@ -122,7 +122,10 @@ function assertCronStoreChangesCurrent(
     if (
       (before &&
         current &&
-        resolveCronJobConfigRevision(current) !== resolveCronJobConfigRevision(before)) ||
+        // The definition revision excludes pending transfers. A stale edit must
+        // never restore a withdrawn offer or drop a new one.
+        (current.pendingOwnerProfileId !== before.pendingOwnerProfileId ||
+          resolveCronJobConfigRevision(current) !== resolveCronJobConfigRevision(before))) ||
       (after && before && !current) ||
       (after && !before && current && !opts?.preserveConcurrentAdds)
     ) {

@@ -8,8 +8,9 @@ import {
   resolveCronStorePathAsync,
   saveCronStore,
 } from "openclaw/plugin-sdk/cron-store-runtime";
-import { asObjectRecord } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./account-config.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { telegramMessagingTargetsMatch } from "./normalize.js";
 import {
   normalizeTelegramChatId,
@@ -36,48 +37,49 @@ function rewriteTargetIfMatch(params: {
   return params.resolvedTarget;
 }
 
-function replaceTelegramDefaultToTargets(params: {
-  cfg: OpenClawConfig;
-  sourceTarget: string;
-  resolvedTarget: string;
-}): boolean {
-  let changed = false;
-  const telegram = asObjectRecord(params.cfg.channels?.telegram);
-  if (!telegram) {
-    return changed;
+type ConfirmedTelegramAccount = { accountId: string; apiRoot: string | undefined };
+
+function resolveWritebackScope(cfg: OpenClawConfig, source: ConfirmedTelegramAccount) {
+  const telegram = cfg.channels?.telegram;
+  if (!telegram || !listTelegramAccountIds(cfg).includes(source.accountId)) {
+    return undefined;
+  }
+  const endpoint = telegramApiEndpointId(source.apiRoot);
+  const sameServer = (apiRoot?: string) => telegramApiEndpointId(apiRoot) === endpoint;
+  if (!sameServer(mergeTelegramAccountConfig(cfg, source.accountId).apiRoot)) {
+    return undefined;
   }
 
-  const maybeReplace = (holder: Record<string, unknown>) => {
-    const nextTarget = rewriteTargetIfMatch({
-      rawValue: holder.defaultTo,
-      sourceTarget: params.sourceTarget,
-      resolvedTarget: params.resolvedTarget,
-    });
-    if (!nextTarget) {
-      return;
-    }
-    holder.defaultTo = nextTarget;
-    changed = true;
-  };
-
-  maybeReplace(telegram);
-  for (const value of Object.values(asObjectRecord(telegram.accounts) ?? {})) {
-    const account = asObjectRecord(value);
-    if (account) {
-      maybeReplace(account);
+  // A shared default also routes accounts with their own server but no default.
+  // Scheduled delivery and failure alerts can reuse a target under another account.
+  const defaults = [];
+  let shared = sameServer(telegram.apiRoot);
+  let cron = shared;
+  for (const account of Object.values(telegram.accounts ?? {})) {
+    if (sameServer(account.apiRoot ?? telegram.apiRoot)) {
+      defaults.push(account);
+    } else {
+      cron = false;
+      if (account.defaultTo === undefined) {
+        shared = false;
+      }
     }
   }
-  return changed;
+  if (shared) {
+    defaults.push(telegram);
+  }
+  return { defaults, cron };
 }
 
-export async function maybePersistResolvedTelegramTarget(params: {
-  cfg: OpenClawConfig;
-  rawTarget: string;
-  resolvedChatId: string;
-  verbose?: boolean;
-  gatewayClientScopes?: readonly string[];
-  trustedInternalWriteback?: boolean;
-}): Promise<void> {
+export async function maybePersistResolvedTelegramTarget(
+  params: ConfirmedTelegramAccount & {
+    rawTarget: string;
+    resolvedChatId: string;
+    verbose?: boolean;
+    gatewayClientScopes?: readonly string[];
+    trustedInternalWriteback?: boolean;
+  },
+): Promise<void> {
   const raw = params.rawTarget.trim();
   if (!raw) {
     return;
@@ -101,16 +103,31 @@ export async function maybePersistResolvedTelegramTarget(params: {
 
   try {
     const { snapshot, writeOptions } = await readConfigFileSnapshotForWrite();
-    const nextConfig = structuredClone(snapshot.config ?? {});
-    const configChanged = replaceTelegramDefaultToTargets({
-      cfg: nextConfig,
-      sourceTarget,
-      resolvedTarget,
-    });
+    if (!snapshot.valid || !snapshot.hash) {
+      return;
+    }
+    const nextConfig = structuredClone(snapshot.runtimeConfig);
+    const scope = resolveWritebackScope(nextConfig, params);
+    if (!scope) {
+      return;
+    }
+    let configChanged = false;
+    for (const holder of scope.defaults) {
+      const nextTarget = rewriteTargetIfMatch({
+        rawValue: holder.defaultTo,
+        sourceTarget,
+        resolvedTarget,
+      });
+      if (nextTarget) {
+        holder.defaultTo = nextTarget;
+        configChanged = true;
+      }
+    }
     if (configChanged) {
+      // Let the config writer reread under lock and reject a concurrent edit, including an include.
       await replaceConfigFile({
         nextConfig,
-        snapshot,
+        baseHash: snapshot.hash,
         writeOptions,
         afterWrite: { mode: "auto" },
       });
@@ -126,7 +143,8 @@ export async function maybePersistResolvedTelegramTarget(params: {
 
   try {
     const storePath = await resolveCronStorePathAsync();
-    const store = await loadCronStore(storePath);
+    const previous = await loadCronStore(storePath);
+    const store = structuredClone(previous);
     let cronChanged = false;
     for (const job of store.jobs) {
       if (job.delivery?.channel !== "telegram") {
@@ -144,7 +162,12 @@ export async function maybePersistResolvedTelegramTarget(params: {
       cronChanged = true;
     }
     if (cronChanged) {
-      await saveCronStore(storePath, store);
+      // Config can change while loading the schedule, even after a successful default write.
+      const { snapshot } = await readConfigFileSnapshotForWrite();
+      if (!snapshot.valid || !resolveWritebackScope(snapshot.runtimeConfig, params)?.cron) {
+        return;
+      }
+      await saveCronStore(storePath, store, { previous });
       if (params.verbose) {
         writebackLogger.warn(`resolved Telegram cron delivery target ${raw} -> ${resolvedTarget}`);
       }

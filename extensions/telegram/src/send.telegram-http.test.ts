@@ -828,6 +828,24 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
+  it("delivers through an opaque client without assigning it a server for saved aliases", async () => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -100123, type: "supergroup" } : undefined;
+    await sendMessageTelegram("@fixture", "Hello", {
+      cfg,
+      api: {
+        getChat: bot.api.getChat.bind(bot.api),
+        sendMessage: bot.api.sendMessage.bind(bot.api),
+      },
+      gatewayClientScopes: ["operator.admin"],
+    });
+
+    expect(requests.map((request) => request.method)).toEqual(["getChat", "sendMessage"]);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it.each([77, 88])(
     "preserves a confirmed target when a receipt observer fails on topic %i",
     async (topic) => {

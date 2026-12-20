@@ -221,7 +221,7 @@ async function resolveChatId(
 }
 
 export async function resolveTelegramChatTarget(
-  context: Pick<TelegramApiContext, "cfg" | "api">,
+  context: Pick<TelegramApiContext, "account" | "api">,
   params: {
     lookupTarget: string;
     persistTarget: string;
@@ -229,6 +229,12 @@ export async function resolveTelegramChatTarget(
     gatewayClientScopes?: readonly string[];
   },
 ) {
+  // Capture the client that resolved the alias before any receipt observer can reload config.
+  // Custom URL builders and opaque overrides do not identify a production namespace.
+  const { accountId } = context.account;
+  const options = context.api.options;
+  const apiRoot = options?.apiRoot;
+  const canPersist = options && !options.buildUrl && options.environment !== "test";
   const chatId = await resolveChatId(params.lookupTarget, {
     api: context.api,
     verbose: params.verbose,
@@ -239,8 +245,12 @@ export async function resolveTelegramChatTarget(
   return {
     chatId,
     persist: () => {
+      if (!canPersist) {
+        return Promise.resolve();
+      }
       writeback ??= maybePersistResolvedTelegramTarget({
-        cfg: context.cfg,
+        accountId,
+        apiRoot,
         rawTarget: params.persistTarget,
         resolvedChatId: chatId,
         verbose: params.verbose,
