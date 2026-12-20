@@ -22,7 +22,10 @@ vi.mock("../setup-inference/setup-inference.js", () => ({
   verifySetupInference: async () => ({ ok: true }),
 }));
 // mock-isolation: pins the owner agent without a real config.
-vi.mock("../agents/agent-scope-config.js", () => ({ resolveAmbientOwnerAgentId: () => "main" }));
+vi.mock("../agents/agent-scope-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-scope-config.js")>()),
+  resolveAmbientOwnerAgentId: () => "main",
+}));
 // mock-isolation: the launch target is the input under test; never start a real TUI.
 vi.mock("../cli/run-main-launch-target.js", () => ({
   resolveBareRootLaunchTarget: async () => mocks.target,

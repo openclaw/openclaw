@@ -66,6 +66,8 @@ async function callHandler(
     ...options,
     req: { ...options.req, method, params },
     params,
+    // The payload is read here, not sent to the client, so ask for plain JSON values.
+    acceptsSerializedJson: false,
     respond: (ok, payload, error) => {
       frame ??= { ok, payload, error };
     },
