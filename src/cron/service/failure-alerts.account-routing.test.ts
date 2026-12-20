@@ -372,13 +372,32 @@ it.each([
 
 it("routes required delivery failure outside the failed topic", async () => {
   const { send, apply, drain } = routingFixture({
-    delivery: { ...primaryDelivery, bestEffort: false, failureDestination },
+    delivery: {
+      ...primaryDelivery,
+      bestEffort: false,
+      failureDestination: { channel: failureDestination.channel, to: failureDestination.to },
+    },
   });
   apply({
     status: "ok",
     deliveryAttempted: true,
     delivered: false,
     deliveryError: "topic closed",
+    delivery: {
+      intended: {
+        channel: primaryDelivery.channel,
+        to: primaryDelivery.to,
+        accountId: primaryDelivery.accountId,
+        threadId: 42,
+      },
+      resolved: {
+        ok: true,
+        channel: primaryDelivery.channel,
+        to: "19098680:topic:42",
+        accountId: primaryDelivery.accountId,
+        threadId: 42,
+      },
+    },
     startedAt: 1_000,
     endedAt: 2_000,
   });

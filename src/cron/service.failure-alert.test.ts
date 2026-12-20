@@ -925,6 +925,13 @@ describe("CronService failure alerts", () => {
       resolved: { ok: true, channel: "telegram", to: "-100123", accountId: "work" },
       alerts: 1,
     },
+    {
+      name: "matching last-channel selectors",
+      delivery: { channel: "last", to: "-100123" },
+      failureAlert: { channel: "last", to: "-100123", accountId: "bot" },
+      resolved: { ok: true, channel: "telegram", to: "-100123", accountId: "bot" },
+      alerts: 0,
+    },
   ])("routes delivery-failure alerts for $name", ({ delivery, failureAlert, alerts, resolved }) =>
     withAlerts(async ({ cron, addJob, runJob }) => {
       const job = await addJob("Topic report", {
