@@ -1,11 +1,11 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import { sql } from "kysely";
+import { sql, type SqlBool } from "kysely";
 import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   readRecentSessionTranscriptMessageEventsFromProjection,
   readSessionTranscriptBoundedMessageTailPageFromProjection,
@@ -13,10 +13,10 @@ import {
 } from "./session-accessor.sqlite-active-events-read.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import type {
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
   SessionTranscriptReadScope,
   TranscriptEvent,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import {
   getActiveTranscriptKysely,
@@ -120,7 +120,7 @@ type VisibleDeltaRange = { kept: number[]; start: number };
 
 export function readSessionTranscriptVisibleMessageDeltaCore(
   scope: SessionTranscriptReadScope,
-  limits: SessionTranscriptVisibleMessageDeltaLimits = {},
+  limits: VisibleMessageDeltaReadOptions = {},
   options?: Parameters<typeof withCurrentProjectionSnapshot>[2],
 ): SessionTranscriptVisibleMessageDeltaResult {
   const { maxMessages, maxBytes, start } = normalizeVisibleDeltaLimits(limits);
@@ -198,6 +198,7 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
         return reset(range.reason);
       }
       return readVisibleDeltaPage(projection, current, range, {
+        projection: limits.projection,
         endExclusive:
           transcriptFence?.beforeActiveMessagePosition ?? projection.state.activeMessageCount,
         maxBytes,
@@ -254,43 +255,48 @@ function readVisibleDeltaPage(
   projection: CurrentTranscriptProjection,
   cursor: VisibleMessageCursor,
   range: VisibleDeltaRange,
-  bounds: { endExclusive: number; maxBytes: number; maxMessages: number },
+  bounds: {
+    endExclusive: number;
+    maxBytes: number;
+    maxMessages: number;
+    projection?: VisibleMessageDeltaReadOptions["projection"];
+  },
 ): VisibleDeltaPage {
-  const positions: number[] = [];
-  let lastEventSeq = cursor.lastEventSeq;
+  const metadata = readVisibleDeltaMetadata(projection, range, bounds);
   let serializedBytes = 0;
-  let hasMore = false;
-  let requiredBytes: number | undefined;
-  for (const row of readVisibleDeltaMetadata(projection, range, bounds)) {
+  let selectedCount = 0;
+  for (const row of metadata) {
     if (
-      positions.length >= bounds.maxMessages ||
+      selectedCount >= bounds.maxMessages ||
       serializedBytes + row.serialized_bytes > bounds.maxBytes
     ) {
-      hasMore = true;
-      if (positions.length === 0) {
-        requiredBytes = row.serialized_bytes;
-      }
       break;
     }
     serializedBytes += row.serialized_bytes;
-    positions.push(row.message_position);
-    lastEventSeq = row.event_seq;
+    selectedCount += 1;
   }
-  const lastMessagePosition = positions.at(-1) ?? cursor.lastMessagePosition;
+  const selected = metadata.slice(0, selectedCount);
+  const lastSelected = selected.at(-1);
+  const lastEventSeq = lastSelected?.event_seq ?? cursor.lastEventSeq;
+  const lastMessagePosition = lastSelected?.message_position ?? cursor.lastMessagePosition;
+  const keptSelected = selected.filter((row) => row.message_position < range.start);
   const events =
-    positions.length === 0
+    selectedCount === 0
       ? []
       : readVisibleDeltaPayload(
           projection,
-          range.kept.length === 0
+          keptSelected.length === 0
             ? { start: range.start, endExclusive: lastMessagePosition + 1 }
-            : { positions },
+            : { positions: selected.map((row) => row.message_position) },
+          bounds.projection,
         );
+  const requiredBytes =
+    selectedCount === 0 && metadata[0] ? metadata[0].serialized_bytes : undefined;
   return {
     kind: "page",
     cursor: encodeVisibleMessageCursor({ ...cursor, lastEventSeq, lastMessagePosition }),
     events,
-    hasMore,
+    hasMore: selectedCount < metadata.length,
     ...(requiredBytes !== undefined ? { requiredBytes } : {}),
     serializedBytes,
   };
@@ -321,21 +327,34 @@ function readVisibleDeltaMetadata(
             ),
           ]),
         );
-  return iterateSqliteQuerySync(
+  return executeSqliteQuerySync(
     projection.database.db,
     selectMessageMetadata(selection).limit(limit),
-  );
+  ).rows;
 }
 
 function readVisibleDeltaPayload(
   projection: CurrentTranscriptProjection,
   selection: MessageRangeSelection,
+  purpose: VisibleMessageDeltaReadOptions["projection"],
 ): VisibleDeltaPage["events"] {
+  const rows = selectMessageRows(projection.database, projection.resolved.sessionId, selection);
+  const selected =
+    purpose === "touched-files" && !isPostgresSqlConnection(projection.database.db)
+      ? rows.where(
+          /* kysely-allow-raw: SQLite json_tree preserves duplicate message and role members that the first-value predicate cannot disambiguate. */
+          sql<SqlBool>`CASE WHEN event.event_json IS NULL AND event.event_zstd IS NOT NULL
+            AND event.navigation_type = 'message' AND event.navigation_valid = 1
+            AND event.message_role = 'toolResult' AND json_valid(event.navigation_json)
+            THEN (SELECT count(*) <> 1 OR max(atom) IS NOT 'toolResult'
+                  FROM json_tree(event.navigation_json, '$.navigation')
+                  WHERE fullkey = '$.navigation.message.role')
+            ELSE 1 END`,
+        )
+      : rows;
   return executeSqliteQuerySync(
     projection.database.db,
-    selectMessagePayload(
-      selectMessageRows(projection.database, projection.resolved.sessionId, selection),
-    )
+    selectMessagePayload(selected)
       .leftJoin("session_transcript_active_events as parent_active", (join) =>
         join
           .onRef("parent_active.session_id", "=", "active.session_id")

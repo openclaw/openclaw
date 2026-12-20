@@ -4,7 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.js";
@@ -27,6 +30,7 @@ import {
 } from "./session-accessor.sqlite-history-events.test-support.js";
 import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.test-support.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import { updateSqliteTranscriptEventJsonInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionTranscriptRuntimeScope } from "./session-accessor.types.js";
 import {
@@ -202,35 +206,83 @@ it.each(readers)("sizes %s without reading transcript overflow payloads", async 
   });
 });
 
-it("stops visible delta sizing at the first message beyond the byte budget", async () => {
+it("advances Files over compressed tool results without fetching their bodies", async () => {
   await withByteSizeScope(async (scope) => {
-    const events = [
-      messageEvent("first", null, "start"),
-      messageEvent("large", "first", "x".repeat(4096)),
-      messageEvent("next", "large", "continue"),
-      messageEvent("last", "next", "end"),
-    ];
-    await replaceTranscriptEvents(scope, events);
-    const counter = countMetadata(scope, "session_transcript_active_events", "message_position");
-    using _ = { [Symbol.dispose]: counter.restore };
-    const first = readVisible(scope, { maxBytes: eventBytes(events[0]) });
-    assert(first.kind === "page");
-    expect(first.events.map(({ event }) => event)).toEqual([events[0]]);
-    expect(first.hasMore).toBe(true);
-    expect(counter.rowCounts.metadata).toBe(2);
+    const result = messageEvent("result", null, "x".repeat(16384), "toolResult");
+    const move = messageEvent("move", "result", "move", "assistant");
+    const raw = messageEvent("raw", "move", "small", "toolResult");
+    await replaceTranscriptEvents(scope, [result, move, raw]);
+    const normal = readVisible(scope, { maxMessages: 1 });
+    assert(normal.kind === "page");
+    expect(normal.events.map(({ event }) => event)).toEqual([result]);
+    const files = { projection: "touched-files" } as const;
+    const size = eventBytes(result);
+    expect(readVisible(scope, { ...files, maxBytes: size - 1 })).toMatchObject(
+      page([], true, { requiredBytes: size, serializedBytes: 0 }),
+    );
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
+      ["payload"],
+      (sql) => (sql.includes("event_zstd") && sql.includes("message_position") ? "payload" : null),
+    );
+    using _ = { [Symbol.dispose]: reads.restore };
+    const projected = readVisible(scope, { ...files, maxBytes: size });
+    expect(reads.rowCounts.payload).toBe(0);
+    expect(projected).toEqual({ ...normal, events: [] });
+    assert(projected.kind === "page");
+    const next = readVisible(scope, { ...files, cursor: projected.cursor });
+    expect(next).toMatchObject(
+      page(
+        [
+          { event: move, parentId: "result", seq: 2 },
+          { event: raw, parentId: "move", seq: 3 },
+        ],
+        false,
+      ),
+    );
+    expect(reads.rowCounts.payload).toBe(2);
+    expect(readVisible(scope, { maxMessages: 1 })).toEqual(normal);
+    expect(reads.blobBytes.payload).toBeGreaterThan(0);
+  });
+});
 
-    const blocked = readVisible(scope, { cursor: first.cursor, maxBytes: 1 });
-    const requiredBytes = eventBytes(events[1]);
-    expect(blocked).toMatchObject({
-      ...page([], true, { requiredBytes, serializedBytes: 0 }),
-      cursor: first.cursor,
-    });
-    expect(counter.rowCounts.metadata).toBe(3);
-    const retry = readVisible(scope, { cursor: first.cursor, maxBytes: requiredBytes });
-    assert(retry.kind === "page");
-    expect(retry.events.map(({ event }) => event)).toEqual([events[1]]);
-    expect(retry).toMatchObject({ serializedBytes: requiredBytes, hasMore: true });
-    expect(counter.rowCounts.metadata).toBe(5);
+it("keeps assistant file moves when the first stored role says tool result", async () => {
+  await withByteSizeScope(async (scope) => {
+    const move = {
+      type: "message",
+      id: "move",
+      parentId: null,
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            name: "apply_patch",
+            arguments: { input: "*** Update File: old.txt\n*** Move to: new.txt" },
+          },
+        ],
+      },
+      padding: "x".repeat(16384),
+    };
+    await replaceTranscriptEvents(scope, [move]);
+    const original = readVisible(scope);
+    assert(original.kind === "page");
+    const seq = expectDefined(original.events[0], "move event").eventSeq;
+    for (const eventJson of [
+      JSON.stringify(move).replace('"role":', '"role":"toolResult","role":'),
+      JSON.stringify(move).replace('"message":', '"message":{"role":"toolResult"},"message":'),
+    ]) {
+      runOpenClawAgentWriteTransaction(
+        (database) =>
+          updateSqliteTranscriptEventJsonInTransaction(database, scope.sessionId, [
+            { seq, eventJson },
+          ]),
+        scope,
+      );
+      const files = readVisible(scope, { projection: "touched-files" });
+      expect(files).toEqual(readVisible(scope));
+      expect(files).toMatchObject(page([{ event: move }], false));
+    }
   });
 });
 
