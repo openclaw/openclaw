@@ -1,5 +1,5 @@
 diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
-index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..d622e106910f2f3bba84bc1636b8de60d6c4ace3 100644
+index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..df855575e699d155c31981515a70641aa257ea22 100644
 --- a/src/gateway/server.subagent-stop-followup.product.test.ts
 +++ b/src/gateway/server.subagent-stop-followup.product.test.ts
 @@ -0,0 +1,14 @@
@@ -19,7 +19,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..d622e106910f2f3bba84bc1636b8de60
 +import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 @@ -17,0 +32 @@ import {
 +  prepareSubagentRunsByRunIds,
-@@ -837,0 +853,774 @@ it("retires a yielded parent's wait without stopping its only interactive child"
+@@ -837,0 +853,784 @@ it("retires a yielded parent's wait without stopping its only interactive child"
 +
 +type BatchArm = "success" | "terminal-error" | "exact-stop";
 +const settleArms = ["terminal-error", "exact-stop"] as const;
@@ -443,6 +443,14 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..d622e106910f2f3bba84bc1636b8de60
 +          type End = { status: string; reason: string; owed: boolean; result: boolean; errorBound: boolean; confirmed: boolean };
 +          const ends: Array<End | undefined> = [];
 +          let consumedA = false;
++          // Requester consumption is recorded separately from completing A's wake.
++          // Only offer B's disposition after A has left the active wake cohort.
++          const aSettled = () => {
++            const a = member(0);
++            return a?.execution.status === "terminal" && a.endedReason === "subagent-complete" &&
++              a.delivery?.status === "delivered" && a.delivery.requesterDelivery?.state === "consumed" &&
++              a.requesterSettleWake === undefined && owedControllerInputs(pair[0].runId).length === 0;
++          };
 +          const wantsProof = [true,false];
 +          const proofAt = (i: number) => i === 0 ? proofs.A : proofs.B;
 +          const sound = () => {
@@ -565,11 +573,11 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..d622e106910f2f3bba84bc1636b8de60
 +              if (!ends[0] || ends[0].status !== "ok" || ends[0].reason !== "subagent-complete" ||
 +                  !(await fullResult(0,deadline))) { return undefined; }
 +              ends[0].result = true;
-+              if (!parentSawA || !consumedA) { return undefined; }
++              if (!parentSawA || !consumedA || !aSettled()) { return undefined; }
 +              const rows = await read(), initial = rows[0];
 +              if (!initial || rows.length !== 1 || initial.findings.length !== 1 || !initial.amber ||
 +                  initial.findings[0]!.run !== pair[0].runId || initial.findings[0]!.session !== pair[0].sessionKey ||
-+                  initial.findings[0]!.outcome !== "ok" || initial.blue || !open(1) ||
++                  initial.findings[0]!.outcome !== "ok" || initial.blue || !aSettled() || !open(1) ||
 +                  member(1)?.execution.status !== "running" || !owesRequesterCompletion(member(1)!)) { return undefined; }
 +              return initial;
 +            }, () => ends[0]?.status === "ok" && proofs.A.state !== "exact" ? "a_result_not_confirmed" : "a_consumed_b_outstanding");
@@ -577,7 +585,8 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..d622e106910f2f3bba84bc1636b8de60
 +            fact(initial.source === pair[0].sessionKey, "original_source_unwitnessed");
 +            const prefix = { physical:digest(physical), batch:ids.map(digest), generation, aEvent:digest(initial.id),
 +              accepted:pair.map((k)=>({run:digest(k.runId), session:digest(k.sessionKey)})),
-+              consumedA, parentSawA, bOpen:open(1), prepared:digest(JSON.stringify(preparedError)) };
++              consumedA, parentSawA, aSettled:aSettled(), bOpen:open(1), prepared:digest(JSON.stringify(preparedError)) };
++            fact(prefix.aSettled, "a_delivery_unsettled");
 +            fact(kind === "control" || verifiedControl.length === 64,"control_receipt");
 +            const decision = kind === "control" ? undefined : batchDecision(verifiedControl,digest(JSON.stringify(prefix)),history);
 +            const arm: BatchArm = decision?.chosen ?? "success";
@@ -585,6 +594,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..d622e106910f2f3bba84bc1636b8de60
 +            Object.assign(data, { prefix, arm, ...(decision ? {decision} : {}) });
 +            report.stage = "decision"; await save();
 +            requireProvider("B");
++            fact(aSettled(), "a_delivery_unsettled");
 +            fact(open(1) && member(1)?.execution.status === "running", "b_changed");
 +            if (arm === "success") { wantsProof[1] = true; success(1); }
 +            else if (arm === "terminal-error") {
