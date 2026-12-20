@@ -330,6 +330,39 @@ function observeEmptyColdSelection(beforeMs: number, databaseOptions = fixture.o
   }
 }
 
+it("keeps the last row limit when cold cleanup resumes and starts a new window at full size", async () => {
+  const store = await createSessionColdStorageFixture(state.statePath("resume-sweep.sqlite"));
+  const config = maintenanceConfig(store.scope.storePath);
+  const mutate = coldMutations.runColdMutation;
+  let resuming = false;
+  let resumedLimit: number | undefined;
+  let freshLimit: number | undefined;
+  vi.spyOn(coldMutations, "runColdMutation").mockImplementation(async (plan, ...rest) => {
+    if (plan.kind === "cold-sweep") {
+      if (plan.sessionId === historicalId && plan.afterSeq === undefined) {
+        if (!resuming) {
+          // Keep the index cleanup busy for the rest of this pass at five milliseconds per row.
+          return {
+            archivedTranscripts: 0,
+            externalizedTranscripts: 0,
+            restored: false,
+            sweep: { rows: plan.maxRows, elapsedMs: plan.maxRows * 5 },
+          };
+        }
+        resumedLimit ??= plan.maxRows;
+      } else if (plan.sessionId === currentId) {
+        freshLimit ??= plan.maxRows;
+      }
+    }
+    return mutate(plan, ...rest);
+  });
+  await expect(maintain(config)).resolves.toMatchObject({ archivedTranscripts: 1 });
+  resuming = true;
+  setTranscriptActivity(store.options, currentId);
+  await expect(maintain(config)).resolves.toMatchObject({ archivedTranscripts: 1 });
+  expect({ resumedLimit, freshLimit }).toEqual({ resumedLimit: 4, freshLimit: 256 });
+});
+
 it("skips logical-session protection on the next sweep after all old windows are archived", async () => {
   // Restoration keeps a per-store cooldown across database reopenings.
   const store = await createSessionColdStorageFixture(state.statePath("second-cold-sweep.sqlite"));

@@ -544,14 +544,17 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     this.onUpdateSidebarEntries?.(this.sidebarEntries.filter((entry) => entry !== serialized));
   }
 
+  // Selection refreshes owner options and snooze wakeups even outside the sessions view.
+  sessionPinZone(rows = this.selectedAgentSessionRows(this.getSessionNavigationState())) {
+    const keys = this.sidebarSnapshot ? undefined : savedSessionReferences(this.sidebarEntries);
+    return keys?.size === 0 ? undefined : this.reconciledSidebarZone(rows, keys);
+  }
+
   visibleSessionRowsInOrder = (): SidebarRecentSession[] => {
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
     const { visibleRows } = this.zonedVisibleSections(rows);
-    const keys = this.sidebarSnapshot ? undefined : savedSessionReferences(this.sidebarEntries);
-    if (keys?.size === 0) {
-      return visibleRows.slice();
-    }
-    return sidebarVisibleRowsInOrder(this.reconciledSidebarZone(rows, keys), visibleRows, this);
+    const zone = this.sessionPinZone(rows);
+    return zone ? sidebarVisibleRowsInOrder(zone, visibleRows, this) : visibleRows.slice();
   };
 
   protected visibleSessionTreeInOrder(): SidebarRecentSession[] {

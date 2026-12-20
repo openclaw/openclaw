@@ -92,6 +92,7 @@ export type ApplicationGatewayDeferredIntent = {
 export type ApplicationGateway = {
   readonly snapshot: ApplicationGatewaySnapshot;
   readonly readPresence?: () => readonly PresenceEntry[] | undefined;
+  readonly requestPresence?: () => void;
   readonly connection: ApplicationGatewayConnection;
   readonly connectionRevision: number;
   readonly eventLog: readonly EventLogEntry[];

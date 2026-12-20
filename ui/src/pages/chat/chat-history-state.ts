@@ -307,6 +307,11 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   );
 }
 
+export function getAcceptedChatHistorySessionId(state: ChatState) {
+  const sessionId = state.connected ? getAcceptedPaneHistory(state)?.sessionId : undefined;
+  return sessionId && sessionId === state.currentSessionId ? sessionId : undefined;
+}
+
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
