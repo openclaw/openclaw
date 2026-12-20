@@ -246,6 +246,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     () =>
       prepareEmbeddedAttemptSessionManager({
         ...sessionPreparation,
+        recordPrepWait: input.setup.recordPrepWait,
         transcriptPolicy,
         sessionTarget: sessionLock.ownedTranscriptWriteContext.sessionTarget,
         runAbortSignal,
@@ -268,7 +269,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
     const sessionPromptState = promptStateLease.state;
+    const rankingStartedAt = Date.now();
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
+    input.setup.recordPrepWait?.("history.usage-ranking", rankingStartedAt);
     return { prepared, sessionPromptState };
   });
   const [{ prepared: preparedSessionManager, sessionPromptState }, systemPrompt] =
@@ -499,7 +502,11 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const recordCurrentTurnImageFailure = (count: number) => {
     state.currentTurnImageFailureCount = Math.max(state.currentTurnImageFailureCount, count);
   };
+  const runtimePersistenceStartedAt = Date.now();
   await attempt.userTurnTranscriptRecorder?.waitForRuntimePersistence();
+  if (attempt.userTurnTranscriptRecorder) {
+    input.setup.recordPrepWait?.("stream-setup.user-turn-persistence", runtimePersistenceStartedAt);
+  }
   const boundary = await measureEmbeddedAgentPreparation(
     "attempt.history-boundary",
     () =>
@@ -513,6 +520,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,
+          recordPrepWait: input.setup.recordPrepWait,
           sessionManager,
           setActiveSessionSystemPrompt,
         }),
@@ -560,6 +568,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     onCurrentTurnImageFailure: recordCurrentTurnImageFailure,
     getPromptCacheRetention: () => transport.effectivePromptCacheRetention,
     getServerToolClearingEnabled: () => transport.serverToolClearingEnabled,
+    getSupportsNativeAudio: () => transport.supportsNativeAudio,
     toolResultPromptProjectionState,
     getSystemPrompt: () => state.systemPromptText,
     isOpenAIResponsesApi,

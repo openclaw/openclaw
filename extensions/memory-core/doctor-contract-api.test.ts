@@ -18,7 +18,6 @@ import {
 } from "./doctor-contract-api.test-support.js";
 import { runVectorKnnQuery } from "./src/memory/manager-search-knn.test-support.js";
 import { searchKeyword } from "./src/memory/manager-search.js";
-import { reportReview } from "./src/migration/doctor-memory-reports.js";
 import { resetMemoryCoreStateForTests } from "./src/test-helpers.js";
 
 function hostEvent(query: string, timestamp = "2026-07-01T00:00:00.000Z") {
@@ -402,7 +401,7 @@ describe("memory-core doctor dreaming migration", () => {
   const expectEventQueries = (queries: string[], limit?: number) =>
     expect(readEvents(limit)).resolves.toMatchObject(queries.map((query) => ({ query })));
 
-  it("keeps literal recall queries and offers corroborated reports once from a mixed log", async () => {
+  it("keeps literal recall queries when skipping retired events in a mixed log", async () => {
     const alias = path.join(rootDir, "workspace-link");
     await fs.symlink(workspaceDir, alias, "junction");
     const aliased = () => migrationParams(workspaceConfig({ id: "main", workspace: alias }));
@@ -410,14 +409,6 @@ describe("memory-core doctor dreaming migration", () => {
     const relative = "memory/dreaming/light/2026-01-01.md";
     const reportPath = path.join(alias, relative);
     const inlinePath = path.join(alias, "memory/2026-01-01.md");
-    await fs.mkdir(path.dirname(reportPath), { recursive: true });
-    await fs.writeFile(reportPath, "# Light Sleep\n\n- generated\n");
-    await fs.writeFile(
-      inlinePath,
-      "## Light Sleep\n<!-- openclaw:dreaming:light:start -->\n- generated\n<!-- openclaw:dreaming:light:end -->\n",
-    );
-    const written = Date.parse("2026-01-01T00:00:00.002Z") / 1000;
-    await fs.utimes(reportPath, written, written);
     const completion = {
       type: "memory.dream.completed",
       timestamp: "2026-01-01T00:00:00Z",
@@ -440,12 +431,7 @@ describe("memory-core doctor dreaming migration", () => {
     expect(await fs.readFile(eventPath, "utf8")).toBe(raw);
     expect((await importMixed()).warnings).toEqual([]);
     await expectEventQueries([recall.query]);
-    const review = reportReview(alias, context());
-    const pending = await review.pending();
-    expect([...pending.keys()]).toEqual([relative]);
-    await review.settle(relative, pending.get(relative)!);
     await importMixed();
-    expect(await review.pending()).toEqual(new Map());
     expect(await fs.readFile(`${eventPath}.migrated`, "utf8")).toBe(raw);
     await expectEventQueries([recall.query]);
   });

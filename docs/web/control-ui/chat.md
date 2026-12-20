@@ -95,7 +95,7 @@ The worker prefers MP4 when the browser's H.264 (and AAC, for audio) encoders ar
 Highlight text in a message to attach it to a message:
 
 - **Add to chat** stages the passage with an optional comment in the main composer. Enter saves; Shift+Enter adds a line. Saving does not send.
-- **Ask in side chat** stages it in [Side chat](#side-chat). With the Home agent sidebar open beside another chat, this becomes **Add to Home agent**.
+- **Ask in side chat** opens [Side chat](#side-chat) with the passage quoted. With the Home agent sidebar open beside another chat, this becomes **Add to Home agent**.
 - **New session** opens the launcher with the passage attached; starting the session sends it as a quote with a link back to its source.
 
 Click a saved comment's marker to edit or delete it; the comment count offers **Remove all comments** (not undoable). Sent passages appear as quotes followed by your comment.
@@ -140,9 +140,17 @@ The Context panel shows remaining space and reserve when a prompt budget is know
 
 When the provider reports a prompt cache lifetime, the Usage table shows **Prompt cache**: `warm for 2:30`, `warm until 2:31 PM` (over five minutes left), `expired`, or `—` during a run. `/usage` reports the same.
 
+### Send a recording
+
+Turn on **Settings → Labs → Audio recordings** (off by default). In Chat or New Session, click the microphone and speak. Select **Send** while recording to send the clip, or click the microphone again to stop and review it first. You can play or remove the clip before sending. **Escape** cancels recording. Recordings in one message share a 16 MiB limit. Recording stops sooner if you reach the attachment limit.
+
+Use the Gateway’s built-in runtime with a model whose Responses endpoint accepts audio input. Remote workers, CLI backends and plugin runtimes cannot forward recordings. The model receives the WAV file and any text you type, not a transcript. Chat shows the waveform and, when available, a transcript below it. **Settings → Talk → Voice notes** selects the transcriber. **Automatic** uses a ready local Talk transcriber that can also transcribe files. If none is available, you can still send and play the clip. When OpenClaw resends conversation history, it includes the newest recordings that fit in 16 MiB, starting with the current message. It marks older clips that do not fit as omitted rather than sending their captions.
+
+To use the microphone for editable text instead, turn **Audio recordings** off.
+
 ### Voice dictation
 
-Click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
+With **Audio recordings** off, click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
 
 If the connection drops while dictating in an existing chat, the Gateway can finish transcribing received audio. Reopen the conversation in the same browser and account to recover the text into the composer. The Gateway holds it in memory for up to 30 minutes; it does not survive a Gateway restart. Recovery never sends a message.
 
@@ -205,7 +213,7 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 - A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
 - When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
 - Error banners offer **Copy error** and, when useful, **Details**.
-- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. **Copy message text** copies your submitted text (not files) without sending it.
+- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. Use **Copy as markdown** on your message to copy the text without resending it.
 - If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
 - Retained partial replies from an aborted, timed-out, or canceled run show **Interrupted**. If a reply cannot be saved, stopping still succeeds with a save warning; copy any text you want to keep.
 - Archived sessions stay readable; unarchive to continue.
@@ -345,15 +353,15 @@ Omit `channel` and `target` to reply to the current conversation. ClawHub suppli
 
 ## Side chat
 
-Side chat answers questions about the selected session and its project without entering or interrupting the main run. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side` (optionally followed by a question) in the main composer.
+Side chat lets you ask a question beside the current conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question after either command to send it in Side chat.
 
-- Each question is a read-only fork of the session, like [`/btw`](/tools/btw): the session's model, system prompt, tools, and the history the model currently sees (after compaction, a summary plus recent messages), so it reuses the session's prompt cache. Earlier questions in the thread ride along as reference text. It never enters `chat.history`.
-- Read-only tools (file reads, session history, web reads) run only when you could run the session's main chat yourself; viewers and invited participants get answers from the conversation alone. Sessions on a native runtime, such as Codex, answer without tools, because their own tools cannot be limited to reads.
-- Side chat needs at least one saved message in the session. Send one in the main chat, then ask again.
-- Each person has a private thread per session; connections without a personal identity (such as a shared Gateway token) share one. Threads live in Gateway memory and are cleared by **Clear side chat**, closing the desktop tab, a Gateway restart, idle expiry, or resetting or deleting the session.
-- The Control UI keeps the latest 24 turns. Longer answers are shortened to fit 48 KiB per exchange, and older exchanges drop out of the thread once all of them together pass 48 KiB, so follow-ups can only refer to what is still there. Each connection can ask 4 questions a minute, and the Gateway 12; extra questions are refused with a retry time. After a minute, it shows **Still waiting for an answer**; each question has a five-minute limit. **Stop side chat answer** stops just that question.
-- Its toolbar attaches images, suggests emoji, dictates, and picks a model for Side chat only. **Default** is the session's model; another model answers without the session's cached prefix, so the first question costs more. Effort and speed follow the session. An image needs an image-capable model; otherwise Side chat refuses and points at the picker.
-- Runtimes that cannot fork a chat (CLI backends without fork support) refuse with a message that points at the model picker.
+Select a passage and choose **Ask in side chat**. Add a comment and press Enter or click the send arrow to send the quote and comment together. Leave the comment blank and press Enter to type below the quote in the Side chat composer. Nothing is sent until you submit that draft.
+
+Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and doesn't receive your question or the reply.
+
+The pane header shows **Side chat** followed by the conversation title when available. Select **Show context** to read the earlier messages or **Hide context** to collapse them again. Hiding messages doesn't change what the agent can see.
+
+Side chat has the usual permissions and model controls. Closing the pane leaves the conversation in the sidebar. Archive it when you're done. On narrow screens, only the active pane appears.
 
 ### Session headline
 

@@ -637,7 +637,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           '- YouTube: `[embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Video" /]` (no widget needed).',
         ],
         "## Control UI Side Chat",
-        `The operator has a read-only Side chat for status and explanations, so do not spend main-thread turns${hasSessionsSpawn ? " or subagents (`sessions_spawn` is for delegated deliverables)" : ""} on status summaries or re-explaining recent work.`,
+        "Side chat opens a separate fork with normal session permissions. It does not interrupt the original conversation or automatically send replies back.",
       ],
     messaging: () =>
       buildMessagingSection({

@@ -67,8 +67,11 @@ export async function runEmbeddedAttemptExecutionPhase(
 
   const idleTimeoutTriggerRef: { current?: (error: Error) => void } = {};
   const toolBoundaryRef: { current?: () => boolean } = {};
+  const streamGuardStartedAt = Date.now();
   const {
     normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
+    startProviderRequestPreparation,
     onModelRequest,
     onModelUsage,
     getPromptCacheObservation,
@@ -85,6 +88,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     },
     diagnosticOwner,
   });
+  input.setup.recordPrepWait?.("stream-setup.stream-guard-install", streamGuardStartedAt);
   input.setup.prepStages.mark("stream-setup");
   input.setup.emitPrepStageSummary("stream-ready");
 
@@ -155,6 +159,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
+    supportsNativeAudio: sessionRuntime.transport.supportsNativeAudio,
     toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
@@ -225,6 +230,8 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStreamRuntime = {
     abortable,
     normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
+    startProviderRequestPreparation,
     cache: {
       onModelRequest,
       getObservation: getPromptCacheObservation,

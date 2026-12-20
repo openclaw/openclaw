@@ -1,6 +1,7 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
 import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
@@ -159,6 +160,7 @@ export function startGatewayMaintenanceTimers(params: {
         stores: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
         storeIndex: number;
         cursor?: string;
+        retriedPreservation?: boolean;
         archived: number;
       }
     | undefined;
@@ -414,11 +416,22 @@ export function startGatewayMaintenanceTimers(params: {
             if (scheduler.signal.aborted) {
               return;
             }
+            if (
+              !sweep.retriedPreservation &&
+              error instanceof SqliteSessionMutationConflictError &&
+              (error.operationLabel === "personal session pins changed" ||
+                error.operationLabel === "unfinished GitHub publications changed")
+            ) {
+              // Re-read this page with fresh protection checks on the next admitted tick.
+              sweep.retriedPreservation = true;
+              return;
+            }
             sweep.cursor = undefined;
             params.logHealth.error(
               "Subagent archive maintenance deferred a store: " + formatError(error),
             );
           }
+          sweep.retriedPreservation = false;
           if (sweep.cursor === undefined) {
             sweep.storeIndex += 1;
           }

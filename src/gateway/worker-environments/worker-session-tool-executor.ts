@@ -86,6 +86,82 @@ type WorkerGatewayToolsDependencies = {
   prepareTools?: (adapters: AnyAgentTool[]) => AnyAgentTool[] | Promise<AnyAgentTool[]>;
 };
 
+/**
+ * Places a child session on its parent's exact profile: joins an initial placement already in
+ * flight, otherwise dispatches the child with the parent's provider and profile snapshot. Returns
+ * the check that the child is active on a matching environment.
+ */
+export async function placeChildOnParentProfile(
+  params: Pick<
+    WorkerGatewayToolsDependencies,
+    "placements" | "environments" | "dispatchChild" | "waitForInitialPlacement"
+  >,
+  child: {
+    sessionId: string;
+    sessionKey: string;
+    agentId: string;
+    sourceEnvironment: NonNullable<ReturnType<WorkerEnvironmentService["get"]>>;
+    assertSource: () => void;
+    signal?: AbortSignal;
+  },
+): Promise<() => void> {
+  const { sourceEnvironment } = child;
+  const assertActiveChildPlacement = () => {
+    const placement = params.placements.get(child.sessionId);
+    if (placement?.state !== "active" || placement.sessionKey !== child.sessionKey) {
+      throw new Error("Cloud child placement did not become active");
+    }
+    const environment = params.environments.get(placement.environmentId);
+    if (
+      environment?.state !== "attached" ||
+      environment.ownerEpoch !== placement.activeOwnerEpoch ||
+      environment.attachedSessionIds.length !== 1 ||
+      environment.attachedSessionIds[0] !== child.sessionId ||
+      environment.profileId !== sourceEnvironment.profileId ||
+      environment.providerId !== sourceEnvironment.providerId ||
+      !isDeepStrictEqual(environment.profileSnapshot, sourceEnvironment.profileSnapshot)
+    ) {
+      throw new Error("Cloud child placement does not match its parent profile");
+    }
+  };
+  const childPlacement = await params.placements.getAsync(child.sessionId);
+  child.assertSource();
+  if (childPlacement?.state !== "active") {
+    try {
+      if (
+        childPlacement &&
+        ["requested", "provisioning", "syncing", "starting"].includes(childPlacement.state)
+      ) {
+        await params.waitForInitialPlacement(childPlacement, child.signal);
+      } else {
+        await params.dispatchChild(
+          {
+            sessionId: child.sessionId,
+            sessionKey: child.sessionKey,
+            agentId: child.agentId,
+            profileId: sourceEnvironment.profileId,
+            executionMode: "remote-exec",
+            inheritedProfile: {
+              providerId: sourceEnvironment.providerId,
+              profileSnapshot: sourceEnvironment.profileSnapshot,
+            },
+          },
+          undefined,
+          child.assertSource,
+        );
+      }
+    } catch (error) {
+      try {
+        assertActiveChildPlacement();
+      } catch {
+        throw new WorkerSessionToolOutcomeUnknownError(error);
+      }
+    }
+  }
+  assertActiveChildPlacement();
+  return assertActiveChildPlacement;
+}
+
 export function createWorkerSessionToolExecutor(
   params: WorkerGatewayToolsDependencies,
   definitions: Record<WorkerSessionToolRequest["toolName"], AnyAgentTool>,
@@ -221,6 +297,10 @@ export function createWorkerSessionToolExecutor(
           key: operation.childSessionKey,
         };
         delete createParams.task;
+        if (source.entry.deviceFolder) {
+          delete createParams.worktree;
+          createParams.deviceFolder = { ...source.entry.deviceFolder };
+        }
         creationAttempted = true;
         try {
           createResponse = await callInProcessGatewayToolWithCreation(
@@ -285,63 +365,14 @@ export function createWorkerSessionToolExecutor(
           ...(operation.signal ? { signal: operation.signal } : {}),
           run: async () => {
             await assertChild();
-            const assertActiveChildPlacement = () => {
-              const placement = params.placements.get(childSessionId);
-              if (
-                placement?.state !== "active" ||
-                placement.sessionKey !== operation.childSessionKey
-              ) {
-                throw new Error("Cloud child placement did not become active");
-              }
-              const environment = params.environments.get(placement.environmentId);
-              if (
-                environment?.state !== "attached" ||
-                environment.ownerEpoch !== placement.activeOwnerEpoch ||
-                environment.attachedSessionIds.length !== 1 ||
-                environment.attachedSessionIds[0] !== childSessionId ||
-                environment.profileId !== sourceEnvironment.profileId ||
-                environment.providerId !== sourceEnvironment.providerId ||
-                !isDeepStrictEqual(environment.profileSnapshot, sourceEnvironment.profileSnapshot)
-              ) {
-                throw new Error("Cloud child placement does not match its parent profile");
-              }
-            };
-            const childPlacement = await params.placements.getAsync(childSessionId);
-            assertSource();
-            if (childPlacement?.state !== "active") {
-              try {
-                if (
-                  childPlacement &&
-                  ["requested", "provisioning", "syncing", "starting"].includes(
-                    childPlacement.state,
-                  )
-                ) {
-                  await params.waitForInitialPlacement(childPlacement, operation.signal);
-                } else {
-                  await params.dispatchChild(
-                    {
-                      sessionId: childSessionId,
-                      sessionKey: operation.childSessionKey,
-                      agentId: targetAgentId,
-                      profileId: sourceEnvironment.profileId,
-                      executionMode: "worker-turn",
-                      inheritedProfile: {
-                        providerId: sourceEnvironment.providerId,
-                        profileSnapshot: sourceEnvironment.profileSnapshot,
-                      },
-                    },
-                    undefined,
-                    assertSource,
-                  );
-                }
-              } catch (error) {
-                try {
-                  assertActiveChildPlacement();
-                } catch {
-                  throw new WorkerSessionToolOutcomeUnknownError(error);
-                }
-              }
-            }
+            const assertActiveChildPlacement = await placeChildOnParentProfile(params, {
+              sessionId: childSessionId,
+              sessionKey: operation.childSessionKey,
+              agentId: targetAgentId,
+              sourceEnvironment,
+              assertSource,
+              signal: operation.signal,
+            });
             assertActiveChildPlacement();
             assertSource();
             await assertChild();

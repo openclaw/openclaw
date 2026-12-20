@@ -7,6 +7,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   selectConfiguredAgentDatabaseOwner,
   resolveConfiguredAgentDatabaseCandidatePaths,
+  resolveConfiguredAgentDatabaseCandidates,
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -56,7 +57,6 @@ import {
   OpenClawDatabaseSchemaPreflightError,
 } from "./openclaw-database-preflight.messages.js";
 import type {
-  AgentDatabasePreflightStats,
   IndeterminateOpenClawDatabase,
   OpenClawDatabaseSchemaPreflight,
   OpenClawDatabasePreflightOptions,
@@ -117,10 +117,7 @@ export async function assertOpenClawDatabasesReady(
         ? {
             agentAdmissionConfig: options.config,
             configuredAgentDatabaseTargets: [],
-            configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
-              options.config,
-              { env: options.env },
-            ),
+            ...resolveConfiguredAgentDatabaseCandidates(options.config, { env: options.env }),
           }
         : {}),
       ...(options.operation === "gateway-startup"
@@ -210,7 +207,6 @@ export async function preflightOpenClawDatabaseSchemas(
   purpose: AgentDeletionJournalPurpose = "maintenance",
 ): Promise<OpenClawDatabaseSchemaPreflight> {
   const startedAt = performance.now();
-  const stateMetrics: Partial<AgentDatabasePreflightStats> = {};
   const options = isArtifactPreservingStateRead("agent")
     ? { ...inputOptions, preserveSourceArtifacts: true }
     : inputOptions;
@@ -400,7 +396,6 @@ export async function preflightOpenClawDatabaseSchemas(
           throw new Error("Missing state schema inspection result");
         }
         Object.assign(result, inspection.schemas);
-        Object.assign(stateMetrics, inspection.startupMetrics);
         stateInspectionErrors.push(...inspection.inspectionErrors);
         inspection.schemas.indeterminate.forEach((row, index) => {
           const error = inspection.inspectionErrors[index];
@@ -677,6 +672,10 @@ export async function preflightOpenClawDatabaseSchemas(
             foundVersion: agentVersion,
             supportedVersion: supportedVersions.agent,
             ...(writerAppVersion ? { writerAppVersion } : {}),
+            ...(schemaInspection.minReader !== undefined &&
+            schemaInspection.minReader < agentVersion
+              ? { readerFloor: schemaInspection.minReader }
+              : {}),
           } as const;
           if (
             !admissionTargets ||
@@ -775,7 +774,6 @@ export async function preflightOpenClawDatabaseSchemas(
   stats.schemaProcessCount += prestartedReader?.processCount ?? 0;
   options.onAgentInspection?.({
     ...stats,
-    ...stateMetrics,
     statePreflightMs: agentStartedAt - startedAt,
     agentPreflightMs: performance.now() - agentStartedAt,
   });

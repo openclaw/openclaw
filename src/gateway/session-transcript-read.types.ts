@@ -96,7 +96,8 @@ export type SessionTranscriptSourceCursor = {
 } & ({ kind: "kept" | "active" | "off-path" } | { kind: "archive"; path: string; source: string });
 
 export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & {
-  mode: "page";
+  /** A probe returns only positive candidates. Missing IDs require an ordinary page read. */
+  mode: "page" | "probe-active-ids";
   includeOffPathMessages?: boolean;
   messageIds?: readonly string[];
   cursor?: SessionTranscriptSourceCursor;
@@ -167,6 +168,7 @@ export type SessionTranscriptVisitor = {
   visitSessionMessagesAsync(
     scope: SessionTranscriptReadScope,
     visit: (message: unknown, seq: number) => void,
+    isDone?: () => boolean,
   ): Promise<number>;
 };
 

@@ -358,7 +358,7 @@ Cards preserve included text without secret masking and never fetch Git or GitHu
 data; missing facts are omitted. Unavailable sessions use the generic OpenClaw card.
 Preview images may remain cached by a recipient for five minutes after revocation.
 
-An enabled [published-session card plugin](/plugins/sdk-overview/events-and-hooks#published-session-cards) can provide a video and matching poster. HTTPS public links advertise an X Player Card and Open Graph video when the plugin has a clip ready. Image-only clients can use the poster. Unpublishing the session closes the player and its media URLs.
+An enabled [published-session card plugin](/plugins/sdk-overview/events-and-hooks#published-session-cards) can provide a video and matching poster. HTTPS public links advertise an X Player Card and Open Graph video when the plugin has a clip ready. The public reader and the embedded player start the clip muted when the browser allows it. Visitors who prefer reduced motion or use data saving can press Play. Image-only clients can use the poster. Unpublishing the session closes the player and its media URLs.
 
 ### Public session card appearance
 

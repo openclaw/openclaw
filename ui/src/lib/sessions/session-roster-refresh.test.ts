@@ -2,10 +2,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createGatewayHarness, sessionsResult } from "./session-capability.test-support.ts";
 import {
@@ -74,6 +74,35 @@ describe("session roster refresh", () => {
       );
       await advance(5000);
       expect((mode === "managed" ? listRows(managed) : rows())?.[0]?.key).toBe(worker.key);
+    },
+  );
+
+  it("settles a rejected paged refresh without a subscriber", async () => {
+    const { sessions } = rosterFixture(vi.fn().mockRejectedValue(new Error("Read failed")));
+    const query = { archivedFilter: "all" as const, limit: 1, pageSize: 1 };
+    await sessions.refreshList({ ...query, force: true });
+    expect(sessions.listSnapshot(query)).toMatchObject({ loading: false, error: "Read failed" });
+  });
+
+  it.each([true, false])(
+    "retries the failed operation without mixing pages (replacement=%s)",
+    async (replacement) => {
+      const query = { agentId: "main", archivedFilter: "all" as const, limit: 1 };
+      const request = vi.fn().mockResolvedValue(rosterPage(resultFor("main", 1).sessions, 2, 1));
+      const { sessions, watch, listRows } = rosterFixture(request);
+      watch(query);
+      await sessions.refreshList({ ...query, force: true });
+      request.mockRejectedValueOnce(new Error("Fixture refresh failed"));
+      await sessions.refreshList({ ...query, append: !replacement, force: replacement });
+      expect(sessions.listSnapshot(query).error).toBe("Fixture refresh failed");
+      const last = { key: "agent:main:last", kind: "direct" as const };
+      request.mockResolvedValue({ ...sessionsResult([last], 2), hasMore: false, nextOffset: null });
+      await sessions.refreshList({ ...query, append: true });
+      expect(request.mock.lastCall?.[1]?.offset).toBe(replacement ? undefined : 1);
+      expect(listRows(query)?.map((row) => row.key)).toEqual(
+        replacement ? [last.key] : ["agent:main:main", last.key],
+      );
+      expect(sessions.listSnapshot(query).error).toBeNull();
     },
   );
 
@@ -149,9 +178,7 @@ describe("session roster refresh", () => {
     "keeps the %s startup retry alive past three minutes and cancels it on disposal",
     async (owner) => {
       vi.useFakeTimers();
-      const pending = new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Agent is preparing its database",
+      const pending = gatewayRequestError("UNAVAILABLE", "Agent is preparing its database", {
         retryable: true,
         retryAfterMs: 7_000,
         details: { code: "agent-database-inspection-pending", agentId: "main" },
@@ -195,9 +222,7 @@ describe("session roster refresh", () => {
         async (method) => {
           if (method === "sessions.subscribe") {
             if (++subscriptions === 1 && recover) {
-              throw new GatewayRequestError({
-                code: "UNAVAILABLE",
-                message: "observer unavailable",
+              throw gatewayRequestError("UNAVAILABLE", "observer unavailable", {
                 retryable: true,
                 retryAfterMs: 100,
               });

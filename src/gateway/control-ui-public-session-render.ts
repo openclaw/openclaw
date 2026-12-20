@@ -19,6 +19,10 @@ import {
 import { publicSessionTitle } from "./control-ui-public-session-card-input.js";
 import { PUBLIC_SESSION_LOCALES } from "./control-ui-public-session-locales.js";
 import {
+  PUBLIC_SESSION_PREVIEW_START_SCRIPT,
+  publicSessionPreviewPath,
+} from "./control-ui-public-session-preview.js";
+import {
   projectPublicSessionItems,
   publicSessionLinkHref,
 } from "./control-ui-public-session-project.js";
@@ -70,6 +74,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     }
   }
   localize(document);syncTitle();
+  ${PUBLIC_SESSION_PREVIEW_START_SCRIPT}
   const link=document.getElementById("session-login");
   function hasClientCredential(){
     if(link?.dataset.gatewayPath===undefined)return false;
@@ -184,11 +189,15 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     if(!previous||!incoming)return false;
     const oldRows=[...previous.children],newRows=[...incoming.children];
     const keyed=rows=>rows.every(row=>row.dataset.publicItem&&row.dataset.publicRevision)&&new Set(rows.map(row=>row.dataset.publicItem)).size===rows.length;
-    if(!keyed(oldRows)||!keyed(newRows))return false;
     const oldByKey=new Map(oldRows.map(row=>[row.dataset.publicItem,row]));
     const kept=new Map(newRows.filter(row=>oldByKey.get(row.dataset.publicItem)?.dataset.publicRevision===row.dataset.publicRevision).map(row=>[row.dataset.publicItem,oldByKey.get(row.dataset.publicItem)]));
     const keptOrder=oldRows.filter(row=>kept.has(row.dataset.publicItem));
-    if([...kept.values()].some((row,index)=>row!==keptOrder[index]))return false;
+    if(!keyed(oldRows)||!keyed(newRows)||[...kept.values()].some((row,index)=>row!==keptOrder[index])){
+      // An empty or ambiguous transcript can be rebuilt without interrupting its unchanged preview.
+      const preview=kept.get("preview");
+      if(!preview)return false;
+      kept.clear();kept.set("preview",preview);
+    }
     // Never detach a retained row: moving an iframe destroys its browsing context.
     for(const node of [...previous.childNodes])if(kept.get(node.dataset?.publicItem)!==node)node.remove();
     let cursor=previous.firstChild;
@@ -256,7 +265,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
 })();`;
 
 const ENTRY_SCRIPT_HASH = createHash("sha256").update(PUBLIC_SESSION_ENTRY_SCRIPT).digest("base64");
-export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
+export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 
 const MAX_ITEMS = 51;
 const MAX_MESSAGE_CHARS = 32_768;
@@ -355,7 +364,7 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 .reader-main{margin-inline-start:336px}.reader .page{width:min(720px,calc(100% - 40px));margin:0 auto;padding:28px 0 104px}.reader .article-head{display:none;margin-bottom:36px;padding:0;border:0}.reader .article-head h1{margin:0 0 8px;color:var(--text-strong);font-size:26px;font-weight:600;line-height:1.18;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}
 
 .session-indicator{flex:none;width:18px;height:18px;display:grid;place-items:center}.session-indicator::before{box-sizing:border-box;content:"";width:18px;height:18px;border-radius:50%;background:var(--reader-ghost)}.reader[data-public-refresh=true]:not([data-public-delayed]) .session-indicator::before{width:13px;height:13px;background:transparent;border:2px solid color-mix(in srgb,var(--accent) 22%,transparent);border-top-color:var(--accent);animation:reader-spin .9s linear infinite}@keyframes reader-spin{to{rotate:360deg}}@media(prefers-reduced-motion:reduce){.reader .session-indicator::before{animation:none!important}}
-.transcript{display:flex;flex-direction:column;gap:22px}.user{display:flex;justify-content:flex-end}.user .content{max-width:min(80%,560px);padding:10px 15px;border-radius:calc(20px * var(--reader-radius));background:var(--bubble);color:var(--text-strong);font-size:15px}.assistant{position:relative}.avatar{position:absolute;top:0;inset-inline-start:-42px;width:28px;height:28px}.avatar .mark{display:block;width:100%;height:100%}
+.transcript{display:flex;flex-direction:column;gap:22px}.transcript>video{display:block;width:100%;height:auto;max-height:45svh;object-fit:contain;background:#000;border-radius:calc(12px * var(--reader-radius))}.user{display:flex;justify-content:flex-end}.user .content{max-width:min(80%,560px);padding:10px 15px;border-radius:calc(20px * var(--reader-radius));background:var(--bubble);color:var(--text-strong);font-size:15px}.assistant{position:relative}.avatar{position:absolute;top:0;inset-inline-start:-42px;width:28px;height:28px}.avatar .mark{display:block;width:100%;height:100%}
 .content{min-width:0;font-size:15.5px;line-height:1.65;overflow-wrap:anywhere;color:var(--text);-webkit-font-smoothing:auto}.content>:first-child{margin-top:0}.content>:last-child{margin-bottom:0}.content p,.content ul,.content ol,.content .code,.content table,.content blockquote{margin:0 0 .8em}.content strong{color:var(--text-strong);font-weight:600}.content h1,.content h2,.content h3,.content h4{margin:1.4em 0 .5em;color:var(--text-strong);font-size:1.05em;line-height:1.4}.content ul,.content ol{padding-inline-start:1.3em}.content li{margin:.25em 0}.content li::marker{color:var(--muted)}.content blockquote{position:relative;padding:4px 12px;color:var(--muted)}.content blockquote::before{content:"";position:absolute;top:4px;bottom:4px;inset-inline-start:0;width:3px;border-radius:9999px;background:var(--border-strong)}.content hr{margin:1.5em 0;border:0;border-top:1px solid var(--border)}
 .content code{font-family:var(--mono);font-size:.86em}.content :not(pre)>code{padding:.12em .36em;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text-strong)}.code{position:relative;direction:ltr;text-align:left}.content pre{margin:0;overflow:auto;padding:12px 46px 12px 14px;border-radius:calc(14px * var(--reader-radius));background:var(--reader-soft);font-size:13px;line-height:1.65;scrollbar-width:none}.content pre code{font-size:1em}
 .copy{font:inherit;position:absolute;top:7px;right:7px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:calc(8px * var(--reader-radius));background:none;color:var(--muted);cursor:pointer;opacity:0;transition:opacity .12s ease-out}.copy svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.copy .done{display:none}.copy[data-copied] svg{display:none}.copy[data-copied] .done{display:block;color:var(--ok)}.copy:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}.code:hover .copy,.copy:focus-visible,.copy[data-copied]{opacity:1}@media(hover:none){.copy{opacity:1}}
@@ -375,6 +384,10 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 @media(max-width:560px){.reader .page{width:calc(100% - 32px);padding-top:20px}.user .content{max-width:88%}}
 
 `;
+
+function publicItemFingerprint(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 24);
+}
 
 export function renderPublicSessionDocument(params: {
   messages: unknown[];
@@ -479,10 +492,7 @@ export function renderPublicSessionDocument(params: {
     });
   }
   const rows = entries.toReversed().map((entry, index, ordered) => {
-    const key = createHash("sha256")
-      .update(entry.key ?? `${entry.role}:${entry.html}`)
-      .digest("hex")
-      .slice(0, 24);
+    const key = publicItemFingerprint(entry.key ?? `${entry.role}:${entry.html}`);
     const continued = ordered[index - 1]?.role === entry.role;
     const html =
       entry.role === "tools"
@@ -491,7 +501,7 @@ export function renderPublicSessionDocument(params: {
             `<details class="tools" data-public-item="${key}"`,
           )
         : `<article class="message ${entry.role}${continued ? " continued" : ""}" data-public-item="${key}" ${copyLabel(entry.role === "user" ? "userMessage" : "assistantMessage")}><h2 class="speaker">${entry.role === "user" ? copyMarkup("user") : "OpenClaw"}</h2>${entry.role === "assistant" && !continued ? `<span class="avatar" aria-hidden="true">${LOBSTER_MARK}</span>` : ""}<div class="content" dir="auto">${entry.html}</div></article>`;
-    const revision = createHash("sha256").update(html).digest("hex").slice(0, 24);
+    const revision = publicItemFingerprint(html);
     return html.replace(
       `data-public-item="${key}"`,
       `data-public-item="${key}" data-public-revision="${revision}"`,
@@ -502,6 +512,11 @@ export function renderPublicSessionDocument(params: {
     : "A public, read-only OpenClaw conversation. No login required.";
   const player = params.player;
   const cardUrl = escapeHtml(player?.posterUrl ?? params.cardUrl);
+  // A new publication may reuse the same clip. Its pinned asset path includes both the grant and the media revision.
+  const previewPath = player ? publicSessionPreviewPath(player.videoUrl) : "";
+  const preview = player
+    ? `<video controls playsinline muted preload="none" data-public-preview data-public-item="preview" data-public-revision="${publicItemFingerprint(previewPath)}" aria-labelledby="public-session-heading" width="${player.width}" height="${player.height}" poster="${publicSessionPreviewPath(player.posterUrl)}" src="${previewPath}"></video>`
+    : "";
   const videoMetadata = player
     ? `<meta property="og:video" content="${escapeHtml(player.videoUrl)}">
 <meta property="og:video:secure_url" content="${escapeHtml(player.videoUrl)}"><meta property="og:video:type" content="video/mp4">
@@ -557,9 +572,9 @@ ${entryPending ? `<div class="entry-status"><h1>${copyMarkup("loadingConversatio
 ${truncated ? '<aside class="notice">' + copyMarkup("omittedHistory") + "</aside>" : ""}${navigation}${navigation}</div>`
     : `${renderGhostFrame(heading)}
 <header class="reader-topbar"><a class="brand" href="https://openclaw.ai" rel="noreferrer noopener">${openClawWordmarkSvg}</a><div class="reader-title"><b data-public-title dir="auto">${heading}</b>${badge}${state}</div><div class="reader-actions"><a class="reader-link reader-why" href="https://docs.openclaw.ai/start/why-openclaw" rel="noreferrer noopener">${copyMarkup("whyOpenClaw")}</a>${entryLink}<a class="button primary" href="https://docs.openclaw.ai/start/getting-started" rel="noreferrer noopener">${copyMarkup("getStarted")}</a></div></header>
-<div class="reader-main"><div class="page"><header class="article-head"><h1 dir="auto">${heading}</h1>${state}${badge}</header>
+<div class="reader-main"><div class="page"><header class="article-head"><h1 id="public-session-heading" dir="auto">${heading}</h1>${state}${badge}</header>
 ${truncated ? '<aside class="notice">' + copyMarkup("omittedHistory") + "</aside>" : ""}${navigation}
-<section class="transcript" ${copyLabel("conversation")}>${rows.length ? rows.join("\n") : `<p class="empty">${copyMarkup(isLatest ? "emptyLive" : "emptyPage")}</p>`}</section>
+<section class="transcript" ${copyLabel("conversation")}>${preview}${rows.length ? rows.join("\n") : `<p class="empty">${copyMarkup(isLatest ? "emptyLive" : "emptyPage")}</p>`}</section>
 <p class="reader-fine reader-end">${copyMarkup(isLatest ? "liveDescription" : "pageDescription")} ${copyMarkup("revocationNotice")}</p>${PUBLIC_SESSION_PITCH_HTML}</div></div>`
 }
 </main>${params.unavailable ? "" : `<button class="reader-jump" type="button" data-public-latest ${copyLabel(isLatest ? "goToLatest" : "goToEnd")} hidden>${railIcon('<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>')}</button>`}<script>${PUBLIC_SESSION_ENTRY_SCRIPT}</script></body></html>`;

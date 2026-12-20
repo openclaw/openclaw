@@ -49,7 +49,10 @@ owner's time zone).
    progress. If an entry is ambiguous, verify its original time and normalize
    only that entry before continuing.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
-   active only or `"all"` to include archived, and `excludeSubagents: true`. Follow
+   active only or `"all"` to include archived, and `excludeSubagents: true`.
+   List across channels without `relationship`, `ownerId`, or `creatorId`:
+   an authorized chat need not be linked to the dashboard profile. If `visibility.mode`
+   is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
    activity is inside the prompt's window. Exclude this run, sessions whose
    `displayName` or `label` starts with `Scribe · `. For each page, send all eligible keys
@@ -117,10 +120,7 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`), and any existing diary (`DREAMS.md`), all in the
-agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
-saved by `/new` or `/reset`.
+The tool lists the selected Memory files from the agent’s configured memory folders, including daily and reset notes. Search can be off. Use the returned paths rather than assuming a filename or folder.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
@@ -163,8 +163,7 @@ completed path with the same hash is already covered. Leave all originals intact
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   and cite the diary entry. A legacy file-only import that exposes `knowledge_remember`
+4. A legacy file-only import that exposes `knowledge_remember`
    can save a file excerpt in one call. Set
    `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
    `end_line`. For previously retained files, use `evidence.source` as `source`

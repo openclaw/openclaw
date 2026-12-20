@@ -8,7 +8,6 @@ import { inspectSharedAuthStoreOwnership } from "../agents/auth-profiles/path-re
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
-  inspectSharedAuthLegacyRowsReadOnlyAsync,
 } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
 import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-discovery.js";
@@ -61,7 +60,10 @@ import {
 } from "../infra/state-migrations.retired-files.js";
 import { listRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
 import { resolveLegacyConfigHealthPath } from "../infra/state-migrations.runtime-state.js";
-import { resolveSharedAuthMigrationSources } from "../infra/state-migrations.shared-auth-store.js";
+import {
+  readSharedAuthSourceRows,
+  resolveSharedAuthMigrationSources,
+} from "../infra/state-migrations.shared-auth-store.js";
 import { detectLegacyTuiLastSessions } from "../infra/state-migrations.tui-last-session.js";
 import { detectLegacyWebPush } from "../infra/state-migrations.web-push.js";
 import { detectLegacyWorkspaceState } from "../infra/state-migrations.workspace-setup.js";
@@ -408,16 +410,21 @@ export async function hasLegacyStateSources(
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
-          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
-            ...(skipCorruptAgentStores && { agentId: ownerId ?? "main" }),
-          }).catch((error: unknown) => {
+          const rows = await readSharedAuthSourceRows(
+            { sourcePath, ownerId },
+            {
+              config,
+              env,
+              skipCorruptAgentStores,
+              artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
+            },
+          ).catch((error: unknown) => {
             if (skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
               return { store: null, state: null };
             }
             throw error;
           });
-          if (rows.store || rows.state) {
+          if (rows?.store || rows?.state) {
             hasLegacySource = true;
             break;
           }

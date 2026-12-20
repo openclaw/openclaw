@@ -9,7 +9,7 @@ import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { callGatewayTool } from "../agents/tools/gateway.js";
+import { callGatewayTool, readGatewayToolOperatorScopes } from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
@@ -99,6 +99,45 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     headers: { "content-type": "application/json", "x-openclaw-scopes": scopes },
     body: JSON.stringify(body),
   });
+
+it.each(["HTTP", "WebSocket"])(
+  "binds admitted scopes during direct %s tool preparation and execution",
+  async (transport) => {
+    await withToolsInvokeTestState({ label: "direct-tool-authority" }, async () => {
+      const scopes = ["operator.write"];
+      const observed: Array<readonly string[] | undefined> = [];
+      runtime.beforeHook.mockImplementationOnce(async ({ params }) => {
+        observed.push(readGatewayToolOperatorScopes());
+        return { blocked: false as const, params };
+      });
+      runtime.execute.mockImplementationOnce(async () => {
+        observed.push(readGatewayToolOperatorScopes());
+        return { ok: true };
+      });
+      const input = { name: "session_status" };
+      if (transport === "HTTP") {
+        runtime.authorize.mockResolvedValueOnce({ ok: true, method: "none" });
+        const response = await postToolsInvoke(input, scopes.join(","));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ ok: true });
+      } else {
+        const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+          buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
+        });
+        await dispatcher.dispatch(
+          { type: "req", id: "direct-tool-authority", method: "tools.invoke", params: input },
+          createOperatorWsClient({ scopes }),
+        );
+        expect(await awaitResponseFrame("direct-tool-authority")).toMatchObject({
+          ok: true,
+          payload: { ok: true },
+        });
+      }
+      expect(observed).toEqual([scopes, scopes]);
+      expect(readGatewayToolOperatorScopes()).toBeUndefined();
+    });
+  },
+);
 
 it.each(["list", "get", "runs"])(
   "keeps the host-system %s read lifecycle through tools.invoke and blocks management",

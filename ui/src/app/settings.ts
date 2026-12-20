@@ -9,7 +9,6 @@ import {
   UI_PREFERENCE_DEFAULTS,
 } from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.ts";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
-import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../app-navigation.ts";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { isSupportedLocale } from "../i18n/index.ts";
 import { normalizeBoardSessionViews } from "../lib/board/settings.ts";
@@ -20,6 +19,7 @@ import {
   normalizeSidebarSessionLayouts,
 } from "../pages/chat/sidebar-layout-persistence.ts";
 import { normalizeChatSplitLayout } from "../pages/chat/split-layout-persistence.ts";
+import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../sidebar-entries.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme } from "./custom-theme.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
@@ -46,7 +46,6 @@ import {
 import { normalizeTerminalFontFamily } from "./terminal-font.ts";
 import { parseThemeSelection } from "./theme.ts";
 import { normalizeTypefaceOverride } from "./typography.ts";
-import { normalizeLocalUserIdentity, type LocalUserIdentity } from "./user-identity.ts";
 
 export {
   normalizeCatalogOpenTarget,
@@ -111,7 +110,6 @@ export const NAV_WIDTH_MIN = 240;
 export const NAV_WIDTH_MAX = 400;
 const NAV_WIDTH_DEFAULT = 258;
 const CURRENT_GATEWAY_SELECTION_KEY_PREFIX = "openclaw.control.currentGateway.v1:";
-const LOCAL_USER_IDENTITY_KEY = "openclaw.control.user.v1";
 const LEGACY_TOKEN_SESSION_KEY = "openclaw.control.token.v1";
 const MAX_SCOPED_SESSION_ENTRIES = 10;
 
@@ -503,19 +501,6 @@ export function patchSettings(
   });
   settingsChangeListener?.(previous, next);
   return next;
-}
-
-export function loadLocalUserIdentity(): LocalUserIdentity {
-  const storage = getSafeLocalStorage();
-  try {
-    const raw = storage?.getItem(LOCAL_USER_IDENTITY_KEY);
-    if (!raw) {
-      return normalizeLocalUserIdentity();
-    }
-    return normalizeLocalUserIdentity(asOptionalRecord(safeParseJson(raw)));
-  } catch {
-    return normalizeLocalUserIdentity();
-  }
 }
 
 export function saveSettings(

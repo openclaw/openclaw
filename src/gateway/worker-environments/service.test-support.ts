@@ -3,18 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
-import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.js";
-import {
-  claimAgentRunDelegatedAuthority,
-  registerAgentRunContext,
-  releaseAgentRunDelegatedAuthority,
-} from "../../infra/agent-run-registry.js";
 import type {
   WorkerDesktopEndpoint,
   WorkerNodeEnrollment,
@@ -36,15 +29,6 @@ import { createWorkerConnectionIdentity } from "./connection-identity.test-suppo
 import { hashWorkerCredential } from "./credential.js";
 import { createWorkerInferenceStore } from "./inference-store.js";
 import * as inferenceManager from "./inference.js";
-import { sameWorkerSessionTurnClaim, type WorkerSessionTurnClaim } from "./placement-record.js";
-import type { PlacementTurnClaimAuthority } from "./placement-turn-authority.js";
-import {
-  attachWorkerTurnExecutionIdentityStore,
-  bindWorkerTurnOwner,
-  bindWorkerTurnCapabilities,
-  bindWorkerTurnGitHubGrant,
-  getWorkerTurnExecutionIdentityCapability,
-} from "./placement-turn-claim-events.js";
 import { createWorkerEnvironmentService, type WorkerEnvironmentService } from "./service.js";
 import {
   createWorkerEnvironmentStore,
@@ -113,13 +97,6 @@ export const NPM_ARTIFACT: WorkerInstallationArtifact = {
 };
 export const CREDENTIAL = ["worker", "credential", "fixture"].join("-");
 const LIVE_EVENT_ACK = { ok: true as const, result: { ackedSeq: 1 } };
-export const LIVE_EVENT = {
-  runEpoch: 1,
-  lastAckedSeq: 0,
-  seq: 1,
-  runId: "run-1",
-  event: { kind: "assistant" as const, payload: { text: "hi", delta: "hi" } },
-};
 
 export type WorkerLifecycleLease = Parameters<WorkerProvider["inspect"]>[0];
 type TranscriptRequest = Parameters<WorkerEnvironmentService["commitTranscript"]>[1];
@@ -476,185 +453,4 @@ export function terminalEvent(identity: WorkerConnectionIdentity, overrides: Liv
     { kind: "lifecycle", payload: { phase: "end", endedAt: 2 } },
     overrides,
   );
-}
-
-export function successfulTranscriptCommit(entryId: string, beforeCommit?: () => Promise<unknown>) {
-  return vi.fn<NonNullable<WorkerEnvironmentServiceOptions["applyTranscriptCommit"]>>(
-    async ({ onCommitted }) => {
-      await beforeCommit?.();
-      const outcome = { ok: true as const, result: { entryIds: [entryId], newLeafId: entryId } };
-      await onCommitted?.(outcome);
-      return outcome;
-    },
-  );
-}
-
-export function sequencedLiveEvents(ackedSeq = (seq: number) => seq) {
-  const apply = vi.fn(async ({ request }: { request: LiveEventRequest }) => ({
-    ok: true as const,
-    result: { ackedSeq: ackedSeq(request.seq) },
-  }));
-  return { apply, liveEvents: createLiveEvents({ apply }) };
-}
-
-export async function placementHarness(
-  environmentId: string,
-  sessionId: string,
-  serviceOptions: Parameters<typeof createService>[1] = {},
-  sessionTarget?: BoundAgentRunSessionTarget,
-  token?: Parameters<typeof bindWorkerTurnOwner>[2],
-) {
-  const identity = await seedAttachedIdentity(environmentId, sessionId);
-  const claim = identity.turnClaim!;
-  const credentialHash = hashWorkerCredential(
-    [CREDENTIAL, environmentId, sessionId].join("-"),
-    claim,
-  );
-  await testState.store.renewCredential({
-    environmentId,
-    expectedOwnerEpoch: identity.ownerEpoch,
-    credentialHash,
-    sessionId,
-    rpcSetVersion: identity.rpcSetVersion,
-    expiresAtMs: identity.credentialExpiresAtMs,
-  });
-  identity.credentialHash = credentialHash;
-  return bindPlacementHarness(identity, serviceOptions, sessionTarget, token);
-}
-
-export async function bindPlacementHarness(
-  identity: WorkerConnectionIdentity,
-  serviceOptions: Parameters<typeof createService>[1] = {},
-  target?: BoundAgentRunSessionTarget,
-  token?: Parameters<typeof bindWorkerTurnOwner>[2],
-) {
-  const sessionId = expectDefined(identity.sessionId, "worker fixture session identity");
-  const claim = structuredClone(expectDefined(identity.turnClaim, "worker fixture turn claim"));
-  const sessionTarget = target ?? {
-    agentId: "main",
-    sessionId,
-    sessionKey: `agent:main:${sessionId}`,
-    storePath: path.join(testState.root, "sessions.json"),
-  };
-  const validateWorkerTurn = vi.fn<(claim: WorkerSessionTurnClaim) => boolean>(() => true);
-  let sourceReleased = false;
-  const retainedClaims = new Set<() => void>();
-  const executionStore = {
-    async prepareTurnClaimAuthority(
-      requested: WorkerSessionTurnClaim,
-    ): Promise<PlacementTurnClaimAuthority> {
-      const captured = structuredClone(requested);
-      Object.freeze(captured.owner);
-      Object.freeze(captured);
-      let released = false;
-      let revoked = false;
-      const listeners = new Set<() => void>();
-      const revoke = () => {
-        if (revoked) {
-          return;
-        }
-        revoked = true;
-        const pending = [...listeners];
-        listeners.clear();
-        for (const listener of pending) {
-          listener();
-        }
-      };
-      const isCurrent = () =>
-        !released &&
-        !revoked &&
-        !sourceReleased &&
-        sameWorkerSessionTurnClaim(captured, claim) &&
-        validateWorkerTurn(captured);
-      retainedClaims.add(revoke);
-      return {
-        claim: captured,
-        identity: Object.freeze({
-          agentId: sessionTarget.agentId,
-          sessionKey: sessionTarget.sessionKey,
-        }),
-        isCurrent,
-        onRevoked(listener) {
-          if (!isCurrent()) {
-            listener();
-            return () => {};
-          }
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-        release() {
-          released = true;
-          listeners.clear();
-          retainedClaims.delete(revoke);
-        },
-      };
-    },
-  };
-  const databasePath = testState.stateDb.path;
-  attachWorkerTurnExecutionIdentityStore(executionStore, databasePath);
-  const placementStore = {
-    fenceWorkerTurnForRecovery: vi.fn(),
-    prepareWorkerRuntimeRefresh: vi.fn(async () => {
-      throw new Error("Cannot refresh a worker runtime while its turn is active");
-    }),
-    readWorkerTurnClaim: vi.fn(() => claim),
-    readWorkerTurnLiveAckCursor: vi.fn(() => 0),
-    validateWorkerTurn,
-    getExecutionIdentityCapability: (current: WorkerSessionTurnClaim) =>
-      getWorkerTurnExecutionIdentityCapability(executionStore, current),
-    isWorkerTurnToolAuthorized: vi.fn(() => true),
-    updateAckCursors: vi.fn(async () => {}),
-    prepareWorkspaceResultOwnerRevocation: vi.fn(async () => {}),
-    registerTurnClaimClosedHandler: vi.fn(() => () => {}),
-  };
-  const instance = createOperationalRunInstanceRef(claim.runId);
-  const authority = claimAgentRunDelegatedAuthority(instance);
-  registerAgentRunContext(
-    claim.runId,
-    {
-      agentId: sessionTarget.agentId,
-      sessionId: sessionTarget.sessionId,
-      sessionKey: sessionTarget.sessionKey,
-    },
-    authority.claimId,
-  );
-  const releaseSource = () => {
-    if (sourceReleased) {
-      return;
-    }
-    sourceReleased = true;
-    for (const revoke of retainedClaims) {
-      revoke();
-    }
-    releaseAgentRunDelegatedAuthority(authority);
-  };
-  testState.releaseTurnOwners.push(releaseSource);
-  const { capability: source } = await bindWorkerTurnOwner(
-    executionStore,
-    claim,
-    token,
-    instance,
-    sessionTarget,
-    () => {
-      if (!validateWorkerTurn(claim)) {
-        throw new Error("Worker fixture claim is no longer current");
-      }
-    },
-  );
-  const workerService = createService(createProvider(), { ...serviceOptions, placementStore });
-  return {
-    identity,
-    placementStore,
-    workerService,
-    source,
-    releaseSource,
-    bindGitHubGrant: (grant: Parameters<typeof bindWorkerTurnGitHubGrant>[2]) =>
-      bindWorkerTurnGitHubGrant(executionStore, claim, grant),
-    bindToolSurface: (surface: Parameters<typeof bindWorkerTurnCapabilities>[2]["toolSurface"]) =>
-      bindWorkerTurnCapabilities(executionStore, claim, { toolSurface: surface }),
-    executionStore,
-    turnClaim: claim,
-    bindCapabilities: (capabilities: Parameters<typeof bindWorkerTurnCapabilities>[2]) =>
-      bindWorkerTurnCapabilities(executionStore, claim, capabilities),
-  };
 }

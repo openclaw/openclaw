@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createHostIoPressureProbe } from "./host-io-pressure.js";
+import { createBtrfsReservationProbe, createHostIoPressureProbe } from "./host-io-pressure.js";
 
 const roots = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -107,6 +107,22 @@ it("keeps paced cleanup available without Linux counters", async () => {
   expect(await fixture.probe()).toBe(false);
 });
 
+it("retries unavailable mount information but caches confirmed non-Btrfs mounts", async () => {
+  const fixture = await kernelFixture();
+  const resolve = vi.fn(() => "/state");
+  const probe = createBtrfsReservationProbe({ reservationRoot: resolve });
+  expect(await probe()).toBe(false);
+  await fs.writeFile(path.join(fixture.root, "state"), "");
+  vi.spyOn(fs, "readFile")
+    .mockRejectedValueOnce(new Error("fdinfo unavailable"))
+    .mockResolvedValueOnce("mnt_id: 42\n")
+    .mockResolvedValueOnce("42 1 0:99 / /state rw - ext4 . rw\n");
+  expect(await probe()).toBe(false);
+  expect(await probe()).toBe(false);
+  expect(await probe()).toBe(false);
+  expect(resolve).toHaveBeenCalledTimes(3);
+});
+
 it("defers idle work until metadata reservations on the state volume recover", async () => {
   const fixture = await kernelFixture();
   const device = path.join(fixture.volumeDir, "devices", "disk", "dev");
@@ -118,6 +134,7 @@ it("defers idle work until metadata reservations on the state volume recover", a
   await fixture.psi(20, 0, 30);
   await fixture.stats(1, 1_500, 1_500);
   vi.spyOn(fs, "readFile")
+    .mockRejectedValueOnce(new Error("fdinfo unavailable"))
     .mockResolvedValueOnce("mnt_id: 42\n")
     .mockResolvedValueOnce("42 1 0:99 / /state rw - btrfs . rw\n");
   const reservationRoot = vi.fn(() => "/state");
@@ -158,7 +175,7 @@ it("defers idle work until metadata reservations on the state volume recover", a
   expect(await sample(19)).toBe(false);
   await setUsed(95);
   expect(await sample(19)).toBe(false);
-  expect(reservationRoot).toHaveBeenCalledOnce();
+  expect(reservationRoot).toHaveBeenCalledTimes(2);
 });
 
 it("brakes retirement on a fresh 600 ms commit below the reservation watermark", async () => {
