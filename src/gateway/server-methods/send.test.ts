@@ -26,6 +26,7 @@ import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../../sessions/agent
 import { chatRef } from "../../sessions/chat-ref.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -905,6 +906,73 @@ describe("gateway send conversation ownership", () => {
         });
         expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
       }
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.for([
+    { destination: { target: "-1001" }, to: "-1001" },
+    { destination: { channelId: -1001, to: "-1002", target: "-1003" }, to: "-1001" },
+    { destination: { chatId: "-1001", target: "-1003" }, to: "-1003" },
+  ])(
+    "selects the Telegram topic once after normalizing direct edits to $destination",
+    async ({ destination, to }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const select = vi.fn(
+        expectDefined(
+          telegramPlugin.threading?.deliveryThreadIds?.["topic-edit"],
+          "Telegram topic edit selector",
+        ),
+      );
+      const plugin = routePlugin("telegram");
+      mocks.getChannelPlugin.mockReturnValue({
+        ...plugin,
+        messaging: { ...plugin.messaging, inferTargetChatType: () => "group" },
+        actions: {
+          ...plugin.actions,
+          messageActionTargetAliases: telegramPlugin.actions?.messageActionTargetAliases,
+        },
+        threading: { deliveryThreadIds: { "topic-edit": select }, resolveCurrentChannelId },
+      });
+      const context = topicRoutingContext();
+      const edit = (
+        key: string,
+        accountId?: string,
+        address: Record<string, unknown> = destination,
+      ) =>
+        runMessageActionRequest(
+          {
+            channel: "telegram",
+            action: "topic-edit",
+            agentId: "qa",
+            idempotencyKey: key,
+            conversationReadOrigin: "direct-operator",
+            ...(accountId ? { accountId } : {}),
+            params: { ...address, messageThreadId: 77, threadId: "78", name: "Deploys" },
+          },
+          directCliClient(),
+          context,
+        );
+
+      expect(firstRespondCall((await edit("edit")).respond)[0]).toBe(true);
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }));
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to, threadId: "77" },
+      });
+      expect(firstRespondCall((await edit("edit", "builds")).respond)[3]?.cached).toBe(true);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+      select.mockClear();
+      expect(firstRespondCall((await edit("explicit", "default")).respond)[0]).toBe(true);
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }));
+      expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
+      expectFailure((await edit("inbox", "default", { target: "-1001:direct-topic:77" })).respond, {
+        code: ErrorCodes.INVALID_REQUEST,
+        message: expect.stringContaining("channel inbox"),
+      });
       expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
     },
   );

@@ -185,7 +185,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
         }
 
         const topic = { to: `${to}:topic:77` };
-        await act("topic-edit", { to, threadId: 77, name: "Deploys" });
+        await act("topic-edit", { target: to, threadId: 77, name: "Deploys" });
         await act("send", { ...topic, message: "Ready" });
         const send = (target: string, threadId: string, message: string, sessionKey?: string) =>
           gateway.call("send", {

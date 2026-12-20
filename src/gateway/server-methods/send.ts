@@ -261,15 +261,15 @@ export const sendHandlers: GatewayRequestHandlers = {
         const reserved = binding?.reservedRoute?.accountId;
         const { action } = request;
         const accountIds = [selected, request.params.accountId, reserved];
-        if (!useMessageRunner && isChannelMessageActionName(action)) {
-          actionParams = normalizeDirectActionThread(action, request.params, plugin);
-        }
         const bindingAgent = selected || reserved || needsDefaultTarget ? undefined : sendAgentId;
         if (
           (action === "send" && !bindingAgent) ||
           (action !== "send" &&
             (conversationReadOrigin !== "direct-operator" || !isBoundThreadControl(action)))
         ) {
+          if (!useMessageRunner && isChannelMessageActionName(action)) {
+            actionParams = normalizeDirectActionThread(action, request.params, plugin);
+          }
           return accountIds;
         }
         const normalized = normalizeMessageActionInput({
