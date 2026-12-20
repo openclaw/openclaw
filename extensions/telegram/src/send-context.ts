@@ -235,7 +235,10 @@ export async function resolveAndPersistChatId(
     verbose: params.verbose,
   });
   if (params.expectedThreadChatId !== undefined && params.expectedThreadChatId !== chatId) {
-    throw new Error("The Telegram topic belongs to another chat. Select a topic from this chat.");
+    throw new PlatformMessageNotDispatchedError(
+      "The Telegram topic belongs to another chat. Select a topic from this chat.",
+      { cause: undefined, retryable: false },
+    );
   }
   await maybePersistResolvedTelegramTarget({
     cfg: context.cfg,

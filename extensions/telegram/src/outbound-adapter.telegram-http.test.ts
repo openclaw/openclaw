@@ -621,6 +621,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       const to = "@builds_forum";
       const threadId = "-100123:topic:77";
       let chatId = -100456;
+      const onPlatformSendDispatch = vi.fn(async () => {});
       fixture.responseFor = (method) =>
         method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
       const invoke = async () => {
@@ -640,7 +641,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
             text: kind === "reaction" ? "" : "Ready",
             channelData: { telegram: { reaction: { emoji: "👍", replyToId: "777" } } },
           },
-          { to, threadId },
+          { to, threadId, onPlatformSendDispatch },
         );
       };
       if (kind === "approval") {
@@ -650,6 +651,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       }
       expectMethods("getChat");
       expectFields({ chat_id: to });
+      expect(onPlatformSendDispatch).not.toHaveBeenCalled();
       chatId = -100123;
       await invoke();
       const typing = kind === "heartbeat" || kind === "approval";
@@ -658,7 +660,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         "getChat",
         "getChat",
         typing ? "sendChatAction" : "setMessageReaction",
-        ...(text ? ["getChat", "sendMessage"] : []),
+        ...(text ? ["sendMessage"] : []),
       );
       expectFields({ chat_id: to }, 1);
       expectFields(
@@ -668,9 +670,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         },
         2,
       );
+      expect(onPlatformSendDispatch).toHaveBeenCalledTimes(typing ? 0 : text ? 2 : 1);
       if (text) {
-        expectFields({ chat_id: to }, 3);
-        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 4);
+        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 3);
       }
     },
   );
@@ -902,6 +904,67 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       ).rejects.toThrow(/belongs to another chat/);
       expectMethods("getChat");
       expectFields({ chat_id: "@builds_forum" });
+    });
+
+    it.each(["text", "reaction"] as const)(
+      "retires a confirmed Telegram alias mismatch before a %s dispatch",
+      async (kind) => {
+        selectInbox(-100456);
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          to: "@builds_forum",
+          threadId: scopedForum,
+          retryAmbiguousFinalText: true,
+          payloads: [
+            kind === "text"
+              ? { text: "Build complete" }
+              : {
+                  text: "Ready",
+                  channelData: { telegram: { reaction: { emoji: "👍", replyToId: "777" } } },
+                },
+          ],
+        });
+        expect(result).toMatchObject({
+          status: "failed",
+          error: {
+            message: expect.stringContaining("belongs to another chat"),
+            sentBeforeError: false,
+          },
+        });
+        expectMethods("getChat");
+        expectFields({ chat_id: "@builds_forum" });
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+        selectInbox();
+        await drainRecap();
+        await drainRecap();
+        expectMethods("getChat");
+      },
+    );
+
+    it("retires a queued inbox delivery if the alias moves before recovery", async () => {
+      const route = { to: inboxTarget, threadId: selectInboxAddress() };
+      expect(await queueForRecovery({ text: "Build complete" }, route)).toMatchObject([route]);
+      selectInbox(-100456);
+      const warn = await drainRecap();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("belongs to another chat"));
+      expectMethods("getChat");
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      selectInbox();
+      await drainRecap();
+      expectMethods("getChat");
+    });
+
+    it("reuses the verified chat for the location following its text", async () => {
+      selectInbox();
+      await sendPayload(
+        { text: "Here", location },
+        { to: inboxTarget, threadId: selectInboxAddress() },
+      );
+      expectMethods("getChat", "sendMessage", "sendLocation");
+      expectInboxSend(1);
+      expectInboxSend(2);
     });
 
     it("replays the selected inbox topic only once", async () => {

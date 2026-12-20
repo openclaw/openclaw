@@ -23,9 +23,10 @@ import {
 import { parseTelegramTarget } from "./targets.js";
 import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
-type TelegramReactionOpts = Omit<TelegramMessageActionOpts, "notify"> & {
-  remove?: boolean;
-};
+type TelegramReactionOpts = Omit<TelegramMessageActionOpts, "notify"> &
+  Pick<TelegramSendOpts, "onPlatformSendDispatch"> & {
+    remove?: boolean;
+  };
 
 type TelegramTypingOpts = Omit<TelegramApiCallOpts, "gatewayClientScopes"> &
   Pick<
@@ -126,8 +127,13 @@ export async function reactMessageTelegram(
       if (typeof api.setMessageReaction !== "function") {
         throw new Error("Telegram reactions are unavailable in this bot API.");
       }
+      await opts.onPlatformSendDispatch?.();
       try {
-        await request(() => api.setMessageReaction(chatId, messageId, reactions), "reaction");
+        await request(() => {
+          opts.signal?.throwIfAborted();
+          opts.assertPlatformSendAuthorized?.();
+          return api.setMessageReaction(chatId, messageId, reactions);
+        }, "reaction");
       } catch (err: unknown) {
         const msg = formatErrorMessage(err);
         if (/REACTION_INVALID/i.test(msg)) {

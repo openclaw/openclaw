@@ -393,12 +393,12 @@ describe("sendMessage replyToId threading", () => {
                   },
                 });
           await expect(attempt).rejects.toThrow("transport busy");
-          const address = { channel, to };
+          const address = { channel, to: route === "standalone" ? to : `telegram:${to}` };
           const queued = readQueuedEntries(stateDir);
           expect(queued).toMatchObject([address]);
-          expect(queued[0].threadId).toBe(expected);
+          expect(queued.map((entry) => entry.threadId)).toEqual([expected]);
           expect(telegram).toHaveBeenCalledExactlyOnceWith(
-            to,
+            address.to,
             "hi",
             expect.objectContaining({
               messageThreadId: expected === undefined ? undefined : Number(expected),
@@ -420,7 +420,7 @@ describe("sendMessage replyToId threading", () => {
           await drain();
           await drain();
           expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(address));
-          expect(deliver.mock.calls[0][0].threadId).toBe(expected);
+          expect(deliver.mock.calls.map(([entry]) => entry.threadId)).toEqual([expected]);
           expect(readQueuedEntries(stateDir)).toEqual([]);
         });
       } finally {
