@@ -233,6 +233,18 @@ export async function add(
         captured: false,
       },
     };
+    const declaration =
+      declarationKey && !opts?.keepDeclarationFor && input.delivery && !usesLastCronChannel(input)
+        ? state.store?.jobs.find(
+            (job) =>
+              job.declarationKey === declarationKey &&
+              (!mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id)),
+          )
+        : undefined;
+    const lastChannel =
+      declaration?.failureAlert && declaration.failureAlert.accountId
+        ? await resolveLastCronChannel(state, declaration, { delivery: input.delivery })
+        : undefined;
     const mutationSnapshot = {
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
@@ -242,7 +254,8 @@ export async function add(
       source,
       mutation,
       mutationSnapshot,
-      (previousJob, nextJob) => {
+      (storedJob, nextJob) => {
+        const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
         if (clearMovedFailureAlertAccount(state, previousJob, nextJob)) {
           mutation.options.clearFailureAlertAccount = true;
         }

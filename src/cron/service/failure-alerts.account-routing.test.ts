@@ -450,6 +450,35 @@ it("sends the alert to the report's topic after clearing the recipient", async (
   });
 });
 
+it.each([
+  ["telegram", "42", undefined],
+  ["slack", "C456", "slack-alerts"],
+] as const)(
+  "routes retained alerts when a declaration moves from last to %s",
+  async (channel, to, accountId) => {
+    await withLastChats({ "agent:main:report": slackReports }, async (fixture) => {
+      const policy = { after: 4, cooldownMs: 60_000 };
+      const input = makeCronJob({
+        id: crypto.randomUUID(),
+        declarationKey: crypto.randomUUID(),
+        agentId: "main",
+        sessionKey: "agent:main:report",
+        delivery: { mode: "announce", channel: "last" },
+        failureAlert: { ...policy, accountId: "slack-alerts" },
+      });
+      const job = await fixture.cron.add(input);
+      const next = { ...input, delivery: { mode: "announce" as const, channel, to } };
+      expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: true });
+      const stored = expectDefined(await readJob(fixture, job.id), "re-declared job");
+      expect.soft(stored.failureAlert).toEqual({ ...policy, accountId });
+      expect
+        .soft(resolveFailureAlert(fixture.state, stored))
+        .toMatchObject({ channel, to, accountId });
+      expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: false });
+    });
+  },
+);
+
 it("clears a retained alert account when a declaration moves the report", async () => {
   await withCronGatewayState(async (fixture) => {
     const policy = { after: 4, cooldownMs: 60_000, accountId: "slack-alerts" };
