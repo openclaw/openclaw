@@ -45,7 +45,7 @@ export default function ChatBrowserSignIn(props: { chat: ChatProps; sessionKey: 
   );
 }
 
-export function BrowserSignIn(props: {
+function BrowserSignIn(props: {
   client: GatewayBrowserClient;
   source: ApplicationGateway;
   sessionKey: string;
