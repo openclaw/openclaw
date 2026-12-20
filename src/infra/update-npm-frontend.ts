@@ -10,7 +10,12 @@ import {
 import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
 import { realpathOrResolve } from "./path-existence.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
-import { probeNpmGlobalPrefix } from "./update-npm-prefix.js";
+import {
+  globalPackageManagerProbeOptions,
+  type GlobalInstallManager,
+} from "./update-global-env.js";
+import { listActivePnpmIsolatedGlobalPackages } from "./update-global.js";
+import { probeNpmGlobalPrefix, readPackageManagerProbeValue } from "./update-npm-prefix.js";
 
 export function readPackageForwardingLauncher(root: string) {
   return fs
@@ -19,12 +24,38 @@ export function readPackageForwardingLauncher(root: string) {
     .catch(ignoreMissingPath);
 }
 
-// The npm or Bun global package that forwards to the serving managed release.
+async function resolvePnpmForwardingFrontend(
+  launcher: string,
+  timeoutMs: number,
+  runCommand: CommandRunner,
+): Promise<string | undefined> {
+  const result = await runCommand(
+    ["pnpm", "root", "-g"],
+    globalPackageManagerProbeOptions(timeoutMs),
+  ).catch(() => null);
+  const globalRoot = result?.code === 0 ? readPackageManagerProbeValue(result.stdout) : "";
+  if (!globalRoot || !path.isAbsolute(globalRoot)) {
+    return undefined;
+  }
+  const isolated = await listActivePnpmIsolatedGlobalPackages({ globalRoot });
+  const candidates = [
+    ...isolated.map((entry) => entry.packageRoot),
+    path.join(globalRoot, "openclaw"),
+  ];
+  for (const candidate of candidates) {
+    if ((await readPackageForwardingLauncher(candidate)) === launcher) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+// The npm, Bun or pnpm global package that forwards to the serving managed release.
 export async function resolveServingPackageFrontend(
   root: string,
   timeoutMs: number,
   runCommand: CommandRunner,
-): Promise<{ manager: "npm" | "bun"; frontend: string } | undefined> {
+): Promise<{ manager: GlobalInstallManager; frontend: string } | undefined> {
   const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
   if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
     return undefined;
@@ -38,7 +69,9 @@ export async function resolveServingPackageFrontend(
     }
   }
   const bunFrontend = path.join(resolveBunGlobalInstallOwner().globalRoot, "openclaw");
-  return (await readPackageForwardingLauncher(bunFrontend)) === launcher
-    ? { manager: "bun", frontend: bunFrontend }
-    : undefined;
+  if ((await readPackageForwardingLauncher(bunFrontend)) === launcher) {
+    return { manager: "bun", frontend: bunFrontend };
+  }
+  const pnpmFrontend = await resolvePnpmForwardingFrontend(launcher, timeoutMs, runCommand);
+  return pnpmFrontend ? { manager: "pnpm", frontend: pnpmFrontend } : undefined;
 }
