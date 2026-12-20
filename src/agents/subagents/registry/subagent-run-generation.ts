@@ -134,6 +134,40 @@ export function isSameSubagentRunOwner(
   );
 }
 
+// Only use within one synchronous pass. A queued run can change IDs without
+// changing owners. Keep the first match and verify its full identity as usual.
+export function createSubagentRunOwnerLookup<T extends SubagentRunIdentity>(
+  current: readonly T[],
+  lookups: number,
+): (observed: T) => T | undefined {
+  const scan = (observed: T) => {
+    for (const candidate of current) {
+      if (isSameSubagentRunOwner(candidate, observed)) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+  if (lookups <= 1 || current.length <= 1) {
+    return scan;
+  }
+  const first = new Map<object, T>();
+  for (const candidate of current) {
+    const key = runtimeKeys.get(candidate) ?? candidate;
+    if (!first.has(key)) {
+      first.set(key, candidate);
+    }
+  }
+  return (observed) => {
+    const candidate = first.get(runtimeKeys.get(observed) ?? observed);
+    if (!candidate || isSameSubagentRunOwner(candidate, observed)) {
+      return candidate;
+    }
+    // Copies sharing the key may belong to different generations.
+    return scan(observed);
+  };
+}
+
 export function currentSubagentRunOrObserved<T extends SubagentRunIdentity>(
   runs: ReadonlyMap<string, T>,
   observed: T,

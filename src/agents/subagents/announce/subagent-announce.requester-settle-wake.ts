@@ -37,7 +37,10 @@ import {
   settledCompletions,
 } from "../registry/subagent-requester-settle-identity.js";
 import { isClaimedByLiveRequesterTurn } from "../registry/subagent-requester-turn-liveness.js";
-import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
+import {
+  createSubagentRunOwnerLookup,
+  isSameSubagentRunOwner,
+} from "../registry/subagent-run-generation.js";
 import { isRequesterSettleMemberReady } from "../registry/subagent-run-liveness.js";
 import { captureRequesterContinuationCaller } from "../requester-cron-authority.js";
 import { transferRequesterFinalAttachment } from "../requester-final-attachment.js";
@@ -287,7 +290,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     isRequesterSettleDeliveryClosed({
       requesterRun,
       currentRequester: getRequesterRun(),
-      currentRuns: readRequesterRuns(),
+      readRequesterRuns,
       batch: settledBatch,
       requesterYieldBatch: selectedState.requesterYieldBatch === true,
     });
@@ -399,9 +402,8 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     };
     const areCompletionRowsCurrent = () => {
       const currentRows = currentCompletionRows(readCurrentBatch() ?? []);
-      return completionRows.every((observed) =>
-        currentRows.some((row) => isSameSubagentRunOwner(row, observed)),
-      );
+      const lookup = createSubagentRunOwnerLookup(currentRows, completionRows.length);
+      return completionRows.every((observed) => lookup(observed) !== undefined);
     };
     const isSourceSessionEffectsAllowed = () =>
       !params.signal?.aborted &&

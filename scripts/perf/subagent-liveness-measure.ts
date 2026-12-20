@@ -4,6 +4,8 @@ import { loadavg } from "node:os";
 import { subagentRuns } from "../../src/agents/subagents/registry/subagent-registry-memory.js";
 import { buildSubagentSessionListReadIndex } from "../../src/agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
+import { resolveCurrentRequesterSettleWakeBatch } from "../../src/agents/subagents/registry/subagent-requester-settle-identity.js";
+import { copySubagentRunRuntimeOwner } from "../../src/agents/subagents/registry/subagent-run-generation.js";
 import { isSubagentRunLive } from "../../src/agents/subagents/registry/subagent-run-liveness.js";
 import {
   claimAgentRunContext,
@@ -49,19 +51,41 @@ for (let i = 0; i < 10_000; i++) {
 }
 const index = buildSubagentSessionListReadIndex(now, undefined, subagentRuns);
 const rows = Array.from(index.inputs.inMemoryRuns);
+const settle = process.argv[3] === "settle";
+function settledWave(size: number) {
+  const observed = Array.from({ length: size }, (_, i): SubagentRunRecord => ({
+    ...subagentRuns.get(`synthetic-${i + 100}`)!,
+    requesterSessionKey: "agent:main:parent-wave",
+    requesterSettleWake: { status: "pending", attemptCount: 0 },
+  }));
+  const currentRuns = observed
+    .map((entry) => copySubagentRunRuntimeOwner(entry, { ...entry }))
+    .toReversed();
+  const params = {
+    observed,
+    currentRuns,
+    rearmGeneration: undefined,
+    pause: false,
+    isClaimedByLiveRequesterTurn: () => false,
+  };
+  return () => resolveCurrentRequesterSettleWakeBatch(params)?.length ?? 0;
+}
+
 const iterations = 2_000;
 const inspector = new Session();
 try {
-  for (const size of [200, 10_000]) {
-    const read = () => {
+  for (const size of settle ? [1, 256] : [200, 10_000]) {
+    const expected = settle ? size : 100;
+    const countLive = () => {
       let live = 0;
       for (let row = 0; row < size; row++) {
         live += Number(isSubagentRunLive(rows[row]));
       }
       return live;
     };
+    const read = settle ? settledWave(size) : countLive;
     for (let warmup = 0; warmup < 100; warmup++) {
-      assert.equal(read(), 100);
+      assert.equal(read(), expected);
     }
     global.gc();
     if (mode === "allocation") {
@@ -76,7 +100,7 @@ try {
     }
     const elapsedMs = performance.now() - start;
     const cpu = process.threadCpuUsage(before);
-    assert.equal(checksum, iterations * 100);
+    assert.equal(checksum, iterations * expected);
     const profile =
       mode === "allocation"
         ? (await inspector.post("HeapProfiler.stopSampling")).profile
@@ -85,10 +109,10 @@ try {
     console.log(
       JSON.stringify({
         mode,
-        workload: size === 200 ? "page" : "broadcast",
+        workload: settle ? "settle" : size === 200 ? "page" : "broadcast",
         iterations,
         evaluationsPerIteration: size,
-        livePerIteration: 100,
+        ...(settle ? { settledPerIteration: expected } : { livePerIteration: expected }),
         elapsedMs,
         cpuUsPerIteration: (cpu.user + cpu.system) / iterations,
         allocatedBytesPerIteration: profile

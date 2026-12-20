@@ -6,7 +6,11 @@ import type {
   SubagentRunRecord,
 } from "../registry/subagent-registry.types.js";
 import { isSubagentObligationRetired } from "../registry/subagent-requester-settle-identity.js";
-import { isSameSubagentRun, isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
+import {
+  createSubagentRunOwnerLookup,
+  isSameSubagentRun,
+  isSameSubagentRunOwner,
+} from "../registry/subagent-run-generation.js";
 import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 
@@ -131,19 +135,21 @@ export function readSharedBatchState(
 export function isRequesterSettleDeliveryClosed(params: {
   requesterRun: SubagentRunRecord | null | undefined;
   currentRequester: SubagentRunRecord | null | undefined;
-  currentRuns: readonly SubagentRunRecord[];
+  readRequesterRuns: () => readonly SubagentRunRecord[];
   batch: readonly SubagentRunRecord[];
   requesterYieldBatch: boolean;
 }): boolean {
-  const { requesterRun, currentRequester, currentRuns } = params;
-  const currentBatch = params.batch.map(
-    (entry) => currentRuns.find((current) => isSameSubagentRunOwner(current, entry)) ?? entry,
-  );
-  return (
-    isSubagentDeliveryClosed(requesterRun) ||
-    isSubagentDeliveryClosed(currentRequester) ||
-    (!params.requesterYieldBatch && currentBatch.every(isSubagentObligationRetired))
-  );
+  if (
+    isSubagentDeliveryClosed(params.requesterRun) ||
+    isSubagentDeliveryClosed(params.currentRequester)
+  ) {
+    return true;
+  }
+  if (params.requesterYieldBatch) {
+    return false;
+  }
+  const lookup = createSubagentRunOwnerLookup(params.readRequesterRuns(), params.batch.length);
+  return params.batch.every((entry) => isSubagentObligationRetired(lookup(entry) ?? entry));
 }
 
 export function captureRequesterRunOwner(requesterRun: SubagentRunRecord | null | undefined) {

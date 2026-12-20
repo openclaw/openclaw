@@ -10,6 +10,7 @@ import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-reg
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
+  createSubagentRunOwnerLookup,
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
@@ -225,10 +226,11 @@ export function sameRequesterSettleBatch(
   left: readonly SubagentRunRecord[],
   right: readonly SubagentRunRecord[],
 ): boolean {
-  return (
-    left.length === right.length &&
-    left.every((entry) => right.some((candidate) => isSameSubagentRunOwner(candidate, entry)))
-  );
+  if (left.length !== right.length) {
+    return false;
+  }
+  const lookup = createSubagentRunOwnerLookup(right, left.length);
+  return left.every((entry) => lookup(entry) !== undefined);
 }
 
 export function resolveCurrentRequesterSettleBatch(
@@ -254,10 +256,9 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
   isClaimedByLiveRequesterTurn: (entry: SubagentRunRecord) => boolean;
 }): SubagentRunRecord[] | undefined {
   const batch: SubagentRunRecord[] = [];
+  const lookup = createSubagentRunOwnerLookup(params.currentRuns, params.observed.length);
   for (const observed of params.observed) {
-    const entry = params.currentRuns.find((candidate) =>
-      isSameSubagentRunOwner(candidate, observed),
-    );
+    const entry = lookup(observed);
     const wake = entry?.requesterSettleWake;
     if (
       !entry ||
