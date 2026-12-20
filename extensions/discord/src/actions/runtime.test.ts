@@ -393,7 +393,7 @@ describe("handleDiscordAction messaging", () => {
         { id: "55", type: ChannelType.PrivateThread },
         { id: "44", type: ChannelType.PublicThread },
         { id: "33", type: ChannelType.AnnouncementThread },
-      ].map((thread) => ({ ...thread, guild_id: "111", parent_id: "222" }));
+      ].map(({ id, type }) => ({ id, type, guild_id: "111", parent_id: "222" }));
       const value = { threads, members: threads.map(({ id }) => ({ id })) };
       canViewDiscordGuildChannel.mockResolvedValue(member);
       const page = (before?: string) => {
@@ -416,7 +416,10 @@ describe("handleDiscordAction messaging", () => {
         returnedCount: 1,
       });
       if (conversationReadOrigin === "delegated" && requesterAccountId === "default") {
-        expect(canViewDiscordGuildChannel).toHaveBeenCalledWith("111", "55", "sender-1", { cfg });
+        expect(canViewDiscordGuildChannel).toHaveBeenCalledWith("111", "55", "sender-1", {
+          cfg,
+          requireKnownVisibility: true,
+        });
       } else {
         expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
       }
@@ -424,6 +427,48 @@ describe("handleDiscordAction messaging", () => {
         threads: { threads: [{ id: visible ? "44" : "33" }] },
         hasMore: visible,
       });
+    },
+  );
+
+  it.each([
+    ["direct-operator", undefined, undefined, 102],
+    ["direct-operator", undefined, 101, 101],
+    ["direct-operator", "500", undefined, 100],
+    ["delegated", undefined, undefined, 100],
+    ["delegated", undefined, 101, 100],
+  ] as const)(
+    "keeps active listings scoped for %s before %s with limit %s",
+    async (conversationReadOrigin, before, limit, count) => {
+      const threads = Array.from({ length: 102 }, (_, index) => ({
+        id: String(499 - index),
+        guild_id: "111",
+        parent_id: "222",
+        type: ChannelType.PublicThread,
+      }));
+      listThreadsDiscord.mockResolvedValueOnce({
+        threads,
+        members: [...threads.map(({ id }) => ({ id })), { id: "999" }],
+      });
+      const cfg = discordGuildChannelsCfg({ "*": { enabled: true } });
+      const result = await handleMessagingAction(
+        "threadList",
+        { guildId: "111", limit, before },
+        {},
+        cfg,
+        { conversationReadOrigin },
+      );
+      const visible = threads.slice(0, count);
+      expect(result.details).toMatchObject({
+        threads: { threads: visible, members: visible.map(({ id }) => ({ id })) },
+        returnedCount: count,
+        complete: count === threads.length,
+        hasMore: count < threads.length,
+        ...(count < threads.length ? { nextBefore: visible.at(-1)?.id } : {}),
+      });
+      if (count === threads.length) {
+        expect(result.details).not.toHaveProperty("nextBefore");
+      }
+      expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
     },
   );
 

@@ -383,14 +383,18 @@ With `--json`, `payload.source` and `payload.query` identify the selected listin
 A true `payload.complete` means there are no more pages in that listing, not
 that all thread history has been searched.
 Pass `payload.nextBefore` to `--before` with the same guild and parent filters.
-Active pages use the last visible thread ID and return up to 100 threads.
+The CLI returns all visible active threads when you omit both paging flags.
+Use `--limit` to set a page size. With `--before` alone, the CLI returns up to
+100 active threads. The active cursor is the last visible thread ID.
 Public archive pages use an ISO 8601 archive timestamp. If `payload.hasMore`
 is true but `payload.nextBefore` is missing, the response has no usable cursor.
 
 The direct operator can see active private threads the selected bot can access
 within the configured scope. Delegated lists only include private threads when
 OpenClaw can verify the Discord sender's access on that account. Thread and
-membership results use the same filter.
+membership results use the same filter. Delegated active pages return at most
+100 threads. If a visibility check fails, retry the same page after checking
+the bot's access.
 
 ```bash
 openclaw message thread list --channel discord --guild-id 123 \

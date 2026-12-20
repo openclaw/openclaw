@@ -7,13 +7,13 @@ import type {
   APITextChannel,
   APIThreadChannel,
 } from "discord-api-types/v10";
-import { ChannelType, PermissionFlagsBits } from "discord-api-types/v10";
+import { ChannelType, PermissionFlagsBits, RESTJSONErrorCodes } from "discord-api-types/v10";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordRest } from "./client.js";
 import { getGuild, getGuildMember } from "./internal/api.guild.js";
 import { getChannel, getThreadMember } from "./internal/api.messages.js";
 import { getCurrentUser } from "./internal/api.users.js";
-import type { RequestClient } from "./internal/rest.js";
+import { DiscordError, type RequestClient } from "./internal/rest.js";
 import type { DiscordPermissionsSummary, DiscordReactOpts } from "./send.types.js";
 
 const PERMISSION_ENTRIES = Object.entries(PermissionFlagsBits).filter(
@@ -152,11 +152,13 @@ export async function fetchMemberGuildPermissionsDiscord(
   }
 }
 
+type ChannelVisibilityOptions = DiscordReactOpts & { requireKnownVisibility?: boolean };
+
 async function checkMemberChannelPermissions(
   guildId: string,
   channelId: string,
   userId: string,
-  opts: DiscordReactOpts,
+  opts: ChannelVisibilityOptions,
   check: (
     permissions: bigint,
     channel: APIChannel,
@@ -188,7 +190,24 @@ async function checkMemberChannelPermissions(
       channel,
       rest,
     );
-  } catch {
+  } catch (error) {
+    // A failed check must not let a listing advance past an unverified thread.
+    if (opts.requireKnownVisibility) {
+      opts.callerSignal?.throwIfAborted();
+      opts.signal?.throwIfAborted();
+      if (
+        !(
+          error instanceof DiscordError &&
+          error.status === 404 &&
+          error.discordCode === RESTJSONErrorCodes.UnknownMember
+        )
+      ) {
+        throw new Error(
+          "Discord could not verify thread visibility. Check the bot's access and retry this listing.",
+          { cause: error },
+        );
+      }
+    }
     return false;
   }
 }
@@ -202,14 +221,11 @@ async function canViewChannel(
   if (!hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel)) {
     return false;
   }
-  if (channel.type === ChannelType.PrivateThread) {
-    if (!hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)) {
-      try {
-        await getThreadMember(rest, channel.id, userId);
-      } catch {
-        return false;
-      }
-    }
+  if (
+    channel.type === ChannelType.PrivateThread &&
+    !hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)
+  ) {
+    await getThreadMember(rest, channel.id, userId);
   }
   return true;
 }
@@ -218,7 +234,7 @@ export async function canViewDiscordGuildChannel(
   guildId: string,
   channelId: string,
   userId: string,
-  opts: DiscordReactOpts,
+  opts: ChannelVisibilityOptions,
 ): Promise<boolean> {
   return checkMemberChannelPermissions(
     guildId,
@@ -258,7 +274,7 @@ export async function fetchThreadForkPermissionsDiscord(
         });
   const requesterCanRead =
     hasPermissionBit(requesterPermissions, PermissionFlagsBits.ReadMessageHistory) &&
-    (await canViewChannel(requesterPermissions, source, rest, userId));
+    (await canViewChannel(requesterPermissions, source, rest, userId).catch(() => false));
   opts.signal?.throwIfAborted();
   return {
     requesterCanRead,

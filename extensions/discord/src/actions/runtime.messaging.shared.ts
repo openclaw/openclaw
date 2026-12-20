@@ -530,6 +530,10 @@ export function createDiscordMessagingActionContext(params: {
           : undefined;
       return projectDiscordThreadPage({
         ...page,
+        // Unpaged CLI consumers expect the complete active list. Keep delegated results bounded.
+        limit: directOperator
+          ? (page.limit ?? (page.before ? 100 : undefined))
+          : Math.min(page.limit ?? 100, 100),
         canViewPrivate: async (threadId) =>
           directOperator ||
           Boolean(
@@ -538,7 +542,7 @@ export function createDiscordMessagingActionContext(params: {
               page.guildId,
               threadId,
               sender,
-              withOpts(),
+              { ...withOpts(), requireKnownVisibility: true },
             )),
           ),
         isAllowed: (target) =>

@@ -12,7 +12,7 @@ const defaultScenario = {
   denyView: false,
   guildPermissions: ViewChannel | SendMessagesInThreads,
   locked: false,
-  privateMember: true,
+  memberStatus: 200,
   type: ChannelType.GuildPublicThread as ChannelType,
 };
 const scenario = { ...defaultScenario };
@@ -52,6 +52,21 @@ beforeAll(async () => {
     queueRequests: true,
     respond: (request) => {
       const isGet = request.method === "GET";
+      if (isGet && request.path?.endsWith(Routes.guildActiveThreads("G1"))) {
+        const threads = [
+          { id: "1701", type: ChannelType.PrivateThread },
+          { id: "1700", type: ChannelType.PublicThread },
+        ].map(({ id, type }) => ({ id, type, guild_id: "G1", parent_id: "P1" }));
+        return { threads, members: threads.map(({ id }) => ({ id })) };
+      }
+      if (isGet && request.path?.endsWith(Routes.threadMembers("1701", "sender-1"))) {
+        if (scenario.memberStatus === 404) {
+          return { code: 10007, message: "Unknown Member" };
+        }
+        return scenario.memberStatus === 200
+          ? { id: "1701", user_id: "sender-1" }
+          : { message: "Lookup failed" };
+      }
       if (isGet && request.path?.endsWith(Routes.channel("P1"))) {
         return {
           id: "P1",
@@ -85,9 +100,8 @@ beforeAll(async () => {
     },
     status: (request) =>
       request.method === "GET" &&
-      ["T1", "1701"].some((id) => request.path?.endsWith(Routes.threadMembers(id, "sender-1"))) &&
-      !scenario.privateMember
-        ? 404
+      ["T1", "1701"].some((id) => request.path?.endsWith(Routes.threadMembers(id, "sender-1")))
+        ? scenario.memberStatus
         : 200,
   });
   vi.spyOn(discordRest, "RequestClient").mockImplementation(function () {
@@ -103,6 +117,42 @@ afterAll(async () => {
 beforeEach(() => {
   loopback.requests.length = 0;
   Object.assign(scenario, defaultScenario);
+});
+
+describe("registered Discord thread-list visibility", () => {
+  it.each([200, 404, 403, 503])(
+    "checks private thread membership before reporting a complete listing on HTTP %s",
+    async (status) => {
+      scenario.type = ChannelType.PrivateThread;
+      scenario.memberStatus = status;
+      const result = handleDiscordMessageAction({
+        action: "thread-list",
+        params: { guildId: "G1" },
+        cfg,
+        conversationReadOrigin: "delegated",
+        requesterAccountId: "default",
+        requesterSenderId: "sender-1",
+        toolContext: { currentChannelProvider: "discord", currentChannelId: "P1" },
+      });
+      if (status === 200 || status === 404) {
+        const ids = (status === 200 ? ["1701", "1700"] : ["1700"]).map((id) => ({ id }));
+        expect((await result).details).toMatchObject({
+          complete: true,
+          hasMore: false,
+          returnedCount: ids.length,
+          threads: { threads: ids, members: ids },
+        });
+      } else {
+        await expect(result).rejects.toThrow("retry this listing");
+      }
+      expect(loopback.requests.every((request) => request.method === "GET")).toBe(true);
+      expect(
+        loopback.requests.some((request) =>
+          request.path?.endsWith(Routes.threadMembers("1701", "sender-1")),
+        ),
+      ).toBe(true);
+    },
+  );
 });
 
 describe("registered Discord channel-edit thread permissions", () => {
@@ -148,7 +198,7 @@ describe("registered Discord channel-edit thread permissions", () => {
     await expect(control("thread-reopen", { to: undefined })).rejects.toThrow(/one explicit/);
     await expect(control("thread-archive")).rejects.toThrow(/permissions/);
     scenario.type = ChannelType.GuildPrivateThread;
-    scenario.privateMember = false;
+    scenario.memberStatus = 404;
     await expect(control("thread-reopen")).rejects.toThrow(/permissions/);
     scenario.type = ChannelType.GuildText;
     await expect(control("thread-reopen")).rejects.toThrow(/parent channel/);
@@ -179,11 +229,7 @@ describe("registered Discord channel-edit thread permissions", () => {
       { guildPermissions: ViewChannel | SendMessages },
       {},
     ],
-    [
-      "private-thread nonmember",
-      { type: ChannelType.GuildPrivateThread, privateMember: false },
-      {},
-    ],
+    ["private-thread nonmember", { type: ChannelType.GuildPrivateThread, memberStatus: 404 }, {}],
     ["revoked target visibility", { denyView: true }, {}],
     ["explicit parent clear without ManageThreads", {}, { clearParent: true }],
     ["locked thread without ManageThreads", { locked: true }, {}],

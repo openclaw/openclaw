@@ -72,7 +72,6 @@ export async function projectDiscordThreadPage(params: {
   const { guildId, parent, archived } = params;
   const threads: unknown[] = [];
   const threadIds = new Set<string>();
-  const limit = Math.min(params.limit ?? 100, 100);
   const before = !archived && params.before ? BigInt(params.before) : undefined;
   let more = archived && response.has_more === true;
   let lastId: string | undefined;
@@ -118,7 +117,7 @@ export async function projectDiscordThreadPage(params: {
     ) {
       continue;
     }
-    if (!archived && threads.length === limit) {
+    if (!archived && threads.length === params.limit) {
       more = true;
       break;
     }
