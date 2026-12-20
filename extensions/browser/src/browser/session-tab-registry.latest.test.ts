@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { volatileTabsBySession } from "./session-tab-process-state.js";
 import {
   latestSessionBrowserTabTargetId,
+  sessionBrowserTabAliases,
   touchSessionBrowserTab,
   trackSessionBrowserTab,
   untrackSessionBrowserTab,
@@ -146,66 +147,60 @@ describe("latestSessionBrowserTabTargetId", () => {
     ).resolves.toBe("A-OLD");
   });
 
-  it("follows an explicit focus on a tab the session never opened, without registering it for cleanup", async () => {
-    await track(sessionA, "A-OPENED", 1_000);
-    await touchSessionBrowserTab({
+  it("returns the stable tab id recorded at registration for the owning session only", async () => {
+    tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile });
+    await trackSessionBrowserTab({
       sessionKey: sessionA,
-      targetId: "U-FOCUSED",
+      targetId: "A-TAB",
       route,
       profile,
-      now: 2_000,
+      aliases: ["A-TAB", "t1", "report"],
+      now: 1_000,
     });
 
-    await expect(latest(sessionA)).resolves.toBe("U-FOCUSED");
     expect(
-      [...(volatileTabsBySession().get(sessionA)?.values() ?? [])].map((tab) => tab.targetId),
-    ).toEqual(["A-OPENED"]);
+      sessionBrowserTabAliases({ sessionKey: sessionA, route, profile, targetId: "A-TAB" }),
+    ).toContain("t1");
+    expect(
+      sessionBrowserTabAliases({ sessionKey: sessionB, route, profile, targetId: "A-TAB" }),
+    ).toEqual([]);
   });
 
-  it("returns to the opened tab once it is used after the explicit focus", async () => {
-    await track(sessionA, "A-OPENED", 1_000);
-    await touchSessionBrowserTab({
+  it("returns the stable tab id of a durable tab and drops it once the session untracks the tab", async () => {
+    const durableRoute = { kind: "browser-control" as const };
+    await trackSessionBrowserTab({
       sessionKey: sessionA,
-      targetId: "U-FOCUSED",
-      route,
+      targetId: "A-NATIVE",
+      route: durableRoute,
       profile,
-      now: 2_000,
-    });
-    await touchSessionBrowserTab({
-      sessionKey: sessionA,
-      targetId: "A-OPENED",
-      route,
-      profile,
-      now: 3_000,
+      ownership: durableOwnership("A-NATIVE", "profile-a", "browser-a"),
+      aliases: ["A-NATIVE", "t1"],
+      now: 1_000,
     });
 
-    await expect(latest(sessionA)).resolves.toBe("A-OPENED");
-  });
+    expect(
+      sessionBrowserTabAliases({
+        sessionKey: sessionA,
+        route: durableRoute,
+        profile,
+        targetId: "A-NATIVE",
+      }),
+    ).toContain("t1");
 
-  it("does not leak an explicit focus into another session", async () => {
-    await track(sessionB, "B-OPENED", 1_000);
-    await touchSessionBrowserTab({
+    await untrackSessionBrowserTab({
       sessionKey: sessionA,
-      targetId: "U-FOCUSED",
-      route,
+      targetId: "A-NATIVE",
+      route: durableRoute,
       profile,
-      now: 2_000,
     });
 
-    await expect(latest(sessionB)).resolves.toBe("B-OPENED");
-  });
-
-  it("falls back to the opened tab once the explicitly focused tab is untracked", async () => {
-    await track(sessionA, "A-OPENED", 1_000);
-    await touchSessionBrowserTab({
-      sessionKey: sessionA,
-      targetId: "U-FOCUSED",
-      route,
-      profile,
-      now: 2_000,
-    });
-    await untrackSessionBrowserTab({ sessionKey: sessionA, targetId: "U-FOCUSED", route, profile });
-
-    await expect(latest(sessionA)).resolves.toBe("A-OPENED");
+    expect(
+      sessionBrowserTabAliases({
+        sessionKey: sessionA,
+        route: durableRoute,
+        profile,
+        targetId: "A-NATIVE",
+      }),
+    ).toEqual([]);
   });
 });

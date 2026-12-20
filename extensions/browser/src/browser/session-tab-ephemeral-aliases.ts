@@ -73,6 +73,16 @@ function createTabAliasIndex<T>(
         }
       }
     },
+    aliasesOf: (targetKey: string, owner: Omit<AliasIdentity, "targetId">): string[] => {
+      const prefix = interactionKey({ ...owner, targetId: "" });
+      const found: string[] = [];
+      for (const [key, targets] of mappings("alias")) {
+        if (key.startsWith(prefix) && targets.has(targetKey)) {
+          found.push(key.slice(prefix.length));
+        }
+      }
+      return found;
+    },
     read: (identity: AliasIdentity, kind: "alias" | "exact" = "alias") => {
       const targets = mappings(kind).get(interactionKey(identity));
       return {
@@ -93,6 +103,7 @@ export const resetDurableTabAliases = durableAliases.reset;
 export const clearDurableTabAliases = durableAliases.clear;
 export const rememberDurableTabAliases = durableAliases.remember;
 export const readDurableTabAlias = durableAliases.read;
+export const durableTabAliasesOf = durableAliases.aliasesOf;
 
 function volatileAliasTargetKey(target: { sessionKey: string; tabKey: string }): string {
   return JSON.stringify([target.sessionKey, target.tabKey]);
@@ -123,4 +134,13 @@ export function rememberVolatileTabAliases(
 }
 
 export const readVolatileTabAlias = volatileAliases.read;
+export function volatileTabAliasesOf(
+  tabKey: string,
+  owner: Parameters<typeof volatileAliases.aliasesOf>[1],
+): string[] {
+  return volatileAliases.aliasesOf(
+    volatileAliasTargetKey({ sessionKey: owner.sessionKey, tabKey }),
+    owner,
+  );
+}
 export const forgetVolatileTabAlias = volatileAliases.forget;

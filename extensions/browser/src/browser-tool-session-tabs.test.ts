@@ -127,6 +127,43 @@ describe("browser tool tab persistence", () => {
     });
   });
 
+  it("does not resolve a replaced tab through a label a sibling also uses", async () => {
+    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
+    sessionTabRegistryMocks.sessionBrowserTabAliases.mockReturnValueOnce([
+      "REPLACED-A",
+      "t1",
+      "report",
+    ]);
+    browserClientMocks.browserTabs.mockResolvedValueOnce({
+      running: true,
+      tabs: [{ targetId: "SIBLING-B", tabId: "t2", label: "report" }],
+    });
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await expect(
+      tool.execute("call-1", { action: "navigate", url: "https://example.com/" }),
+    ).rejects.toThrow("action=tabs");
+    expect(browserActionsMocks.browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it("fails without navigating when two live tabs carry the session's stable tab id", async () => {
+    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
+    sessionTabRegistryMocks.sessionBrowserTabAliases.mockReturnValueOnce(["REPLACED-A", "t1"]);
+    browserClientMocks.browserTabs.mockResolvedValueOnce({
+      running: true,
+      tabs: [
+        { targetId: "CANDIDATE-D", tabId: "t1" },
+        { targetId: "CANDIDATE-E", tabId: "t1" },
+      ],
+    });
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await expect(
+      tool.execute("call-1", { action: "navigate", url: "https://example.com/" }),
+    ).rejects.toThrow("action=tabs");
+    expect(browserActionsMocks.browserNavigate).not.toHaveBeenCalled();
+  });
+
   it("keeps the session's tab while it is still listed", async () => {
     sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("OWN-TAB");
     browserClientMocks.browserTabs.mockResolvedValueOnce({

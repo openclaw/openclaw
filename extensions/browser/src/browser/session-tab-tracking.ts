@@ -1,7 +1,4 @@
-import {
-  normalizeOptionalLowercaseString,
-  normalizeTrimmedStringList,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   assertBrowserSessionTabAuthority,
   captureBrowserSessionTabAuthority,
@@ -13,10 +10,12 @@ import type { BrowserTabOwnership } from "./client.types.js";
 import {
   clearDurableTabAliases,
   forgetVolatileTabAlias,
+  durableTabAliasesOf,
   readDurableTabAlias,
   readVolatileTabAlias,
   rememberDurableTabAliases,
   rememberVolatileTabAliases,
+  volatileTabAliasesOf,
 } from "./session-tab-ephemeral-aliases.js";
 import {
   browserSessionTabNativeIdentity,
@@ -32,10 +31,6 @@ import {
   type SessionTabInteractionIdentity as InteractionIdentity,
   type VolatileSessionTab as VolatileTab,
   volatileSessionTabTargetKey,
-  sessionTabSelectionKey,
-  sessionTabAliases,
-  sessionTabAliasKey,
-  sessionTabSelections,
   volatileTabsBySession,
 } from "./session-tab-process-state.js";
 import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";
@@ -185,16 +180,16 @@ export function sessionBrowserTabAliases(
   if (!sessionKey) {
     return [];
   }
-  return (
-    sessionTabAliases().get(
-      sessionTabAliasKey({
-        sessionKey,
-        targetId: params.targetId,
-        route: params.route ?? { kind: "browser-control" },
-        profile: normalizeOptionalLowercaseString(params.profile),
-      }),
-    ) ?? []
-  );
+  const route = params.route ?? { kind: "browser-control" };
+  const profile = normalizeOptionalLowercaseString(params.profile);
+  const identity = { sessionKey, targetId: params.targetId, route, profile };
+  const owner = { sessionKey, route, profile };
+  const volatileKey = resolveVolatile(identity, { readOnly: true })?.tabKey;
+  const durableKey = readDurableTabAlias(identity, "exact").target;
+  return [
+    ...(volatileKey ? volatileTabAliasesOf(volatileKey, owner) : []),
+    ...(durableKey ? durableTabAliasesOf(durableKey, owner) : []),
+  ];
 }
 
 export async function latestSessionBrowserTabTargetId(
@@ -209,12 +204,6 @@ export async function latestSessionBrowserTabTargetId(
   const route = params.route ?? { kind: "browser-control" };
   const profile = normalizeOptionalLowercaseString(params.profile);
   const candidates: Array<{ targetId: string; lastUsedAt: number }> = [];
-  const selected = sessionTabSelections().get(
-    sessionTabSelectionKey({ sessionKey, route, profile }),
-  );
-  if (selected) {
-    candidates.push(selected);
-  }
   for (const tab of volatileTabsBySession().get(sessionKey)?.values() ?? []) {
     if (
       browserSessionTabRouteKey(tab.route) === browserSessionTabRouteKey(route) &&
@@ -354,7 +343,6 @@ function upsertVolatile(
   });
   state.set(identity.sessionKey, tabs);
   rememberVolatileTabAliases(identity, aliases, key, profileAliases);
-  sessionTabAliases().set(sessionTabAliasKey(identity), normalizeTrimmedStringList(aliases));
 }
 
 async function clearDurableForVolatile(
@@ -495,10 +483,6 @@ export async function trackSessionBrowserTab(
             storageKey,
             record.profileAliases,
           );
-          sessionTabAliases().set(
-            sessionTabAliasKey(identity),
-            normalizeTrimmedStringList(params.aliases ?? []),
-          );
           activeDurableStorageKeys().add(storageKey);
           deleteVolatileSessionTab(identity.sessionKey, volatileSessionTabTargetKey(identity));
         },
@@ -538,10 +522,6 @@ export async function touchSessionBrowserTab(
     return;
   }
   const now = params.now ?? Date.now();
-  sessionTabSelections().set(sessionTabSelectionKey(identity), {
-    targetId: identity.targetId,
-    lastUsedAt: now,
-  });
   const volatile = resolveVolatile(identity);
   if (volatile) {
     volatileTabsBySession()
@@ -604,10 +584,6 @@ export async function untrackSessionBrowserTab(input: SessionTabParams): Promise
   const identity = resolveInteractionIdentity(params);
   if (!identity) {
     return;
-  }
-  const selectionKey = sessionTabSelectionKey(identity);
-  if (sessionTabSelections().get(selectionKey)?.targetId === identity.targetId) {
-    sessionTabSelections().delete(selectionKey);
   }
   const initialVolatile = resolveVolatile(identity);
   if (isVolatileRoute(identity.route) || !getOptionalBrowserSessionTabStore()) {

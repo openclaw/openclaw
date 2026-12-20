@@ -60,7 +60,6 @@ import {
 import { BrowserTabNotFoundError } from "./browser/errors.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
-import { resolveTargetIdFromTabs } from "./browser/target-id.js";
 
 type BrowserActRequest = Parameters<typeof browserAct>[1];
 type BrowserActResponse = Awaited<ReturnType<typeof browserAct>>;
@@ -236,11 +235,14 @@ async function readSessionImplicitTargetId(context: {
     timeoutMs: context.toolTimeoutMs,
     signal: context.signal,
   });
-  for (const candidate of [sessionTargetId, ...context.sessionTabs.aliases(sessionTargetId)]) {
-    const resolved = resolveTargetIdFromTabs(candidate, live.tabs);
-    if (resolved.ok) {
-      return resolved.targetId;
-    }
+  if (live.tabs.some((tab) => tab.targetId === sessionTargetId)) {
+    return sessionTargetId;
+  }
+  const aliases = context.sessionTabs.aliases(sessionTargetId);
+  const replacements = live.tabs.filter((tab) => tab.tabId && aliases.includes(tab.tabId));
+  const [replacement] = replacements;
+  if (replacements.length === 1 && replacement) {
+    return replacement.targetId;
   }
   throw new BrowserTabNotFoundError({ input: sessionTargetId });
 }

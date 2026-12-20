@@ -40,8 +40,6 @@ export function clearProcessLocalTabState(): void {
   const state = globalThis as Record<symbol, unknown>;
   for (const name of [
     "openclaw.browser.session-tabs.volatile",
-    "openclaw.browser.session-tabs.selection",
-    "openclaw.browser.session-tabs.aliases",
     "openclaw.browser.session-tabs.volatile-cleanup",
     "openclaw.browser.session-tabs.active-durable-keys",
     "openclaw.browser.session-tabs.cold-native-activity",

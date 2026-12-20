@@ -172,51 +172,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         server.close();
       }
     }, 90_000);
-    it("follows an explicit focus on a tab the session never opened", async () => {
-      const cdpPort = await configureFixtureBrowser();
-      const server = createServer((_req, res) => {
-        res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
-      });
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-      try {
-        const session = createBrowserTool({
-          agentSessionKey: "agent:main:session-a",
-          allowLocalLoopback: true,
-          assertInvocationCurrent: () => {},
-          assertLocalLoopbackCurrent: () => {},
-        });
-        await session.execute("start", { action: "start", profile: PROFILE });
-        const opened = await session.execute("open", {
-          action: "open",
-          url: `${origin}/a`,
-          profile: PROFILE,
-        });
-        const openedTab = (opened.details as { targetId?: string }).targetId as string;
-        const before = await listPageTargetIds(cdpPort);
-        await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/u`)}`, {
-          method: "PUT",
-        });
-        const focusedTab = (await listPageTargetIds(cdpPort)).find((id) => !before.includes(id));
-        expect(focusedTab).toBeTypeOf("string");
-        await session.execute("focus", { action: "focus", targetId: focusedTab, profile: PROFILE });
-
-        const navigated = await session.execute("nav", {
-          action: "navigate",
-          url: `${origin}/u-next`,
-          profile: PROFILE,
-        });
-
-        expect(navigated.details).toMatchObject({
-          targetId: focusedTab,
-          url: `${origin}/u-next`,
-        });
-        expect(focusedTab).not.toBe(openedTab);
-      } finally {
-        server.close();
-      }
-    }, 90_000);
     it("follows A's replacement tab while B owns the profile default and closes only A's tab", async () => {
       const cdpPort = await configureFixtureBrowser();
       const server = createServer((_req, res) => {
@@ -284,6 +239,84 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         const livePages = await listPageTargetIds(cdpPort);
         expect(livePages).not.toContain(replacement);
         expect(livePages).toContain(tabB);
+      } finally {
+        server.close();
+      }
+    }, 90_000);
+    it("refuses to navigate or close when A's tab is replaced by two candidates", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const server = createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const loopback = {
+          allowLocalLoopback: true,
+          assertInvocationCurrent: () => {},
+          assertLocalLoopbackCurrent: () => {},
+        };
+        const sessionA = createBrowserTool({
+          agentSessionKey: "agent:main:session-a",
+          ...loopback,
+        });
+        const sessionB = createBrowserTool({
+          agentSessionKey: "agent:main:session-b",
+          ...loopback,
+        });
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const openedA = await sessionA.execute("open-a", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const openedB = await sessionB.execute("open-b", {
+          action: "open",
+          url: `${origin}/b`,
+          profile: PROFILE,
+        });
+        const tabA = (openedA.details as { targetId?: string }).targetId as string;
+        const tabB = (openedB.details as { targetId?: string }).targetId as string;
+        const before = await listPageTargetIds(cdpPort);
+        for (const path of ["/c", "/d"]) {
+          await fetch(
+            `http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}${path}`)}`,
+            {
+              method: "PUT",
+            },
+          );
+        }
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabA}`);
+        const candidates = (await listPageTargetIds(cdpPort)).filter(
+          (id) => id !== tabA && !before.includes(id),
+        );
+        expect(candidates).toHaveLength(2);
+
+        await expect(
+          sessionA.execute("nav-a", {
+            action: "navigate",
+            url: `${origin}/a-next`,
+            profile: PROFILE,
+          }),
+        ).rejects.toThrow("action=tabs");
+        await expect(
+          sessionA.execute("close-a", { action: "close", profile: PROFILE }),
+        ).rejects.toThrow("action=tabs");
+
+        const targets = (await (
+          await fetch(`http://127.0.0.1:${cdpPort}/json/list`)
+        ).json()) as Array<{
+          id: string;
+          url: string;
+        }>;
+        expect(targets.find((target) => target.id === tabB)?.url).toBe(`${origin}/b`);
+        for (const candidate of candidates) {
+          expect(targets.map((target) => target.id)).toContain(candidate);
+          expect(targets.find((target) => target.id === candidate)?.url).not.toBe(
+            `${origin}/a-next`,
+          );
+        }
       } finally {
         server.close();
       }
