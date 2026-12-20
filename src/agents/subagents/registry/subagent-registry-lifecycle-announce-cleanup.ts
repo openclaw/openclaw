@@ -326,6 +326,14 @@ export const startSubagentAnnounceCleanupFlow = (
     );
   };
 
+  const announcementSessionEffectsAllowed = () =>
+    childSessionEffectsAllowed() &&
+    !isSubagentDeliveryClosed(getCurrentSubagentRunOwner(params.runs, entry));
+  const prepareAnnouncementSessionEffects = async () =>
+    announcementSessionEffectsAllowed() &&
+    (await prepareChildSessionEffects()) &&
+    announcementSessionEffectsAllowed();
+
   const announceParams: Parameters<RunSubagentAnnounceFlow>[0] = {
     ...pendingPayload,
     runTimeoutSeconds: entry.runTimeoutSeconds,
@@ -338,8 +346,8 @@ export const startSubagentAnnounceCleanupFlow = (
     endedReason: entry.endedReason,
     wakeOnDescendantSettle: pendingPayload.wakeOnDescendantSettle === true,
     suppressChildSessionEffects: childSessionCleanup.suppressSessionEffects,
-    isChildSessionEffectsAllowed: childSessionEffectsAllowed,
-    prepareChildSessionEffects,
+    isChildSessionEffectsAllowed: announcementSessionEffectsAllowed,
+    prepareChildSessionEffects: prepareAnnouncementSessionEffects,
     isCompletionDeliveryAllowed: () => {
       assertPersistenceCurrent();
       return (
@@ -355,10 +363,13 @@ export const startSubagentAnnounceCleanupFlow = (
     onBeforeDeleteChildSession:
       cleanup === "delete"
         ? async () => {
-            if (!childSessionEffectsAllowed()) {
+            if (!announcementSessionEffectsAllowed()) {
               return false;
             }
             await commit((draft) => {
+              if (isSubagentDeliveryClosed(draft)) {
+                return false;
+              }
               if (
                 draft.completion?.required === true &&
                 draft.delivery?.status !== "delivered" &&
@@ -371,8 +382,9 @@ export const startSubagentAnnounceCleanupFlow = (
                 delivery.payload = loadPendingFinalDeliveryPayload(draft);
               }
               draft.deleteCleanupDispatchedAt ??= Date.now();
+              return undefined;
             });
-            return childSessionEffectsAllowed();
+            return announcementSessionEffectsAllowed();
           }
         : undefined,
     onDeliveryResult: async (observedDelivery) => {

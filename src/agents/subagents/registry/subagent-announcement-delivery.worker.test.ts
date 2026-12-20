@@ -651,7 +651,7 @@ it.each([
   },
 );
 
-it.each(["idle", "active child", "pending descendant"] as const)(
+it.each(["idle", "active child", "pending descendant", "cold cache"] as const)(
   "archives a live run after cleanup retries exhaust (%s)",
   async (mode) => {
     vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
@@ -700,9 +700,16 @@ it.each(["idle", "active child", "pending descendant"] as const)(
       await updateRun(run.runId, (entry) => {
         entry.archiveAtMs = Date.now() - 1;
       });
-      await testing.sweepOnceForTests();
+      if (mode === "cold cache") {
+        await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
+          registryState.clearSubagentRunsReadCacheForTest();
+          await testing.sweepOnceForTests();
+        });
+      } else {
+        await testing.sweepOnceForTests();
+      }
       await fixture.settle();
-      if (mode !== "idle") {
+      if (mode === "active child" || mode === "pending descendant") {
         expect(deletions).toBe(0);
         expect(storedAnnouncement(run.runId)).toBeDefined();
         if (activeChild) {
@@ -732,10 +739,17 @@ it.each(["idle", "active child", "pending descendant"] as const)(
   },
 );
 
-it.each([false, true])(
-  "finishes guarded cleanup when Stop retires a reply during requester lookup (busy=%s)",
-  async (busy) => {
+it.each(["missing idle", "missing busy", "valid late child"] as const)(
+  "finishes guarded cleanup when Stop retires a reply during requester lookup (%s)",
+  async (mode) => {
+    const busy = mode === "missing busy";
+    const validRequester = mode === "valid late child";
     const run = await registerCompletion("stop-during-requester-lookup", { cleanup: "delete" });
+    if (validRequester) {
+      fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
+    }
+    const deletePrepared = createDeferred();
+    let lateChildAttached = false;
     const requesterEntered = createDeferred();
     const releaseRequester = createDeferred();
     const loadRequester = announceDelivery.loadRequesterSessionEntry;
@@ -751,7 +765,7 @@ it.each([false, true])(
         heldRequester = true;
         requesterEntered.resolve();
         await releaseRequester.promise;
-        return { ...result, entry: undefined };
+        return validRequester ? result : { ...result, entry: undefined };
       }
       return result;
     });
@@ -759,7 +773,15 @@ it.each([false, true])(
     const gateway = fixture.gateway.getMockImplementation()!;
     fixture.gateway.mockImplementation(async (request) => {
       if (request.method === "sessions.delete") {
+        await request.prepareDispatchCurrent?.();
+        if (validRequester && !lateChildAttached) {
+          lateChildAttached = true;
+          activeChild = createEmbeddedRunHandle();
+          attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+          deletePrepared.resolve();
+        }
         request.assertDispatchCurrent?.();
+        request.onDispatch?.();
         deletions.push(request);
         return {};
       }
@@ -781,16 +803,25 @@ it.each([false, true])(
         attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
       }
       releaseRequester.resolve();
+      if (validRequester) {
+        await withTestTimeout(deletePrepared.promise, 10_000, "child deletion did not prepare");
+      }
       await fixture.settle();
       if (activeChild) {
         expect(deletions).toHaveLength(0);
         expect(currentRun(run.runId)).toBeDefined();
+        if (validRequester) {
+          // The hosted facade admitted dispatch before this late child appeared.
+          expect(currentRun(run.runId)?.deleteCleanupDispatchedAt).toBeTypeOf("number");
+        } else {
+          expect(currentRun(run.runId)?.deleteCleanupDispatchedAt).toBeUndefined();
+        }
         await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
         activeChild = undefined;
       }
       await vi.waitFor(() => expect(deletions).toHaveLength(1), { timeout: 25_000 });
       expect(currentRun(run.runId)).toBeUndefined();
-      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(fixture.announce).toHaveBeenCalledTimes(validRequester ? 1 : 0);
       expect(turns.start).not.toHaveBeenCalled();
     } finally {
       releaseRequester.resolve();

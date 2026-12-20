@@ -138,6 +138,9 @@ export function createSubagentSweepContext(
       );
       return deletionCurrent() && pending === 0;
     };
+    if (!(await prepareDeletion())) {
+      return "pending" as const;
+    }
     let failure: unknown;
     const outcome = await deleteSubagentSessionForCleanup({
       callGateway: options.callGateway,
