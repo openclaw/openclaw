@@ -9,6 +9,7 @@ import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worke
 import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as hookRuntime from "../../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import type { runOpenClawStateWorkerOperation as runWorker } from "../../../state/openclaw-state-worker-store.js";
@@ -95,17 +96,25 @@ export function announcementFixture(
   return async (
     runId: string,
     options: Partial<
-      Pick<Registration, "cleanup" | "expectsCompletionMessage" | "requesterSessionKey">
+      Pick<
+        Registration,
+        "cleanup" | "expectsCompletionMessage" | "requesterSessionKey" | "childSessionKey"
+      >
     > & { holdForRequester?: boolean } = {},
   ) => {
-    const { holdForRequester, ...overrides } = options;
+    const { holdForRequester, childSessionKey: requestedChildKey, ...overrides } = options;
     const write = writeChildSession.bind(null, fixture.stateDir);
-    const childSessionKey = `agent:main:subagent:${runId}`;
+    const canonicalChildKey = `agent:main:subagent:${runId}`;
+    const childSessionKey = requestedChildKey ?? canonicalChildKey;
     const sessionEntry = {
       sessionId: delivery ? `${runId}-session` : "ordinary-child-session",
       lifecycleRevision: delivery ? "original-child" : "ordinary-child-revision",
     };
-    await write(childSessionKey, sessionEntry.sessionId, sessionEntry.lifecycleRevision);
+    await write(
+      normalizeSessionKeyPreservingOpaquePeerIds(childSessionKey),
+      sessionEntry.sessionId,
+      sessionEntry.lifecycleRevision,
+    );
     fixture.capture.mockResolvedValue("Synthetic completed result.");
     let gatewayContextResolver: Registration["gatewayContextResolver"];
     if (delivery) {

@@ -142,7 +142,7 @@ export function createSubagentChildSessionCleanup(
             selected.assertSourceCurrent();
             return isSubagentSessionIdleForCleanup({
               sessionId,
-              childSessionKey: entry.childSessionKey,
+              childSessionKey: selected.childSessionKey,
               childAgentId: selected.childAgentId,
             });
           };
@@ -151,7 +151,7 @@ export function createSubagentChildSessionCleanup(
               return false;
             }
             const pending = await params.countPendingDescendantRuns(
-              entry.childSessionKey,
+              selected.childSessionKey,
               assertCurrent,
               { requesterAgentId: selected.childAgentId },
             );

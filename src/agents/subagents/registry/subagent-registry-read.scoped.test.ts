@@ -120,6 +120,75 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
   expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["second-cache-key"]);
 });
 
+it.each(["canonical", "retained"] as const)(
+  "selects casing variants through descendant reads (%s)",
+  (spelling) => {
+    const root = "agent:main:subagent:case-root";
+    const childKey = "agent:main:subagent:case-child";
+    const parent = createRun("case-parent", {
+      childSessionKey: root.toUpperCase(),
+      childAgentId: "main",
+      execution: { status: "terminal", endedAt: 1 },
+      cleanupCompletedAt: 2,
+    });
+    const child = createRun("case-child", {
+      requesterSessionKey: spelling === "canonical" ? root : root.toUpperCase(),
+      requesterAgentId: "main",
+      childSessionKey: childKey.toUpperCase(),
+      childAgentId: "main",
+    });
+    const leaf = createRun("case-leaf", {
+      requesterSessionKey: childKey,
+      requesterAgentId: "main",
+      childAgentId: "main",
+    });
+    const rows = new Map([parent, child, leaf].map((entry) => [entry.runId, entry]));
+    const lookup = new SubagentSessionReadLookup(rows);
+    const selected = lookup.selectSessions([root.toUpperCase()], lookup).cacheKeys;
+    expect.soft(selected).toEqual([parent.runId, child.runId, leaf.runId]);
+    const index = buildScopedSubagentRunReadIndexFromRuns(rows, root.toUpperCase(), "main");
+    expect(index.countPendingDescendantRuns(root)).toBe(2);
+    expect(index.listDescendantRunsForRequester(root).map((entry) => entry.runId)).toEqual([
+      child.runId,
+      leaf.runId,
+    ]);
+    lookup.set(leaf.runId, { ...leaf, requesterSessionKey: "agent:main:another-parent" });
+    expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
+    lookup.invalidateSessions();
+    expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
+    child.requesterSessionKey = "agent:main:another-parent";
+    lookup.invalidateSessions();
+    expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId]);
+  },
+);
+
+it.each([
+  [
+    "agent:main:matrix:channel:!AbC:Example.org",
+    "AGENT:MAIN:MATRIX:CHANNEL:!AbC:Example.org",
+    "agent:main:matrix:channel:!abc:example.org",
+  ],
+  ["agent:main:signal:group:AbC=", "AGENT:MAIN:SIGNAL:GROUP:AbC=", "agent:main:signal:group:abc="],
+])("preserves opaque peer identity in descendant reads (%s)", (root, spelling, other) => {
+  const first = createRun("opaque-first", {
+    requesterSessionKey: root,
+    requesterAgentId: "main",
+    childAgentId: "main",
+  });
+  const second = createRun("opaque-second", {
+    requesterSessionKey: other,
+    requesterAgentId: "main",
+    childAgentId: "main",
+  });
+  const rows = new Map([first, second].map((entry) => [entry.runId, entry]));
+  const lookup = new SubagentSessionReadLookup(rows);
+  expect.soft(lookup.selectSessions([spelling], lookup).cacheKeys).toEqual([first.runId]);
+  const index = buildScopedSubagentRunReadIndexFromRuns(rows, spelling, "main");
+  expect(index.listDescendantRunsForRequester(root).map((entry) => entry.runId)).toEqual([
+    first.runId,
+  ]);
+});
+
 describe("subagent registry scoped reads", () => {
   let mod: typeof import("./subagent-registry-read.js");
 

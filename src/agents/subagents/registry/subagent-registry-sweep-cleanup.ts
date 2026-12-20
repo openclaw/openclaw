@@ -138,7 +138,7 @@ export function createSubagentSweepContext(
         isCleanupCurrent(runs.get(entry.runId), entry) &&
         isSubagentSessionIdleForCleanup({
           sessionId: identity.sessionId,
-          childSessionKey: entry.childSessionKey,
+          childSessionKey: selected.childSessionKey,
           childAgentId: selected.childAgentId,
         })
       );
@@ -146,7 +146,7 @@ export function createSubagentSweepContext(
     const prepareDeletion = async () => {
       readScope.assertRunCurrent(entry);
       const pending = await options.countPendingDescendantRuns(
-        entry.childSessionKey,
+        selected.childSessionKey,
         () => readScope.assertRunCurrent(entry),
         { requesterAgentId: selected.childAgentId },
       );

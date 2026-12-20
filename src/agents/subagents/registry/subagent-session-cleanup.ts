@@ -42,6 +42,7 @@ type ChildCleanupSelection =
   | {
       status: "ready";
       childAgentId: string;
+      childSessionKey: string;
       sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
       expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
       assertSourceCurrent(): void;
@@ -118,6 +119,7 @@ export function captureSubagentChildCleanupSource(
   return {
     status: "ready",
     childAgentId: authority.childAgentId,
+    childSessionKey: selected.sessionKey,
     sessionIdentity: authority.sessionIdentity,
     ...(selected.source
       ? {

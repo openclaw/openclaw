@@ -1,4 +1,5 @@
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
 import { buildSubagentActiveDescendants } from "./subagent-active-descendants.js";
 import {
   matchesSubagentChildSessionOwner,
@@ -295,7 +296,9 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
 
   const atTime = (clock: number, captured?: ReadonlySet<T>): SubagentRunReadIndex<T> => {
     const scopedOwner = (sessionKey: string) =>
-      params.requesterScope?.sessionKey === sessionKey.trim()
+      params.requesterScope &&
+      normalizeSessionKeyPreservingOpaquePeerIds(params.requesterScope.sessionKey) ===
+        normalizeSessionKeyPreservingOpaquePeerIds(sessionKey)
         ? params.requesterScope.agentId
         : undefined;
     const descendantEntries = (sessionKey: string): readonly T[] => {
@@ -448,10 +451,14 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       if (owner) {
         let descendants = topology.getDescendantEntries(rootSessionKey, owner);
         if (options?.childSessionKeys) {
-          const selectedKeys = new Set(options.childSessionKeys);
+          const selectedKeys = new Set(
+            options.childSessionKeys.map(normalizeSessionKeyPreservingOpaquePeerIds),
+          );
           const selected = new Map<string, T>();
           for (const entry of descendants) {
-            if (!selectedKeys.has(entry.childSessionKey)) {
+            if (
+              !selectedKeys.has(normalizeSessionKeyPreservingOpaquePeerIds(entry.childSessionKey))
+            ) {
               continue;
             }
             selected.set(entry.runId, entry);
@@ -527,8 +534,10 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         if (scopedOwner(parentKey)) {
           return descendantEntries(parentKey).some(
             (entry) =>
-              entry.childSessionKey === childKey &&
-              entry.requesterSessionKey === parentKey &&
+              normalizeSessionKeyPreservingOpaquePeerIds(entry.childSessionKey) ===
+                normalizeSessionKeyPreservingOpaquePeerIds(childKey) &&
+              normalizeSessionKeyPreservingOpaquePeerIds(entry.requesterSessionKey) ===
+                normalizeSessionKeyPreservingOpaquePeerIds(parentKey) &&
               isRetainedReadRun(entry, clock),
           );
         }
@@ -653,8 +662,9 @@ export function buildScopedSubagentRunReadIndexFromRuns<T extends SubagentRunRea
 ): SubagentRunReadIndex<T> {
   const scoped = Boolean(requesterAgentId || requesterStorePath !== undefined || rootRunIds);
   const resolveRequesterAgentId = options?.resolveRequesterAgentId ?? resolveRecordedRequester;
+  const rootKey = normalizeSessionKeyPreservingOpaquePeerIds(rootSessionKey);
   const inScope = (entry: T) =>
-    entry.requesterSessionKey !== rootSessionKey ||
+    normalizeSessionKeyPreservingOpaquePeerIds(entry.requesterSessionKey) !== rootKey ||
     ((!rootRunIds || rootRunIds.has(entry.runId)) &&
       (!requesterAgentId || resolveRequesterAgentId(entry) === requesterAgentId) &&
       (requesterStorePath === undefined ||

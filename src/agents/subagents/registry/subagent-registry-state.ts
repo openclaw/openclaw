@@ -1,3 +1,4 @@
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
 import {
   emitSessionLifecycleEvent,
   type SessionLifecycleEvent,
@@ -581,11 +582,9 @@ export function getSubagentSessionListRunsSnapshotForSessions(
       }
       throw new Error("Subagent session-list facts must be prepared before synchronous reads");
     },
-    liveRunIds: new Set([
-      ...live.selectChildren(indexed.sessionKeys),
-      ...persisted.map((entry) => entry.runId),
-    ]),
-    matches: (entry) => indexed.sessionKeys.has(entry.childSessionKey.trim()),
+    liveRunIds: new Set([...indexed.liveCacheKeys, ...persisted.map((entry) => entry.runId)]),
+    matches: (entry) =>
+      indexed.sessionKeys.has(normalizeSessionKeyPreservingOpaquePeerIds(entry.childSessionKey)),
   });
 }
 

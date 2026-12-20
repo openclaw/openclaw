@@ -474,13 +474,19 @@ it.each([
   "idle",
   "active child",
   "pending descendant",
+  "canonical descendant",
+  "retained descendant",
   "late descendant",
   "expired descendant",
 ] as const)(
   "recovers a delivered announcement after its committed native receipt is unreadable (%s)",
   async (mode) => {
+    const retainedKey = mode === "canonical descendant" || mode === "retained descendant";
     const run = await registerCompletion("uncertain-announcement-receipt", {
       cleanup: "delete",
+      ...(retainedKey
+        ? { childSessionKey: "AGENT:MAIN:SUBAGENT:UNCERTAIN-ANNOUNCEMENT-RECEIPT" }
+        : {}),
     });
     let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
     let descendant: Awaited<ReturnType<typeof registerCompletion>> | undefined;
@@ -591,9 +597,12 @@ it.each([
       if (mode === "active child") {
         activeChild = createEmbeddedRunHandle();
         attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
-      } else if (mode === "pending descendant" || mode === "expired descendant") {
+      } else if (mode === "pending descendant" || mode === "expired descendant" || retainedKey) {
         descendant = await registerCompletion("pending-descendant", {
-          requesterSessionKey: run.childSessionKey,
+          requesterSessionKey:
+            mode === "canonical descendant"
+              ? run.childSessionKey.toLowerCase()
+              : run.childSessionKey,
           expectsCompletionMessage: false,
         });
       }
@@ -627,6 +636,14 @@ it.each([
         expect(currentRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
         expect(storedAnnouncement(run.runId)).toBeDefined();
         expect(deletions).toHaveLength(0);
+        if (retainedKey) {
+          expect(
+            await announceDelivery.loadSessionEntryByKey(run.childSessionKey, "main"),
+          ).toMatchObject({
+            sessionId: `${run.runId}-session`,
+            lifecycleRevision: "original-child",
+          });
+        }
         if (activeChild) {
           await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
           activeChild = undefined;
@@ -673,6 +690,8 @@ const exhaustedCleanupModes = [
   "idle",
   "active child",
   "pending descendant",
+  "canonical descendant",
+  "retained descendant",
   "cold cache",
   "replaced child database",
 ] as const;
@@ -680,10 +699,12 @@ const exhaustedCleanupModes = [
 it.each(exhaustedCleanupModes)(
   "archives a live run after cleanup retries exhaust (%s)",
   async (mode) => {
+    const retainedKey = mode === "canonical descendant" || mode === "retained descendant";
     vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
     const run = await registerCompletion("exhausted-cleanup", {
       cleanup: "delete",
       expectsCompletionMessage: false,
+      ...(retainedKey ? { childSessionKey: "AGENT:MAIN:SUBAGENT:EXHAUSTED-CLEANUP" } : {}),
     });
     let failing = true;
     let failures = 0;
@@ -738,16 +759,19 @@ it.each(exhaustedCleanupModes)(
       if (mode === "active child") {
         activeChild = createEmbeddedRunHandle();
         attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
-      } else if (mode === "pending descendant") {
+      } else if (mode === "pending descendant" || retainedKey) {
         descendant = await registerCompletion("exhausted-cleanup-descendant", {
-          requesterSessionKey: run.childSessionKey,
+          requesterSessionKey:
+            mode === "canonical descendant"
+              ? run.childSessionKey.toLowerCase()
+              : run.childSessionKey,
           expectsCompletionMessage: false,
         });
       }
       await updateRun(run.runId, (entry) => {
         entry.archiveAtMs = Date.now() - 1;
       });
-      if (mode === "cold cache") {
+      if (mode === "cold cache" || retainedKey) {
         await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
           registryState.clearSubagentRunsReadCacheForTest();
           await testing.sweepOnceForTests();
@@ -756,9 +780,17 @@ it.each(exhaustedCleanupModes)(
         await testing.sweepOnceForTests();
       }
       await fixture.settle();
-      if (mode === "active child" || mode === "pending descendant") {
+      if (mode === "active child" || mode === "pending descendant" || retainedKey) {
         expect(deletions).toBe(0);
         expect(storedAnnouncement(run.runId)).toBeDefined();
+        if (retainedKey) {
+          expect(
+            await announceDelivery.loadSessionEntryByKey(run.childSessionKey, "main"),
+          ).toMatchObject({
+            sessionId: `${run.runId}-session`,
+            lifecycleRevision: "original-child",
+          });
+        }
         if (activeChild) {
           await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
           activeChild = undefined;
