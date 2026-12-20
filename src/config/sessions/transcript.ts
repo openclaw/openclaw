@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { iterateSessionContextMessages } from "../../../packages/agent-core/src/harness/session/session.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -54,12 +55,14 @@ import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
-import type { SessionContextTextPresence } from "./session-context-text-presence.js";
+import { hasSessionContextText } from "./session-context-text-presence.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { readLatestTranscriptAssistantTextAsync } from "./session-transcript-assistant-read.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { findTranscriptEvent } from "./session-transcript-match.js";
+import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnLifecyclePatch,
@@ -212,35 +215,38 @@ export async function hasSessionTranscriptContextText(params: {
   contextText: string;
   matchesAssistantText: (text: string) => boolean;
 }): Promise<boolean> {
-  const matchesAssistantText = params.matchesAssistantText;
-  const request: SessionContextTextPresence & { operation: "context-text-presence" } = {
-    operation: "context-text-presence",
+  const selection = {
     contextText: params.contextText,
-    maxBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
-    maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+    matchesAssistantText: params.matchesAssistantText,
   };
-  return withSessionTranscriptReadScope(params, false, async (scope, assertCurrent) => {
-    const reader = prepareSessionTranscriptHydration(scope);
+  return withSessionTranscriptReadScope(params, false, async (scope) => {
+    const { readSessionTranscriptModelContextAsync } =
+      await import("./session-transcript-context-read.js");
+    let contextReadCompleted = false;
     try {
-      for (;;) {
-        const facts = await reader.readMaintenance(request);
-        assertCurrent();
-        if (facts.contextTextPresent === true) {
-          return true;
-        }
-        const candidates = facts.contextTextCandidates;
-        if (!candidates || !facts.version) {
-          return false;
-        }
-        const matched = candidates.texts.some(matchesAssistantText);
-        assertCurrent();
-        if (matched) {
-          return true;
-        }
-        request.cursor = { ...candidates.cursor, version: { ...facts.version } };
-      }
+      return await readSessionTranscriptModelContextAsync(
+        scope,
+        ({ events }) => {
+          contextReadCompleted = true;
+          return hasSessionContextText(
+            Array.from(iterateSessionContextMessages(events.filter(isIndexedSessionEntry))),
+            selection,
+          );
+        },
+        resolveSessionTranscriptReadFence(scope),
+        undefined,
+        undefined,
+        {
+          maxBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
+          maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+        },
+        true,
+      );
     } catch (error) {
-      if (isSessionTranscriptProjectionUnavailableError(error)) {
+      if (
+        (!contextReadCompleted && error instanceof RangeError) ||
+        isSessionTranscriptProjectionUnavailableError(error)
+      ) {
         return false;
       }
       throw error;

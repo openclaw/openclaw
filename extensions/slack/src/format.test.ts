@@ -8,8 +8,7 @@ import {
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
 it("normalizes retrieved links and known emoji without losing literal text", async () => {
-  const { createSlackEmojiNormalizer } = await import("./format-emoji.runtime.js");
-  const normalizeEmoji = createSlackEmojiNormalizer();
+  const { normalizeSlackEmoji: normalizeEmoji } = await import("./format-emoji.runtime.js");
   const normalize = (text: string) => normalizeSlackRetrievedText(text, normalizeEmoji);
   const url = "https://example.test/";
   expect(normalize(`See <${url}>`)).toBe(`See ${url}`);

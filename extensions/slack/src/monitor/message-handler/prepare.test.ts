@@ -1583,6 +1583,20 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       ],
     },
     {
+      name: "preview-finalized reply",
+      authoredRoot: "**" + "x".repeat(1496) + "**",
+      slackRoot: "*" + "x".repeat(1496) + "*",
+      textChunkLimit: 1000,
+      phase: undefined,
+    },
+    {
+      name: "chunked reply",
+      authoredRoot: "x".repeat(1500),
+      slackRoot: "x".repeat(1000),
+      textChunkLimit: 1000,
+      phase: undefined,
+    },
+    {
       name: "commentary",
       authoredRoot: "Checking Saturday 12:30pm meeting with Alice",
       slackRoot: "Checking Saturday 12:30pm meeting with Alice",
@@ -1626,7 +1640,10 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
       const replies = vi.fn();
       const ctx = createInboundSlackCtx({
-        cfg: slackConfig({}, { session: { store: storePath } }),
+        cfg: slackConfig(
+          "textChunkLimit" in scenario ? { textChunkLimit: scenario.textChunkLimit } : {},
+          { session: { store: storePath } },
+        ),
         appClient: { conversations: { replies } } as unknown as App["client"],
       });
       setRuntimeConfigSnapshot(ctx.cfg);

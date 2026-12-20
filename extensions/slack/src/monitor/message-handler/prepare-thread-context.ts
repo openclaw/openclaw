@@ -403,7 +403,7 @@ export async function resolveSlackThreadContextData(params: {
             import("openclaw/plugin-sdk/reply-payload"),
           ]);
           const normalizeEmoji = /:[a-z0-9_+-]+:/.test(body)
-            ? (await import("../../format-emoji.runtime.js")).createSlackEmojiNormalizer()
+            ? (await import("../../format-emoji.runtime.js")).normalizeSlackEmoji
             : undefined;
           const normalizedBody = format.normalizeSlackRetrievedText(body, normalizeEmoji);
           const textChunkLimit = Math.min(
@@ -429,6 +429,11 @@ export async function resolveSlackThreadContextData(params: {
             contextText: formatHistoryMessage(root, "Bot (this assistant) (assistant)"),
             matchesAssistantText: (text) => {
               const trimmed = text.trim();
+              const matches = (rendered: string) =>
+                format.normalizeSlackRetrievedText(rendered, normalizeEmoji) === normalizedBody;
+              if (matches(format.normalizeSlackOutboundText(trimmed, { tableMode }))) {
+                return true;
+              }
               const markdownChunks =
                 chunkMode === "newline"
                   ? chunking.chunkMarkdownTextWithMode(trimmed, textChunkLimit, chunkMode)
@@ -436,10 +441,7 @@ export async function resolveSlackThreadContextData(params: {
               const chunks = markdownChunks.flatMap((markdown) =>
                 format.markdownToSlackMrkdwnChunks(markdown, textChunkLimit, { tableMode }),
               );
-              return resolveTextChunksWithFallback(trimmed, chunks).some(
-                (chunk) =>
-                  format.normalizeSlackRetrievedText(chunk, normalizeEmoji) === normalizedBody,
-              );
+              return resolveTextChunksWithFallback(trimmed, chunks).some(matches);
             },
           });
           params.assertHistoryCurrent?.();
