@@ -42,12 +42,18 @@ export function resolveCliThreadAction(
   const adapt = () =>
     plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? { action, args };
   function finishReply(request: ReturnType<typeof adapt>, typedRoot?: string) {
-    // SDK readers treat these spellings as one ID. Check the surviving pair
-    // after a typed root has replaced any translated quote fields.
-    const fields = messageIdKeys.filter((key) => Object.hasOwn(request.args, key));
+    const { cliThreadRootMessageId: _preview, ...options } = request.args;
+    // SDK readers prefer an own camel-case key, even when unset. Remove
+    // absent values from the dispatch payload before comparing the IDs.
+    for (const key of messageIdKeys) {
+      if (options[key] == null) {
+        delete options[key];
+      }
+    }
+    const fields = messageIdKeys.filter((key) => Object.hasOwn(options, key));
     const [field, other] = fields;
-    const id = field && normalizeOptionalString(request.args[field]);
-    if (other && (!id || id !== normalizeOptionalString(request.args[other]))) {
+    const id = field && normalizeOptionalString(options[field]);
+    if (other && (!id || id !== normalizeOptionalString(options[other]))) {
       throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
     }
     const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];
@@ -58,7 +64,6 @@ export function resolveCliThreadAction(
         : undefined);
     // Only this resolver can supply the preview anchor. A hook can copy
     // its input, but cannot turn a resource alias into a routing decision.
-    const { cliThreadRootMessageId: _preview, ...options } = request.args;
     if (args.dryRun === true && root) {
       options.cliThreadRootMessageId = root;
     }

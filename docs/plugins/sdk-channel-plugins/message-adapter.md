@@ -139,8 +139,9 @@ when the same action also accepts resource references.
 
 If the hook translates a quote to `messageId` or `message_id`, declare
 that spelling as a resource alias. An explicit `messageId` returned by
-`resolveTarget` replaces both spellings. If both spellings remain after
-option translation, their values must match after trimming. OpenClaw rejects
+`resolveTarget` replaces both spellings. OpenClaw drops `null` and
+`undefined` message IDs before preview or delivery. If both spellings
+remain, their values must match after trimming. OpenClaw rejects
 conflicting values before preview or delivery. Only the thread anchor appears
 as `rootMessageId` in a reply preview. The preview runs automatic
 thread selection without calling the action handler.

@@ -197,9 +197,21 @@ it.each(["messageId", "message_id"] as const)(
   },
 );
 
-it.each(["messageId", "message_id", "both", "neither"] as const)(
-  "checks the SDK root with %s declared as a resource",
-  async (resource) => {
+it.each([
+  ["matching IDs", "messageId", " 007 ", "007", true],
+  ["matching IDs", "message_id", " 007 ", "007", true],
+  ["matching IDs", "both", " 007 ", "007", false],
+  ["matching IDs", "neither", " 007 ", "007", true],
+  ["unset fields", "neither", "007", undefined, true],
+  ["unset fields", "neither", undefined, "007", true],
+  ["unset fields", "messageId", null, "007", true],
+  ["unset fields", "message_id", "007", null, true],
+  ["unset fields", "messageId", "007", undefined, false],
+  ["unset fields", "message_id", null, "007", false],
+  ["unset fields", "neither", undefined, null, false],
+] as const)(
+  "checks the SDK root with %s and %s declared as a resource (%s, %s)",
+  async (_case, resource, camel, snake, expectRoot) => {
     pinConfig({ profile: "full" });
     const dispatch = registerPreviewChannel();
     const aliases = resource === "both" ? ["messageId", "message_id"] : [resource];
@@ -214,12 +226,14 @@ it.each(["messageId", "message_id", "both", "neither"] as const)(
               },
         resolveCliActionRequest: () => ({
           action: "thread-reply" as const,
-          args: { target: opts.target, messageId: " 007 ", message_id: "007", replyTo: "005" },
+          args: { target: opts.target, messageId: camel, message_id: snake, replyTo: "005" },
         }),
       },
     };
     const invoke = async (dryRun: boolean) => {
       const { action, args } = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun });
+      expect(Object.hasOwn(args, "messageId")).toBe(camel != null);
+      expect(Object.hasOwn(args, "message_id")).toBe(snake != null);
       const output = createThrowingTestRuntime();
       await messageCommand(
         { ...opts, action, dryRun, cliThreadAction: "thread-reply", ...args },
@@ -231,12 +245,12 @@ it.each(["messageId", "message_id", "both", "neither"] as const)(
     const { threadPreview } = await invoke(true);
     expect(threadPreview).toStrictEqual({
       target: opts.target,
-      ...(resource === "both" ? {} : { rootMessageId: "007" }),
+      ...(expectRoot ? { rootMessageId: "007" } : {}),
     });
     expect(dispatch).not.toHaveBeenCalled();
     dispatch.mockImplementationOnce(async ({ params }) => {
       expect(readToolStringParam(params, "messageId")).toBe(
-        resource === "both" ? "007" : threadPreview.rootMessageId,
+        expectRoot ? threadPreview.rootMessageId : (camel ?? snake)?.trim(),
       );
       expect(readToolStringParam(params, "replyTo")).toBe("005");
       expect(params).not.toHaveProperty("cliThreadRootMessageId");
