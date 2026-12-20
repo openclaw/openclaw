@@ -1904,7 +1904,14 @@ export async function runAcpHarnessAttempt(params: {
             toolBoundaryPending = true;
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
-          if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
+          // A reviewed answer's pre-tool text is delivered only after the hook accepts it.
+          if (
+            commentary &&
+            !finalizeHookRunner &&
+            !preToolEmitted &&
+            !delivered?.aborted &&
+            !input.silentExpected
+          ) {
             preToolEmitted = true;
             if (input.onCommentaryText) {
               commentaryIndex += 1;

@@ -5620,6 +5620,44 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(onPartialReply.mock.calls).toEqual([[{ text: "Verified answer." }]]);
   });
 
+  it.each([
+    {
+      name: "commentary payloads",
+      callbacks: () => ({ onCommentaryText: vi.fn() }),
+    },
+    {
+      name: "block streaming",
+      callbacks: () => ({ onBlockReply: vi.fn(), onBlockReplyFlush: vi.fn() }),
+    },
+  ])(
+    "holds pre-tool text from $name until the hook accepts a turn that ends after the tool",
+    async ({ callbacks }) => {
+      streamMock.consume.mockImplementation(
+        async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+          await params.onOutputEvent({ type: "text_delta", stream: "output", text: "FIRST" });
+          await params.onOutputEvent({
+            type: "tool_call",
+            toolCallId: "call-1",
+            kind: "read",
+            title: "File note.txt",
+            text: "File note.txt (completed)",
+            status: "completed",
+          });
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      installFinalizeHook({ action: "revise", reason: "Cite the command output." });
+      const delivery = callbacks();
+
+      const result = await runAttempt(makeInput(delivery));
+
+      expect(result.beforeAgentFinalizeRevisionReason).toBe("Cite the command output.");
+      for (const callback of Object.values(delivery)) {
+        expect(callback).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("shows the hook this turn's tool results before it judges the answer", async () => {
     streamMock.consume.mockImplementation(
       async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
