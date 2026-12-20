@@ -677,6 +677,12 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     expect(quotedImages.map(({ content }) => content).join("").length).toBeLessThanOrEqual(
       12 * 1024,
     );
+    if (captioned) {
+      const sent = opening.forkImages.slice(0, 1);
+      await executePreparedCliRun(context, undefined, { forkImages: sent });
+      expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages).toEqual(sent);
+      expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...steered, ...sent]);
+    }
     const checkpointOpening = await loadCliSessionPromptContext({
       ...context.params,
       nativeSessionId: binding.sessionId,

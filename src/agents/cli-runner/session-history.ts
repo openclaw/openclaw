@@ -685,10 +685,12 @@ function renderCliPreservedTurns(
         (entry) => selected.has(entry) || (entry.type === "message" && isRequesterInput(entry)),
       )
     : replayEntries;
-  const isImageInput =
-    replayBinding?.forkNextResume && !inherited
-      ? (entry: SessionMessageEntry) => entry.message.role === "user"
-      : isRequesterInput;
+  const isImageInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
+    isRequesterInput(entry, slot, url) ||
+    (replayBinding?.forkNextResume === true &&
+      !inherited &&
+      entry.message.role === "user" &&
+      !isRequesterInput(entry));
   const turns = candidates.flatMap((entry) => {
     const turn = renderTurn(entry, isImageInput);
     return turn && (!freshOpening || turn.images?.length) ? [turn] : [];
