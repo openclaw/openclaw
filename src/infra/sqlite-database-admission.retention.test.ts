@@ -848,7 +848,7 @@ it.each(["write", "read"] as const)(
         ),
       ).toEqual(new Map([["row", 84]]));
       const observed = once(worker, "message");
-      worker.postMessage("release");
+      worker.postMessage("release", []);
       expect(await observed).toEqual([84]);
       expect(await exited).toEqual([0]);
     } finally {
