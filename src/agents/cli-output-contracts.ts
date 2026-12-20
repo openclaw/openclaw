@@ -5,7 +5,6 @@ import type {
   CliBackendParseJsonlLifecycleEvent,
   CliCompactionMeasurement,
 } from "../plugins/cli-backend.types.js";
-import type { AssistantPhase } from "../shared/chat-message-content.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgress } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -32,8 +31,7 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
-  phase?: AssistantPhase;
-  aborted?: true;
+  phase?: "commentary";
   line?: number;
   sourceText?: string;
   messageId?: string;
@@ -59,7 +57,7 @@ export type CliOutput = {
   rawFinalText?: string;
   sessionId?: string;
   resumeCheckpointId?: string | null;
-  finalNativeReplyId?: string;
+  resumeCheckpointMessageId?: string;
   usage?: CliUsage;
   diagnosticUsage?: NormalizedUsage;
   childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
@@ -145,7 +143,7 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
 export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
-  onNativeReplyPhase?: (externalIds: readonly string[], phase: AssistantPhase) => void;
+  onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {

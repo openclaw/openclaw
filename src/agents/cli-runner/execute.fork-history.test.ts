@@ -21,12 +21,10 @@ import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-
 import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
-import { applyCliSessionBindingResult } from "../cli-session.js";
 import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
-import { buildCliRunResult } from "./cli-run-settlement.js";
 import { collectCliNativeReplies, persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
   closePluginTestAdmissions,
@@ -36,7 +34,6 @@ import {
 import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
-import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 
 const directive = "Report the final row.";
 const openingRequest = "Inspect the table. ".padEnd(3_000 - directive.length, "x") + directive;
@@ -136,58 +133,27 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     parser.finish();
     const output = parser.getOutput();
     assert(output);
-    expect(output).toMatchObject({
-      resumeCheckpointId: "held-thinking",
-      finalNativeReplyId: "held-b",
-    });
-    const source = resolveCliAssistantRows({
-      output,
-      cliSessionId: native.sessionId,
-      nativeReplies: collector.replies.values(),
-      sourceReplyWasDelivered: false,
-    });
+    expect(output.resumeCheckpointId).toBe("held-thinking");
     const seed = await persistCliAssistantTranscript({
       runParams,
-      ...source,
+      ...resolveCliAssistantRows({
+        output,
+        finalMessageText: output.text,
+        cliSessionId: native.sessionId,
+        nativeReplies: collector.replies.values(),
+        sourceReplyWasDelivered: false,
+      }),
       modelId: context.modelId,
       stopReason: "stop",
     });
     assert(seed.owned);
-    assert(seed.terminalAnchor);
-    const parentContext = { ...context, params: runParams };
-    const result = buildCliRunResult({
-      context: parentContext,
-      output,
-      preparedReply: prepareCliRunTerminalReply(parentContext, output),
-      effectiveCliSessionId: native.sessionId,
-      bindingFlushOk: true,
-      assistantTranscriptOwned: seed.owned,
-      assistantTranscriptIdempotencyKey: seed.idempotencyKey,
-      assistantTranscriptSource: source,
-      assistantTranscriptAnchor: seed.terminalAnchor,
-      usedHistoryPrompt: false,
-      userTurnHandled: false,
-      sessionBindingDisabled: false,
-      preparedContextAgentMeta: {},
-    });
-    applyCliSessionBindingResult(parentEntry, "claude-cli", result.meta.agentMeta);
-    await upsertSessionEntryCore(parent, parentEntry);
-    expect(parentEntry.cliSessionBindings?.["claude-cli"]).toMatchObject({
-      ...native,
-      compactionAnchor: { checkpointId: "held-thinking", entryId: seed.terminalAnchor.entryId },
-    });
     const messages = (await loadTranscriptEvents(parent)).flatMap((event) =>
       typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
     );
-    expect(messages).toHaveLength(3);
     expect(messages.slice(1)).toMatchObject([
       {
-        content: [{ type: "text", text: "saved anchor one" }],
-        __openclaw: { cliSessionId: native.sessionId, externalId: "held-a" },
-      },
-      {
-        content: [{ type: "text", text: "saved anchor two" }],
-        __openclaw: { cliSessionId: native.sessionId, externalId: "held-b" },
+        content: [{ type: "text", text: "saved anchor onesaved anchor two" }],
+        __openclaw: { cliSessionId: native.sessionId, externalId: "held-thinking" },
       },
     ]);
   } else {

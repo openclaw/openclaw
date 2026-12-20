@@ -1,6 +1,5 @@
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
-import type { TranscriptEntryAnchor } from "../../config/sessions/session-accessor.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
@@ -45,7 +44,6 @@ import {
   shouldDeliverMissingReplyNotice,
 } from "../reply-completion.js";
 import { recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
-import type { resolveCliAssistantRows } from "./assistant-identity.js";
 import { CliAuthProfilePreparationError } from "./auth-profile-preparation-error.js";
 import { preserveCliRequiredCleanupStop, runCliCleanup } from "./cleanup.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
@@ -503,8 +501,6 @@ export function buildCliRunResult(params: {
   bindingFlushOk?: boolean;
   assistantTranscriptOwned?: boolean;
   assistantTranscriptIdempotencyKey?: string;
-  assistantTranscriptSource?: ReturnType<typeof resolveCliAssistantRows>;
-  assistantTranscriptAnchor?: TranscriptEntryAnchor;
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
@@ -513,8 +509,6 @@ export function buildCliRunResult(params: {
   const {
     assistantTranscriptOwned,
     assistantTranscriptIdempotencyKey,
-    assistantTranscriptSource,
-    assistantTranscriptAnchor,
     bindingFlushOk,
     context,
     effectiveCliSessionId,
@@ -683,28 +677,6 @@ export function buildCliRunResult(params: {
     (runParams.controlOperation !== "compact" || output.resumeCheckpointId !== undefined)
       ? buildCliSessionBinding(context, persistedCliSessionId, output, reseedReceipt)
       : undefined;
-  const nativeIdentity = assistantTranscriptSource?.nativeIdentity;
-  if (
-    cliSessionBinding?.resumeCheckpointId &&
-    nativeIdentity &&
-    nativeIdentity.cliSessionId === cliSessionBinding.sessionId &&
-    nativeIdentity.externalId !== cliSessionBinding.resumeCheckpointId &&
-    assistantTranscriptOwned &&
-    assistantTranscriptIdempotencyKey &&
-    assistantTranscriptAnchor &&
-    assistantTranscriptSource?.phase === "final_answer" &&
-    !assistantTranscriptSource.aborted &&
-    !assistantTranscriptSource.sourceReplyCheckpointKey &&
-    stopReason === "completed" &&
-    !output.errorText &&
-    !output.terminalFailure &&
-    runParams.controlOperation !== "compact"
-  ) {
-    cliSessionBinding.compactionAnchor = {
-      checkpointId: cliSessionBinding.resumeCheckpointId,
-      entryId: assistantTranscriptAnchor.entryId,
-    };
-  }
   return {
     payloads: resultPayloads,
     meta: {

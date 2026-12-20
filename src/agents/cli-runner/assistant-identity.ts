@@ -67,14 +67,13 @@ function includeStreamedNarration(
 
 export function resolveCliAssistantRows(params: {
   output: CliOutput;
+  finalMessageText?: string;
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
-  phase?: CliNativeReply["phase"];
-  aborted?: true;
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: (CliNativeReply | CliPreToolText)[];
   sourceReplyCheckpointKey?: string;
@@ -86,25 +85,29 @@ export function resolveCliAssistantRows(params: {
     replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
-  const finalNativeReply = output.finalNativeReplyId
-    ? replies.find((reply) => reply.externalId === output.finalNativeReplyId)
-    : undefined;
+  const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
   const terminal =
-    !output.yielded && !output.terminalInterruption && receipt && params.cliSessionId
+    !output.yielded &&
+    !output.terminalInterruption &&
+    checkpointId &&
+    params.cliSessionId &&
+    (params.finalMessageText || receipt)
       ? {
-          text: "",
+          text: params.finalMessageText ?? "",
           cliSessionId: params.cliSessionId,
-          externalId: receipt.resultId,
+          externalId: checkpointId,
         }
       : !params.sourceReplyWasDelivered && !output.pendingNativeText
-        ? (finalNativeReply ?? replies.at(-1))
+        ? replies.at(-1)
         : undefined;
+  const finalMessageId = !receipt && params.finalMessageText && output.resumeCheckpointMessageId;
+  if (finalMessageId) {
+    replies = replies.filter((reply) => reply.phase || reply.messageId !== finalMessageId);
+  }
   return {
     text: params.sourceReplyWasDelivered
       ? ""
       : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
-    ...(terminal && "phase" in terminal ? { phase: terminal.phase } : {}),
-    ...(terminal && "aborted" in terminal ? { aborted: terminal.aborted } : {}),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),

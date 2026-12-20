@@ -19,13 +19,10 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import {
-  createClaudeParser,
-  claudeTextDelta,
-  joinJsonlFrames,
-} from "../cli-output.test-helpers.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
 import {
@@ -111,20 +108,8 @@ it("saves missing narration outside model context and gives transcript hooks eac
   });
   initializeGlobalHookRunner(registry);
   const before = { text: "Reading the private file.", timestamp: 10, offset: 0, line: 2 };
-  const draft = {
-    cliSessionId: "session",
-    externalId: "draft",
-    text: before.text,
-    timestamp: 10,
-    phase: "commentary" as const,
-  };
-  const final = {
-    ...draft,
-    externalId: "final",
-    text: "Two private colors.",
-    line: 3,
-    phase: "final_answer" as const,
-  };
+  const draft = { cliSessionId: "session", externalId: "draft", text: before.text, timestamp: 10 };
+  const final = { ...draft, externalId: "final", text: "Two private colors.", line: 3 };
   const deliveryText = before.text + "\n\n" + final.text;
   await persist(
     resolveCliAssistantRows({
@@ -393,18 +378,19 @@ it.each([
   },
 );
 
-it.each([false, true, "streamed"] as const)(
-  "preserves native history (incomplete=%s)",
-  async (incomplete) => {
-    const { runParams, target, persist } = await transcriptFixture("native-commentary");
+it.each(["one", "two"])(
+  "hides Claude CLI notes until commentary is shown (%s-block answer)",
+  async (shape) => {
+    const { runParams, target, persist } = await transcriptFixture(`native-${shape}`);
     const collector = collectCliNativeReplies(runParams, "fixture-model");
-    const parser = createClaudeParser(collector.callbacks);
+    const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
     const snapshot = (uuid: string, id: string, content: unknown[]) => ({
       type: "assistant",
       session_id: "native",
       uuid,
       message: { id, content, stop_reason: null },
     });
+    const twoBlock = shape === "two";
     parser.push(
       joinJsonlFrames(
         snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
@@ -418,11 +404,11 @@ it.each([false, true, "streamed"] as const)(
             content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
           },
         },
-        snapshot("answer", "response-final", [
-          { type: "text", text: incomplete ? "The file says Bl" : "The file says Blue." },
-        ]),
-        ...(incomplete === "streamed" ? [claudeTextDelta("ue.")] : []),
-        { type: "result", subtype: "success", result: "The file says Blue." },
+        snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
+        ...(twoBlock
+          ? [snapshot("answer-2", "response-final", [{ type: "text", text: "Beta." }])]
+          : []),
+        { type: "result", subtype: "success", result: twoBlock ? "Alpha.\n\nBeta." : "Alpha." },
       ),
     );
     parser.finish();
@@ -432,6 +418,7 @@ it.each([false, true, "streamed"] as const)(
     }
     const rows = resolveCliAssistantRows({
       output,
+      finalMessageText: output.text,
       cliSessionId: "native",
       nativeReplies: collector.replies.values(),
       sourceReplyWasDelivered: false,
@@ -439,62 +426,14 @@ it.each([false, true, "streamed"] as const)(
     await persist(rows);
     await persist(rows);
     const messages = await transcriptMessages(target);
-    if (incomplete) {
-      expect(rows).not.toHaveProperty("nativeIdentity");
-      expect(messages).toHaveLength(3);
-      expect(messages).toMatchObject([
-        {
-          content: [{ type: "text", text: "Reading the file." }],
-          phase: "commentary",
-          __openclaw: { importedFrom: "claude-cli", externalId: "note" },
-        },
-        {
-          content: [{ type: "text", text: "The file says Bl" }],
-          __openclaw: { importedFrom: "claude-cli", externalId: "answer" },
-        },
-        { content: [{ type: "text", text: "The file says Blue." }] },
-      ]);
-      expect(messages[2]).not.toHaveProperty("__openclaw.externalId");
-      expect(collector.replies.get("answer")).toMatchObject({
-        text: "The file says Bl",
-        phase: "final_answer",
-      });
-      const visible = projectChatDisplayMessagesWithState(messages, { activity: false }).messages;
-      expect(visible).toHaveLength(2);
-      expect(visible).toMatchObject([
-        { content: [{ type: "text", text: "The file says Bl" }] },
-        { content: [{ type: "text", text: "The file says Blue." }] },
-      ]);
-      return;
-    }
-    expect(messages).toHaveLength(2);
-    expect(messages).toMatchObject([
-      {
-        content: [{ type: "text", text: "Reading the file." }],
-        phase: "commentary",
-        __openclaw: { importedFrom: "claude-cli", externalId: "note" },
-      },
-      {
-        content: [{ type: "text", text: "The file says Blue." }],
-        __openclaw: { importedFrom: "claude-cli", externalId: "answer" },
-      },
-    ]);
-    const visible = projectChatDisplayMessagesWithState(messages, { activity: false }).messages;
-    expect(visible).toHaveLength(1);
-    expect(visible[0]).toMatchObject({ content: [{ type: "text", text: "The file says Blue." }] });
-    const expanded = projectChatDisplayMessagesWithState(messages, {
-      includeCommentaryFallbacks: true,
-      activity: false,
-    }).messages;
-    expect(expanded).toHaveLength(2);
-    expect(expanded[0]).toMatchObject({
-      content: [{ type: "text", text: "Reading the file." }],
-      openclawStreamFallback: { source: "segment" },
-    });
-    expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
-      { content: [{ type: "text", text: "Reading the file." }] },
-      { content: [{ type: "text", text: "The file says Blue." }] },
-    ]);
+    const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
+      projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
+        (message) => extractAssistantTranscriptSourceText(message),
+      );
+    const answer = [twoBlock ? "Alpha.\n\nBeta." : "Alpha."];
+    expect(texts({})).toEqual(answer);
+    expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", ...answer]);
+    expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(2);
   },
 );
 
@@ -539,7 +478,6 @@ it("retains a held response across a warning, trailing thinking and later silent
     finish("Alpha.Beta.", true),
   );
   expect(parser.getOutput()?.resumeCheckpointId).toBe("held-thinking");
-  expect(parser.getOutput()?.finalNativeReplyId).toBe("held-b");
   push(finish("", true), finish("Alpha.Beta.", true));
   push(
     snapshot("later-text", "response-work", [{ type: "text", text: "Beta." }]),

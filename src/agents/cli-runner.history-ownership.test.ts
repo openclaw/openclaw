@@ -58,14 +58,10 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
 it("anchors a silent Claude final without delivering its text", async () => {
   const { target, context } = await prepareHistoryRun("silent", "silent-run");
   context.params.messageChannel = "webchat";
-  execute.mockImplementationOnce(async (_context, _session, options) => {
-    options?.onNativeReply?.({
-      text: "NO_REPLY",
-      cliSessionId: "native",
-      externalId: "silent-uuid",
-      timestamp: 1,
-    });
-    return { text: "NO_REPLY", sessionId: "native", resumeCheckpointId: "silent-uuid" };
+  execute.mockResolvedValue({
+    text: "NO_REPLY",
+    sessionId: "native",
+    resumeCheckpointId: "silent-uuid",
   });
   const result = await runPreparedCliAgent(context);
   expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
@@ -313,17 +309,7 @@ it.each([
     ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
     ...(yielded ? { yielded: true } : {}),
   };
-  execute.mockImplementationOnce(async (_context, _session, options) => {
-    if (!interrupted && !yielded) {
-      options?.onNativeReply?.({
-        text: transformed ? "Finished" : "Done",
-        cliSessionId: "native-session",
-        externalId: "final-uuid",
-        timestamp: 1,
-      });
-    }
-    return transformed ? transformCliResultText(parsed, replacements) : parsed;
-  });
+  execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
   if (transformed) {
     context.backendResolved.textTransforms = { output: replacements };
   }

@@ -50,7 +50,13 @@ describe("Claude CLI assistant snapshots", () => {
     );
     parser.finish();
     expect(replies).toEqual([
-      { text: "Hello", cliSessionId: "native", externalId: "a-1", timestamp: expect.any(Number) },
+      {
+        text: "Hello",
+        cliSessionId: "native",
+        externalId: "a-1",
+        messageId: "msg-1",
+        timestamp: expect.any(Number),
+      },
     ]);
     expect(parser.getOutput()?.pendingNativeText).toBeUndefined();
 
@@ -175,9 +181,7 @@ describe("Claude CLI assistant snapshots", () => {
     const commentary: string[] = [];
     const tools: string[] = [];
     const phases = new Map<string, string | undefined>();
-    const deltas: Array<{ text: string; delta: string }> = [];
     const parser = createClaudeParser({
-      onAssistantDelta: ({ text, delta }) => deltas.push({ text, delta }),
       onCommentaryText: (text) => commentary.push(text),
       onToolUseStart: (tool) => tools.push(tool.name),
       onNativeReply: ({ externalId, phase }) => phases.set(externalId, phase),
@@ -210,47 +214,13 @@ describe("Claude CLI assistant snapshots", () => {
 
     expect(commentary).toEqual(["Inspecting now."]);
     expect(tools).toEqual(["web_search"]);
-    expect(deltas).toEqual([{ text: "Done.", delta: "Done." }]);
     expect(parser.getOutput()?.text).toBe("Done.");
     expect(phases).toEqual(
       new Map([
         ["note", "commentary"],
-        ["answer", "final_answer"],
+        ["answer", undefined],
       ]),
     );
-  });
-
-  it.each([false, true])("keeps fuller results after snapshots (completed=%s)", (completed) => {
-    const replies = new Map<string, string>();
-    const parser = createClaudeParser({
-      onNativeReply: ({ externalId, text }) => replies.set(externalId, text),
-    });
-    const snapshot = {
-      ...claudePartialSnapshot("msg", [{ type: "text", text: "Hel" }]),
-      session_id: "native",
-      uuid: "reply",
-    };
-    parser.push(
-      joinJsonlFrames(
-        snapshot,
-        ...(completed
-          ? [
-              {
-                ...snapshot,
-                message: {
-                  ...snapshot.message,
-                  stop_reason: "end_turn",
-                  content: [{ type: "text", text: "Hello" }],
-                },
-              },
-            ]
-          : []),
-        { type: "result", subtype: "success", result: "Hello" },
-      ),
-    );
-    parser.finish();
-    expect(parser.getOutput()?.text).toBe("Hello");
-    expect(replies).toEqual(new Map([["reply", completed ? "Hello" : "Hel"]]));
   });
 
   it("preserves tool-split snapshots when commentary is disabled", () => {
@@ -389,34 +359,4 @@ describe("Claude CLI assistant snapshots", () => {
 
     expect(deltas).toEqual([]);
   });
-});
-
-it("consumes distinct native text blocks once even when their words match", () => {
-  const live: string[] = [];
-  const parser = createClaudeParser({ onAssistantDelta: ({ text }) => live.push(text) });
-  const snapshot = (uuid: string) => ({
-    ...claudePartialSnapshot("provider-message", [{ type: "text", text: "Again.\n" }]),
-    session_id: "native-session",
-    parent_tool_use_id: null,
-    uuid,
-  });
-  parser.push(
-    joinJsonlFrames(
-      { type: "system", subtype: "init", session_id: "native-session" },
-      claudeTextDelta("Again.\n"),
-      snapshot("block-one"),
-      snapshot("block-one"),
-      snapshot("block-two"),
-      "",
-    ),
-  );
-  expect(live).toEqual(["Again.\n", "Again.\nAgain.\n"]);
-  parser.push(
-    joinJsonlFrames(
-      { type: "result", subtype: "success", is_error: false, result: "Again.\n" },
-      "",
-    ),
-  );
-  parser.finish();
-  expect(parser.getOutput()?.text).toBe("Again.\nAgain.");
 });

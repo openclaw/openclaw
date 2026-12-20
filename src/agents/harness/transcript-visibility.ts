@@ -6,37 +6,14 @@ import {
   normalizeInputProvenance,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
-import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
-import {
-  parseAssistantTextSignature,
-  type AssistantPhase,
-} from "../../shared/chat-message-content.js";
 import type { AgentMessage } from "../runtime/index.js";
 
 export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMessage>(params: {
   hidden: boolean;
   inputProvenance?: InputProvenance;
   runId?: string;
-  assistantPhase?: { phase: AssistantPhase; itemId: string };
   message: T;
 }): T {
-  const phase = params.assistantPhase;
-  let message = params.message;
-  if (
-    phase?.phase === "commentary" &&
-    message.role === "assistant" &&
-    Reflect.get(message, "phase") === undefined &&
-    !message.content.some(
-      (block) => block.type === "text" && parseAssistantTextSignature(block)?.phase,
-    ) &&
-    !Array.isArray(Reflect.get(message, ASSISTANT_DISPLAY_CONTENT_FIELD))
-  ) {
-    message = Object.assign(
-      { openclawStreamFallback: { source: "segment", itemId: phase.itemId } },
-      message,
-      { phase: phase.phase },
-    );
-  }
   const inputProvenance =
     params.message.role === "user"
       ? (normalizeInputProvenance(Reflect.get(params.message, "provenance")) ??
@@ -62,10 +39,10 @@ export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMe
     !isProgressCardRefreshInputProvenance(inputProvenance) &&
     !executionOnly
   ) {
-    return message;
+    return params.message;
   }
-  if (Reflect.get(message, "display") === false) {
-    return message;
+  if (Reflect.get(params.message, "display") === false) {
+    return params.message;
   }
-  return Object.assign({}, message, { display: false });
+  return Object.assign({}, params.message, { display: false });
 }

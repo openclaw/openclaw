@@ -38,10 +38,7 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import {
-  extractAssistantTranscriptSourceText,
-  type AssistantPhase,
-} from "../../shared/chat-message-content.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
   CliNativeReply,
@@ -111,10 +108,10 @@ export function collectCliNativeReplies(
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
-      onNativeReplyPhase: (externalIds: readonly string[], phase: AssistantPhase) => {
+      onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
         for (const id of externalIds) {
           const reply = replies.get(id);
-          if (reply && !reply.aborted) {
+          if (reply) {
             reply.phase = phase;
           }
         }
@@ -263,8 +260,7 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
-  phase?: AssistantPhase;
-  aborted?: true;
+  phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   /** The switch view this run's reseed was served; the final reply records it. */
@@ -277,7 +273,6 @@ export async function persistCliAssistantTranscript(params: {
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
 }> {
   const { runParams } = params;
-  const stopReason = params.aborted ? "aborted" : params.stopReason;
   const writeTarget = {
     agentId: runParams.agentId,
     storePath: runParams.storePath ?? runParams.sessionTarget?.storePath,
@@ -328,7 +323,6 @@ export async function persistCliAssistantTranscript(params: {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
               phase: reply.phase,
-              aborted: reply.aborted,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -360,7 +354,6 @@ export async function persistCliAssistantTranscript(params: {
         : cliAssistantItemId(runParams.runId);
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
-  const phase = narration ? "commentary" : params.phase;
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
@@ -406,10 +399,6 @@ export async function persistCliAssistantTranscript(params: {
               runId: runParams.runId,
               hidden,
               inputProvenance: runParams.inputProvenance,
-              assistantPhase:
-                !usageOnly && stopReason === "stop" && phase === "commentary"
-                  ? { phase, itemId: idempotencyKey }
-                  : undefined,
               message,
             })
           : null;
@@ -430,8 +419,23 @@ export async function persistCliAssistantTranscript(params: {
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: usageOnly ? [] : [{ type: "text", text: params.text }],
-          stopReason,
+          content: usageOnly
+            ? []
+            : [
+                {
+                  type: "text",
+                  text: params.text,
+                  ...((narration || params.phase) &&
+                    params.stopReason === "stop" && {
+                      textSignature: JSON.stringify({
+                        v: 1,
+                        id: idempotencyKey,
+                        phase: "commentary",
+                      }),
+                    }),
+                },
+              ],
+          stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
         }),

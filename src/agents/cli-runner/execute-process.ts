@@ -297,15 +297,14 @@ export async function executeCliProcess(params: {
             params.onNativeReplySession?.(reply.cliSessionId);
             rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
           }
-          if (
-            params.options?.onNativeReply &&
-            !params.toolTracking.shouldSuppressAssistantOutput()
-          ) {
-            const text = applyPluginTextReplacements(
-              reply.text,
-              context.backendResolved.textTransforms?.output,
-            );
-            params.options.onNativeReply(text === reply.text ? reply : { ...reply, text });
+          if (!params.toolTracking.shouldSuppressAssistantOutput()) {
+            params.options?.onNativeReply?.({
+              ...reply,
+              text: applyPluginTextReplacements(
+                reply.text,
+                context.backendResolved.textTransforms?.output,
+              ),
+            });
           }
         },
         onObservedModel: observeBackendModel,

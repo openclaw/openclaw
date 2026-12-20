@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
@@ -72,49 +71,4 @@ it("hides steered refresh input using its own provenance", () => {
     provenance: refresh,
   } as AgentMessage;
   expect(project(input)).toMatchObject({ display: false });
-});
-
-it("keeps final content and hook overrides while keying media-only commentary", () => {
-  const message = makeAgentAssistantMessage({ content: [{ type: "text", text: "Answer." }] });
-  const projectPhase = <T extends AgentMessage>(value: T, phase: "commentary" | "final_answer") =>
-    projectAgentHarnessTranscriptMessageForDisplay({
-      hidden: false,
-      assistantPhase: { phase, itemId: "native-fixture" },
-      message: value,
-    });
-  expect(projectPhase(message, "final_answer")).toBe(message);
-  const media = Object.assign(makeAgentAssistantMessage({ content: [] }), {
-    content: [{ type: "attachment", url: "https://example.test/artifact.json" }],
-  });
-  const projected = projectPhase(media, "commentary");
-  expect(projected.content).toBe(media.content);
-  expect(projected).not.toHaveProperty("openclawDisplayContent");
-  expect(projectChatDisplayMessages([projected])).toEqual([]);
-  expect(
-    projectChatDisplayMessages([projected], { includeCommentaryFallbacks: true }),
-  ).toMatchObject([
-    {
-      content: [{ type: "attachment", url: "https://example.test/artifact.json" }],
-      openclawStreamFallback: { itemId: "native-fixture", source: "segment" },
-    },
-  ]);
-  const mixed = makeAgentAssistantMessage({
-    content: [
-      {
-        type: "text",
-        text: "Progress.",
-        textSignature: JSON.stringify({ v: 1, id: "hook-a", phase: "commentary" }),
-      },
-      {
-        type: "text",
-        text: "Answer.",
-        textSignature: JSON.stringify({ v: 1, id: "hook-b", phase: "final_answer" }),
-      },
-    ],
-  });
-  const prepared = Object.assign({}, message, { openclawDisplayContent: [] });
-  const hookPhase = Object.assign({}, message, { phase: "final_answer" });
-  for (const value of [mixed, prepared, hookPhase]) {
-    expect(projectPhase(value, "commentary")).toBe(value);
-  }
 });
