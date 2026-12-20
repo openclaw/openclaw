@@ -86,7 +86,7 @@ type StateRemovalOptions = {
   dryRun?: boolean;
   preservePaths?: readonly string[];
   preserveEntries?: readonly string[];
-  preserveInstallation?: string;
+  preserveInstallations?: readonly string[];
   preserveDefaultWorkspaces?: boolean;
   removeCompletionHooks?: boolean;
 };
@@ -792,10 +792,7 @@ async function resolveStateCleanupWorkspaces(
       }
     }
   }
-  const paths = new Set(workspaceTargets.keys());
-  if (opts?.preserveInstallation) {
-    paths.add(opts.preserveInstallation);
-  }
+  const paths = new Set([...workspaceTargets.keys(), ...(opts?.preserveInstallations ?? [])]);
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(opts?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);

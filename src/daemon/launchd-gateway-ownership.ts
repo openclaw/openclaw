@@ -4,6 +4,7 @@ import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -13,7 +14,7 @@ import { loadParsedDotEnvFiles, readDotEnvFileAsyncCore } from "../infra/dotenv-
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import {
   resolveFilesystemPath,
   resolveRequiredHomeDir,
@@ -37,6 +38,8 @@ import {
   resolveLaunchAgentEnvironmentReadOptions,
   resolveLaunchAgentPlistPath,
 } from "./launchd-service-files.js";
+import { macosAppCliScripts } from "./macos-app-cli-scripts.js";
+import { resolveMacosAppCliBinDir } from "./macos-app-cli.js";
 import { isBunRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveGatewayServiceInstallationIdentity } from "./service-installation-identity.js";
 import { resolveServiceRuntimeArguments } from "./service-layout.js";
@@ -100,16 +103,21 @@ export async function resolveLaunchAgentStatePaths(env: GatewayServiceEnv) {
       entries.add(stateDir);
     }
   }
-  const preserveEntries = [...entries];
-  const prefix = resolveGitReleasePrefix(env);
-  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-  if (await fs.lstat(launcher).catch(ignoreMissingPath)) {
+  const preserveInstallations: string[] = [];
+  const cli = macosAppCliScripts(stateDir, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
+  const bin = await resolveMacosAppCliBinDir({ root: cli.packageRoot, env });
+  if (bin) {
+    entries.add(path.join(bin, "openclaw"));
+    entries.add(cli.serviceBun);
+    preserveInstallations.push(cli.current);
+  }
+  if (await fs.lstat(cli.releaseLauncher).catch(ignoreMissingPath)) {
     const { isManagedReleaseLauncher } = await import("../update/launcher.js");
-    if (await isManagedReleaseLauncher(launcher, env)) {
-      return { preserveEntries, preserveInstallation: prefix };
+    if (bin || (await isManagedReleaseLauncher(cli.releaseLauncher, env))) {
+      preserveInstallations.push(path.dirname(cli.releaseLauncher));
     }
   }
-  return { preserveEntries };
+  return { preserveEntries: [...entries], preserveInstallations };
 }
 
 export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {

@@ -45,6 +45,7 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { buildLaunchAgentEnvironmentWrapper } from "../daemon/launchd-env-wrapper.js";
 import * as launchdPlist from "../daemon/launchd-plist.js";
 import * as launchdRuntime from "../daemon/launchd-runtime.js";
+import { macosAppCliScripts } from "../daemon/macos-app-cli-scripts.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
@@ -79,6 +80,7 @@ import {
 import { shortenHomeInString } from "../utils.js";
 import { resolveCleanupPlanForDryRun } from "./cleanup-plan.js";
 import * as cleanupUtils from "./cleanup-utils.js";
+import { MACOS_APP_INSTALL_OWNER_MARKER } from "./test-runtime-config-helpers.js";
 
 const gatewayService = vi.hoisted(() => ({
   notLoadedText: "is not installed",
@@ -562,6 +564,19 @@ it.skipIf(process.platform === "win32")(
 
     await runCleanup(true, quietRuntime());
     expect(await fs.readdir(state.stateDir)).toEqual([]);
+
+    const cli = macosAppCliScripts(state.stateDir, "default");
+    const command = state.statePath("bin", "openclaw");
+    await fs.mkdir(path.dirname(command));
+    await fs.writeFile(command, cli.script, { mode: 0o755 });
+    await fs.mkdir(state.statePath("runtime", "build"), { recursive: true });
+    await fs.symlink("build", state.statePath("runtime", "current"));
+    await fs.mkdir(cli.packageRoot, { recursive: true });
+    const owner = path.join(cli.packageRoot, "openclaw-install-owner.json");
+    await fs.writeFile(owner, MACOS_APP_INSTALL_OWNER_MARKER);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.readFile(command, "utf8")).toBe(cli.script);
+    expect(await fs.readFile(owner, "utf8")).toBe(MACOS_APP_INSTALL_OWNER_MARKER);
 
     const { writeLauncher } = await import("../update/launcher.js");
     const prefix = state.statePath("git-install");

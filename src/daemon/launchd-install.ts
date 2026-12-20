@@ -3,6 +3,7 @@ import path from "node:path";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { NODE_SERVICE_KIND } from "./constants.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
+import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
@@ -64,7 +65,10 @@ export async function uninstallLaunchAgent(
 
   await removeLaunchAgentPlist(args, label);
   if (environmentFiles) {
-    await fs.unlink(environmentFiles.envFile);
+    const contents = await fs.readFile(environmentFiles.envFile, "utf8");
+    if (contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
+      await fs.unlink(environmentFiles.envFile);
+    }
     await fs.unlink(environmentFiles.wrapper);
     await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
   }
