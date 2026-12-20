@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { readDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
@@ -11,12 +12,8 @@ import { seedDeferredPluginSessionSource } from "./doctor-session-sqlite.deferre
 import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
 import { noteSessionTranscriptHealth } from "./doctor-session-transcripts.js";
 
-const message = (id: string, parentId: string | null, content = id) => ({
-  type: "message",
-  id,
-  parentId,
-  message: { role: "user", content },
-});
+const message = (id: string, parentId: string | null, content = id) =>
+  messageEvent(id, parentId, { role: "user", content });
 
 it.each(["import", "recover"] as const)(
   "%s settles a missing retained primary only when its recorded bytes match canonical history",

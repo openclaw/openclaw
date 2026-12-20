@@ -21,6 +21,7 @@ import {
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 
 const external = vi.hoisted(() => ({
   findWorkspaces: vi.fn(async () => []),
@@ -92,18 +93,12 @@ async function fixture() {
               cwd: "/synthetic",
               timestamp: "2026-10-11T00:00:00.000Z",
             },
-            {
-              type: "message",
-              id: "user",
-              parentId: null,
-              message: { role: "user", content: "Question" },
-            },
-            {
-              type: "message",
-              id: "answer",
-              parentId: "user",
-              message: { role: "assistant", content: "Answer", stopReason: "stop" },
-            },
+            messageEvent("user", null, { role: "user", content: "Question" }),
+            messageEvent("answer", "user", {
+              role: "assistant",
+              content: "Answer",
+              stopReason: "stop",
+            }),
           ],
         },
       },

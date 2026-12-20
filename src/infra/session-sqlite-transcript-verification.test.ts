@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { importSqliteSessionRows } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTranscriptEventReader } from "./session-sqlite-migration-readers.js";
@@ -41,12 +42,7 @@ it.each(["legacy media", "inbound headings", "openai", "openai-codex"] as const)
       async (state) => {
         const sessionId = media ? "legacy-media" : "provider-retry";
         const header = { type: "session", id: sessionId, version: 3 };
-        const event = (message: unknown) => ({
-          type: "message",
-          id: "m1",
-          parentId: null,
-          message,
-        });
+        const event = (message: unknown) => messageEvent("m1", null, message);
         const write = (message: unknown) =>
           state.writeText(
             media ? "legacy.jsonl" : "source.jsonl",

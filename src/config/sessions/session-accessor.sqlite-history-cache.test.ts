@@ -37,6 +37,7 @@ import {
   appendTranscriptEventSync,
   replaceTranscriptEvents,
 } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { timedMessageEvent, messageEvent } from "./transcript-message.test-support.js";
 
 afterAll(clearRuntimeConfigSnapshot);
 
@@ -96,13 +97,7 @@ describe("SQLite transcript history cache", () => {
   it("reuses exact accounting across interleaved sessions and retires changed or rolled-back facts", async () => {
     const now = Date.now();
     const timestamp = new Date(now).toISOString();
-    const root = {
-      type: "message",
-      id: "root",
-      parentId: null,
-      timestamp,
-      message: { role: "user", content: "é🦞" },
-    };
+    const root = timedMessageEvent("root", null, timestamp, { role: "user", content: "é🦞" });
     const other = { ...fixtureScope, sessionId: "other", sessionKey: "agent:main:other" };
     for (const scope of [fixtureScope, other]) {
       replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: now });
@@ -429,12 +424,12 @@ describe("SQLite transcript history cache", () => {
     const scope = createScope("kept-window");
     await replaceTranscriptEvents(
       scope,
-      [1, 2, 3].map((seq) => ({
-        type: "message",
-        id: `row-${seq}`,
-        parentId: seq === 1 ? null : `row-${seq - 1}`,
-        message: { role: "user", content: `row ${seq}` },
-      })),
+      [1, 2, 3].map((seq) =>
+        messageEvent(`row-${seq}`, seq === 1 ? null : `row-${seq - 1}`, {
+          role: "user",
+          content: `row ${seq}`,
+        }),
+      ),
     );
     const first = historyPage(scope, { captureReadWindow: true });
     await appendTranscriptEvent(scope, resetEvent("reset", "row-3", "row-2"));

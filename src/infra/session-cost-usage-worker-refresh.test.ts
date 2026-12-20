@@ -15,6 +15,7 @@ import {
   planSessionMessageCut,
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+import { timedMessageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { liveForkHeadersQuery } from "./session-cost-usage-fork-recount.worker.js";
@@ -51,13 +52,10 @@ function makeRow(
   };
   return {
     seq,
-    event: {
-      type: "message",
-      id,
-      parentId,
-      timestamp: new Date(timestamp).toISOString(),
-      message: { role: "assistant", usage },
-    },
+    event: timedMessageEvent(id, parentId, new Date(timestamp).toISOString(), {
+      role: "assistant",
+      usage,
+    }),
   };
 }
 const cut = { billsDisplaced: true };
@@ -393,13 +391,11 @@ it.each<[string, Row[], [number, number, string], string?]>([
   }
 });
 
-const userEvent = (id: string, parentId: string | null) => ({
-  type: "message",
-  id,
-  parentId,
-  timestamp: new Date(timestamp).toISOString(),
-  message: { role: "user", content: `${id} question` },
-});
+const userEvent = (id: string, parentId: string | null) =>
+  timedMessageEvent(id, parentId, new Date(timestamp).toISOString(), {
+    role: "user",
+    content: `${id} question`,
+  });
 const answerEvent = (id: string, parentId: string, tokens: number) => {
   const { event } = makeRow(0, id, parentId, tokens);
   const message = { ...(event.message as Record<string, unknown>), stopReason: "stop" };

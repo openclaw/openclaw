@@ -16,18 +16,13 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { timedMessageEvent } from "./transcript-message.test-support.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
 
 function messageEvent(id: string, parentId: string | null, text: string) {
-  return {
-    type: "message",
-    id,
-    parentId,
-    timestamp,
-    message: { role: "user", content: text },
-  };
+  return timedMessageEvent(id, parentId, timestamp, { role: "user", content: text });
 }
 
 it("bounds headerless source lookups and preserves their snapshot after a header is appended", async () => {
