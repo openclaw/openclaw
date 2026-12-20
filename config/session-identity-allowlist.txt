@@ -932,7 +932,7 @@ src/gateway/server-methods/terminal.ts	1
 src/gateway/server-methods/tools-effective.ts	4
 src/gateway/server-methods/update-report.ts	2
 src/gateway/server-methods/update-status.ts	4
-src/gateway/server-methods/usage-session-selection.ts	9
+src/gateway/server-methods/usage-session-selection.ts	8
 src/gateway/server-methods/usage.ts	2
 src/gateway/server-plugin-forked-turn.ts	2
 src/gateway/server-plugin-in-process-session-read.ts	2
@@ -969,8 +969,8 @@ src/gateway/session-activity-summary-state.ts	10
 src/gateway/session-ancestor-references.ts	1
 src/gateway/session-artifact-read.ts	3
 src/gateway/session-communication-approval.ts	4
-src/gateway/session-companion-ask.ts	4
-src/gateway/session-companion.ts	2
+src/gateway/session-companion-ask.ts	2
+src/gateway/session-companion.ts	1
 src/gateway/session-create-completion.ts	2
 src/gateway/session-create-fork-entry.ts	2
 src/gateway/session-create-service.ts	5
