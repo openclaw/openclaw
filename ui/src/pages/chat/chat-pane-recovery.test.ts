@@ -353,28 +353,55 @@ it("keeps an answer during an inactive placement update until history confirms t
   expect(request.mock.calls.some(([method]) => method === "chat.history")).toBe(true);
 });
 
-it("replaces a provisional reply when the previous final arrives during the next run", async () => {
-  const { state, row, runId, prompt, chat } = await sendAndObserve();
-  state.chatMessages = [prompt];
-  chat("delta", "Hello!");
-  const idle = { ...row, lastRunId: runId, status: "done" as const };
-  handlePageGatewayEvent(state, gatewayEventFrame("sessions.changed", idle), () => true, {
-    applied: true,
-    row: idle,
-  });
-  state.chatRunId = "next";
-  state.chatMessages = [
-    ...state.chatMessages,
-    untimedMessage("user", "Next", { id: "next-input", runId: "next" }),
-  ];
-  chat("final", "Hello!");
-  expect(state.chatRunId).toBe("next");
-  expect(renderedTranscript(state).map(({ text }) => text)).toEqual([
-    "Say hello",
-    "Hello!",
-    "Next",
-  ]);
-});
+it.each(["current", "withdrawn tail"])(
+  "replaces a provisional reply during the next run: %s",
+  async (part) => {
+    const { state, row, runId, prompt, chat } = await sendAndObserve();
+    state.chatMessages = [prompt];
+    if (part === "withdrawn tail") {
+      state.chatStreamSegments = [{ text: "Hello", ts: 1, runId }];
+    }
+    chat("delta", "Hello!");
+    const idle = { ...row, lastRunId: runId, status: "done" as const };
+    handlePageGatewayEvent(state, gatewayEventFrame("sessions.changed", idle), () => true, {
+      applied: true,
+      row: idle,
+    });
+    state.chatRunId = "next";
+    state.chatMessages = [
+      ...state.chatMessages,
+      untimedMessage("user", "Next", { id: "next-input", runId: "next" }),
+    ];
+    if (part === "withdrawn tail") {
+      emitGatewayEvent(state, "chat", {
+        runId,
+        sessionKey: row.key,
+        state: "delta",
+        replace: true,
+        message: { role: "assistant", content: "" },
+      });
+      expect(renderedTranscript(state).map(({ text }) => text)).toEqual([
+        "Say hello",
+        "Hello",
+        "Next",
+      ]);
+    } else {
+      chat("delta", "Hello!!");
+      expect(renderedTranscript(state).map(({ text }) => text)).toEqual([
+        "Say hello",
+        "Hello!!",
+        "Next",
+      ]);
+    }
+    chat("final", "Hello!");
+    expect(state.chatRunId).toBe("next");
+    expect(renderedTranscript(state).map(({ text }) => text)).toEqual([
+      "Say hello",
+      "Hello!",
+      "Next",
+    ]);
+  },
+);
 
 it.each([
   "publication",

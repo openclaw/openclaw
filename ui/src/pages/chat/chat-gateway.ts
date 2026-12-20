@@ -40,7 +40,11 @@ import {
   setChatRunError,
 } from "./run-lifecycle.ts";
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
-import { persistedSteerTargetRunId, replaceChatStream } from "./stream-causal-boundary.ts";
+import {
+  knownStreamCausalInterval,
+  persistedSteerTargetRunId,
+  replaceChatStream,
+} from "./stream-causal-boundary.ts";
 import {
   appendTerminalAssistantMessage,
   terminalMessageReplacesVisibleStream,
@@ -370,7 +374,7 @@ export function handleChatGatewayEvent(
   }
   if (
     payload.state === "delta" &&
-    !state.chatRunId &&
+    state.chatRunId !== payload.runId &&
     payload.runId &&
     state.lastLocalTerminalReconcile?.replyPrefix !== undefined &&
     state.lastLocalTerminalReconcile.runId === payload.runId
@@ -410,8 +414,14 @@ export function handleChatGatewayEvent(
           replacementText,
         },
       };
+      const interval = index < 0 ? knownStreamCausalInterval(state.chatMessages, runId) : null;
+      if (index < 0 && state.chatRunId && !interval) {
+        return null;
+      }
       const messages =
-        index < 0 ? [...state.chatMessages, updated] : state.chatMessages.with(index, updated);
+        index < 0
+          ? state.chatMessages.toSpliced(interval?.end ?? state.chatMessages.length, 0, updated)
+          : state.chatMessages.with(index, updated);
       publishChatSessionProjectionMessages(state, messages, { scope });
     } else if (payload.replace && index >= 0) {
       publishChatSessionProjectionMessages(state, state.chatMessages.toSpliced(index, 1), {
@@ -447,7 +457,7 @@ export function handleChatGatewayEvent(
           runId &&
           state.chatMessages.some((message) => {
             const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
-            return fallback?.runId === runId && fallback.source === "current";
+            return fallback?.runId === runId && !fallback.itemId;
           });
         publishVisibleTerminal(
           finalMessage,
