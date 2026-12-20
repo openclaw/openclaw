@@ -360,6 +360,16 @@ export async function removeStaleJobFamily(
   });
 }
 
+export async function resolveLastCronChannel(
+  state: CronServiceState,
+  job: CronStoredJob,
+  patch: CronJobPatch,
+): Promise<string | undefined> {
+  return patch.delivery && usesLastCronChannel(job)
+    ? (await state.deps.resolveOriginDeliveryContext?.(job))?.channel
+    : undefined;
+}
+
 async function updateLoadedJob(params: {
   state: CronServiceState;
   source: ReturnType<typeof captureCronJobMutationSource>;
@@ -378,10 +388,7 @@ async function updateLoadedJob(params: {
     ? await resolveConfiguredChannelsForValidation(state)
     : undefined;
   await precondition?.(structuredClone(job), now);
-  const lastChannel =
-    patch.delivery && usesLastCronChannel(job)
-      ? (await state.deps.resolveOriginDeliveryContext?.(job))?.channel
-      : undefined;
+  const lastChannel = await resolveLastCronChannel(state, job, patch);
   source.assertCurrent();
   const mutation: CronJobMutation = {
     kind: "update",

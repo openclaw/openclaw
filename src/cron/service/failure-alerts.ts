@@ -357,6 +357,11 @@ export function clearMovedFailureAlertAccount(
   previous: CronStoredJob,
   next: CronStoredJob,
 ): boolean {
+  const alert = next.failureAlert;
+  const unpinned = alert && { ...next, failureAlert: { ...alert, accountId: undefined } };
+  if (unpinned && hasFailureRepairOwner(next) && !hasJobFailureDestination(unpinned, "announce")) {
+    return false;
+  }
   return clearRetargetedCronDeliveryAccount(
     next.failureAlert,
     {},

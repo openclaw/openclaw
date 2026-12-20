@@ -1,8 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { updateSessionLastRoute } from "../../config/sessions/session-accessor.js";
+import { resolveGatewayCronOriginDeliveryContext } from "../../gateway/server-cron-event-dispatch.js";
+import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { assertValidCronUpdatePatch } from "../../gateway/server-methods/cron-input-validation.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -10,7 +13,6 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
-import { resolveCronStoredDeliveryContext } from "../delivery-context.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
 import type { CronJob } from "../types.js";
@@ -252,41 +254,45 @@ it.each([
   });
 });
 
-it("clears accounts when a report leaves its last-used chat for another channel", async () => {
-  await withCronGatewayState(async (fixture) => {
-    fixture.state.deps.resolveOriginDeliveryContext = (route) =>
-      resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...route });
-    const sessionKey = "agent:main:report";
-    await updateSessionLastRoute({
-      storePath: resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId: "main" }),
-      sessionKey,
-      channel: "slack",
-      to: "C123",
-      accountId: "slack-reports",
+it.each(["agent:main:report", undefined])(
+  "clears accounts when a report leaves its last-used chat in session %s",
+  async (sessionKey) => {
+    await withCronGatewayState(async (fixture) => {
+      const { resolveCronTarget } = createGatewayCronTargetResolver(process.env, fixture.logger);
+      fixture.state.deps.resolveOriginDeliveryContext = (route) =>
+        resolveGatewayCronOriginDeliveryContext(route, resolveCronTarget);
+      await updateSessionLastRoute({
+        storePath: resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId: "main" }),
+        sessionKey: sessionKey ?? resolveAgentMainSessionKey({ cfg: fixture.cfg, agentId: "main" }),
+        channel: "slack",
+        to: "C123",
+        accountId: "slack-reports",
+      });
+      const job = await fixture.cron.add(
+        makeCronJob({
+          agentId: "main",
+          sessionKey,
+          delivery: { mode: "announce", channel: "last", accountId: "slack-reports" },
+          failureAlert: { after: 1, accountId: "slack-alerts" },
+        }),
+      );
+      const patch = { delivery: { channel: "telegram", to: "42" } };
+      const preview = await assertValidCronUpdatePatch({
+        cfg: fixture.cfg,
+        defaultAgentId: "main",
+        currentJob: job,
+        patch: structuredClone(patch),
+        lastChannel: await fixture.cron.resolveLastDeliveryChannel(job, patch),
+      });
+      await fixture.cron.update(job.id, patch);
+      const stored = await readJob(fixture, job.id);
+      for (const entry of [preview, stored]) {
+        expect.soft(entry?.delivery).toEqual({ mode: "announce", channel: "telegram", to: "42" });
+        expect.soft(entry?.failureAlert).toEqual({ after: 1 });
+      }
     });
-    const job = await fixture.cron.add(
-      makeCronJob({
-        agentId: "main",
-        sessionKey,
-        delivery: { mode: "announce", channel: "last", accountId: "slack-reports" },
-        failureAlert: { after: 1, accountId: "slack-alerts" },
-      }),
-    );
-    const patch = { delivery: { channel: "telegram", to: "42" } };
-    const preview = await assertValidCronUpdatePatch({
-      cfg: fixture.cfg,
-      defaultAgentId: "main",
-      currentJob: job,
-      patch: structuredClone(patch),
-    });
-    await fixture.cron.update(job.id, patch);
-    const stored = await readJob(fixture, job.id);
-    for (const entry of [preview, stored]) {
-      expect.soft(entry?.delivery).toEqual({ mode: "announce", channel: "telegram", to: "42" });
-      expect.soft(entry?.failureAlert).toEqual({ after: 1 });
-    }
-  });
-});
+  },
+);
 
 it("sends the alert to the report's topic after clearing the recipient", async () => {
   await withCronGatewayState(async (fixture) => {
