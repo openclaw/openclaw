@@ -933,12 +933,13 @@ it("clears live projection ownership after history access is denied", async () =
 });
 
 it.each([
-  ["run-live", "read", 2],
-  ["run-live", "other-call", 3],
-  ["other-run", "read", 3],
+  ["run-live", "read", "pending", 2],
+  ["run-live", "read", "done", 2],
+  ["run-live", "other-call", "done", 3],
+  ["other-run", "read", "done", 3],
 ] as const)(
-  "reconciles one native preamble for %s / %s without a run snapshot",
-  async (runId, call, count) => {
+  "reconciles one native preamble for %s / %s (%s) without a run snapshot",
+  async (runId, call, phase, count) => {
     const text = "Checking the workspace.";
     const imported = (id: string, content: unknown[]) => ({
       role: "assistant",
@@ -952,7 +953,9 @@ it.each([
         message("user", "Inspect the project.", { idempotencyKey: "run-live:user" }),
         imported("intro", [{ type: "text", text }]),
         imported("tool", [{ type: "toolcall", id: call, name: "read" }]),
-        { role: "toolResult", toolCallId: "read", content: "done", timestamp: 1100 },
+        ...(phase === "done"
+          ? [{ role: "toolResult", toolCallId: "read", content: "done", timestamp: 1100 }]
+          : []),
       ],
     });
     state.chatRunId = "run-live";
@@ -972,6 +975,8 @@ it.each([
       );
     }
     handleAgentEvent(state, { ...toolEvent("read"), seq: 3 });
+    await loadChatHistory(state);
+    expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
     await loadChatHistory(state);
     expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
   },

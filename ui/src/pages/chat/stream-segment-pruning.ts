@@ -45,7 +45,9 @@ export function reconcileNativeToolPreambles(
   const segments = state.chatStreamSegments;
   if (
     !snapshot &&
-    !segments.some((part) => part.runId === runId && part.itemId && part.toolCallId)
+    !segments.some(
+      (part) => !part.persisted && part.runId === runId && part.itemId && part.toolCallId,
+    )
   ) {
     return;
   }
@@ -99,18 +101,29 @@ export function reconcileNativeToolPreambles(
   }
   const prefix = snapshot.slice(0, covered);
   const durable = state.chatStream?.startsWith(prefix) ? prefix : "";
-  const retained = segments.filter(({ runId: owner, toolCallId, itemId, text }) => {
-    const native = toolCallId && imported.get(toolCallId);
-    if (owner !== runId || !native) {
-      return true;
+  const retained: ChatStreamSegment[] = [];
+  let marked = false;
+  for (const part of segments) {
+    const { toolCallId, itemId, text } = part;
+    const native = part.runId === runId && toolCallId && imported.get(toolCallId);
+    if (native && !itemId && durable && durable.startsWith(text)) {
+      continue;
     }
-    return itemId
-      ? native !== text.trim() || !imported.delete(toolCallId)
-      : !durable || !durable.startsWith(text);
-  });
+    if (native && itemId && native === text.trim()) {
+      imported.delete(toolCallId);
+      if (!part.persisted) {
+        marked = true;
+        retained.push({ ...part, persisted: true });
+        continue;
+      }
+    }
+    retained.push(part);
+  }
   if (
     durable &&
-    !retained.some((part) => part.persisted && part.runId === runId && part.text === durable)
+    !retained.some(
+      (part) => !part.itemId && part.persisted && part.runId === runId && part.text === durable,
+    )
   ) {
     retained.push({
       runId,
@@ -118,7 +131,7 @@ export function reconcileNativeToolPreambles(
       ts: state.chatStreamStartedAt ?? Date.now(),
       persisted: true,
     });
-  } else if (retained.length === segments.length) {
+  } else if (!marked && retained.length === segments.length) {
     return;
   }
   state.chatStreamSegments = retained;
