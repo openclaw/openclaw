@@ -199,8 +199,10 @@ position on later requests.
 
 - Gemini 3, Gemini 4, and Gemini Helium (including `gemini-*-latest` aliases)
   use `thinkingLevel`; Gemini 2.5 uses `thinkingBudget`.
-- `/think adaptive` lets Google choose: Gemini 3, Gemini 4, and Gemini Helium
-  omit `thinkingLevel`; Gemini 2.5 sends `thinkingBudget: -1`.
+- `/think adaptive` is supported on Gemini 2.5 (`thinkingBudget: -1`, Google's
+  dynamic thinking budget). Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use
+  discrete `thinkingLevel` values and do not offer `adaptive`; saved `adaptive`
+  preferences fall back to a supported level such as `medium`.
 - Gemini Helium supports `minimal`, `low`, `medium`, `high` (Google's default),
   and `xhigh`; `off` sends `minimal`.
 - Only model rows with `thinkingLevelMap: { xhigh: "xhigh" }` (included on the
