@@ -74,17 +74,22 @@ async function resolveUsageAuthStore(state: UsageAuthState): Promise<AuthStore> 
 
 function resolveProviderApiKeyCandidate(
   params: ProviderApiKeyCandidatesParams,
-): { value: string; configuredProvider?: string } | undefined {
+  boundProviders?: ReadonlySet<string>,
+): string | undefined {
   params.state.signal?.throwIfAborted();
   const envDirect = params.envDirect?.map(normalizeSecretInput).find(Boolean);
   if (envDirect) {
-    return { value: envDirect };
+    return envDirect;
   }
 
   for (const providerId of params.providerIds) {
     const envKey = resolveEnvApiKey(providerId, params.state.env)?.apiKey;
     if (envKey) {
-      return { value: envKey };
+      return envKey;
+    }
+    // A saved profile is resolved in its own rotation. Keep looking for a direct key.
+    if (boundProviders?.has(normalizeProviderId(providerId))) {
+      continue;
     }
     const key = resolveUsableCustomProviderApiKey({
       cfg: params.state.cfg,
@@ -92,7 +97,7 @@ function resolveProviderApiKeyCandidate(
       env: params.state.env,
     })?.apiKey;
     if (key) {
-      return { value: key, configuredProvider: providerId };
+      return key;
     }
   }
   return undefined;
@@ -105,25 +110,20 @@ type ProviderApiKeyCandidatesParams = {
 };
 
 function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams) {
-  const candidate = resolveProviderApiKeyCandidate(params);
-  const candidates = candidate ? [candidate.value] : [];
   const store = params.state.allowAuthProfileStore ? params.state.store : undefined;
   if (!store) {
-    return { candidates };
+    const candidate = resolveProviderApiKeyCandidate(params);
+    return { candidates: candidate ? [candidate] : [] };
   }
   const { cfg } = params.state;
-  const configured =
-    candidate?.configuredProvider && normalizeProviderId(candidate.configuredProvider);
+  const boundProviders = new Set<string>();
   const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) => {
     const order = resolveAuthProfileOrder({ cfg, store, provider });
     const reference = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
     if (reference.kind !== "profile" && reference.kind !== "profile-incompatible") {
       return order;
     }
-    // Discard only the configured ID. A direct environment key stays first.
-    if (provider === configured) {
-      candidates.length = 0;
-    }
+    boundProviders.add(provider);
     if (reference.kind === "profile-incompatible") {
       return order;
     }
@@ -140,7 +140,12 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
     const index = until > Date.now() ? order.findIndex((id) => unavailableUntil(id) >= until) : 0;
     return order.toSpliced(index < 0 ? order.length : index, 0, profileId);
   });
-  return { candidates, store, profileIds: dedupeProfileIds(profileIds) };
+  const candidate = resolveProviderApiKeyCandidate(params, boundProviders);
+  return {
+    candidates: candidate ? [candidate] : [],
+    store,
+    profileIds: dedupeProfileIds(profileIds),
+  };
 }
 
 function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(

@@ -362,10 +362,11 @@ describe("provider usage auth boundary", () => {
       );
     },
   );
-  it.each(["cooling", "two bindings"])(
+  it.each(["cooling", "two bindings", "literal fallback"])(
     "keeps saved accounts in separate provider rotations (%s)",
     async (mode) => {
-      const twoBindings = mode === "two bindings";
+      const cooling = mode === "cooling";
+      const literal = mode === "literal fallback";
       const first = "minimax:api";
       const bound = "minimax-portal:manual";
       const active = "minimax-portal:active";
@@ -374,7 +375,7 @@ describe("provider usage auth boundary", () => {
           [first]: {
             type: "api_key",
             provider: "minimax",
-            ...(twoBindings
+            ...(!cooling
               ? { keyRef: { source: "env", provider: "default", id: "MINIMAX_TEST_KEY" } }
               : { key: "first-key" }),
           },
@@ -383,7 +384,7 @@ describe("provider usage auth boundary", () => {
         },
         { minimax: [first], "minimax-portal": [active] },
       );
-      if (!twoBindings) {
+      if (cooling) {
         const now = Date.now();
         store.usageStats = {
           [first]: { cooldownUntil: now + 60_000 },
@@ -410,21 +411,27 @@ describe("provider usage auth boundary", () => {
         config: {
           models: {
             providers: {
-              ...(twoBindings
+              ...(!cooling
                 ? { minimax: { baseUrl: "https://api.minimaxi.com", apiKey: first, models: [] } }
                 : {}),
-              "minimax-portal": { baseUrl: "https://api.minimaxi.com", apiKey: bound, models: [] },
+              "minimax-portal": {
+                baseUrl: "https://api.minimaxi.com",
+                apiKey: literal ? "portal-key" : bound,
+                models: [],
+              },
             },
           },
         },
         store,
       });
       expect(candidates).toEqual(
-        twoBindings ? ["bound-key", "active-key"] : ["first-key", "active-key", "bound-key"],
+        cooling
+          ? ["first-key", "active-key", "bound-key"]
+          : [literal ? "portal-key" : "bound-key", "active-key"],
       );
       expect(legacy).toBe(candidates?.[0]);
       expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual(
-        twoBindings ? [first, bound, active] : [first, active, bound],
+        literal ? [first, active] : cooling ? [first, active, bound] : [first, bound, active],
       );
     },
   );
