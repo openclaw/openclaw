@@ -5,28 +5,34 @@ import {
   rememberWhatsAppBaileysCacheEntry,
   type WhatsAppBaileysGroupMetadataCache,
 } from "./baileys-cache.js";
+import { createGroupMembershipChanges, type ResolvedGroupRoster } from "./group-membership.js";
+import {
+  createGroupRosterChecks,
+  isRoleOrSettingsUpdate,
+  listenForGroupMetadata,
+  type GroupUpdate,
+} from "./group-metadata-events.js";
 import type { WhatsAppSocketListen } from "./lifecycle.js";
 import {
   addWhatsAppOutboundMentionsToContent,
   mayContainWhatsAppOutboundMention,
   resolveWhatsAppOutboundMentions,
-  type WhatsAppOutboundMentionParticipant,
 } from "./outbound-mentions.js";
 import { isJidGroup } from "./runtime-api.js";
 
 const GROUP_META_TTL_MS = 5 * 60 * 1000;
 const WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES = 500;
 
-type WhatsAppGroupMetadataCacheEntry = {
-  subject?: string;
-  expires: number;
-};
+type WhatsAppGroupMetadataCacheEntry = { subject?: string; expires: number };
 
 export type WhatsAppGroupMetadataCache = Map<string, WhatsAppGroupMetadataCacheEntry>;
 
-type LocalGroupMetadataCacheEntry = WhatsAppGroupMetadataCacheEntry & {
-  participants?: string[];
-  mentionParticipants?: WhatsAppOutboundMentionParticipant[];
+type LocalEntry = WhatsAppGroupMetadataCacheEntry & Partial<ResolvedGroupRoster>;
+
+type GroupLookup = {
+  jid: string;
+  forMention: boolean;
+  update?: GroupMetadata | ResolvedGroupRoster;
 };
 
 type GroupMetadataCacheOwnerParams = {
@@ -47,7 +53,6 @@ function rememberGroupMetadataCacheEntry<T extends WhatsAppGroupMetadataCacheEnt
 ): void {
   cache.delete(jid);
   cache.set(jid, entry);
-
   pruneMapToMaxSize(cache, WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES);
 }
 
@@ -56,10 +61,7 @@ function readGroupMetadataCacheEntry<T extends WhatsAppGroupMetadataCacheEntry>(
   jid: string,
 ): T | null {
   const entry = cache.get(jid);
-  if (!entry) {
-    return null;
-  }
-  if (entry.expires <= performance.now()) {
+  if (!entry || entry.expires <= performance.now()) {
     cache.delete(jid);
     return null;
   }
@@ -70,136 +72,169 @@ function readGroupMetadataCacheEntry<T extends WhatsAppGroupMetadataCacheEntry>(
 
 export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCacheOwnerParams) {
   const reconnectCache = params.reconnectCache ?? new Map();
-  const localCache = new Map<string, LocalGroupMetadataCacheEntry>();
-  const fullUpdates = new WeakMap<GroupMetadata, number>();
-  let startup: { changed: Set<string>; buffered?: Record<string, GroupMetadata> } | undefined;
-  const detachListeners: Array<() => void> = [];
+  const localCache = new Map<string, LocalEntry>();
+  const lookups = new Set<GroupLookup>();
+  const membership = createGroupMembershipChanges(GROUP_META_TTL_MS, params);
+  const checks = createGroupRosterChecks(membership, params.logVerbose);
+  let detachListeners: (() => void) | undefined;
   let cacheRevision = 0;
   let closed = false;
-  let started = false;
 
-  const summarize = async (meta: GroupMetadata): Promise<LocalGroupMetadataCacheEntry> => {
-    const participantEntries = await Promise.all(
-      meta.participants?.map(async (participant) => {
-        const mapped = await params.resolveInboundJid(participant.id);
-        return {
-          display: mapped ?? participant.id,
-          mention: {
-            id: participant.id,
-            lid: participant.lid,
-            phoneNumber: participant.phoneNumber,
-            e164: mapped,
-          } satisfies WhatsAppOutboundMentionParticipant,
-        };
-      }) ?? [],
-    );
-    return {
-      subject: meta.subject,
-      participants: participantEntries.map((entry) => entry.display).filter(Boolean),
-      mentionParticipants: participantEntries.map((entry) => entry.mention),
-      expires: performance.now() + GROUP_META_TTL_MS,
-    };
-  };
-
-  const summarizeForReconnect = (meta: GroupMetadata): WhatsAppGroupMetadataCacheEntry => ({
-    subject: meta.subject,
-    expires: performance.now() + GROUP_META_TTL_MS,
+  const summary = (subject?: string, expires = performance.now() + GROUP_META_TTL_MS) => ({
+    subject,
+    expires,
   });
 
-  const applyGroupUpdate = (update: Partial<GroupMetadata>) => {
-    const { id, subject, participants } = update;
-    if (closed || !id) {
-      return;
+  const applyGroupUpdate = (id: string, update: GroupUpdate) => {
+    if (closed) {
+      return false;
     }
-    cacheRevision++;
-    startup?.changed.add(id);
-    localCache.delete(id);
-    if (typeof subject !== "string" || !Array.isArray(participants)) {
+    const { participants } = update;
+    const full =
+      "subject" in update && typeof update.subject === "string" && Array.isArray(participants);
+    const detailsOnly = isRoleOrSettingsUpdate(update);
+    const pending = checks.pending(id);
+    const status = full ? membership.check(id, participants) : "partial";
+    if (status === "conflict") {
+      return false;
+    }
+    if (pending && status !== "unresolved") {
+      const mentions = detailsOnly
+        ? [...lookups].filter((lookup) => lookup.jid === id && lookup.forMention)
+        : [];
+      if (mentions.length) {
+        checks.redirect(id, (roster) => {
+          for (const mention of mentions) {
+            mention.update = roster;
+          }
+        });
+      } else {
+        checks.cancel(id);
+      }
+    }
+    const local = localCache.get(id);
+    const previous =
+      local?.mentionParticipants && local.expires > performance.now()
+        ? { value: { participants: local.mentionParticipants }, expiresAt: local.expires }
+        : params.baileysCache?.get(id);
+    membership.record(id, previous, "action" in update ? update : undefined);
+    const invalidate = (roster?: GroupLookup["update"]) => {
+      cacheRevision++;
+      localCache.delete(id);
+      for (const lookup of lookups) {
+        if (lookup.jid === id && !(detailsOnly && lookup.forMention)) {
+          lookup.update = roster;
+        }
+      }
+    };
+    if (!full) {
+      invalidate();
       params.baileysCache?.delete(id);
       reconnectCache.delete(id);
-      return;
+      return true;
     }
     const meta = update as GroupMetadata;
-    fullUpdates.set(meta, cacheRevision);
-    rememberWhatsAppBaileysCacheEntry(params.baileysCache, id, meta, GROUP_META_TTL_MS);
-    rememberGroupMetadataCacheEntry(reconnectCache, id, summarizeForReconnect(meta));
-  };
-
-  const readProviderRoster = (jid: string) => {
-    const meta = params.baileysCache && readWhatsAppBaileysCacheEntry(params.baileysCache, jid);
-    return meta?.participants?.length ? meta : undefined;
-  };
-
-  const fetchMetadata = async (jid: string, revision: number) => {
-    const updatedRoster = () => {
-      const meta = !closed && revision !== cacheRevision && params.baileysCache?.get(jid)?.value;
-      return meta && (fullUpdates.get(meta) ?? 0) > revision ? readProviderRoster(jid) : undefined;
-    };
-    try {
-      const meta = await (params.getCurrentSock() ?? params.sock).groupMetadata(jid);
-      return updatedRoster() ?? meta;
-    } catch (error) {
-      const updated = updatedRoster();
-      if (!updated) {
-        throw error;
+    const publish = (roster?: ResolvedGroupRoster) => {
+      const entry = summary(meta.subject);
+      invalidate(meta.participants.length ? (roster ?? meta) : undefined);
+      rememberWhatsAppBaileysCacheEntry(params.baileysCache, id, meta, GROUP_META_TTL_MS);
+      rememberGroupMetadataCacheEntry(reconnectCache, id, entry);
+      if (roster) {
+        rememberGroupMetadataCacheEntry(localCache, id, { ...entry, ...roster });
       }
-      return updated;
+    };
+    if (status === "unresolved") {
+      checks.resolveUpdate(meta, publish);
+    } else {
+      publish();
     }
+    return true;
   };
 
-  const get = async (jid: string): Promise<LocalGroupMetadataCacheEntry> => {
+  const load = async (lookup: GroupLookup): Promise<LocalEntry> => {
+    const { jid } = lookup;
+    for (let check = checks.pending(jid); check; check = checks.pending(jid)) {
+      await check;
+    }
     if (closed) {
-      return { expires: performance.now() + GROUP_META_TTL_MS };
+      return summary();
     }
     const cached = readGroupMetadataCacheEntry(localCache, jid);
     if (cached) {
       return cached;
     }
     const revision = cacheRevision;
+    const update = lookup.update;
+    if (update && "mentionParticipants" in update) {
+      return { ...summary(), ...update };
+    }
+    const hydratedEntry = params.baileysCache?.get(jid);
+    const provider = params.baileysCache && readWhatsAppBaileysCacheEntry(params.baileysCache, jid);
+    const hydratedMetadata = provider?.participants?.length ? provider : undefined;
+    let meta = hydratedMetadata ?? update;
+    let candidate: Awaited<ReturnType<typeof membership.resolve>> | undefined;
+    let failure: unknown;
     try {
-      const hydratedEntry = params.baileysCache?.get(jid);
-      const hydratedMetadata = readProviderRoster(jid);
-      const meta = hydratedMetadata ?? (await fetchMetadata(jid, revision));
-      const entry = await summarize(meta);
-      if (closed) {
-        return { expires: performance.now() + GROUP_META_TTL_MS };
+      if (!meta) {
+        meta = await (params.getCurrentSock() ?? params.sock).groupMetadata(jid);
+        await checks.pending(jid);
       }
-      if (revision !== cacheRevision) {
-        return entry;
+      if (lookup.update === update) {
+        candidate = await membership.resolve(meta);
       }
-      if (hydratedMetadata && hydratedEntry) {
-        entry.expires = hydratedEntry.expiresAt;
-      } else {
-        rememberWhatsAppBaileysCacheEntry(params.baileysCache, jid, meta, GROUP_META_TTL_MS);
-      }
-      rememberGroupMetadataCacheEntry(reconnectCache, jid, {
-        subject: entry.subject,
-        expires: entry.expires,
-      });
-      rememberGroupMetadataCacheEntry(localCache, jid, entry);
-      return entry;
     } catch (error) {
+      failure = error;
+    }
+    for (let check = checks.pending(jid); check; check = checks.pending(jid)) {
+      await check;
+    }
+    if (lookup.update !== update) {
+      return lookup.update ? load(lookup) : summary();
+    }
+    if (!meta || !candidate) {
       const hydrated = !closed && readGroupMetadataCacheEntry(reconnectCache, jid);
       if (hydrated) {
         rememberGroupMetadataCacheEntry(localCache, jid, hydrated);
         params.logVerbose(
-          `Using cached group metadata for ${jid} after fetch failure: ${String(error)}`,
+          `Using cached group metadata for ${jid} after fetch failure: ${String(failure)}`,
         );
         return hydrated;
       }
-      params.logVerbose(`Failed to fetch group metadata for ${jid}: ${String(error)}`);
-      return { expires: performance.now() + GROUP_META_TTL_MS };
+      params.logVerbose(`Failed to fetch group metadata for ${jid}: ${String(failure)}`);
+      return summary();
     }
+    if (closed) {
+      return summary();
+    }
+    const { roster } = candidate;
+    if (membership.check(jid, candidate) !== "valid") {
+      return summary(roster.subject);
+    }
+    const entry = { ...roster, expires: performance.now() + GROUP_META_TTL_MS };
+    if (revision !== cacheRevision || (update && !hydratedMetadata)) {
+      return entry;
+    }
+    if (hydratedMetadata && hydratedEntry) {
+      entry.expires = hydratedEntry.expiresAt;
+    } else {
+      rememberWhatsAppBaileysCacheEntry(params.baileysCache, jid, meta, GROUP_META_TTL_MS);
+    }
+    rememberGroupMetadataCacheEntry(reconnectCache, jid, summary(entry.subject, entry.expires));
+    rememberGroupMetadataCacheEntry(localCache, jid, entry);
+    return entry;
   };
 
-  const resolveOutboundMentions = async (
-    jid: string,
-    text: string,
-  ): Promise<{ text: string; mentionedJids: string[] }> => {
+  const read = (lookup: GroupLookup) => {
+    lookups.add(lookup);
+    return load(lookup).finally(() => lookups.delete(lookup));
+  };
+
+  const get = (jid: string) => read({ jid, forMention: false });
+  const resolveOutboundMentions = async (jid: string, text: string) => {
     if (isJidGroup(jid) !== true || !mayContainWhatsAppOutboundMention(text)) {
       return { text, mentionedJids: [] };
     }
-    const meta = await get(jid);
+    const meta = await read({ jid, forMention: true });
     return resolveWhatsAppOutboundMentions({
       chatJid: jid,
       text,
@@ -207,10 +242,7 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
     });
   };
 
-  const applyOutboundMentions = async (
-    jid: string,
-    content: AnyMessageContent,
-  ): Promise<AnyMessageContent> => {
+  const applyOutboundMentions = async (jid: string, content: AnyMessageContent) => {
     const field = "text" in content && typeof content.text === "string" ? "text" : "caption";
     const text = (content as { text?: unknown; caption?: unknown })[field];
     if (typeof text !== "string") {
@@ -224,71 +256,39 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
   };
 
   const start = () => {
-    if (started || closed) {
+    if (closed || detachListeners) {
       return;
     }
-    started = true;
-    startup = { changed: new Set() };
-    detachListeners.push(
-      params.listen("groups.upsert", (groups) => {
-        for (const group of groups) {
-          applyGroupUpdate(group);
-        }
-      }),
-      params.listen("groups.update", (updates) => {
-        for (const update of updates) {
-          const { id } = update;
-          const invalidated =
-            id && startup?.changed.has(id) && startup.buffered?.[id]?.participants;
-          if (invalidated && invalidated === update.participants) {
-            continue;
-          }
-          applyGroupUpdate(update);
-        }
-        if (startup?.buffered) {
-          startup = undefined;
-        }
-      }),
-      params.listen("group-participants.update", ({ id }) => applyGroupUpdate({ id })),
-    );
-
-    void (async () => {
-      const revision = cacheRevision;
-      try {
-        const groups = await params.sock.groupFetchAllParticipating();
-        if (!startup) {
-          return;
-        }
-        const entries = Object.entries(groups ?? {});
-        if (entries.length && params.sock.ev.isBuffering()) {
-          startup.buffered = groups;
-        } else {
-          startup = undefined;
-        }
+    const revision = cacheRevision;
+    detachListeners = listenForGroupMetadata(
+      params.sock,
+      params.listen,
+      applyGroupUpdate,
+      (groups) => {
         if (revision !== cacheRevision) {
           return;
         }
-        for (const [jid, meta] of entries) {
+        for (const [jid, meta] of Object.entries(groups)) {
           if (meta) {
-            rememberGroupMetadataCacheEntry(reconnectCache, jid, summarizeForReconnect(meta));
+            rememberGroupMetadataCacheEntry(reconnectCache, jid, summary(meta.subject));
             rememberWhatsAppBaileysCacheEntry(params.baileysCache, jid, meta, GROUP_META_TTL_MS);
           }
         }
-      } catch (error) {
-        startup = undefined;
+      },
+      (error) => {
         const formatted = String(error);
         params.logHydrationWarning(formatted);
         params.logVerbose(`Failed to hydrate participating groups on connect: ${formatted}`);
-      }
-    })();
+      },
+    );
   };
 
   const close = () => {
     closed = true;
-    startup = undefined;
-    for (const detach of detachListeners.splice(0)) {
-      detach();
-    }
+    checks.clear();
+    membership.clear();
+    detachListeners?.();
+    detachListeners = undefined;
   };
 
   return { start, close, get, resolveOutboundMentions, applyOutboundMentions } as const;
