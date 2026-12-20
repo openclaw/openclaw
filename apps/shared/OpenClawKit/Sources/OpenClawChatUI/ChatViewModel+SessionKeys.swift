@@ -469,7 +469,7 @@ extension OpenClawChatViewModel {
         return result
     }
 
-    func matchesCurrentSessionKey(incoming: String, current: String) -> Bool {
+    public func matchesCurrentSessionKey(incoming: String, current: String) -> Bool {
         let roster = self.indexedSessionRoster()
         return self.matchesCurrentSessionKey(
             incoming: incoming,
