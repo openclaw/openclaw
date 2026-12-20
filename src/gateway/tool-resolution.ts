@@ -102,6 +102,7 @@ export async function resolveGatewayScopedTools(
   > & {
     cfg: OpenClawConfig;
     preparedSessionWorkspaceDir?: string;
+    nativeWebSearch?: OpenClawSharedToolsOptions["nativeWebSearch"];
     messageActionTurnCapability?: string;
     memoryAudience?: MemoryAudience;
     getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
@@ -351,6 +352,9 @@ export async function resolveGatewayScopedTools(
     modelProvider: params.modelProvider,
     modelId: params.modelId,
     webSearchModelSelection: params.webSearchModelSelection,
+    webSearchEnabled:
+      !params.webSearchDisabled && !(params.nativeWebSearch && sandboxRuntime.sandboxRequired),
+    nativeWebSearch: params.nativeWebSearch,
     modelHasVision: params.modelHasVision,
     requesterModel: params.requesterModel,
     pairedNodeComputerUse: params.pairedNodeComputerUse,

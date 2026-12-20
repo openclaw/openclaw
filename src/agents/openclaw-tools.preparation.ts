@@ -61,12 +61,13 @@ export async function prepareOpenClawTools(
   const webSearchConfigured =
     !captured.webSearchEnabled || captured.config?.tools?.web?.search?.enabled === false
       ? undefined
-      : await prepareWebSearchConfiguration({
+      : Boolean(captured.nativeWebSearch) ||
+        (await prepareWebSearchConfiguration({
           config: captured.config,
           agentDir: captured.agentDir ?? resolveAgentDir(captured.config ?? {}, sessionAgentId),
           authStore: captured.authProfileStore,
           runtimeWebSearch: getActiveRuntimeWebToolsMetadataFromState()?.search,
-        });
+        }));
   shared.assertCurrent();
   captured.assertInvocationCurrent?.();
   const runtimeSnapshot = getActiveSecretsRuntimeConfigSnapshot();

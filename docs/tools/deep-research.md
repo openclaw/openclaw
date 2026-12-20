@@ -31,6 +31,15 @@ You can use it in two modes:
   Interactions service (`deep-research-preview-04-2026`) when you explicitly
   enable it with a pinned Google API-key profile.
 
+In Claude CLI chats, portable research can use Claude's native search without a
+separate search provider. If you select a provider, OpenClaw uses it instead.
+Turning off web search also stops new searches in resumed jobs. OpenClaw
+fetches pages separately to check the evidence.
+
+Each query Deep Research sends to a search provider uses one search slot.
+Claude may perform several lookups for that query. The model-call budget
+covers planning, extraction, and review.
+
 ## How to use it
 
 Because Deep Research is enabled by default, just ask your agent in chat when

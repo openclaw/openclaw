@@ -1,0 +1,102 @@
+import { expect, it, vi } from "vitest";
+import { createClaudeMcpCliBackend, testing } from "../agents/cli-backends.test-support.js";
+import * as isolated from "../agents/isolated-completion.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as providers from "../plugins/web-search-providers.runtime.js";
+import { createWebSearchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
+import { withToolsInvokeTestState } from "./tools-invoke-http.test-support.js";
+import { invokeGatewayTool } from "./tools-invoke-shared.js";
+
+it("uses current search settings for each delegated Claude search", async ({ onTestFinished }) => {
+  await withToolsInvokeTestState({ scenario: "minimal" }, async (state) => {
+    const target = { agentId: "main", sessionKey: "agent:main:dashboard:research" };
+    const entry = {
+      sessionId: "research",
+      updatedAt: Date.now(),
+      agentRuntimeOverride: "claude-cli",
+      authProfileOverride: "anthropic:research",
+      authProfileOverrideSource: "user" as const,
+    };
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace: state.workspaceDir, model: "anthropic/claude-sonnet-4-6" } },
+      tools: { profile: "full" },
+    };
+    const search = async (
+      settings: { enabled?: boolean; provider?: string } = {},
+      filters: Record<string, string> = {},
+    ) => {
+      const config = { ...cfg, tools: { ...cfg.tools, web: { search: settings } } };
+      setRuntimeConfigSnapshot(config);
+      return invokeGatewayTool({
+        cfg: config,
+        input: { ...target, name: "web_search", args: { query: "river survey", ...filters } },
+        senderIsOwner: true,
+        operatorScopes: ["operator.admin"],
+        toolCallIdPrefix: "rpc",
+      });
+    };
+    const url = "https://example.test/survey";
+    const native = vi.spyOn(isolated, "runIsolatedCompletion").mockImplementation(async (input) => {
+      input.onWebSearchResults?.([{ title: "Survey", url }]);
+      return {
+        provider: input.provider,
+        model: input.model,
+        text: "",
+        owner: { kind: "cli", id: "claude-cli" },
+      };
+    });
+    const managed = vi.fn(async () => ({ results: [] }));
+    const available = vi.spyOn(providers, "resolvePluginWebSearchProviders").mockReturnValue([]);
+    testing.setDepsForTest({
+      resolveRuntimeCliBackends: () => [
+        {
+          ...createClaudeMcpCliBackend(),
+          modelProvider: "anthropic",
+          resolveManagedNativeTools: () => ["WebSearch"],
+        },
+      ],
+    });
+    onTestFinished(() => {
+      testing.resetDepsForTest();
+      native.mockRestore();
+      available.mockRestore();
+    });
+    await replaceSessionEntry(target, entry);
+    await expect(search()).resolves.toMatchObject({
+      ok: true,
+      result: { details: { kind: "results", provider: "claude-cli", results: [{ url }] } },
+    });
+    expect(native).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "claude-sonnet-4-6",
+        authProfileId: "anthropic:research",
+      }),
+    );
+    await expect(search({}, { freshness: "day" })).resolves.toMatchObject({
+      ok: false,
+      status: 400,
+    });
+    available.mockReturnValue([
+      createWebSearchTestProvider({
+        id: "brave",
+        pluginId: "brave",
+        requiresCredential: false,
+        credentialPath: "test",
+        createTool: () => ({ description: "Search", parameters: {}, execute: managed }),
+      }),
+    ]);
+    await expect(search({ provider: "brave" })).resolves.toMatchObject({
+      ok: true,
+      result: { details: { provider: "brave" } },
+    });
+    await expect(search({ enabled: false })).resolves.toMatchObject({ ok: false });
+    await replaceSessionEntry(target, { ...entry, toolOverrides: { webSearch: false } });
+    await expect(search()).resolves.toMatchObject({ ok: false });
+    await replaceSessionEntry(target, { ...entry, sandbox: "required" });
+    await expect(search()).resolves.toMatchObject({ ok: false });
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(managed).toHaveBeenCalledTimes(1);
+  });
+});

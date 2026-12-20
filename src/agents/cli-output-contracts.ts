@@ -135,6 +135,7 @@ export type CliToolInputDelta = LiveEditDiffProgress;
 
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
   nativeCheckpoint?: { resultId: string; assistantId?: string };
+  webSearchResults?: Array<{ url: string; title: string }>;
   isError: boolean;
   result?: unknown;
 };
@@ -150,6 +151,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  captureWebSearch?: boolean;
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
