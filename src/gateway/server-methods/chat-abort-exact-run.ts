@@ -157,8 +157,21 @@ export async function stopExactClientRun(params: {
       result.failure = { error };
     }
   }
-  if (result.aborted) {
+  if (result.aborted && !accessLoss) {
     mcpRetirements.forEach(startSessionMcpRuntimeRetirement);
+  } else if (result.aborted) {
+    const retired = await Promise.allSettled(
+      mcpRetirements.map((retirement) => retirement.retire(() => {})),
+    );
+    const errors = retired.flatMap((entry) => (entry.status === "rejected" ? [entry.reason] : []));
+    if (errors.length) {
+      result.failure = {
+        error: new AggregateError(
+          [...(result.failure ? [result.failure.error] : []), ...errors],
+          "Stopped MCP runtime cleanup failed",
+        ),
+      };
+    }
   }
   return result;
 }
