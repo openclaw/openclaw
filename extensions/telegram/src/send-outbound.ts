@@ -179,7 +179,10 @@ export async function reportTelegramProviderDelivery(
 export async function prepareTelegramOutbound(params: {
   to: string | number;
   context: TelegramApiContext;
-  opts: Pick<TelegramSendOpts, "verbose" | "retry" | "gatewayClientScopes">;
+  opts: Pick<
+    TelegramSendOpts,
+    "verbose" | "retry" | "gatewayClientScopes" | "expectedThreadChatId"
+  >;
   thread?: {
     messageThreadId?: number;
     directMessagesTopicId?: number;
@@ -206,6 +209,7 @@ export async function prepareTelegramOutbound(params: {
     : undefined;
   const chatId = await resolveAndPersistChatId(params.context, {
     lookupTarget: target.chatId,
+    expectedThreadChatId: params.opts.expectedThreadChatId,
     persistTarget: rawTarget,
     verbose: params.opts.verbose,
     gatewayClientScopes: params.opts.gatewayClientScopes,

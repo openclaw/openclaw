@@ -17,6 +17,7 @@ import type { DurableMessageSendIntent } from "../../channels/message/types.js";
 import {
   assertDeliveryThreadId,
   resolveTransportThreadId,
+  type PreparedDeliveryThread,
 } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelPollResult } from "../../channels/plugins/types.public.js";
@@ -128,6 +129,7 @@ type MessageSendParams = Pick<
     idempotencyKey?: string;
     /** @internal Channel plugin already selected and bootstrapped by the caller. */
     preparedPlugin?: ChannelPlugin;
+    preparedThread?: PreparedDeliveryThread;
     /** @internal Use the active adapter directly when already executing inside the Gateway. */
     gatewayOwnedDelivery?: boolean;
     conversationDeliveryTarget?: ConversationDeliveryTarget;
@@ -164,6 +166,7 @@ type MessagePollParams = Pick<
   | "onPlatformSendDispatch"
   | "assertDirectAdapterHandoff"
   | "preparedPlugin"
+  | "preparedThread"
   | "gatewayOwnedDelivery"
 > & {
   content?: string;
@@ -310,7 +313,13 @@ async function resolveSendChannel(
     selected.plugin.threading?.deliveryThreadIds?.[action]
   ) {
     const target = await resolveDirectMessageTarget(params, cfg, selected.channel, selected.plugin);
-    resolveTransportThreadId(selected.plugin, action, target.to, params.threadId);
+    resolveTransportThreadId(
+      selected.plugin,
+      action,
+      target.to,
+      params.threadId,
+      params.preparedThread,
+    );
   }
   return selected;
 }
@@ -358,7 +367,13 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
 
   if (deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true) {
     const resolvedTarget = await resolveDirectMessageTarget(params, cfg, channel, plugin);
-    const threadId = resolveTransportThreadId(plugin, "send", resolvedTarget.to, params.threadId);
+    const threadId = resolveTransportThreadId(
+      plugin,
+      "send",
+      resolvedTarget.to,
+      params.threadId,
+      params.preparedThread,
+    );
 
     const outboundSession =
       params.session ??
@@ -510,7 +525,10 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       agentId: params.agentId,
       channel,
       replyToId: reply?.replyToId,
-      threadId: params.threadId != null ? String(params.threadId) : undefined,
+      threadId:
+        params.threadId != null
+          ? String(params.preparedThread?.requestedThreadId ?? params.threadId)
+          : undefined,
       forceDocument: params.forceDocument,
       silent: params.silent,
       parseMode: params.parseMode,
@@ -579,7 +597,13 @@ export async function sendPoll(params: MessagePollParams): Promise<MessagePollRe
 
   if (deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true) {
     const resolvedTarget = await resolveDirectMessageTarget(params, cfg, channel, plugin);
-    const threadId = resolveTransportThreadId(plugin, "poll", resolvedTarget.to, params.threadId);
+    const threadId = resolveTransportThreadId(
+      plugin,
+      "poll",
+      resolvedTarget.to,
+      params.threadId,
+      params.preparedThread,
+    );
 
     params.assertDirectAdapterHandoff?.();
     const result = await outbound.sendPoll({
@@ -608,7 +632,10 @@ export async function sendPoll(params: MessagePollParams): Promise<MessagePollRe
     params: {
       ...normalized,
       to: params.to,
-      threadId: params.threadId,
+      threadId:
+        params.preparedThread?.requestedThreadId != null
+          ? String(params.preparedThread.requestedThreadId)
+          : params.threadId,
       silent: params.silent,
       isAnonymous: params.isAnonymous,
       channel,

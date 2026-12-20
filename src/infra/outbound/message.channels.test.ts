@@ -297,7 +297,7 @@ describe("sendMessage replyToId threading", () => {
     "checks the resolved recipient on a standalone direct %s",
     async (action) => {
       const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
-      const sendPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const deliverPoll = vi.fn(async () => ({ messageId: "p1" }));
       const plugin: ChannelPlugin = {
         ...createChannelTestPluginBase({
           id: "threadchat",
@@ -320,7 +320,7 @@ describe("sendMessage replyToId threading", () => {
           deliveryMode: "direct",
           resolveTarget: () => ({ ok: true, to: "room" }),
           sendText,
-          sendPoll,
+          sendPoll: deliverPoll,
         },
       };
       setActivePluginRegistry(
@@ -334,11 +334,76 @@ describe("sendMessage replyToId threading", () => {
       await expect(call("other:77", true)).rejects.toThrow("Wrong thread recipient");
       await expect(call("room:77", true)).resolves.toMatchObject({ dryRun: true });
       expect(sendText).not.toHaveBeenCalled();
-      expect(sendPoll).not.toHaveBeenCalled();
+      expect(deliverPoll).not.toHaveBeenCalled();
       await call("room:77");
-      expect(action === "send" ? sendText : sendPoll).toHaveBeenCalledExactlyOnceWith(
+      expect(action === "send" ? sendText : deliverPoll).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ to: "room", threadId: "77" }),
       );
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
+    "keeps a scoped selection through the %s fallback",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const channel = "threadchat";
+      const sendText = vi.fn(async () => ({ channel, messageId: "m1" }));
+      const poll = vi.fn(async () => ({ messageId: "p1" }));
+      const observed: unknown[] = [];
+      const parse = ({ threadId }: Readonly<Record<string, unknown>>) => {
+        observed.push(threadId);
+        return (to: string) => {
+          if (threadId !== to + ":77") {
+            throw new Error("Wrong thread recipient");
+          }
+          return 77;
+        };
+      };
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: channel,
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: { normalizeTarget: (raw) => raw, targetResolver: { looksLikeId: () => true } },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { [action]: parse },
+        },
+        outbound: { deliveryMode: "direct", sendText, sendPoll: poll },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      const run = () =>
+        runMessageAction({
+          cfg: {},
+          action,
+          params: {
+            channel,
+            target: "room",
+            thread_id: "room:77",
+            ...(action === "send"
+              ? { message: "hello" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+        });
+      await expect(run()).resolves.toMatchObject({ kind: action, handledBy: "core" });
+      expect(observed).toEqual(["room:77"]);
+      const delivered = action === "send" ? sendText : poll;
+      expect(delivered).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+      plugin.outbound!.resolveTarget = () => ({ ok: true, to: "other" });
+      await expect(run()).rejects.toThrow("changed after thread selection");
+      expect(delivered).toHaveBeenCalledOnce();
+      plugin.outbound!.deliveryMode = "gateway";
+      callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
+      await run();
+      expect(callGatewayMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: action,
+          params: expect.objectContaining({ to: "room", threadId: "room:77" }),
+        }),
+      );
+      expect(observed).toEqual(["room:77", "room:77", "room:77"]);
     },
   );
 

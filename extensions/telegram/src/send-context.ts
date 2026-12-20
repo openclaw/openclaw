@@ -225,6 +225,7 @@ export async function resolveAndPersistChatId(
   params: {
     lookupTarget: string;
     persistTarget: string;
+    expectedThreadChatId?: string;
     verbose?: boolean;
     gatewayClientScopes?: readonly string[];
   },
@@ -233,6 +234,9 @@ export async function resolveAndPersistChatId(
     api: context.api,
     verbose: params.verbose,
   });
+  if (params.expectedThreadChatId !== undefined && params.expectedThreadChatId !== chatId) {
+    throw new Error("The Telegram topic belongs to another chat. Select a topic from this chat.");
+  }
   await maybePersistResolvedTelegramTarget({
     cfg: context.cfg,
     rawTarget: params.persistTarget,

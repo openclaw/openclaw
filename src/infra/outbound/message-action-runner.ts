@@ -710,6 +710,17 @@ export async function runMessageAction(
               : input,
             agentId: resolvedAgentId,
             resolvedTarget,
+            preparedThread:
+              channelPlugin.threading?.deliveryThreadIds?.[action] &&
+              (resolvedTarget || !route.threadRecipient?.selectAfterLookup) &&
+              typeof params.to === "string" &&
+              typeof params.threadId === "string"
+                ? {
+                    to: resolvedTarget?.to ?? params.to,
+                    threadId: params.threadId,
+                    requestedThreadId: route.requestedThreadId,
+                  }
+                : undefined,
             abortSignal: input.abortSignal,
           };
         },

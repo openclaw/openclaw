@@ -96,6 +96,7 @@ export function normalizeMessageActionInput(params: {
   plugin?: DeliveryChannel;
   allowResourceOnly?: boolean;
   directAdapter?: boolean;
+  threadAlreadySelected?: boolean;
 }) {
   const normalizedArgs = { ...params.args };
   const facts = resolveChannelMessageActionFacts(params.action);
@@ -272,8 +273,9 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
+  const requestedThreadId = normalizedArgs.threadId;
   const selected =
-    explicitThread || threadTarget === "delivery"
+    !params.threadAlreadySelected && (explicitThread || threadTarget === "delivery")
       ? prepareActionThreadId(action, normalizedArgs, params.plugin, !explicitThread)
       : undefined;
   if (selected && !target) {
@@ -294,5 +296,12 @@ export function normalizeMessageActionInput(params: {
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
         }
       : undefined;
-  return { args: normalizedArgs, threadRecipient };
+  return {
+    args: normalizedArgs,
+    threadRecipient,
+    requestedThreadId:
+      typeof requestedThreadId === "string" || typeof requestedThreadId === "number"
+        ? requestedThreadId
+        : undefined,
+  };
 }

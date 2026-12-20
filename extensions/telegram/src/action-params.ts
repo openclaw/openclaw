@@ -9,8 +9,12 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
-import { parseTelegramThreadId } from "./outbound-params.js";
-import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import { parseTelegramOutboundThread } from "./outbound-params.js";
+import {
+  normalizeTelegramLookupTarget,
+  parseTelegramTarget,
+  resolveTelegramTargetChatType,
+} from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 
 export const TELEGRAM_FORUM_TOPIC_ICON_COLORS = [
@@ -87,17 +91,25 @@ export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
   if (native !== undefined) {
     return native;
   }
-  const id = parseTelegramThreadId(raw);
-  if (!id || id < 0 || !Number.isSafeInteger(id)) {
+  const { messageThreadId: id, expectedThreadChatId } = parseTelegramOutboundThread(raw);
+  if (!expectedThreadChatId || !id || id < 0 || !Number.isSafeInteger(id)) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
-  const chatId = parseTelegramTarget(raw).chatId;
   return (to: string) => {
-    if (chatId !== parseTelegramTarget(to).chatId) {
+    const chatId = parseTelegramTarget(to).chatId;
+    if (normalizeTelegramLookupTarget(chatId)?.startsWith("@")) {
+      return raw;
+    }
+    if (expectedThreadChatId !== chatId) {
       throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
     }
     return id;
   };
+}
+
+export function resolveTelegramActionThread(params: Record<string, unknown>, to: string) {
+  const select = readTelegramDeliveryThreadId(params);
+  return typeof select === "function" ? select(to) : select;
 }
 
 export function readTelegramThreadControlTarget(

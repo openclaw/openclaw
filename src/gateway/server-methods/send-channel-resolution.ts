@@ -39,8 +39,8 @@ export async function resolveRequestedChannel(params: {
   if (!channel) {
     try {
       channel = (await resolveMessageChannelSelection({ cfg })).channel;
-    } catch (err) {
-      return { error: errorShape(ErrorCodes.INVALID_REQUEST, String(err)) };
+    } catch (error) {
+      return { error: errorShape(ErrorCodes.INVALID_REQUEST, String(error)) };
     }
   }
   const reason = channelDisabledReason(cfg, channel);

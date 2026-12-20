@@ -160,7 +160,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
               threadId: archiveParent + ":topic:77",
               idempotencyKey: "cross-forum-" + method,
               ...(method === "send"
-                ? { message: "Wrong forum" }
+                ? { agentId: "qa", message: "Wrong forum" }
                 : { question: "Ship?", options: ["Yes", "No"] }),
             }),
           ).rejects.toMatchObject({

@@ -579,6 +579,40 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     );
   });
 
+  it.each(["send", "poll"] as const)(
+    "preserves a qualified chat through registered %s lookup",
+    async (kind) => {
+      const to = "@builds_forum";
+      const parse = telegramPlugin.threading!.deliveryThreadIds![kind]!;
+      const scoped = parse({ threadId: "-100123:topic:77" });
+      assert(typeof scoped === "function");
+      expect(() => scoped("-100456")).toThrow(/scoped to the selected chat/);
+      const threadId = scoped(to);
+      expect(threadId).toBe("-100123:topic:77");
+      expectMethods();
+      let chatId = -100456;
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+      const deliver = () =>
+        kind === "send"
+          ? sendPayload({ text: "Build complete" }, { to, threadId })
+          : telegramOutbound.sendPoll!({
+              cfg,
+              to,
+              threadId,
+              poll: { question: "Ship?", options: ["Yes", "No"] },
+            });
+      await expect(deliver()).rejects.toThrow(/belongs to another chat/);
+      expectMethods("getChat");
+      expectFields({ chat_id: to });
+      chatId = -100123;
+      await deliver();
+      expectMethods("getChat", "getChat", kind === "send" ? "sendMessage" : "sendPoll");
+      expectFields({ chat_id: to }, 1);
+      expectFields({ chat_id: "-100123", message_thread_id: 77 }, 2);
+    },
+  );
+
   it("routes a registered poll through a legacy topic destination", async () => {
     const result = await telegramOutbound.sendPoll!({
       cfg,
@@ -612,6 +646,28 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       clearTelegramRuntimeForTest();
       await state.cleanup();
     });
+
+    it.each(["send", "poll"] as const)(
+      "verifies a scoped username through the native %s action",
+      async (kind) => {
+        fixture.responseFor = (method) =>
+          method === "getChat" ? { id: -100123, type: "supergroup", title: "Builds" } : undefined;
+        await action(
+          kind,
+          {
+            to: "@builds_forum",
+            threadId: "-100123:topic:77",
+            ...(kind === "send"
+              ? { message: "Build complete" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+          { skipQueue: true },
+        );
+        expectMethods("getChat", kind === "send" ? "sendMessage" : "sendPoll");
+        expectFields({ chat_id: "@builds_forum" });
+        expectFields({ chat_id: "-100123", message_thread_id: 77 }, 1);
+      },
+    );
 
     it.each([
       ["requested topic", 77, false, "77"],

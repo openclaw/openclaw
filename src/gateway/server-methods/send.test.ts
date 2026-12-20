@@ -564,6 +564,36 @@ describe("gateway send conversation ownership", () => {
     return plugin;
   }
 
+  it("checks a scoped send once across Gateway binding and runner admission", async () => {
+    const plugin = registerTopicSendPlugin();
+    const parsed: unknown[] = [];
+    plugin.threading!.deliveryThreadIds!.send = ({ threadId }) => {
+      parsed.push(threadId);
+      return (to) => {
+        if (threadId !== to + ":topic:77") {
+          throw new Error("Wrong thread recipient");
+        }
+        return 77;
+      };
+    };
+    const request = await runMessageActionRequest(
+      {
+        channel: "telegram",
+        agentId: "qa",
+        idempotencyKey: "selected-id",
+        params: { target: "-1001", threadId: "-1001:topic:77", message: "ship" },
+      },
+      directCliClient(),
+      topicRoutingContext(true),
+    );
+    expect(firstRespondCall(request.respond)[0]).toBe(true);
+    expect(parsed).toEqual(["-1001:topic:77"]);
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "builds",
+      params: { to: "-1001", threadId: "77" },
+    });
+  });
+
   it("checks the same buffer against the topic and parent account limits before dispatch", async () => {
     registerTopicSendPlugin();
     const context = topicRoutingContext(true);
@@ -1783,10 +1813,16 @@ describe("gateway send conversation ownership", () => {
         expect(mocks.sendPoll).not.toHaveBeenCalled();
         const { respond } = await call("room:77");
         expect(firstRespondCall(respond)[0]).toBe(true);
-        const delivered = action === "send" ? mocks.deliverOutboundPayloads : mocks.sendPoll;
-        expect(delivered).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ to: "room", threadId: "77" }),
-        );
+        const expected = expect.objectContaining({ to: "room", threadId: "77" });
+        if (action === "send") {
+          expect(mocks.deliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
+            expected,
+            undefined,
+            undefined,
+          );
+        } else {
+          expect(mocks.sendPoll).toHaveBeenCalledExactlyOnceWith(expected);
+        }
       },
     );
 

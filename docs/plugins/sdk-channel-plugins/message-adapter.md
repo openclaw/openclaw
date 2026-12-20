@@ -157,7 +157,8 @@ Chat-scoped parsers can return a function that validates the resolved
 recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
 and a single `to` target. Return a nonempty string or a safe integer.
 Standalone sends and polls check the supplied thread ID against the resolved
-recipient too. Accept your own canonical IDs and reject invalid input.
+recipient too. Core delivery reuses the selected ID for that recipient.
+The Gateway validates the original input on its own.
 An invalid selection cannot fall through to an inherited thread.
 Direct Gateway actions also check the ID against the native recipient.
 They preserve plugin-specific addresses and implicit destinations.

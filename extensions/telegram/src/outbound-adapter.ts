@@ -19,7 +19,7 @@ import {
   resolveTelegramInteractiveTextFallback,
   resolveTelegramPresentationCapabilities,
 } from "./interactive-fallback.js";
-import { parseTelegramReplyToMessageId, parseTelegramThreadId } from "./outbound-params.js";
+import { parseTelegramReplyToMessageId, parseTelegramOutboundThread } from "./outbound-params.js";
 import {
   createTelegramPromptContextProjectionCursor,
   resolveTelegramPromptContextSource,
@@ -324,7 +324,7 @@ export function createTelegramOutboundAdapter(
       baseOpts: {
         verbose: false,
         cfg: params.cfg,
-        messageThreadId: parseTelegramThreadId(params.threadId),
+        ...parseTelegramOutboundThread(params.threadId),
         replyToMessageId: parseTelegramReplyToMessageId(params.replyToId),
         ...(params.replyToIdSource !== undefined
           ? { replyToIdSource: params.replyToIdSource }
@@ -540,7 +540,7 @@ export function createTelegramOutboundAdapter(
       return await sendPollTelegram(outboundTo, poll, {
         cfg,
         accountId: accountId ?? undefined,
-        messageThreadId: parseTelegramThreadId(threadId),
+        ...parseTelegramOutboundThread(threadId),
         silent: silent ?? undefined,
         isAnonymous: isAnonymous ?? undefined,
         gatewayClientScopes,

@@ -92,12 +92,25 @@ export function prepareActionThreadId(
   return undefined;
 }
 
+export type PreparedDeliveryThread = {
+  to: string;
+  threadId: string;
+  requestedThreadId?: string | number;
+};
+
 export function resolveTransportThreadId<T extends string | number>(
   plugin: DeliveryChannel,
   action: "send" | "poll",
   to: string,
   threadId: T | undefined,
+  prepared?: PreparedDeliveryThread,
 ) {
+  if (prepared) {
+    if (prepared.to !== to || prepared.threadId !== threadId) {
+      throw new Error("The recipient or thread changed after thread selection.");
+    }
+    return threadId;
+  }
   if (threadId == null || !plugin.threading?.deliveryThreadIds?.[action]) {
     return threadId;
   }

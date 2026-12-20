@@ -330,6 +330,19 @@ describe("telegram session route", () => {
     });
   });
 
+  it.each(["group", "user"] as const)(
+    "retains Telegram thread scope while a %s alias needs lookup",
+    async (kind) => {
+      const to = "@builds_forum";
+      const threadId = "-100123:topic:77";
+      const route = await resolveRoute(to, {
+        threadId,
+        resolvedTarget: { to, kind, source: "normalized" },
+      });
+      expect(route).toMatchObject({ threadId, recipientSessionExact: false });
+    },
+  );
+
   it("keeps an explicit username topic send separate from saved destinations", async () => {
     const route = await resolveRoute("@builds:topic:77", {
       resolvedTarget: { to: "@builds", kind: "group", source: "directory" },
