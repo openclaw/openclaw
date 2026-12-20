@@ -597,6 +597,23 @@ conformance("transcript report navigation", (_fixture, engine) => {
     expect(selectReport).toHaveBeenCalledExactlyOnceWith(selected);
   });
 });
+async function expectNoParentPostgresStatements(run: () => Promise<void>) {
+  const statements: unknown[] = [];
+  const observation = channel("openclaw.database.statement");
+  const observe = (event: unknown) => {
+    if (isRecord(event) && event.engine === "postgres") {
+      statements.push(event);
+    }
+  };
+  observation.subscribe(observe);
+  try {
+    await run();
+    expect(statements).toEqual([]);
+  } finally {
+    observation.unsubscribe(observe);
+  }
+}
+
 conformance("post-ready plugin registry", (fixture) => {
   afterEach(() => vi.restoreAllMocks());
   const retained = { retained: { source: "archive" as const, version: "1.0.0" } };
@@ -618,16 +635,8 @@ conformance("post-ready plugin registry", (fixture) => {
   });
 
   it("publishes a durable registry with no PostgreSQL SQL on the main thread", async () => {
-    const statements: unknown[] = [];
-    const observation = channel("openclaw.database.statement");
-    const observe = (event: unknown) => {
-      if (isRecord(event) && event.engine === "postgres") {
-        statements.push(event);
-      }
-    };
     const warn = vi.fn();
-    observation.subscribe(observe);
-    try {
+    await expectNoParentPostgresStatements(async () => {
       await withPluginLifecycleLeaseAsync({ processBound: true }, publish(retained, warn));
       const row = await readPluginMetadataStateRow("installed-index", {});
       expect(row).toBeDefined();
@@ -635,10 +644,7 @@ conformance("post-ready plugin registry", (fixture) => {
         index: { refreshReason: "source-changed", installRecords: retained },
       });
       expect(warn).not.toHaveBeenCalled();
-      expect(statements).toEqual([]);
-    } finally {
-      observation.unsubscribe(observe);
-    }
+    });
   });
 
   it("rejects authority lost during config preparation without replacing the durable registry", async () => {
@@ -680,6 +686,139 @@ conformance("post-ready plugin registry", (fixture) => {
 });
 
 conformance("conversation batches", () => {
+  it.each([
+    { name: "ordinary", payload: "notes" },
+    { name: "escaped NUL", payload: "\0" },
+    { name: "unpaired surrogate", payload: "\ud800" },
+    { name: "literal escape", payload: "\\u0000" },
+    { name: "incoming only", payload: "plain" },
+  ])(
+    "preserves an imported thread through a refresh with $name metadata",
+    async ({ name, payload }) => {
+      const scope = { agentId: "main", env: process.env };
+      const threadChannel = "thread-addresses";
+      const threadOwnerId = "demo-owner";
+      const address = buildConversationIdentity({
+        channel: threadChannel,
+        accountId: "default",
+        kind: "direct",
+        peerId: "chat",
+        deliveryTarget: `${threadChannel}:chat/77`,
+        threadId: "77",
+        metadata: { threadOwnerId },
+      });
+      assert(address);
+      await registerAddresses(
+        scope,
+        [
+          {
+            ...address,
+            label: "Shipping",
+            metadata: { threadOwnerId, threadSource: "imported", payload },
+          },
+        ],
+        100,
+      );
+      const read = () => readConversation(scope, address.conversationRef);
+      const imported = {
+        conversationRef: address.conversationRef,
+        label: "Shipping",
+        threadOwnerId,
+        importedThread: true,
+        firstSeenAt: 100,
+      };
+      const first = await read();
+      const refresh =
+        name === "incoming only"
+          ? { ...address, metadata: { threadOwnerId, payload: "\0" } }
+          : address;
+      await registerAddresses(scope, [refresh], 200);
+      const selected = await listConversations(scope, {
+        channel: threadChannel,
+        threadAddresses: { accountId: "default", threadIds: ["77"], targets: [] },
+      });
+      expect({ first, selected }).toMatchObject({
+        first: { ...imported, lastSeenAt: 100 },
+        selected: [{ ...imported, lastSeenAt: 200 }],
+      });
+      expect(await read()).toEqual(selected[0]);
+    },
+  );
+
+  it.each([
+    { first: '"demo-owner"', keep: true },
+    { first: '"other-owner"', keep: false },
+    { first: "3", keep: false },
+  ])(
+    "uses the first owner $first in a mixed refresh without replacing a preserved address",
+    async ({ first, keep }) => {
+      const scope = { agentId: "main", env: process.env };
+      const address = buildConversationIdentity({
+        channel: "thread-addresses",
+        kind: "direct",
+        peerId: "chat",
+        deliveryTarget: "thread-addresses:chat/77",
+        threadId: "77",
+        metadata: { threadOwnerId: "demo-owner" },
+      });
+      const other = buildConversationIdentity({
+        channel: "thread-addresses",
+        kind: "direct",
+        peerId: "other",
+        deliveryTarget: "thread-addresses:other",
+      });
+      assert(address && other);
+      const id = address.conversationRef;
+      await registerAddresses(scope, [{ ...address, label: "Shipping" }], 100);
+      const raw =
+        '{"payload":"\\u0000","threadOwnerId":' +
+        first +
+        ',"threadOwnerId":"demo-owner","threadSource":"imported","threadSource":"other"}';
+      admit(() =>
+        runOpenClawAgentWriteTransaction(
+          (database) => {
+            executeSqliteQuerySync(
+              database.db,
+              getSessionKysely(database.db)
+                .updateTable("conversations")
+                .set({ metadata_json: raw })
+                .where("conversation_id", "=", id),
+            );
+          },
+          { agentId: "main" },
+        ),
+      );
+      await registerAddresses(scope, [{ ...address, label: "Wrong" }], 140, undefined, {
+        preserveExisting: true,
+      });
+      const read = () => readConversation(scope, id);
+      const firstRead = await read();
+      expect(firstRead).toMatchObject({ label: "Shipping", importedThread: true, lastSeenAt: 100 });
+      if (first === "3") {
+        expect(firstRead).not.toHaveProperty("threadOwnerId");
+      } else {
+        expect(firstRead?.threadOwnerId).toBe(keep ? "demo-owner" : "other-owner");
+      }
+      await expectNoParentPostgresStatements(async () => {
+        await registerAddresses(
+          scope,
+          [{ ...address, label: "Stale" }, other, { ...address, fallbackLabel: "Generated" }],
+          200,
+        );
+        expect(await readConversation(scope, other.conversationRef)).toMatchObject({
+          firstSeenAt: 200,
+        });
+        const refreshed = await read();
+        expect(refreshed).toMatchObject({
+          threadOwnerId: "demo-owner",
+          label: keep ? "Shipping" : "Generated",
+          lastSeenAt: 200,
+        });
+        expect(refreshed?.importedThread).toBe(keep || undefined);
+      });
+    },
+  );
+
   it("registers distinct addresses with each duplicate's final postimage", async () => {
     const addresses = ["first", "second"].map((id) => {
       const identity = buildConversationIdentity({

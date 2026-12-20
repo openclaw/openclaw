@@ -21,7 +21,7 @@ export type TelegramTopicCleanup = {
 };
 
 type DeletionReceipt = true | { cleanup: TelegramTopicCleanup } | { retainedBinding: true };
-type TopicProgress = DeletionReceipt | { displayUntil: number };
+type TopicProgress = DeletionReceipt | { displayUntil: number } | { registeredTopics: string };
 
 function validCacheObservation(value: unknown, direct: boolean) {
   if (

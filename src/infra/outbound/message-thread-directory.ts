@@ -17,6 +17,7 @@ export async function listKnownThreads(
   ctx: ResolvedActionContext & { gateway: NonNullable<ResolvedActionContext["gateway"]> },
 ): Promise<MessageActionResult> {
   const { gateway, params, agentId, channel, cfg } = ctx;
+  const batch = ctx.input.threadImport;
   if (!agentId) {
     throw new Error("Select an agent before listing known threads.");
   }
@@ -36,6 +37,7 @@ export async function listKnownThreads(
       agentId,
       limit: notice === "acknowledge" ? 1 : limit,
       threads: {
+        ...(batch ? { import: batch } : {}),
         accountId,
         parent,
         ...(pageToken && notice !== "acknowledge" ? { pageToken } : {}),
@@ -58,22 +60,25 @@ export async function listKnownThreads(
       if (
         isGatewayProtocolResponseError(error) &&
         error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
-        error.message ===
-          "invalid conversations.list params: at root: unexpected property 'threads'"
+        (error.message ===
+          "invalid conversations.list params: at root: unexpected property 'threads'" ||
+          (batch &&
+            error.message ===
+              "invalid conversations.list params: at /threads: unexpected property 'import'"))
       ) {
         error.message += ". Update the Gateway and retry.";
       }
       throw error;
     }
     assertOutboundHandoffCurrent(ctx.input.assertDirectAdapterHandoff);
-    if (notice !== "acknowledge" && !result.threads) {
+    if (notice !== "acknowledge" && (!result.threads || (batch && !result.threads.import))) {
       throw new Error(
         "This Gateway did not return a scoped thread page. Update the Gateway and retry.",
       );
     }
     return result;
   };
-  const result = await call(ctx.input.interactiveThreadListing ? "show" : undefined);
+  const result = await call(!batch && ctx.input.interactiveThreadListing ? "show" : undefined);
   return {
     kind: "action",
     action: "thread-list",
@@ -83,7 +88,7 @@ export async function listKnownThreads(
     handledBy: "plugin",
     dryRun: false,
     payload: { threads: result.conversations, ...result.threads },
-    ...(ctx.input.interactiveThreadListing && result.threads?.notice
+    ...(!batch && ctx.input.interactiveThreadListing && result.threads?.notice
       ? {
           acknowledgeThreadNotice: async () => {
             await call("acknowledge");

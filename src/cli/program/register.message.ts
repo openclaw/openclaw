@@ -261,6 +261,10 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
 }
 
 async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
+  if (requestedAction === "thread-import") {
+    const { resolveThreadImport } = await import("./message/thread-import.js");
+    return { action: "thread-list", args: resolveThreadImport(options) };
+  }
   const { action, args }: { action: string; args: Record<string, unknown> } = isCliThreadAction(
     requestedAction,
   )
@@ -637,6 +641,21 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     "--confirm-delete <address>",
     "Confirm deletion of every message using the exact confirmation shown by the Gateway",
   );
+
+  register(
+    thread,
+    "import",
+    "Preview thread addresses by default (omit --dry-run) or add them with --apply",
+    "thread-import",
+    ["target"],
+  )
+    .option("--topic <id-or-link>", "Thread ID or topic link (repeatable)", collectOption, [])
+    .option("--snapshot <file>", "JSON snapshot for this account and parent")
+    .option(
+      "--apply",
+      "Register the supplied addresses without overwriting existing entries",
+      false,
+    );
 
   register(thread, "list", "List threads", "thread-list", [])
     .option("-t, --target <id>", "Parent conversation address")

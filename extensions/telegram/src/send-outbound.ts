@@ -31,7 +31,11 @@ import type {
   TelegramSendResult,
 } from "./send-message-types.js";
 import { recordSentMessage } from "./sent-message-cache.js";
-import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import {
+  matchesTelegramTopicAddress,
+  parseTelegramTarget,
+  resolveTelegramTargetChatType,
+} from "./targets.js";
 import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 type PreparedTelegramOutbound = {
@@ -221,12 +225,9 @@ export async function prepareTelegramOutbound(params: {
     requestedThreadId: params.thread?.messageThreadId,
     chatId,
     threadSpec,
-    // Durable replies also carry messageThreadId for ordinary private reply chains.
-    // Only an independently addressed topic can corroborate an unflagged Telegram echo.
-    promptThread:
-      threadSpec?.id !== undefined && target.messageThreadId === threadSpec.id
-        ? { successfulSendThread: threadSpec }
-        : { contextThread: threadSpec },
+    promptThread: matchesTelegramTopicAddress(target, threadSpec?.id)
+      ? { successfulSendThread: threadSpec }
+      : { contextThread: threadSpec },
     threadParams,
     request:
       params.wrapChatNotFound === false

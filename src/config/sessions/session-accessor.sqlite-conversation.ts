@@ -1,16 +1,25 @@
 import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
+  jsonFirstStringValue,
+  jsonNativeFieldsValid,
+} from "../../infra/database-engine/json-values.js";
+import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
+  sqliteStringSet,
   sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   conversationIdentityFromSessionEntry,
+  prepareSessionConversationIdentity,
   isInheritedGroupAddress,
+  resolveLinkedConversationTitle,
   type ConversationIdentity,
 } from "./conversation-identity.js";
+import { readConversationThreadFields } from "./conversation-record-policy.js";
 import {
   parseConversationRouteContext,
   refreshStoredConversationRouteContext,
@@ -29,6 +38,7 @@ import type { SessionEntry } from "./types.js";
 type SessionConversationRole = "participant" | "primary" | "related";
 
 type PreparedSessionConversation = {
+  addressOnly?: boolean;
   identity: ConversationIdentity;
   role: SessionConversationRole;
   routeContext?: ConversationRouteContext | null;
@@ -37,6 +47,7 @@ type PreparedSessionConversation = {
 function preserveSessionConversationIdentity(params: {
   database: OpenClawAgentDatabase;
   identity: ConversationIdentity;
+  subject?: string;
   sessionIds: string[];
 }): ConversationIdentity {
   if (params.sessionIds.length === 0) {
@@ -87,10 +98,11 @@ function preserveSessionConversationIdentity(params: {
         ...(row.thread_id ? { threadId: row.thread_id } : {}),
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
-        ...((params.identity.label ?? row.label)
-          ? { label: params.identity.label ?? row.label! }
-          : {}),
-        ...(metadata ? { metadata } : {}),
+        ...resolveLinkedConversationTitle(
+          params.identity,
+          { label: row.label, metadata },
+          params.subject,
+        ),
       }
     : params.identity;
 }
@@ -101,6 +113,7 @@ type SessionConversationWriteInput = {
   previousEntry?: SessionEntry | null;
   canonicalPreviousEntry?: SessionEntry;
   previousWindow?: SessionEntryWindowRow | null;
+  threadOwnerId?: string | null;
   observeConversation?: boolean;
   routeContext?: ConversationRouteContext | null;
   sessionScope: string;
@@ -111,6 +124,7 @@ export function prepareRetainedSessionConversationForWrite(
 ): { conversation: null; primaryConversationId: string | null } | undefined {
   if (
     !params.observeConversation &&
+    params.threadOwnerId === undefined &&
     params.routeContext === undefined &&
     params.canonicalPreviousEntry?.sessionId === params.entry.sessionId &&
     params.canonicalPreviousEntry.lifecycleRevision === params.entry.lifecycleRevision &&
@@ -146,16 +160,18 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   if (params.routeContext !== undefined && params.routeContext !== null && !routeContext) {
     throw new Error("Invalid conversation route context");
   }
-  const identity = conversationIdentityFromSessionEntry(params.entry, routeContext);
+  const { identity, addressOnly } = prepareSessionConversationIdentity({ ...params, routeContext });
   if (!identity) {
     return { conversation: null, primaryConversationId: null };
   }
   const conversation: PreparedSessionConversation = {
+    addressOnly,
     identity:
-      routeContext === undefined
+      routeContext === undefined && params.threadOwnerId === undefined
         ? preserveSessionConversationIdentity({
             database: params.database,
             identity,
+            subject: params.entry.subject,
             sessionIds: [params.entry.sessionId, params.previousEntry?.sessionId].filter(
               (sessionId): sessionId is string => Boolean(sessionId),
             ),
@@ -181,15 +197,14 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   };
 }
 
-export function prepareConversationIdentities(
-  identities: readonly ConversationIdentity[],
-): string | undefined {
+export function prepareConversationIdentities(identities: readonly ConversationIdentity[]) {
   if (!identities.length) {
     return undefined;
   }
   const current = new Map(identities.map((identity) => [identity.conversationRef, identity]));
-  return encodeSqliteStringSet(
-    [...current.values()].flatMap((identity) => [
+  const rows = [...current.values()];
+  const encoded = encodeSqliteStringSet(
+    rows.flatMap((identity) => [
       identity.conversationRef,
       identity.channel,
       identity.accountId,
@@ -200,21 +215,26 @@ export function prepareConversationIdentities(
       identity.threadId ?? null,
       identity.nativeChannelId ?? null,
       identity.nativeDirectUserId ?? null,
-      identity.label ?? null,
+      identity.label ?? identity.fallbackLabel ?? null,
       identity.metadata ? JSON.stringify(identity.metadata) : null,
     ]),
   );
+  // Keep the generated-name hint local to this write. The catalogue stores only
+  // the effective label, including on the first insert or after an untitled import.
+  const generated = rows.filter((row) => row.fallbackLabel).map((row) => row.conversationRef);
+  return { encoded, generated, current };
 }
 
 export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
-  encoded: string | undefined,
+  prepared: ReturnType<typeof prepareConversationIdentities>,
   updatedAt: number,
   preserveExistingRefs?: readonly string[],
 ): ConversationPublication | undefined {
-  if (encoded === undefined) {
+  if (!prepared) {
     return undefined;
   }
+  const postgres = isPostgresSqlConnection(database.db);
   const db = getSessionKysely(database.db);
   const columns = [
     "conversation_id",
@@ -230,36 +250,66 @@ export function upsertConversationIdentities(
     "label",
     "metadata_json",
   ] as const;
-  const fields = sqliteStringSetEntries(encoded).as("field");
-  const insert = db
-    .insertInto("conversations")
-    .columns([...columns, "created_at", "updated_at"])
-    .expression((query) =>
-      query
-        .selectFrom(fields)
-        .select((eb) => [
-          ...columns.map((column, index) =>
-            eb.fn
-              .max<string>(
-                eb
-                  .case()
-                  .when(eb("field.key", "%", columns.length), "=", index)
-                  .then(eb.ref("field.value"))
-                  .end(),
-              )
-              .as(column),
+  function write({ encoded, generated }: NonNullable<typeof prepared>, imported?: string[]) {
+    const fields = sqliteStringSetEntries(encoded).as("field");
+    const insert = db
+      .insertInto("conversations")
+      .columns([...columns, "created_at", "updated_at"])
+      .expression((query) =>
+        query
+          .selectFrom(fields)
+          .select((eb) => [
+            ...columns.map((column, index) =>
+              eb.fn
+                .max<string>(
+                  eb
+                    .case()
+                    .when(eb("field.key", "%", columns.length), "=", index)
+                    .then(eb.ref("field.value"))
+                    .end(),
+                )
+                .as(column),
+            ),
+            eb.val(updatedAt).as("created_at"),
+            eb.val(updatedAt).as("updated_at"),
+          ])
+          .where("field.key", ">=", 0)
+          .groupBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"))
+          .orderBy((eb) =>
+            eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"),
           ),
-          eb.val(updatedAt).as("created_at"),
-          eb.val(updatedAt).as("updated_at"),
-        ])
-        .where("field.key", ">=", 0)
-        .groupBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"))
-        .orderBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer")),
-    )
-    .onConflict((conflict) =>
-      preserveExistingRefs
-        ? conflict.column("conversation_id").doNothing()
-        : conflict.column("conversation_id").doUpdateSet((eb) => ({
+      )
+      .onConflict((conflict) => {
+        const target = conflict.column("conversation_id");
+        if (preserveExistingRefs) {
+          return target.doNothing();
+        }
+        const update = target.doUpdateSet((eb) => {
+          // An address-only directory refresh has no evidence to replace
+          // an imported title. Keep the label and its source together.
+          const incoming = eb.ref("excluded.metadata_json");
+          const previous = eb.ref("conversations.metadata_json");
+          const previousOwner = jsonFirstStringValue(database.db, previous, ["threadOwnerId"]);
+          const owner = jsonFirstStringValue(database.db, incoming, ["threadOwnerId"]);
+          const keepImport = imported
+            ? eb("excluded.conversation_id", "in", sqliteStringSet(imported))
+            : eb.and([
+                generated.length
+                  ? eb.or([
+                      eb("excluded.label", "is", null),
+                      eb("excluded.conversation_id", "in", sqliteStringSet(generated)),
+                    ])
+                  : eb("excluded.label", "is", null),
+                eb.or([
+                  eb("excluded.metadata_json", "is", null),
+                  eb.and([
+                    eb(jsonFirstStringValue(database.db, incoming, ["threadSource"]), "is", null),
+                    eb(owner, "=", previousOwner),
+                  ]),
+                ]),
+                eb(jsonFirstStringValue(database.db, previous, ["threadSource"]), "=", "imported"),
+              ]);
+          return {
             channel: eb.ref("excluded.channel"),
             account_id: eb.ref("excluded.account_id"),
             kind: eb.ref("excluded.kind"),
@@ -269,12 +319,74 @@ export function upsertConversationIdentities(
             thread_id: eb.ref("excluded.thread_id"),
             native_channel_id: eb.ref("excluded.native_channel_id"),
             native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
-            label: eb.ref("excluded.label"),
-            metadata_json: eb.ref("excluded.metadata_json"),
+            label: eb
+              .case()
+              .when(keepImport)
+              .then(eb.fn.coalesce("conversations.label", "excluded.label"))
+              .else(eb.ref("excluded.label"))
+              .end(),
+            metadata_json: eb
+              .case()
+              .when(keepImport)
+              .then(eb.ref("conversations.metadata_json"))
+              .else(eb.ref("excluded.metadata_json"))
+              .end(),
             updated_at: updatedAt,
-          })),
-    );
-  const rows = executeSqliteQuerySync(database.db, insert.returningAll()).rows;
+          };
+        });
+        if (!postgres || imported) {
+          return update;
+        }
+        return update.where((eb) =>
+          eb.and([
+            eb.or([
+              eb("conversations.metadata_json", "is", null),
+              jsonNativeFieldsValid(database.db, eb.ref("conversations.metadata_json")),
+            ]),
+            eb.or([
+              eb("excluded.metadata_json", "is", null),
+              jsonNativeFieldsValid(database.db, eb.ref("excluded.metadata_json")),
+            ]),
+          ]),
+        );
+      });
+    return executeSqliteQuerySync(database.db, insert.returningAll()).rows;
+  }
+  const rows = write(prepared);
+  if (postgres && !preserveExistingRefs && rows.length !== prepared.current.size) {
+    const pending = new Map(prepared.current);
+    for (const row of rows) {
+      pending.delete(row.conversation_id);
+    }
+    const locked = executeSqliteQuerySync(
+      database.db,
+      db
+        .selectFrom("conversations")
+        .select(["conversation_id", "metadata_json"])
+        .where("conversation_id", "in", sqliteStringSet([...pending.keys()])),
+    ).rows;
+    const imported: string[] = [];
+    for (const { conversation_id, metadata_json } of locked) {
+      const identity = pending.get(conversation_id);
+      const saved = readConversationThreadFields(metadata_json);
+      if (
+        identity &&
+        saved.importedThread &&
+        (!identity.label || identity.fallbackLabel) &&
+        (!identity.metadata ||
+          (typeof identity.metadata.threadSource !== "string" &&
+            saved.threadOwnerId !== undefined &&
+            identity.metadata.threadOwnerId === saved.threadOwnerId))
+      ) {
+        imported.push(conversation_id);
+      }
+    }
+    const batch = prepareConversationIdentities([...pending.values()]);
+    if (!batch || locked.length !== pending.size) {
+      throw new Error("Missing locked conversation during address refresh");
+    }
+    rows.push(...write(batch, imported));
+  }
   return conversationPublication.stageRows(database, {
     catalogues: rows,
     preserveExistingRefs,
@@ -318,7 +430,7 @@ export function linkSessionConversation(params: {
           )
         : null
       : serializeStoredConversationRouteContext(conversation.routeContext, updatedAt);
-  const associations: ConversationAssociationRow[] = [];
+  const links: ConversationAssociationRow[] = [];
   const removedAssociations: ConversationAssociationRow[] = [];
   if (conversation.role === "primary") {
     const stalePrimaryRows = executeSqliteQuerySync(
@@ -330,35 +442,18 @@ export function linkSessionConversation(params: {
         .where("conversation_id", "!=", conversation.identity.conversationRef)
         .returningAll(),
     ).rows;
-    if (stalePrimaryRows.length > 0) {
-      const related = executeSqliteQuerySync(
-        database.db,
-        db
-          .insertInto("session_conversations")
-          .values(
-            stalePrimaryRows.map((row) => ({
-              session_id: sessionId,
-              conversation_id: row.conversation_id,
-              role: "related",
-              route_context_json: refreshStoredConversationRouteContext(
-                row.route_context_json,
-                row.last_seen_at,
-                updatedAt,
-              ),
-              first_seen_at: row.first_seen_at,
-              last_seen_at: updatedAt,
-            })),
-          )
-          .onConflict((conflict) =>
-            conflict.columns(["session_id", "conversation_id", "role"]).doUpdateSet((eb) => ({
-              route_context_json: eb.ref("excluded.route_context_json"),
-              last_seen_at: updatedAt,
-            })),
-          )
-          .returningAll(),
-      ).rows;
-      associations.push(...related);
-      removedAssociations.push(...stalePrimaryRows);
+    removedAssociations.push(...stalePrimaryRows);
+    for (const row of stalePrimaryRows) {
+      links.push({
+        ...row,
+        role: "related",
+        route_context_json: refreshStoredConversationRouteContext(
+          row.route_context_json,
+          row.last_seen_at,
+          updatedAt,
+        ),
+        last_seen_at: updatedAt,
+      });
     }
   }
 
@@ -372,26 +467,26 @@ export function linkSessionConversation(params: {
       .returningAll(),
   ).rows;
   removedAssociations.push(...removed);
-  const linked = executeSqliteQuerySync(
+  links.push({
+    session_id: sessionId,
+    conversation_id: conversation.identity.conversationRef,
+    role: conversation.role,
+    route_context_json: routeContextJson,
+    first_seen_at: updatedAt,
+    last_seen_at: updatedAt,
+  });
+  const associations = executeSqliteQuerySync(
     database.db,
     db
       .insertInto("session_conversations")
-      .values({
-        session_id: sessionId,
-        conversation_id: conversation.identity.conversationRef,
-        role: conversation.role,
-        route_context_json: routeContextJson,
-        first_seen_at: updatedAt,
-        last_seen_at: updatedAt,
-      })
+      .values(links)
       .onConflict((conflict) =>
-        conflict.columns(["session_id", "conversation_id", "role"]).doUpdateSet({
-          route_context_json: routeContextJson,
+        conflict.columns(["session_id", "conversation_id", "role"]).doUpdateSet((eb) => ({
+          route_context_json: eb.ref("excluded.route_context_json"),
           last_seen_at: updatedAt,
-        }),
+        })),
       )
       .returningAll(),
   ).rows;
-  associations.push(...linked);
   conversationPublication.stageRows(database, { associations, removedAssociations });
 }

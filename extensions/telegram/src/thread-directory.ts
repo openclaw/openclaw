@@ -3,11 +3,13 @@ import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
+import { telegramTopicOwnerId } from "./api-root.js";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
-  resolveTelegramGroupThreadKind,
+  resolveTelegramThreadParent,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { telegramThreadParent } from "./targets.js";
@@ -20,6 +22,7 @@ import {
   resolveTelegramStoredConversation,
 } from "./topic-conversation.js";
 import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
+import { parseTelegramTopicImport } from "./topic-links.js";
 import {
   readTelegramTopicSnapshot,
   resolveTelegramTopicNameCacheScope,
@@ -68,9 +71,10 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     accountId,
     defaultAgentId: agentId,
   });
-  const kind = direct
-    ? "dm"
-    : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
+  const group = direct
+    ? undefined
+    : await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId);
+  const kind = direct ? "dm" : group?.scope;
   if (!kind) {
     throw inputError("Select a Telegram forum or a private chat with topics.");
   }
@@ -136,19 +140,23 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       legacy.push(id);
     }
   }
-  // Backfill registers addresses once. Later pages still need the source of each saved name.
+  const threadOwnerId = telegramTopicOwnerId(kind, scope.topicEndpoint, scope.botUserId);
   const entryIds = [...sources.keys()];
   let onRegistered: (() => Promise<void>) | undefined;
-  if (legacy.length) {
+  if (legacy.length && threadOwnerId) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
-    // Keep the original store and account key across the cache metadata upgrade.
-    const key = sha256Hex(`backfill.v1\0${scope.accountScope}\0${chatId}\0${agentId}\0${store}`);
-    const registered = await progress.lookup(key).catch(() => {
+    // The Gateway registers private addresses under their bot and endpoint. A prior
+    // owner's checkpoint cannot cover them, nor can it cover a newly cached address.
+    const key = sha256Hex(
+      JSON.stringify(["backfill", scope.accountScope, chatId, agentId, store, threadOwnerId]),
+    );
+    const registeredTopics = sha256Hex(legacy.toSorted((a, b) => a - b).join(","));
+    const registered: unknown = await progress.lookup(key).catch(() => {
       assertCurrent();
       logVerbose("telegram: could not read topic backfill progress, rechecking known topics");
       return false;
     });
-    if (!registered) {
+    if (!isRecord(registered) || registered.registeredTopics !== registeredTopics) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
         if (!sources.has(id)) {
@@ -157,17 +165,52 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       }
       // Retry unresolved legacy entries after local receipt repair.
       if (enabled.length === legacy.length && !unverified.size) {
-        onRegistered = () => progress.register(key, true);
+        onRegistered = () => progress.register(key, { registeredTopics });
       }
     }
   }
   return {
     parent: chatId,
+    ...(threadOwnerId ? { threadOwnerId } : {}),
     entries: entryIds.map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
       name: snapshot.get(id)?.name,
     })),
+    async resolveImport(entries) {
+      if (
+        inbox ||
+        (direct &&
+          (!scope.botUserId ||
+            (
+              await resolveTelegramThreadParent(
+                {
+                  cfg,
+                  accountId,
+                  expectedBotUserId: scope.botUserId,
+                  expectedApiEndpointId: scope.topicEndpoint,
+                },
+                chatId,
+                ownerAgentId,
+              )
+            )?.scope !== "dm"))
+      ) {
+        throw inputError(
+          "Select a Telegram forum or a private chat with topics enabled for this bot.",
+        );
+      }
+      return entries.map(({ id: value, name }) => {
+        const id = parseTelegramTopicImport(value, chatId, group?.username);
+        if (!id || !allowed(id)) {
+          throw inputError(
+            direct
+              ? "Choose an enabled numeric topic ID from this private chat. Check for deleted topics."
+              : "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
+          );
+        }
+        return { kind: direct ? "user" : "group", id: address(id), name };
+      });
+    },
     resolve({ target, threadId, peerId }) {
       const id = match(target, threadId, peerId);
       if (!id) {
@@ -197,9 +240,13 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
         action: "set",
         value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
       });
-      return claim.status === "applied"
-        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or add its ID to the chat configuration."
-        : undefined;
+      if (claim.status !== "applied") {
+        return undefined;
+      }
+      const guidance = inbox
+        ? "For a missing inbox conversation, check that this bot received a message there."
+        : `Send a command in a missing topic or use message thread import with its ${direct ? "numeric ID" : "ID or link"}.`;
+      return `OpenClaw can only list known Telegram topics. ${guidance}`;
     },
   };
 };
