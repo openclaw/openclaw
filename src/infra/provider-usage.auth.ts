@@ -114,16 +114,17 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
   const { cfg } = params.state;
   const configured =
     candidate?.configuredProvider && normalizeProviderId(candidate.configuredProvider);
-  const reference = configured
-    ? resolveProviderEntryApiKeyProfileReference({ cfg, provider: configured, store })
-    : undefined;
-  // A saved profile ID is never a token, including an incompatible binding.
-  if (reference?.kind === "profile" || reference?.kind === "profile-incompatible") {
-    candidates.length = 0;
-  }
   const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) => {
     const order = resolveAuthProfileOrder({ cfg, store, provider });
-    if (reference?.kind !== "profile" || provider !== configured) {
+    const reference = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
+    if (reference.kind !== "profile" && reference.kind !== "profile-incompatible") {
+      return order;
+    }
+    // Discard only the configured ID. A direct environment key stays first.
+    if (provider === configured) {
+      candidates.length = 0;
+    }
+    if (reference.kind === "profile-incompatible") {
       return order;
     }
     const { profileId } = reference;
