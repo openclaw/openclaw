@@ -100,21 +100,26 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           }
         }
       }
-      mark("reconciliation");
-      try {
-        if (!manager) {
-          await reconcileAbandonedUpdateRunsAsync();
-        }
-      } catch (error) {
-        warn("reconciliation", error);
-      }
       mark("history");
-      const { activeRun, lastRun } = manager
+      let runs = manager
         ? {
             activeRun: managedRun?.status === "running" ? managedRun : undefined,
             lastRun: managedRun?.status !== "running" ? (managedRun ?? undefined) : undefined,
           }
         : await getUpdateRunStatusAsync();
+      mark("reconciliation");
+      if (!manager && runs.activeRun) {
+        let reconciled = false;
+        try {
+          reconciled = (await reconcileAbandonedUpdateRunsAsync()).length > 0;
+        } catch (error) {
+          warn("reconciliation", error);
+        }
+        if (reconciled) {
+          runs = await getUpdateRunStatusAsync();
+        }
+      }
+      const { activeRun, lastRun } = runs;
       const campaign = lifecycle.campaign;
       const campaignRunId = campaign?.getRunId();
       const campaignRun =
@@ -245,9 +250,12 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       return;
     }
     try {
-      const { run, reconciliationError } = await admission.run(() =>
-        getUpdateRunWithReconciliationAsync(params.runId),
-      );
+      const { run, reconciliationError } = await admission.run(async () => {
+        const recorded = await getUpdateRunAsync(params.runId);
+        return recorded?.status === "running"
+          ? await getUpdateRunWithReconciliationAsync(params.runId)
+          : { run: recorded, reconciliationError: undefined };
+      });
       if (reconciliationError) {
         context?.logGateway?.warn(`update.runs.get reconciliation failed: ${reconciliationError}`);
       }
