@@ -56,7 +56,6 @@ it.each([false, true])(
         expect(plugins.getBoundingClientRect().height).toBe(pluginsHeight);
         expect(pluginsHeight).toBeLessThan(chromeHeight);
       } else {
-        // A wrapped CTA can start a row earlier; the card footers still align.
         const chromeActions = chromeLink.closest(".apps-card__ctas")!;
         const pluginActions = pluginsButton.closest(".apps-card__ctas")!;
         expect(chromeActions.getBoundingClientRect().bottom).toBeCloseTo(
@@ -93,7 +92,6 @@ it.each([
     sessionKey: "agent:main:catalog",
     hello: gatewayHelloForMethods(["mcp.app.discover"]),
   });
-  // MCP Apps are available, but the companion-app directory does not discover them.
   const context = {
     gateway,
     navigate: () => undefined,
@@ -114,7 +112,7 @@ it.each([
   try {
     await vi.dynamicImportSettled();
     await waitForSolid(() =>
-      expect(mounted.getByRole("heading", { name: "Take OpenClaw everywhere" })).toBeVisible(),
+      expect(mounted.getByRole("heading", { level: 1, name: "Apps" })).toBeVisible(),
     );
     expect(mounted.queryByRole("heading", { name: "Plugin apps" })).toBeNull();
     expect(mounted.queryByRole("button", { name: "Configure MCP servers" })).toBeNull();

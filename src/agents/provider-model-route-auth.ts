@@ -31,7 +31,6 @@ type ProviderModelRouteAuthAttempt =
       kind: "profile";
       source: ProviderModelAuthProfileSource;
       route: ProviderModelRouteCandidate;
-      /** Remaining exact-route candidates for this physical attempt. */
       sameRouteProfileIds: readonly string[];
     }
   | {
@@ -52,6 +51,7 @@ type ProviderModelAuthSourceDecision =
       reason: "all-cooldown" | "explicit-order";
       message: string;
       source?: ProviderModelAuthProfileSource;
+      cooldownProfiles?: readonly ProviderModelAuthProfileSource[];
     };
 
 export type ProviderModelRouteAuthDecision =
@@ -73,15 +73,14 @@ export type ProviderModelRouteAuthDecision =
       reason: "all-cooldown" | "configured-auth" | "explicit-order" | "required-profile";
       message: string;
       source?: ProviderModelAuthProfileSource;
+      cooldownProfiles?: readonly ProviderModelAuthProfileSource[];
       route?: ProviderModelRouteCandidate;
-      /** Credential contracts cannot serve this route, independently of readiness. */
       authModeIncompatible?: true;
       userMessage?: string;
     };
 
 export type ProviderModelRouteMaterializationAuthMode = "api_key" | "aws-sdk" | "oauth" | "token";
 
-/** Normalizes stored/runtime auth syntax for profile-scoped model lookup. */
 export function resolveProviderModelMaterializationAuthMode(
   mode: string | undefined,
 ): ProviderModelRouteMaterializationAuthMode | undefined {
@@ -98,7 +97,6 @@ export function resolveProviderModelMaterializationAuthMode(
   }
 }
 
-/** Maps runtime/stored credential modes onto the provider route contract. */
 export function resolveProviderModelRouteAuthRequirement(
   mode: string | undefined,
   authRequirement?: ProviderModelRouteAuthRequirement | null,
@@ -125,7 +123,6 @@ export function providerModelRouteAcceptsAuthMode(params: {
   );
 }
 
-/** Preserves an exact credential mode while normalizing authored api-key syntax. */
 export function resolveProviderModelRouteMaterializationAuthMode(params: {
   mode?: string;
   requirement: ProviderModelRouteAuthRequirement;
@@ -150,7 +147,6 @@ function selectReadyProfile(
   return profiles.find((profile) => profile.readiness === "ready") ?? first;
 }
 
-/** Selects logical auth sources without resolving a provider-owned route. */
 export function selectProviderModelAuthSources(params: {
   provider: string;
   plan: ProviderModelAuthSourcePlan;
@@ -171,6 +167,7 @@ export function selectProviderModelAuthSources(params: {
       reason: "all-cooldown",
       message: `Auth profile "${profiles.first.profileId}" is temporarily unavailable for ${params.provider}.`,
       source: profiles.first,
+      cooldownProfiles: profiles.profiles,
     };
   }
   if (
@@ -184,18 +181,6 @@ export function selectProviderModelAuthSources(params: {
       ...(profiles.kind === "all-unavailable" ? { source: profiles.first } : {}),
     };
   }
-  // An ambient credential — one config names nowhere — may serve a provider the
-  // operator left entirely unconfigured (the documented zero-config
-  // `PROVIDER_API_KEY` path), but it must never *succeed* a credential the
-  // operator did declare. Those can bill different accounts, so that transition
-  // needs a declaration, not a discovery. `auth.order` filtering already refuses
-  // to silently try a declared profile the operator omitted from an explicit
-  // order (docs/auth-credential-semantics.md, "Explicit auth order filtering");
-  // an undeclared credential cannot rank above that.
-  //
-  // `declaredProfileCount` rather than `profiles.kind`: route filtering rebuilds
-  // this plan from a narrowed profile list, so an operator who declared only
-  // route-incompatible profiles must not be treated as zero-config.
   const authorizedFallback =
     fallback?.authorization === "ambient" && params.plan.declaredProfileCount > 0
       ? undefined
@@ -238,6 +223,7 @@ function reject(
   message: string,
   facts: {
     source?: ProviderModelAuthProfileSource;
+    cooldownProfiles?: readonly ProviderModelAuthProfileSource[];
     route?: ProviderModelRouteCandidate;
     authModeIncompatible?: boolean;
     userMessage?: string;
@@ -248,6 +234,7 @@ function reject(
     reason,
     message,
     ...(facts.source ? { source: facts.source } : {}),
+    ...(facts.cooldownProfiles ? { cooldownProfiles: facts.cooldownProfiles } : {}),
     ...(facts.route ? { route: facts.route } : {}),
     ...(facts.authModeIncompatible
       ? { authModeIncompatible: true, userMessage: facts.userMessage ?? message }
@@ -296,15 +283,12 @@ function resolveDeferredRouteSupport(
   };
 }
 
-/** Selects one route and emits source-distinct, exact-route physical attempts. */
 export function selectProviderModelRouteAuth(params: {
   provider: string;
   resolution: Extract<ProviderModelRouteResolution, { kind: "routes" }>;
   sourcePlan: ProviderModelAuthSourcePlan;
   configuredAuthMode?: string;
-  /** Explicit native auth owner allowed to defer an otherwise unowned route. */
   runtimeAuthOwner?: { id: string };
-  /** True only when no provider transport or credentials were authored. */
   allowNativeAuthOnSingleRoute?: boolean;
 }): ProviderModelRouteAuthDecision {
   const requiredProfile =
@@ -364,9 +348,6 @@ export function selectProviderModelRouteAuth(params: {
           explicitOrder: params.sourcePlan.profiles.explicitOrder,
           preserveProfilePriority: params.sourcePlan.preserveProfilePriority,
           allowCooldown: params.sourcePlan.allowCooldown,
-          // Preserve what the operator actually declared. Filtering to a
-          // route-compatible subset must not make a configured provider look
-          // zero-config and thereby re-admit an ambient credential.
           declaredProfileCount: params.sourcePlan.declaredProfileCount,
           ...(params.sourcePlan.fallback &&
           (!preferredRequirement ||
@@ -384,7 +365,6 @@ export function selectProviderModelRouteAuth(params: {
     params.sourcePlan.kind === "automatic" &&
     params.sourcePlan.orderedProfiles.length > 0 &&
     params.sourcePlan.orderedProfiles.every((profile) => {
-      // Identity-only login explicitly denies inference on every route.
       if (profile.authRequirement === null) {
         return true;
       }
@@ -424,21 +404,12 @@ export function selectProviderModelRouteAuth(params: {
     const apis = [...new Set(routes.map((route) => route.api))].join(" or ");
     return `${message} Selected model route requires ${required} authentication (${apis}); configured profiles support ${[...offered].join(" or ")} authentication. Select a model route compatible with the configured account, or select a compatible account.`;
   };
-  if (sourceDecision.kind === "rejected") {
-    return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
-      source: sourceDecision.source,
-      route:
-        configuredRoute ??
-        (preferredRequirement
-          ? params.resolution.routes.find((route) => route.authRequirement === preferredRequirement)
-          : undefined),
-      ...profileMismatch,
-    });
-  }
-
-  const logicalProfiles = sourceDecision.attempts.flatMap((attempt) =>
-    attempt.kind === "profile" ? [attempt.source] : [],
-  );
+  const logicalProfiles =
+    sourceDecision.kind === "selected"
+      ? sourceDecision.attempts.flatMap((attempt) =>
+          attempt.kind === "profile" ? [attempt.source] : [],
+        )
+      : (sourceDecision.cooldownProfiles ?? []);
   let routeProfileAttempts = logicalProfiles.flatMap((source) => {
     const route = routeForMode(params.resolution, source.mode, source.authRequirement);
     if (!route || (sourceRequirement && route.authRequirement !== sourceRequirement)) {
@@ -464,6 +435,32 @@ export function selectProviderModelRouteAuth(params: {
       ...routeProfileAttempts.filter(({ route }) => route.authRequirement !== preference),
     ];
   }
+  const winner = routeProfileAttempts[0];
+  const orderedProfileAttempts = [
+    ...routeProfileAttempts.filter(
+      (attempt) => attempt.route.authRequirement === winner?.route.authRequirement,
+    ),
+    ...(!keepAuthRequirement
+      ? routeProfileAttempts.filter(
+          (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
+        )
+      : []),
+  ];
+  if (sourceDecision.kind === "rejected") {
+    return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
+      source: sourceDecision.source,
+      route:
+        configuredRoute ??
+        (preferredRequirement
+          ? params.resolution.routes.find((route) => route.authRequirement === preferredRequirement)
+          : undefined),
+      ...(sourceDecision.cooldownProfiles
+        ? { cooldownProfiles: orderedProfileAttempts.map(({ source }) => source) }
+        : {}),
+      ...profileMismatch,
+    });
+  }
+
   if (requiredProfile && routeProfileAttempts.length === 0) {
     const accepted = [...new Set(params.resolution.routes.map((route) => route.authRequirement))];
     const offered = resolveProviderModelRouteAuthRequirement(
@@ -499,7 +496,6 @@ export function selectProviderModelRouteAuth(params: {
     );
   }
 
-  const winner = routeProfileAttempts[0];
   const directSource = sourceDecision.attempts.find(
     (attempt): attempt is Extract<ProviderModelAuthLogicalAttempt, { kind: "direct" }> =>
       attempt.kind === "direct",
@@ -507,14 +503,9 @@ export function selectProviderModelRouteAuth(params: {
   const directSourceRoute = directSource
     ? routeForMode(params.resolution, directSource.mode)
     : undefined;
-  const selectedRequirement =
-    sourceRequirement ??
-    (keepAuthRequirement
-      ? (winner?.route.authRequirement ?? directSourceRoute?.authRequirement)
-      : undefined);
   const directRoute =
     directSourceRoute &&
-    (!selectedRequirement || directSourceRoute.authRequirement === selectedRequirement)
+    (!sourceRequirement || directSourceRoute.authRequirement === sourceRequirement)
       ? directSourceRoute
       : undefined;
   if (directSource && directSource.mode && !directRoute && !winner) {
@@ -548,8 +539,6 @@ export function selectProviderModelRouteAuth(params: {
       params.sourcePlan.kind === "automatic" &&
       params.sourcePlan.orderedProfiles.length === 0 &&
       params.sourcePlan.fallback === undefined;
-    // An identity-only login is an explicit provider denial of inference. A
-    // native runtime must not replace that decision with another account.
     const hostHasDeniedCredential =
       params.sourcePlan.kind === "automatic" &&
       params.sourcePlan.orderedProfiles.some((source) => source.authRequirement === null);
@@ -575,16 +564,6 @@ export function selectProviderModelRouteAuth(params: {
       },
     );
   }
-  const orderedProfileAttempts = [
-    ...routeProfileAttempts.filter(
-      (attempt) => attempt.route.authRequirement === winner?.route.authRequirement,
-    ),
-    ...(!keepAuthRequirement
-      ? routeProfileAttempts.filter(
-          (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
-        )
-      : []),
-  ];
   const attempts: ProviderModelRouteAuthAttempt[] = orderedProfileAttempts.map(
     (attempt, index) => ({
       kind: "profile",
@@ -596,7 +575,13 @@ export function selectProviderModelRouteAuth(params: {
         .map((candidate) => candidate.source.profileId),
     }),
   );
-  if (directSource && directRoute) {
+  if (
+    directSource &&
+    directRoute &&
+    (!params.resolution.keepAuthRequirement ||
+      attempts.length === 0 ||
+      attempts.some(({ route }) => route.authRequirement === directRoute.authRequirement))
+  ) {
     attempts.push({
       kind: "direct",
       source: directSource,

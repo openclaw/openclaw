@@ -17,6 +17,7 @@ import type {
   ChannelApprovalCapability,
   ChannelOutboundPayloadHint,
 } from "openclaw/plugin-sdk/channel-contract";
+import { channelRouteTargetsShareConversation } from "openclaw/plugin-sdk/channel-route";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -144,6 +145,8 @@ const resolveGoogleChatOriginTarget = createChannelNativeOriginTargetResolverAsy
   shouldHandleRequest: shouldHandleGoogleChatNativeApprovalRequest,
   resolveTurnSourceTarget: resolveTurnSourceGoogleChatOriginTarget,
   resolveSessionTarget: resolveSessionGoogleChatOriginTarget,
+  targetsMatch: (left: GoogleChatApprovalTarget, right: GoogleChatApprovalTarget) =>
+    channelRouteTargetsShareConversation({ left, right }),
 });
 
 const resolveGoogleChatApproverDmTargets = createChannelApproverDmTargetResolverAsync({

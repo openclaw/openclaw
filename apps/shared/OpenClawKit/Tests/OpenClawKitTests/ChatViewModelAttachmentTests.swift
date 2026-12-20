@@ -188,8 +188,8 @@ private struct AttachmentProcessingTransport: OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestTargetedHistory: { sessionKey, _ in
-                try await transport.requestHistory(sessionKey: sessionKey)
+            requestHistoryWithReceipts: { sessionKey, _, ids in
+                try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: ids)
             }))
     }
 
@@ -216,7 +216,7 @@ private func makeDurableAttachmentViewModel(
         outbox: outbox)
 }
 
-private func makeChatAttachmentJPEG(width: Int, height: Int) throws -> Data {
+func makeChatAttachmentJPEG(width: Int, height: Int) throws -> Data {
     guard
         let context = CGContext(
             data: nil,

@@ -38,8 +38,6 @@ async function main(argv: string[]): Promise<void> {
       value: async (...args: Parameters<typeof fs.open>) => {
         const [sourcePath, flags] = args;
         const resolvedSourcePath = typeof sourcePath === "string" ? path.resolve(sourcePath) : "";
-        // Both native and JS publication pin the fully verified staging file
-        // with numeric read flags before creating the target.
         if (
           typeof flags === "number" &&
           path.basename(resolvedSourcePath) === "database.sqlite" &&

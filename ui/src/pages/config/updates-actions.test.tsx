@@ -40,7 +40,7 @@ function toggle(title: string) {
 }
 
 it.each([
-  ["onUpdateNow", "Update Gateway…"],
+  ["onUpdateNow", "Retry update"],
   ["onReportFailure", "Report update failure"],
 ] as const)(
   "retains %s progress until its admitted operation completes",
@@ -102,7 +102,9 @@ it("shows a failed confirmation load and retries the command", async () => {
     .mockRejectedValueOnce(new Error("Confirmation unavailable"))
     .mockResolvedValue(undefined);
   renderUpdates({ onUpdateNow });
-  row("Update Gateway…").querySelector<HTMLButtonElement>("button")!.click();
+  [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find((candidate) => candidate.textContent?.trim() === "Update and restart")!
+    .click();
   const alert = () => container.querySelector('[role="alert"]');
   await waitForSolid(() => expect(alert()?.textContent).toContain("Confirmation unavailable"));
   container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();

@@ -1,25 +1,22 @@
 import { t } from "./i18n/index.js";
-/** Settings → Stores & sharing: owner grants that let a group or channel
- * conversation use an agent's private knowledge. */
 import { button, el } from "./page-dom.js";
 import type { Snapshot } from "./store-entries.js";
 import type { GrantChangeInput, GrantEntry } from "./stores-contract.js";
 import { icon } from "./ui-icons.js";
 
 type Access = GrantEntry["access"];
-/** A conversation the operator can see, for labels and the grant picker. */
-type GrantSession = { key: string; title: string; archived: boolean };
-/** Known group and channel conversations of the viewed agent; `complete` says
- * whether a grant missing from them can be reported as matching none. */
-export type GrantSessions = { rows: GrantSession[]; complete: boolean };
+type GrantSession = { key: string; label?: string; displayName?: string; archived?: boolean };
+export type GrantSessions = {
+  rows: GrantSession[];
+  complete: boolean;
+  roster: () => readonly GrantSession[];
+};
+const title = (s: GrantSession) => s.label?.trim() || s.displayName?.trim() || s.key;
 
 const ACCESS: Access[] = ["read", "read-write"];
 
-// A grant also covers keys that extend it with ":" (threads, topics), matching
-// Knowledge's own lookup.
 const covers = (grant: string, key: string) => key === grant || key.startsWith(grant + ":");
 
-/** Conversation access for one agent: current grants, their mode, and adding one. */
 export function conversationAccessSection(
   snapshot: Snapshot,
   agentId: string,
@@ -34,8 +31,21 @@ export function conversationAccessSection(
   );
   const entries = snapshot.grants.entries.filter((g) => g.agent === agentId),
     rows = sessions?.rows ?? [],
-    find = (key: string) => rows.find((s) => s.key === key),
+    byKey = new Map(rows.map((s) => [s.key, s])),
     feedback = el("p", "", "knowledge-dialog-feedback");
+  const rosterNames = new Map<string, string>();
+  if (sessions && !sessions.complete) {
+    const unresolved = new Set(
+      entries.filter((g) => !byKey.has(g.sessionKey)).map((g) => g.sessionKey),
+    );
+    if (unresolved.size) {
+      for (const row of sessions.roster()) {
+        if (unresolved.has(row.key)) {
+          rosterNames.set(row.key, title(row));
+        }
+      }
+    }
+  }
   feedback.setAttribute("role", "status");
   feedback.setAttribute("aria-live", "polite");
   const disabled = !snapshot.canChange;
@@ -56,7 +66,6 @@ export function conversationAccessSection(
     feedback.className = "knowledge-dialog-feedback knowledge-muted";
     const error = await save(key, access);
     busy = false;
-    // On success the caller re-renders; on failure keep the inputs and say why.
     if (error) {
       for (const c of controls) {
         c.disabled = false;
@@ -79,16 +88,16 @@ export function conversationAccessSection(
     badge.append(icon("users", 14));
     const copy = el("span", undefined, "knowledge-store-copy"),
       titleLine = el("span"),
-      known = find(entry.sessionKey),
-      name = known?.title ?? entry.sessionKey;
+      known = byKey.get(entry.sessionKey),
+      name = known ? title(known) : (rosterNames.get(entry.sessionKey) ?? entry.sessionKey);
     titleLine.append(el("strong", name));
-    if (sessions?.complete && !rows.some((s) => covers(entry.sessionKey, s.key))) {
+    if (sessions?.complete && !known && !rows.some((s) => covers(entry.sessionKey, s.key))) {
       titleLine.append(el("span", t("knowledge.access.unknown"), "chip knowledge-chip"));
     } else if (known?.archived) {
       titleLine.append(el("span", t("knowledge.access.archived"), "chip knowledge-chip"));
     }
     copy.append(titleLine);
-    if (known) {
+    if (known || name !== entry.sessionKey) {
       copy.append(el("small", entry.sessionKey, "knowledge-muted knowledge-grant-key"));
     }
     const mode = accessSelect(entry.access, t("knowledge.access.accessFor", { name })),
@@ -113,8 +122,6 @@ export function conversationAccessSection(
   }
   root.append(list);
 
-  // Group and channel conversations not yet covered by a grant; threads
-  // inherit, so only the outermost conversation of a tree is offered.
   const candidates = rows.filter(
     (s) =>
       !s.archived &&
@@ -136,7 +143,7 @@ export function conversationAccessSection(
   placeholder.value = "";
   pick.append(placeholder);
   for (const s of candidates) {
-    const option = el("option", s.title);
+    const option = el("option", title(s));
     option.value = s.key;
     pick.append(option);
   }

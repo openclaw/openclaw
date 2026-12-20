@@ -28,7 +28,6 @@ export async function settleGatewayAgentRequest(params: {
   }
   pending.handleResponse({ type: "res", id: "1:request", ...params.response });
   if (requestError) {
-    // Bound negative accepted-shaped frames without a wall-clock timeout.
     pending.flush(requestError);
   }
   return await result;

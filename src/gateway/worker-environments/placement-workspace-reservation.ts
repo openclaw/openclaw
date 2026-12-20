@@ -103,7 +103,6 @@ export function createPlacementWorkspaceReservationOps(
                 assertLeaseCurrent();
                 prepared.assertCurrent();
               };
-              // Exclusion blocks new claims; committed placement changes revoke the prepared facts.
               return await run(assertCurrent);
             } finally {
               prepared.release();

@@ -18,8 +18,12 @@ openclaw message <subcommand> [flags]
 
 ## Channel selection
 
-- `--channel <name>` is required if more than one channel is configured; with
-  exactly one channel configured, that channel is the default.
+- If exactly one configured channel is enabled, it becomes the default. If more
+  than one is enabled, specify `--channel <name>`.
+- Setting `channels.<id>.enabled` to `false` excludes that channel from selection.
+  A send that names a disabled channel fails without switching destinations.
+  Direct sends use the local setting. For sends delegated to an explicitly
+  selected Gateway, the Gateway checks its own channel setting.
 - Values: `discord|googlechat|imessage|matrix|mattermost|msteams|signal|slack|telegram|whatsapp`
   (Mattermost requires the plugin).
 - Channel-prefixed targets (for example `discord:channel:123`) resolve the
@@ -29,6 +33,11 @@ With an explicit channel, Gateway-owned actions such as `read --channel discord`
 validate config without running local state migrations. They require a reachable
 Gateway. Local actions, broadcasts, dry-runs, and commands that need local channel
 discovery retain local config and plugin preparation.
+
+For single-target actions, a bare channel ID, alias, or target prefix is not a
+destination when the channel comes only from sole-channel discovery. Use a
+qualified recipient or set `--channel` explicitly, even when a directory entry
+has that same name. Broadcast destination handling is unchanged.
 
 ## Agent ownership
 
@@ -155,6 +164,16 @@ openclaw message member info --channel msteams \
 
 ### Send
 
+When a local Gateway owns the state directory, it sends the message and
+records the session route. The CLI uses the Gateway's authorization and media
+rules for that send. If the Gateway cannot confirm whether it accepted the message,
+check the destination before retrying. With the Gateway stopped, channels that support
+direct delivery can still send from the CLI.
+
+When the Gateway keeps a message for recovery, the command exits successfully
+and reports pending delivery, not a confirmed send. Do not resend that message.
+With `--json`, `payload.status` is `delivery_queued` and `payload.delivered` is `false`.
+
 ```bash
 openclaw message send --channel discord \
   --target channel:123 --message "hi" --reply-to 456
@@ -162,7 +181,7 @@ openclaw message send --channel discord \
 
 - `--media <path-or-url>`: attach image/audio/video/document (local path or
   URL). Repeat to send multiple files in order; Telegram groups consecutive
-  photos into [albums](/channels/telegram/media#photo-albums).
+  photos into [albums](/channels/telegram/rich-messages-and-media#photo-albums).
 - `--presentation <json>`: shared payload with `text`, `context`, `divider`,
   `chart`, `table`, `buttons`, and `select` blocks, rendered per channel
   capability. See [Message Presentation](/plugins/message-presentation).
@@ -277,6 +296,29 @@ openclaw message poll --channel msteams \
 - `thread reply`: channels Discord. Required: `--target` (thread id),
   `--message`. Optional: `--media`, `--reply-to`.
 
+Discord `thread list` returns active threads by default. `--include-archived`
+selects public archived threads in the parent specified by `--channel-id`, which
+is required for this mode. It does not combine active threads with public or
+private archives.
+
+With `--json`, `payload.source` and `payload.query` identify the selected listing.
+A true `payload.complete` means there are no more pages in that listing, not
+that all thread history has been searched.
+For the next archived page, pass `payload.nextBefore` to `--before`. It is an
+ISO 8601 archive timestamp, not a thread or message id. If `payload.hasMore`
+is true but `payload.nextBefore` is missing, the response has no usable cursor.
+
+```bash
+openclaw message thread list --channel discord --guild-id 123 \
+  --channel-id 456 --include-archived --json
+```
+
+If you already know a thread id, `message read --channel discord --target
+channel:<thread-id> --limit <n>` can read a bounded page under the existing
+channel policy and provider access checks. An empty public archive listing does
+not establish whether a private thread exists or is readable. A known id does
+not bypass those checks or guarantee access to all private content.
+
 ### Emojis
 
 - `emoji list`: Discord (`--guild-id`), Slack (no extra flags).
@@ -321,6 +363,11 @@ list. Use `--channel all` to target every configured provider.
 If any target fails, is suppressed, or only partially delivers, the broadcast
 exits nonzero. Text output identifies failed targets; JSON reports `ok: false`
 and retains every target's result, including failures returned by channel plugins.
+
+Targets accepted for recovery appear as pending, not failed or delivered. Do not
+resend to those targets. The command exits successfully when every target was
+sent or accepted for recovery. In JSON, pending targets have `ok: true`,
+`payload.status: "delivery_queued"`, and `payload.delivered: false`.
 
 ## Related
 

@@ -2,7 +2,6 @@ import { captureCronJobConfigRevision } from "../config-revision.js";
 import type { CronJob } from "../types.js";
 import { emit, emitCronDefinitionChanges, type CronServiceState } from "./state.js";
 
-/** Applies committed target rows locally without copying any unrelated store snapshot. */
 export function applyCronRuntimeRowsToState(
   state: CronServiceState,
   jobs: Iterable<CronJob>,
@@ -53,7 +52,6 @@ export function applyCronRuntimeRowsToState(
     configRevisions.delete(jobId);
   }
   state.store.jobs = retainedJobs;
-  // Unchanged resident rows keep their identity and cannot change their definition.
   emitCronDefinitionChanges(state, previousJobs, nextJobs, configRevisions);
   if (opts?.publish !== false) {
     publishDurableNextRunChanges({ state, storeJobs: state.store.jobs });
@@ -75,8 +73,6 @@ export function publishDurableNextRunChanges(params: {
     return previous.get(job.id) !== next.get(job.id);
   });
 
-  // Advance durable truth before callbacks so re-entrant observers cannot
-  // publish the same committed transition twice.
   params.state.durableNextRunAtMsByJobId = next;
   for (const job of changedJobs) {
     if (job.id === params.suppressScheduledJobId) {

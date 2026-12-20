@@ -1,16 +1,13 @@
 import { once } from "node:events";
 import { createRealtimeVoiceAudioPortSender } from "openclaw/plugin-sdk/realtime-voice";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { createRealtimePlaybackFixture } from "./realtime-playback.integration.test-support.js";
 
 it("acknowledges scoped marks only when the real resource consumes their PCM", async () => {
   const fixture = createRealtimePlaybackFixture();
   try {
     fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected first response resource");
-    }
+    const state = fixture.requireActiveState("expected first response resource");
     const consumed: number[] = [];
     fixture.callbacks.onMark?.("first", () => {
       consumed.push(state.resource.playbackDuration);
@@ -23,11 +20,7 @@ it("acknowledges scoped marks only when the real resource consumes their PCM", a
     });
     fixture.callbacks.onResponseDone?.({ status: "completed" });
     expect(fixture.acknowledgeMark).not.toHaveBeenCalled();
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    await fixture.waitForIdle();
     expect(fixture.acknowledgeMark.mock.calls).toEqual([["first"], ["last"]]);
     expect(consumed).toEqual([500, 1_000]);
   } finally {
@@ -42,10 +35,7 @@ it("retires the final consumed mark before a queued read microtask can lose it",
     fixture.callbacks.onAudio(Buffer.alloc(4_800));
     fixture.callbacks.onMark?.("last", () => fixture.acknowledgeMark("last"));
     fixture.callbacks.onResponseDone?.({ status: "completed" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected short response resource");
-    }
+    const state = fixture.requireActiveState("expected short response resource");
     const consume = state.resource.read.bind(state.resource);
     const read = vi.spyOn(state.resource, "read").mockImplementation(() => {
       const packet = consume();
@@ -55,11 +45,7 @@ it("retires the final consumed mark before a queued read microtask can lose it",
       return packet;
     });
     restoreRead = () => read.mockRestore();
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    await fixture.waitForIdle();
     await Promise.resolve();
     expect(state.resource.playbackDuration).toBe(100);
     expect(fixture.acknowledgeMark.mock.calls).toEqual([["last"]]);
@@ -85,11 +71,7 @@ it.each(["clear", "close"] as const)(
       } else {
         queued.close();
       }
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
-      );
+      await fixture.waitForIdle();
       expect(queued.acknowledgeMark).not.toHaveBeenCalled();
       expect(queued.onTerminalError).not.toHaveBeenCalled();
     } finally {
@@ -109,21 +91,14 @@ it("fails only the speaker whose encoder discards unconsumed scoped marks", asyn
     fixture.playback.enqueueExactSpeechMessage("queued answer");
     next.callbacks.onAudio(Buffer.alloc(24_000));
     next.callbacks.onResponseDone?.({ status: "completed" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected first speaker resource");
-    }
+    const state = fixture.requireActiveState("expected first speaker resource");
     state.resource.playStream.destroy(new Error("synthetic encoder failure"));
     await vi.waitFor(() => expect(fixture.onTerminalError).toHaveBeenCalledOnce());
     expect(fixture.stopTerminally).toHaveBeenCalledOnce();
     expect(fixture.acknowledgeMark).not.toHaveBeenCalled();
     expect(fixture.sendUserMessage.mock.calls).toEqual([["first"]]);
     expect(next.onTerminalError).not.toHaveBeenCalled();
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    await fixture.waitForIdle();
     expect(next.playback.isOutputAudioActive()).toBe(false);
   } finally {
     fixture.close();
@@ -158,15 +133,8 @@ it("excludes fully heard items during the real player's trailing silence", async
   try {
     fixture.callbacks.onAudio(Buffer.alloc(24_000), { itemId: "heard" });
     fixture.callbacks.onResponseDone?.({ status: "completed" });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Playing,
-      3_000,
-    );
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected completed reply playback");
-    }
+    await fixture.waitForPlaying();
+    const state = fixture.requireActiveState("expected completed reply playback");
     const resource = state.resource;
     const consume = resource.read.bind(resource);
     const read = vi.spyOn(resource, "read");
@@ -196,15 +164,8 @@ it("reports consumed native items in playback order when a newer response is que
   try {
     fixture.callbacks.onAudio(Buffer.alloc(96_000), { itemId: "audible" });
     fixture.callbacks.onResponseDone?.({ status: "completed" });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Playing,
-      3_000,
-    );
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected audible response");
-    }
+    await fixture.waitForPlaying();
+    const state = fixture.requireActiveState("expected audible response");
     await vi.waitFor(() => expect(state.resource.playbackDuration).toBeGreaterThanOrEqual(300));
     fixture.callbacks.onAudio(Buffer.alloc(4_800), { itemId: "queued" });
     fixture.callbacks.onResponseDone?.({ status: "completed" });
@@ -225,15 +186,8 @@ it("measures each native item relative to its own PCM inside one response", asyn
   try {
     fixture.callbacks.onAudio(Buffer.alloc(9_600), { itemId: "first" });
     fixture.callbacks.onAudio(Buffer.alloc(48_000), { itemId: "second" });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Playing,
-      3_000,
-    );
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected response playback");
-    }
+    await fixture.waitForPlaying();
+    const state = fixture.requireActiveState("expected response playback");
     await vi.waitFor(() => expect(state.resource.playbackDuration).toBeGreaterThanOrEqual(300));
     const expected = [
       { itemId: "first", audioEndMs: 200 },
@@ -259,11 +213,7 @@ it.each(
     try {
       fixture.callbacks.onAudio(Buffer.alloc(firstMs * 48), { itemId: "resumed" });
       fixture.callbacks.onMark?.("first", () => fixture.acknowledgeMark("first"));
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        4_000,
-      );
+      await fixture.waitForIdle(4_000);
       expect(fixture.stopTerminally).not.toHaveBeenCalled();
       expect(fixture.onTerminalError).not.toHaveBeenCalled();
       expect(fixture.acknowledgeMark.mock.calls).toEqual([["first"]]);
@@ -272,15 +222,8 @@ it.each(
       ]);
       expect(fixture.roomPlayer.isActive()).toBe(true);
       fixture.callbacks.onAudio(Buffer.alloc(24_000), { itemId: nextItemId });
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Playing,
-        3_000,
-      );
-      const state = fixture.player.state;
-      if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("expected resumed native item");
-      }
+      await fixture.waitForPlaying();
+      const state = fixture.requireActiveState("expected resumed native item");
       const resumed = nextItemId === "resumed";
       expect(fixture.callbacks.getPlaybackState?.()).toEqual([
         {
@@ -296,11 +239,7 @@ it.each(
           audioEndMs: (resumed ? firstMs : 0) + state.resource.playbackDuration,
         },
       ]);
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
-      );
+      await fixture.waitForIdle();
       fixture.callbacks.onEvent?.({
         direction: "server",
         type: "response.created",
@@ -331,7 +270,6 @@ it("plays every frame of a burst through the real Opus encoder before releasing 
   } = fixture;
   try {
     playback.enqueueExactSpeechMessage("first answer");
-    // Seventeen 400 ms provider chunks exceed the PCM stream's normal backpressure threshold.
     const pcm = Buffer.alloc(24_000 * 2 * 0.4);
     for (let sample = 0; sample < pcm.length / 2; sample += 1) {
       pcm.writeInt16LE(
@@ -343,10 +281,9 @@ it("plays every frame of a burst through the real Opus encoder before releasing 
       playback.sendOutputAudio(pcm);
     }
     playback.enqueueExactSpeechMessage("second answer");
-    const state = player.state;
-    if (state.status === voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("Discord discarded the burst before playback could drain");
-    }
+    const state = fixture.requireActiveState(
+      "Discord discarded the burst before playback could drain",
+    );
     const resource = state.resource;
     const encoderFinished = once(resource.playStream, "finish");
     queued.playback.sendOutputAudio(Buffer.alloc(9_600));
@@ -355,21 +292,18 @@ it("plays every frame of a burst through the real Opus encoder before releasing 
     playback.handleResponseDone({ status: "completed" });
     await encoderFinished;
 
-    // PCM encoding can finish while the Discord resource still has audible frames to play.
     expect(player.state.status).not.toBe(voiceSdk.AudioPlayerStatus.Idle);
     expect(playback.retainedExactSpeechTexts()).toEqual(["first answer", "second answer"]);
-    await voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, 12_000);
+    await fixture.waitForIdle(12_000);
 
-    // The real AudioResource counts source packets only, excluding its silence padding.
     expect(resource.playbackDuration).toBe(6_800);
     expect(playback.retainedExactSpeechTexts()).toEqual(["second answer"]);
     expect(playback.isOutputAudioActive()).toBe(false);
-    const queuedState = player.state;
-    if (queuedState.status === voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected the queued speaker after the long response");
-    }
+    const queuedState = fixture.requireActiveState(
+      "expected the queued speaker after the long response",
+    );
     const queuedResource = queuedState.resource;
-    await voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, 3_000);
+    await fixture.waitForIdle();
     expect(queuedResource.playbackDuration).toBe(200);
     expect(cancel).not.toHaveBeenCalled();
     expect(stop).not.toHaveBeenCalled();
@@ -390,15 +324,8 @@ it.each(["starvation", "encoder-error"] as const)(
       fixture.playback.enqueueExactSpeechMessage("first answer");
       fixture.playback.enqueueExactSpeechMessage("queued answer");
       fixture.callbacks.onAudio(Buffer.alloc(24_000));
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Playing,
-        3_000,
-      );
-      const firstState = fixture.player.state;
-      if (firstState.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("expected first response audio");
-      }
+      await fixture.waitForPlaying();
+      const firstState = fixture.requireActiveState("expected first response audio");
       const first = firstState.resource;
       const firstIdle = new Promise<void>((resolve) => {
         fixture.player.once(fixture.voiceSdk.AudioPlayerStatus.Idle, () => resolve());
@@ -420,17 +347,10 @@ it.each(["starvation", "encoder-error"] as const)(
           play,
           "later PCM in the same provider response must resume after normal starvation",
         ).toHaveBeenCalledTimes(2);
-        const resumed = fixture.player.state;
-        if (resumed.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-          throw new Error("same provider response did not resume");
-        }
+        const resumed = fixture.requireActiveState("same provider response did not resume");
         const resource = resumed.resource;
         expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"]]);
-        await fixture.voiceSdk.entersState(
-          fixture.player,
-          fixture.voiceSdk.AudioPlayerStatus.Idle,
-          3_000,
-        );
+        await fixture.waitForIdle();
         expect(resource.playbackDuration).toBe(200);
       } else {
         expect(
@@ -441,11 +361,7 @@ it.each(["starvation", "encoder-error"] as const)(
       expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"], ["queued answer"]]);
       fixture.callbacks.onAudio(Buffer.alloc(9_600));
       fixture.callbacks.onResponseDone?.({ status: "completed" });
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
-      );
+      await fixture.waitForIdle();
       expect(play).toHaveBeenCalledTimes(ending === "starvation" ? 3 : 2);
     } finally {
       play.mockRestore();
@@ -459,14 +375,11 @@ it.each(["clear", "close"] as const)(
   async (action) => {
     const fixture = createRealtimePlaybackFixture();
     const queued = fixture.createLane();
-    const { playback, player, voiceSdk } = fixture;
+    const { playback, player } = fixture;
     try {
       playback.sendOutputAudio(Buffer.alloc(24_000));
       playback.handleResponseDone({ status: "completed" });
-      const state = player.state;
-      if (state.status === voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("expected current speaker playback");
-      }
+      const state = fixture.requireActiveState("expected current speaker playback");
       const resource = state.resource;
       queued.playback.sendOutputAudio(Buffer.alloc(24_000));
       queued.playback.handleResponseDone({ status: "completed" });
@@ -480,7 +393,7 @@ it.each(["clear", "close"] as const)(
       }
       expect(player.state).toBe(state);
       expect(fixture.stop).not.toHaveBeenCalled();
-      await voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, 3_000);
+      await fixture.waitForIdle();
       expect(resource.playbackDuration).toBe(500);
       expect(queued.playback.isOutputAudioActive()).toBe(false);
     } finally {
@@ -492,7 +405,7 @@ it.each(["clear", "close"] as const)(
 it("does not deliver a cancelled lane's Idle or late terminal to its replacement", async () => {
   const fixture = createRealtimePlaybackFixture();
   const next = fixture.createLane();
-  const { playback: first, player, voiceSdk, roomPlayer } = fixture;
+  const { playback: first, player, roomPlayer } = fixture;
   try {
     first.enqueueExactSpeechMessage("first answer");
     first.sendOutputAudio(Buffer.alloc(24_000));
@@ -504,16 +417,13 @@ it("does not deliver a cancelled lane's Idle or late terminal to its replacement
     expect(next.cancel).not.toHaveBeenCalled();
 
     first.clearOutputAudio("provider-clear");
-    const nextState = player.state;
-    if (nextState.status === voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("cancelled Idle retired the next speaker");
-    }
+    const nextState = fixture.requireActiveState("cancelled Idle retired the next speaker");
     expect(next.playback.retainedExactSpeechTexts()).toEqual(["next answer"]);
     first.handleResponseDone({ status: "cancelled" });
     expect(player.state).toBe(nextState);
     roomPlayer.handleBargeIn("another speaker");
     expect(next.cancel).toHaveBeenCalledOnce();
-    await voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, 3_000);
+    await fixture.waitForIdle();
     expect(nextState.resource.playbackDuration).toBe(500);
     expect(next.playback.retainedExactSpeechTexts()).toEqual([]);
   } finally {
@@ -577,21 +487,13 @@ it.each(["pending", "playing"] as const)(
       fixture.playback.enqueueExactSpeechMessage("already heard");
       fixture.callbacks.onAudio(Buffer.alloc(24_000));
       fixture.callbacks.onResponseDone?.({ status: "completed" });
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
-      );
+      await fixture.waitForIdle();
 
       active.playback.enqueueExactSpeechMessage("active answer");
       active.playback.enqueueExactSpeechMessage("old queued answer");
       if (phase === "playing") {
         active.callbacks.onAudio(Buffer.alloc(24_000));
-        await fixture.voiceSdk.entersState(
-          fixture.player,
-          fixture.voiceSdk.AudioPlayerStatus.Playing,
-          3_000,
-        );
+        await fixture.waitForPlaying();
       }
       active.playback.speakControlResult("Stopped.");
       expect(fixture.cancel).not.toHaveBeenCalled();
@@ -601,15 +503,8 @@ it.each(["pending", "playing"] as const)(
       expect(active.sendUserMessage.mock.calls).toEqual([["active answer"], ["Stopped."]]);
       active.callbacks.onAudio(Buffer.alloc(9_600));
       active.callbacks.onResponseDone?.({ status: "completed" });
-      const state = fixture.player.state;
-      if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("expected the room control confirmation");
-      }
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
-      );
+      const state = fixture.requireActiveState("expected the room control confirmation");
+      await fixture.waitForIdle();
       expect(state.resource.playbackDuration).toBe(200);
       expect(fixture.cancel).not.toHaveBeenCalled();
     } finally {
@@ -648,15 +543,8 @@ it("reports player startup failure and lets another speaker play", async () => {
     expect(fixture.stopTerminally).toHaveBeenCalledOnce();
     next.playback.sendOutputAudio(Buffer.alloc(24_000));
     next.playback.handleResponseDone({ status: "completed" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("failed source retained the room player");
-    }
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    const state = fixture.requireActiveState("failed source retained the room player");
+    await fixture.waitForIdle();
     expect(state.resource.playbackDuration).toBe(500);
   } finally {
     fixture.close();
@@ -680,15 +568,8 @@ it.each(["clear", "unsupported"] as const)(
       lane.callbacks.onResponseDone?.({ status: "completed" });
       lane.callbacks.onAudio(Buffer.alloc(24_000));
       lane.callbacks.onResponseDone?.({ status: "completed" });
-      const state = fixture.player.state;
-      if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("interruption suppressed the next response");
-      }
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
-      );
+      const state = fixture.requireActiveState("interruption suppressed the next response");
+      await fixture.waitForIdle();
       expect(state.resource.playbackDuration).toBe(500);
       expect(play).toHaveBeenCalledTimes(2);
     } finally {
@@ -703,23 +584,12 @@ it("does not let a clear after response completion silence the next response", a
   try {
     fixture.callbacks.onAudio(Buffer.alloc(24_000));
     fixture.callbacks.onResponseDone?.({ status: "completed" });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    await fixture.waitForIdle();
     fixture.callbacks.onClearAudio();
     fixture.callbacks.onAudio(Buffer.alloc(24_000));
     fixture.callbacks.onResponseDone?.({ status: "completed" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("late clear suppressed the next response");
-    }
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    const state = fixture.requireActiveState("late clear suppressed the next response");
+    await fixture.waitForIdle();
     expect(state.resource.playbackDuration).toBe(500);
   } finally {
     fixture.close();
@@ -748,7 +618,6 @@ it.each([
       expect(fixture.sendUserMessage.mock.calls).toEqual(
         admission === "exact speech" ? [["old answer"]] : [],
       );
-      // A delayed or repeated native announcement cannot reopen cancelled output.
       fixture.callbacks.onEvent?.(nativeResponse);
       fixture.callbacks.onAudio(Buffer.alloc(24_000));
       expect(play).not.toHaveBeenCalled();
@@ -757,15 +626,10 @@ it.each([
       expect(controller.sendUserMessage).toHaveBeenLastCalledWith("Stopped.");
       controller.callbacks.onAudio(Buffer.alloc(24_000));
       controller.callbacks.onResponseDone?.({ status: "completed" });
-      const state = fixture.player.state;
-      if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("expected the control response after the cancelled response ended");
-      }
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
+      const state = fixture.requireActiveState(
+        "expected the control response after the cancelled response ended",
       );
+      await fixture.waitForIdle();
       expect(state.resource.playbackDuration).toBe(500);
       expect(play).toHaveBeenCalledOnce();
     } finally {
@@ -785,15 +649,10 @@ it("queues exact speech behind a native response that has not produced audio", a
     expect(fixture.sendUserMessage.mock.calls).toEqual([["next answer"]]);
     fixture.callbacks.onAudio(Buffer.alloc(24_000));
     fixture.callbacks.onResponseDone?.({ status: "completed" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected exact speech after the native response ended");
-    }
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
+    const state = fixture.requireActiveState(
+      "expected exact speech after the native response ended",
     );
+    await fixture.waitForIdle();
     expect(state.resource.playbackDuration).toBe(500);
   } finally {
     fixture.close();
@@ -809,17 +668,10 @@ it("does not apply a cancelled terminal to replacement audio delivered during th
       fixture.callbacks.onAudio(Buffer.alloc(24_000)),
     );
     fixture.callbacks.onResponseDone?.({ status: "cancelled" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("the old terminal discarded the replacement audio");
-    }
+    const state = fixture.requireActiveState("the old terminal discarded the replacement audio");
     fixture.callbacks.onAudio(Buffer.alloc(24_000));
     fixture.callbacks.onResponseDone?.({ status: "completed" });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    await fixture.waitForIdle();
     expect(state.resource.playbackDuration).toBe(1_000);
   } finally {
     fixture.close();
@@ -859,11 +711,7 @@ it.each(["before grant", "during playback"] as const)(
 
       await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(3), { timeout: 3_000 });
       expect(queued.sendUserMessage).not.toHaveBeenCalled();
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        3_000,
-      );
+      await fixture.waitForIdle();
       expect(play.mock.calls.map(([resource]) => resource.playbackDuration)).toEqual([
         500, 1_000, 300,
       ]);
@@ -887,11 +735,7 @@ it("does not replay heard exact speech when a later native response has no audio
       type: "response.created",
       responseId: "pending",
     });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    await fixture.waitForIdle();
 
     fixture.playback.resetProviderContinuity("provider-reconnect");
     fixture.playback.drainQueuedExactSpeechMessages();
@@ -950,20 +794,13 @@ it("keeps a native continuation when its completed predecessor fails during play
     });
     queued.callbacks.onAudio(Buffer.alloc(9_600));
     await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(2));
-    const previous = fixture.player.state;
-    if (previous.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected predecessor playback");
-    }
+    const previous = fixture.requireActiveState("expected predecessor playback");
     previous.resource.playStream.destroy(new Error("synthetic predecessor failure"));
     await vi.waitFor(() => expect(fixture.onPlayerError).toHaveBeenCalledOnce());
     queued.callbacks.onAudio(Buffer.alloc(4_800));
     queued.callbacks.onResponseDone?.({ status: "completed", responseId: "continuation" });
     expect(play).toHaveBeenCalledTimes(3);
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      3_000,
-    );
+    await fixture.waitForIdle();
     expect(play.mock.calls[2]?.[0].playbackDuration).toBe(300);
     expect(queued.onTerminalError).not.toHaveBeenCalled();
   } finally {
@@ -980,20 +817,17 @@ it("plays overlapping speaker responses in order without replacing another lane'
     first.enqueueExactSpeechMessage("first answer");
     first.sendOutputAudio(Buffer.alloc(24_000));
     first.handleResponseDone({ status: "completed" });
-    const firstState = player.state;
-    if (firstState.status === voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected first speaker playback");
-    }
+    const firstState = fixture.requireActiveState("expected first speaker playback");
     const firstResource = firstState.resource;
     second.playback.enqueueExactSpeechMessage("second answer");
     second.playback.sendOutputAudio(Buffer.alloc(24_000));
     second.playback.handleResponseDone({ status: "completed" });
 
     const currentState = player.state;
-    expect(currentState.status).not.toBe(voiceSdk.AudioPlayerStatus.Idle);
-    if (currentState.status === voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("speaker overlap stopped playback");
-    }
+    assert(
+      currentState.status !== voiceSdk.AudioPlayerStatus.Idle,
+      "speaker overlap stopped playback",
+    );
     expect(currentState.resource).toBe(firstResource);
     expect(second.playback.retainedExactSpeechTexts()).toEqual(["second answer"]);
 
@@ -1004,12 +838,9 @@ it("plays overlapping speaker responses in order without replacing another lane'
         expect(state.resource).not.toBe(firstResource);
       }
     });
-    const secondState = player.state;
-    if (secondState.status === voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected second speaker playback");
-    }
+    const secondState = fixture.requireActiveState("expected second speaker playback");
     const secondResource = secondState.resource;
-    await voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, 3_000);
+    await fixture.waitForIdle();
     expect(firstResource.playbackDuration).toBe(500);
     expect(secondResource.playbackDuration).toBe(500);
     expect(first.retainedExactSpeechTexts()).toEqual([]);
@@ -1033,8 +864,6 @@ it("clears active direct output for room controls without muting continuous repl
     fixture.playback.speakControlResult("Stopped.");
     await vi.waitFor(() => expect(fixture.playback.isOutputAudioActive()).toBe(false));
     expect(fixture.sendUserMessage).toHaveBeenCalledWith("Stopped.");
-    // Continuous control speech has no response-created boundary. A local
-    // buffer clear must not mute the still-admitted provider stream.
     sender.sendAudio(tone);
     await vi.waitFor(() => expect(fixture.playback.isOutputAudioActive()).toBe(true));
   } finally {

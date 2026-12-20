@@ -9,20 +9,24 @@ import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-run
 import { AuthStorage } from "../sessions/auth-storage.core.js";
 import { ModelRegistry } from "../sessions/model-registry.js";
 
-/** Synthetic config and real snapshot publication, shared by the regression and CPU workload. */
 export function createFallbackRateLimitFixture(
   baseUrl = "https://synthetic.invalid/v1",
   loadPlugins = false,
   transportSuffix = "transport",
+  firstFallback?: string,
 ) {
   const providers = ["synthetic-first", "synthetic-second", "synthetic-third"];
   const models = ["primary", "backup", "last"];
+  if (firstFallback) {
+    models.push(firstFallback);
+  }
   const config: OpenClawConfig = freezeJsonSnapshot({
     agents: {
       defaults: {
         model: {
           primary: `${providers[0]}/primary`,
           fallbacks: [
+            ...(firstFallback ? [`${providers[0]}/${firstFallback}`] : []),
             `${providers[1]}/backup`,
             `${providers[2]}/last`,
             `${providers[0]}/backup`,

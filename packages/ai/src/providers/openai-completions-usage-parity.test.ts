@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import {
+  startSse,
+  withServer,
+  writeSse,
+} from "../transports/openai-completions-suite.test-support.js";
 import { createOpenAICompletionsTransportStreamFn } from "../transports/openai-completions-transport.js";
 import type { Context, Model } from "../types.js";
 import { streamOpenAICompletions } from "./openai-completions.js";
@@ -102,6 +107,27 @@ const scenarios: UsageScenario[] = [
       contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
     },
     { package: true, expectedCost: 0.00011625 },
+  ),
+  usageCase(
+    "cache write without a read count",
+    wireUsage(100, 20, { prompt_tokens_details: { cache_write_tokens: 60 } }),
+    {
+      ...tokenBuckets(40, 20, 0, 60),
+      // A write does not show that nothing was read.
+      cacheTelemetry: unavailable,
+      contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+    },
+    { package: true, expectedCost: 0.00011 },
+  ),
+  usageCase(
+    "explicit zero read beside a cache write",
+    wireUsage(100, 20, { prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 60 } }),
+    {
+      ...tokenBuckets(40, 20, 0, 60),
+      cacheTelemetry: available,
+      contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+    },
+    { package: true, expectedCost: 0.00011 },
   ),
   usageCase(
     "compatible nested cache-creation tokens",
@@ -253,6 +279,33 @@ function createFixtureStream(requestModel: Model<"openai-completions">, managed 
 
 preserveTransportHost();
 
+it("records Cortecs inference spend in USD instead of credits", async () => {
+  await withServer(
+    (req, res) => {
+      const cost = req.headers["x-cortecs-cost-unit"] === "USD" ? 0.015 : 13_674;
+      startSse(res);
+      writeSse(res, {
+        id: "cortecs-usage",
+        choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+        usage: wireUsage(22_167, 207, { cost }),
+      });
+      res.end("data: [DONE]\n\n");
+    },
+    async (localUrl) => {
+      configureAiTransportHost({
+        buildModelFetch: () => (_url, init) => fetch(localUrl + "/chat/completions", init),
+      });
+      const result = await createFixtureStream({
+        ...model,
+        provider: "custom-router",
+        baseUrl: "https://api.cortecs.ai/v1",
+      }).result();
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost).toMatchObject({ total: 0.015, totalOrigin: "provider-billed" });
+    },
+  );
+});
+
 it.each([
   { name: "custom endpoint without usage", warns: 1 },
   { name: "custom endpoint with usage enabled", supportsUsageInStreaming: true, warns: 0 },
@@ -311,5 +364,77 @@ describe.each(["package", "managed"])("%s Chat Completions usage", (name) => {
     if (scenario.expectedCost !== undefined) {
       expect(result.usage.cost.total).toBeCloseTo(scenario.expectedCost, 10);
     }
+  });
+});
+
+describe.each(["package", "managed"])("%s Chat Completions cache split", (name) => {
+  it.each([
+    [undefined, unavailable, undefined],
+    [{}, unavailable, unavailable],
+    [wireUsage(0, 0), available, unavailable],
+    [wireUsage(0, 0, { cached_tokens: 0 }), available, available],
+    [
+      wireUsage(100, 20, { cached_tokens: 25, prompt_tokens_details: { cached_tokens: 0 } }),
+      available,
+      available,
+    ],
+  ] as const)("classifies Mistral usage %j in both transports", async (usage, report, cache) => {
+    for (const streaming of [true, false]) {
+      if (streaming) {
+        installUsageChunk({ usage });
+      } else {
+        const message = { role: "assistant", content: "OK" };
+        const choices = [{ index: 0, message, finish_reason: "stop" }];
+        configureAiTransportHost({
+          buildModelFetch: () => async () => Response.json({ choices, usage }),
+        });
+      }
+      const route = {
+        ...model,
+        provider: "mistral",
+        id: "mistral-large-latest",
+        baseUrl: "https://api.mistral.ai/v1",
+        params: { streaming },
+      };
+      const result = await createFixtureStream(route, name === "managed").result();
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.usageReport).toEqual(report);
+      expect(result.usage.cacheRead).toBe(0);
+      expect(result.usage.cacheTelemetry).toEqual(cache);
+    }
+  });
+
+  it("keeps the billed buckets of a split larger than the prompt without measuring reuse", async () => {
+    installUsageChunk({
+      usage: wireUsage(100, 20, {
+        prompt_tokens_details: { cached_tokens: 90, cache_write_tokens: 60 },
+      }),
+    });
+    const result = await createFixtureStream(model, name === "managed").result();
+    expect(result.usage).toMatchObject({
+      ...tokenBuckets(0, 20, 90, 60),
+      contextUsage: { state: "unavailable" },
+    });
+    expect(result.usage).not.toHaveProperty("cacheTelemetry");
+    expect(result.usage.cost.cacheWrite).toBeCloseTo((60 * 0.5) / 1_000_000, 12);
+  });
+
+  it.each([
+    ["null", null],
+    ["negative", -1],
+    ["non-numeric", "25"],
+  ])("leaves a %s read count out of the billed buckets", async (_label, cachedTokens) => {
+    installUsageChunk({
+      usage: wireUsage(100, 20, {
+        prompt_tokens_details: { cached_tokens: cachedTokens, cache_write_tokens: 60 },
+      }),
+    });
+    const result = await createFixtureStream(model, name === "managed").result();
+    expect(result.usage).toMatchObject({
+      ...tokenBuckets(40, 20, 0, 60),
+      cacheTelemetry: { state: "unavailable" },
+      contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+    });
+    expect(result.usage.cost.total).toBeCloseTo(0.00011, 10);
   });
 });

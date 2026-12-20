@@ -86,7 +86,7 @@ private actor UnreadPatchGate {
     }
 }
 
-private final class UnreadTestTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class UnreadTestTransport: @unchecked Sendable, ChatTransportStub {
     private let state: UnreadTestTransportState
     private let sessions: [OpenClawChatSessionEntry]
     private let respectsListLimit: Bool
@@ -181,16 +181,8 @@ private final class UnreadTestTransport: @unchecked Sendable, OpenClawChatTransp
         }
     }
 
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
     func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
         []
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 
     func unreadPatchAttempts() async -> [(String, Bool)] {
@@ -1206,24 +1198,7 @@ struct ChatViewModelUnreadTests {
     {
         OpenClawChatSessionEntry(
             key: key,
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
             updatedAt: updatedAt,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil,
             pinned: pinned,
             unread: unread,
             markedUnreadAt: markedUnreadAt,

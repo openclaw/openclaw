@@ -28,7 +28,6 @@ import {
 import type { SkillLibraryAuthority } from "./store.js";
 import type { SkillLibraryWorkerOperations } from "./store.worker-contract.js";
 
-/** Capture the original physical store and host policy before filesystem or worker waits. */
 export function captureSkillLibraryAccess(
   authority: SkillLibraryAuthority,
   options: OpenClawStateDatabaseOptions = {},
@@ -52,13 +51,13 @@ export function captureSkillLibraryAccess(
     config: { gateway: { roles } },
   };
   const pinned = { path: context.admission.databasePath, env: { ...env, ...context.environment } };
-  // Roles and scopes are admitted once above; only Stop and the database fence end access.
   const assertCurrent = () => {
     context.admission.assertCurrent();
     authority.assertCurrent();
   };
   return {
     options: pinned,
+    admission: context.admission,
     assertCurrent,
     async read<K extends keyof SkillLibraryReadQueries>(
       kind: K,
@@ -78,7 +77,7 @@ export function captureSkillLibraryAccess(
         authority: input,
         ...(kind === "session" ? { sessionFacts: captureSessionFacts() } : {}),
       } as SkillLibraryReadInput; // SAFETY: K binds the captured kind and parameters in SkillLibraryReadQueries.
-      // Upload progress changes independently of published library entries.
+
       const cacheKey = kind === "upload" ? undefined : JSON.stringify(commandInput);
       const cached = cacheKey === undefined ? undefined : library.read(cacheKey);
       const reply =
@@ -94,20 +93,19 @@ export function captureSkillLibraryAccess(
           throw new SkillLibraryError("NOT_FOUND", "Skill library is unavailable.");
         }
         // SAFETY: A missing store has no default selections; this branch has the seed query kind.
-        const value = [] as SkillLibraryReadQueries[K]["output"];
-        return { value, assertCurrent: assertSource };
+        const value = { selections: [], revisions: [] } as SkillLibraryReadQueries[K]["output"];
+        return { value, assertCurrent: assertSource, isCatalogCurrent: library.isCurrent };
       }
       if (!reply.ok || reply.type !== "skillLibrary.read" || reply.kind !== kind) {
         throw new Error("Unexpected skill library read result");
       }
-      // Profile changes invalidate the cached reply; they do not refuse a started read.
       const profileCurrent = profiles.bind(reply.profileIds);
       if (cacheKey !== undefined && !cached && profileCurrent) {
         library.remember(cacheKey, reply, profileCurrent);
       }
       // SAFETY: The typed read registry binds output to kind, checked against K above.
       const value = reply.value as SkillLibraryReadQueries[K]["output"];
-      return { value, assertCurrent: assertSource };
+      return { value, assertCurrent: assertSource, isCatalogCurrent: library.isCurrent };
     },
     async write<K extends keyof SkillLibraryWorkerOperations>(
       type: K,
@@ -138,7 +136,6 @@ export function captureSkillLibraryAccess(
               }
               throw error;
             } finally {
-              // Revision publication precedes releasing the physical writer's FIFO.
               await publication;
             }
           },

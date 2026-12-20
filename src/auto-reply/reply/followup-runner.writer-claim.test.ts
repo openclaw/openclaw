@@ -19,7 +19,10 @@ vi.mock("../../agents/embedded-agent-runner/run/attempt-session-runtime-prepare.
   prepareEmbeddedAttemptSessionRuntime: startup,
 }));
 
-const state = await createOpenClawTestState({ label: "followup-writer-failure" });
+const state = await createOpenClawTestState({
+  label: "followup-writer-failure",
+  env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+});
 afterAll(async () => {
   await resetPreparedModelRuntimeSnapshotsForTest();
   await state.cleanup();
@@ -64,7 +67,7 @@ it.each(["failure", "cancellation"] as const)(
           },
         },
       },
-      plugins: { slots: { memory: "none" } },
+      plugins: { enabled: false },
       skills: { load: { watch: false } },
     };
     await state.writeConfig(cfg);
@@ -79,7 +82,7 @@ it.each(["failure", "cancellation"] as const)(
     const deliver = vi.fn(async () => {});
     const failure =
       mode === "cancellation"
-        ? createAgentRunDirectAbortError()
+        ? createAgentRunDirectAbortError("rpc")
         : new AgentHarnessPreflightError("synthetic harness startup failed", {
             userMessage: "Synthetic harness startup failed. Try again.",
           });

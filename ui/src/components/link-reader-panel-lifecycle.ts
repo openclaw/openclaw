@@ -9,6 +9,7 @@ export type LinkReaderPanelProps = {
   readers: readonly ControlUiLinkReaderDescriptor[];
   suppressed: boolean;
   embedded: boolean;
+  mobile?: boolean;
   presented: boolean;
   tabsInHeader: boolean;
   sessionKey: string;
@@ -20,7 +21,6 @@ export type LinkReaderPanelElements = {
   content: HTMLElement | undefined;
 };
 
-/** Publishes the panel's current inputs after their DOM transition commits. */
 export function createLinkReaderPanelLifecycle(
   props: LinkReaderPanelProps,
   scheduleAfterRender: (callback: () => void) => void,
@@ -39,6 +39,7 @@ export function createLinkReaderPanelLifecycle(
         readers: props.readers,
         suppressed: props.suppressed,
         embedded: props.embedded,
+        mobile: props.mobile,
         presented: props.presented,
         tabsInHeader: props.tabsInHeader,
         sessionKey: props.sessionKey,

@@ -14,7 +14,6 @@ export type LogTailRequest = {
   secrets: ReturnType<typeof captureSecretRedactionRegistrySnapshot>;
 };
 
-/** Keep file scanning and scalar redaction off the Gateway's shared event loop. */
 export async function readConfiguredLogTailInWorker(
   params?: LogTailRequest["params"],
 ): Promise<LogTailPayload> {
@@ -28,7 +27,6 @@ export async function readConfiguredLogTailInWorker(
     },
   );
   const pool = (state.pool ??= new WorkerTaskPool<LogTailRequest, LogTailPayload>({
-    // Share the file-log entrypoint, not its writer pool: a slow tail must not queue writes.
     workerUrl: resolveRuntimeProcessEntrypointUrl("fileLog"),
     workerClass: "singleton",
     maxPendingTasks: 8,

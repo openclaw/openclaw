@@ -30,8 +30,6 @@ export function registerSharedRuntimeReaderDoctorTests(): void {
           ? "shared/plugin-runtime-deps"
           : ".openclaw-install-stage-shared",
       );
-      // Stable v2026.4.29 buckets are keyed by version and install path, not by
-      // profile/database. Doctor cannot authorize deletion for another consumer.
       const packageHash = createHash("sha256").update(readerRoot).digest("hex").slice(0, 12);
       const bucket = path.join(sharedBase, `openclaw-2026.4.29-${packageHash}`);
       const dependency = path.join(bucket, "node_modules", "fixture-runtime-dependency");

@@ -6,7 +6,6 @@ import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite
 import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Native transcript commits must not load host actor acquisition and maintenance. */
 export function replaceSessionEntrySync(scope: SessionAccessScope, entry: SessionEntry): void {
   const resolved = resolveSqliteScope(scope);
   assertCanonicalSessionKeyWrite(resolved.sessionKey, resolved.agentId);

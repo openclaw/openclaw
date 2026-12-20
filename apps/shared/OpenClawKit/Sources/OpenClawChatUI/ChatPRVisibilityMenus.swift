@@ -2,29 +2,55 @@
 import SwiftUI
 import UIKit
 
-struct ChatPRSheetActions: ViewModifier {
+/// Both PR menus change the same device preference, never the underlying pull requests.
+struct ChatPRHideActions: View {
+    let id: String
+    let linked: [ChatActivityPullRequest]
+    let scope: String
+    var didHide: () -> Void = {}
+
+    var body: some View {
+        Button { self.hide([self.id]) } label: { Label("Hide", systemImage: "eye.slash") }
+        let hidden = ChatPRVisibility.shared.hidden(in: self.scope)
+        let finished = self.linked.compactMap { pr -> String? in
+            guard !hidden.contains(pr.id.lowercased()),
+                  let state = pr.details?.state, state == "merged" || state == "closed" else { return nil }
+            return pr.id
+        }
+        if finished.count >= 2 {
+            Button { self.hide(finished) } label: { Label("Hide merged and closed", systemImage: "eye.slash") }
+        }
+    }
+
+    private func hide(_ ids: [String]) {
+        ChatPRVisibility.shared.setHidden(true, ids: ids, in: self.scope)
+        self.didHide()
+    }
+}
+
+struct ChatPRMoreMenu: View {
     let viewModel: OpenClawChatViewModel
     let id: String
-    @Environment(\.dismiss) private var dismiss
+    let url: URL
+    let didHide: () -> Void
 
-    func body(content: Content) -> some View {
-        content.toolbar {
-            if let pr = self.viewModel.linkedPullRequests.first(where: { $0.id == self.id }),
-               let url = URL(string: pr.url)
-            {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            ChatPRVisibility.shared.setHidden(true, ids: [pr.id], in: self.viewModel.prVisibilityScope)
-                            self.dismiss()
-                        } label: { Label("Hide", systemImage: "eye.slash") }
-                        Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
-                        ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
-                    } label: { Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly) }
-                        .tint(.primary).accessibilityIdentifier("chat-activity-pr-menu")
+    var body: some View {
+        let linked = self.viewModel.linkedPullRequests
+        Menu {
+            // A PR opened from a link in a message has no pill to hide.
+            if let pr = linked.first(where: { $0.id == self.id }) {
+                ChatPRHideActions(id: pr.id, linked: linked, scope: self.viewModel.prVisibilityScope) {
+                    self.didHide()
                 }
             }
+            Button { UIPasteboard.general.url = self.url } label: { Label("Copy link", systemImage: "link") }
+            ShareLink(item: self.url) { Label("Share…", systemImage: "square.and.arrow.up") }
+        } label: {
+            OpenClawFloatingActionSymbol(systemName: "ellipsis")
         }
+        .openClawFloatingAction(.circle)
+        .accessibilityLabel(Text("More actions"))
+        .accessibilityIdentifier("chat-activity-pr-menu")
     }
 }
 
@@ -52,7 +78,7 @@ public struct ChatPRRestoreMenu: View {
                         Label("Show all", systemImage: "eye")
                     }
                 }
-            } label: { Label("Pull requests", systemImage: "arrow.triangle.branch") }
+            } label: { Label("Hidden Pull Requests", systemImage: "eye.slash") }
         }
     }
 }

@@ -1,24 +1,22 @@
-// Persistent local-owner notifications reuse the sidebar's admitted Gateway lifetime.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
 import { showToast } from "../toast.ts";
-import { openClawIdErrorToast } from "./ui-error.ts";
+import { openClawIdUiError } from "./ui-error.ts";
 
-/** Installs notification delivery without mounting approval dialogs or retaining any owner keys. */
 export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
   registerEnglishCatalog(registerOpenClawIdEnglish);
   let disposed = false;
   let stop = () => {};
   const failed = (error: unknown) =>
-    showToast({ severity: "error", message: openClawIdErrorToast(error, "open") });
-  // Toasts outlive this binding; once the feature is off they open nothing.
+    showToast({ severity: "error", message: openClawIdUiError(error, "open").message });
   const openDevices = (client: GatewayBrowserClient) => {
     if (disposed) {
       return;
     }
-    void import("../../components/openclaw-id/owner-devices-dialog.tsx")
+    void retryControlUiImport(() => import("../../components/openclaw-id/owner-devices-dialog.tsx"))
       .then(({ showOwnerDevicesDialog }) =>
         disposed ? undefined : showOwnerDevicesDialog({ client }),
       )
@@ -28,7 +26,9 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
     if (disposed) {
       return;
     }
-    void import("../../components/openclaw-id/owner-approval-dialog.tsx")
+    void retryControlUiImport(
+      () => import("../../components/openclaw-id/owner-approval-dialog.tsx"),
+    )
       .then(({ showOwnerApprovalDialog }) => {
         if (!disposed) {
           void showOwnerApprovalDialog({ client, onDevices: () => openDevices(client) });
@@ -53,7 +53,6 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
             durationMs: 30_000,
             onAction: () => openApproval(client),
           }),
-        // The Gateway mails owners when the recovery kit added a device.
         (client, device) =>
           showToast({
             severity: "warning",

@@ -2,12 +2,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessageSync,
@@ -123,7 +120,6 @@ const replaceSelected = (events: Events) =>
       : event,
   );
 
-// Run the interleaving once, at the first content read during preparation.
 function contentOnRead(text: string, action: () => void) {
   let prepared = false;
   return {
@@ -267,7 +263,7 @@ describe("durable transcript mirror corrections", () => {
         ),
       ).rejects.toThrow(
         change === "rewrite"
-          ? "SQLite transcript changed while preparing rewrite"
+          ? "Transcript changed while preparing rewrite"
           : "Delivery authority revoked",
       );
       expect(snapshot()).toEqual(retained);
@@ -279,10 +275,10 @@ it("settles an accepted correction across the Gateway close prelude before closi
   signal,
 }) => {
   const fixture = await createGatewayMetadataCloseFixture("gateway-mirror-correction-close");
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const accepted = createDeferred();
-  const prelude = createDeferred();
+  const prelude = createTestCheckpoint();
   let held: ReturnType<typeof patchSessionEntryCore> | undefined;
   let correcting: ReturnType<typeof rewriteByKey> | undefined;
   let closing: Promise<void> | undefined;
@@ -299,17 +295,13 @@ it("settles an accepted correction across the Gateway close prelude before closi
       },
       { skipMaintenance: true, workerGuard: {} },
     );
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, held, "Writer was not held"),
-      signal,
-    );
+    await entered.waitBefore(held, "Writer was not held", signal);
     let corrected = false;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     kernel.scheduler.schedule({
       id: "accepted-mirror-correction",
       delayMs: 0,
       async run() {
-        // Invocation retains the read source; the held writer prevents persistence.
         correcting = keyed();
         accepted.resolve();
         await correcting;
@@ -322,10 +314,7 @@ it("settles an accepted correction across the Gateway close prelude before closi
     await withinTest(accepted.promise, signal);
     kernel.scheduler.signal.addEventListener("abort", () => prelude.resolve(), { once: true });
     closing = server.close({ reason: "accepted mirror correction close proof" });
-    await withinTest(
-      awaitGateBeforeSettlement(prelude.promise, closing, "Gateway skipped close prelude"),
-      signal,
-    );
+    await prelude.waitBefore(closing, "Gateway skipped close prelude", signal);
     expect(kernel.scheduler.signal.aborted).toBe(true);
     expect(corrected).toBe(false);
     expect(database.db.isOpen).toBe(true);

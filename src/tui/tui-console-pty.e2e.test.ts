@@ -10,7 +10,6 @@ import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { startRuntimePty } from "./tui-pty-test-support.js";
 
-// Exercise the CLI, remote backend, renderer and real logging sinks with fixed Gateway replies.
 it("keeps subsystem warnings off a remote terminal while retaining file logs and restoring console output", async () => {
   await withTempDir("openclaw-tui-console-", async (dir) => {
     const server = await reserveTestPortListener({ offsets: [0], createListener: createServer });

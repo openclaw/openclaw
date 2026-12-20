@@ -1,5 +1,3 @@
-// Covers outbound delivery core: hooks, queue cleanup, durable capability
-// checks, adapter sends, confirmed transcript commits, and payload outcomes.
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
@@ -256,11 +254,10 @@ type DeliverOutboundArgs = Parameters<DeliverModule["deliverOutboundPayloads"]>[
 function requireMockCallArg<TArgs extends unknown[]>(
   mockFn: { mock: { calls: TArgs[] } },
   label: string,
-  index = 0,
 ): TArgs[0] {
-  const call = mockFn.mock.calls[index];
+  const call = mockFn.mock.calls[0];
   if (!call || call.length === 0) {
-    throw new Error(`expected ${label} call #${index + 1}`);
+    throw new Error(`expected ${label} call #1`);
   }
   return call[0];
 }
@@ -277,8 +274,8 @@ function requireMockCall<T extends unknown[] = unknown[]>(
   return call;
 }
 
-function requireMatrixSendCall(sendMatrix: ReturnType<typeof vi.fn>, index = 0): unknown[] {
-  return requireMockCall(sendMatrix as { mock: { calls: unknown[][] } }, "matrix send", index);
+function requireMatrixSendCall(sendMatrix: ReturnType<typeof vi.fn>): unknown[] {
+  return requireMockCall(sendMatrix as { mock: { calls: unknown[][] } }, "matrix send", 0);
 }
 
 function createNetworkError(message: string, code: string, syscall?: string) {
@@ -555,7 +552,6 @@ describe("deliverOutboundPayloads", () => {
       kinds: undefined,
       media: false,
       batch: false,
-      ok: false,
     },
     {
       name: "heterogeneous batch missing text",
@@ -563,11 +559,10 @@ describe("deliverOutboundPayloads", () => {
       kinds: { media: true, batch: true },
       media: true,
       batch: true,
-      ok: false,
     },
   ])(
     "validates required unknown-send recovery: $name",
-    async ({ reconciler, kinds, media, batch, ok }) => {
+    async ({ reconciler, kinds, media, batch }) => {
       installMatrixTextMessageAdapter({
         messageId: "message",
         durableFinal: {
@@ -602,11 +597,11 @@ describe("deliverOutboundPayloads", () => {
             reconcileUnknownSend: true,
           },
         }),
-      ).resolves.toEqual(
-        ok
-          ? { ok: true, automaticUnknownSendReconciliation: false }
-          : { ok: false, reason: "capability_mismatch", capability: "reconcileUnknownSend" },
-      );
+      ).resolves.toEqual({
+        ok: false,
+        reason: "capability_mismatch",
+        capability: "reconcileUnknownSend",
+      });
     },
   );
 
@@ -1390,8 +1385,6 @@ describe("deliverOutboundPayloads", () => {
     ).rejects.toThrow("modifier exploded");
 
     expect(sendMatrix).not.toHaveBeenCalled();
-    // Preparation aborts the whole batch: hooks must see every logical
-    // payload fail, matching the per-payload audit terminals.
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledTimes(2);
     const contents = hookMocks.runner.runMessageSent.mock.calls.map(
       (call) => (call[0] as { content?: string }).content,
@@ -1558,8 +1551,6 @@ describe("deliverOutboundPayloads", () => {
       runId: "run-1",
       direction: "outbound",
       channel: "matrix",
-      // Policy conversationType alone must not claim "direct" for a room
-      // target; only declared destination facts or a matching route may.
       conversationKind: "unknown",
       outcome: "sent",
       deliveryKind: "text",
@@ -1966,8 +1957,6 @@ describe("deliverOutboundPayloads", () => {
     expect(resolvePresentationCapabilities).toHaveBeenCalledWith(
       expect.objectContaining({ formatting: expect.objectContaining({ parseMode: "HTML" }) }),
     );
-    // The formatting-aware resolver disables tables for HTML-mode sends, so the
-    // authored fallback body ships verbatim instead of a degraded flatten.
     expect(renderPresentation).not.toHaveBeenCalled();
     expect(sendText).toHaveBeenCalledWith(expect.objectContaining({ text: "authored fallback" }));
   });
@@ -2431,29 +2420,17 @@ describe("deliverOutboundPayloads", () => {
   });
 
   it("stages agent-workspace media that only the agent-scoped capability can read", async () => {
-    // The regression this guards: queue staging must resolve the same media
-    // capability the live send resolves. An agent workspace lives at
-    // <state>/workspace-<agentId>, which the unscoped default roots explicitly
-    // reject (see local-media-access.ts), so staging that reads through a raw
-    // params.mediaAccess would refuse media the send itself would deliver.
     const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m-ws", roomId: "!room:example" });
-    // workspaceOnly pins the grant to the agent: it suppresses the parent-root
-    // expansion that would otherwise admit any declared source directory, so the
-    // workspace root can only come from the agent-scoped capability.
     const workspaceOnlyConfig = {
       ...matrixChunkConfig,
       tools: { fs: { workspaceOnly: true } },
     } as OpenClawConfig;
-    // Deliberately outside the OpenClaw temp root: that root is itself a default
-    // media root, so a state dir inside it would admit the source by containment
-    // and hide whether the agent-scoped capability is what grants access.
     const openClawState = await createOpenClawTestState({
       layout: "state-only",
       prefix: "openclaw-deliver-ws-",
     });
     const stateDir = openClawState.stateDir;
     const workspaceDir = path.join(stateDir, "workspace-proofagent");
-    // Host-local sends are buffer-verified, so the fixture needs real audio.
     const source = path.join(workspaceDir, "voice.mp3");
     const mp3 = Buffer.alloc(417 * 8);
     for (let i = 0; i < 8; i++) {
@@ -2479,12 +2456,9 @@ describe("deliverOutboundPayloads", () => {
       const queuedMediaUrl = queued?.preparedBatch?.entries?.find(
         (entry) => entry.status === "accepted",
       )?.payload?.mediaUrl;
-      // A durable row exists at all only if staging resolved the agent-scoped
-      // capability; the raw capability rejects this source outright.
       expect(queuedMediaUrl).toBeDefined();
       expect(queuedMediaUrl).not.toBe(source);
       expect(await fsPromises.readFile(queuedMediaUrl as string)).toEqual(mp3);
-      // The live send still carries the agent's own path, uncopied.
       expect(payload.mediaUrl).toBe(source);
       expect(sendMatrix).toHaveBeenCalled();
     } finally {
@@ -2515,11 +2489,6 @@ describe("deliverOutboundPayloads", () => {
   );
 
   it("bails out without sending when a concurrent drain already claimed the queue entry", async () => {
-    // Regression for openclaw/openclaw#70386: if a reconnect or startup drain
-    // observes the newly enqueued entry and claims it before the live send
-    // path claims it, the live path must not send. The drain already owns
-    // ack/fail for that id; sending here would duplicate the outbound and
-    // race queue cleanup.
     queueMocks.withActiveDeliveryClaim.mockResolvedValueOnce({
       status: "claimed-by-other-owner",
     });
@@ -3148,4 +3117,3 @@ const defaultRegistry = createTestRegistry([
     source: "test",
   },
 ]);
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

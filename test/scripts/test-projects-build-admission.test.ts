@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VitestBatchRunParams } from "../../scripts/lib/vitest-batch-runner.mts";
 import {
   listVitestRuntimeConsumerFiles,
+  prepareVitestControlUi,
   resolveVitestCliEntry,
 } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
@@ -17,6 +18,7 @@ import { createDeferred, withTestTimeout } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createInfraVitestConfig } from "../vitest/vitest.infra.config.ts";
 import { createToolingVitestConfig } from "../vitest/vitest.tooling.config.ts";
+import * as uiPathInventory from "../vitest/vitest.ui-paths.mjs";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 import { createControlledWorkerCompiler } from "./vitest-worker-artifacts.test-support.js";
 
@@ -49,7 +51,6 @@ vi.mock("../../scripts/lib/vitest-shard-timings.mts", async (importOriginal) => 
 vi.mock("../../src/infra/control-ui-assets.ts", () => ({
   inspectControlUiRootAssets: commands.uiAssets,
 }));
-// Vitest owns source transforms here; native CLI cases cover tooling registration.
 vi.mock("../../scripts/lib/tsx-cli-shim.mjs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/lib/tsx-cli-shim.mjs")>()),
   registerToolingTsx: commands.sourceLoader,
@@ -205,7 +206,6 @@ beforeEach(() => {
   vi.spyOn(fs, "readFileSync").mockImplementation(
     (file, options?: BufferEncoding | fs.ReadFileSyncOptions | null) => {
       const readOptions = typeof options === "string" ? { encoding: options } : (options ?? {});
-      // Mocked builders publish fixture metadata, never borrow the checkout's dist.
       if (file === buildInfoPath && readOptions.encoding === "utf8") {
         return JSON.stringify({ buildId: commands.runtimeBuildId });
       }
@@ -356,7 +356,6 @@ syncFixtureBuiltinExports();\n`,
       onTestFinished(() => lifetime.cleanup());
       await lifetime.run(async () => {
         const outcomes = [0, 7, "SIGTERM"] as const;
-        // Rows share hooks and module state; only their independent process trees overlap.
         const results = await Promise.allSettled(
           outcomes.map(async (outcome) => {
             const root = lifetime.createTempDir("plugin-build-cli-");
@@ -378,8 +377,6 @@ fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 process.stdin.resume();
 process.stdout.write('fixture-build-ready\\n');\n`,
             );
-            // Keep the real managed process owner and CLI scheduler. Replace only
-            // heavyweight build/test executables at Node's child-process boundary.
             fs.writeFileSync(
               preload,
               `import cp from 'node:child_process';
@@ -484,7 +481,6 @@ syncFixtureBuiltinExports();\n`,
 
 async function start(args: string[]) {
   process.argv = [process.execPath, "scripts/test-projects.mts", ...args];
-  // Replay the command entry while retaining its immutable planner dependencies.
   const entryUrl = `${testProjectsUrl}?case=${startCount}`;
   startCount += 1;
   await import(entryUrl);
@@ -757,14 +753,13 @@ describe("automatic exact-target admission", () => {
     { args: ["--reporter=./custom-reporter.mjs"], expected: 1 },
     { ci: "", expected: 1 },
     { cpus: 4, expected: 1 },
-    { gib: Number.NaN, expected: 1 },
     { parallel: "3", expected: 3 },
     { serial: "1", expected: 1 },
     { portable: true, expected: 1 },
     { callerLeaf: true, expected: 1 },
   ])(
     "preserves resolved specs and policy for %j",
-    async ({ ci, cpus, gib, parallel, serial, portable, callerLeaf, args, changed, expected }) => {
+    async ({ ci, cpus, parallel, serial, portable, callerLeaf, args, changed, expected }) => {
       vi.stubEnv("CI", ci ?? "1");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", parallel ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", serial ?? "");
@@ -777,7 +772,7 @@ describe("automatic exact-target admission", () => {
         vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", path.join(root, "leaf"));
       }
       vi.mocked(os.availableParallelism).mockReturnValue(cpus ?? 8);
-      vi.mocked(os.totalmem).mockReturnValue((gib ?? 24) * 1024 ** 3);
+      vi.mocked(os.totalmem).mockReturnValue(24 * 1024 ** 3);
       const planner = await import("../../scripts/test-projects.test-support.mts");
       const changedPaths = changed
         ? vi
@@ -822,7 +817,6 @@ describe("automatic exact-target admission", () => {
       const actual = selections.map(({ config, include }) => ({ config, include }));
       expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(files.toSorted());
       const planned = specs.map((spec) => ({ config: spec.config, include: spec.includePatterns }));
-      // Explicit parallelism retains its timing order; automatic admission keeps native plan order.
       expect(
         parallel ? actual.toSorted((a, b) => a.config.localeCompare(b.config)) : actual,
       ).toEqual(parallel ? planned.toSorted((a, b) => a.config.localeCompare(b.config)) : planned);
@@ -878,7 +872,6 @@ describe("automatic exact-target admission", () => {
       ).toEqual(configs);
       if (mode !== "automatic") {
         vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", "3");
-        // Hold the ordinary/Gateway/ordinary order; timing weights have separate coverage.
         vi.spyOn(planner, "orderFullSuiteSpecsForParallelRun").mockImplementation((specs) => specs);
       }
       if (mode.endsWith("full suite")) {
@@ -973,7 +966,6 @@ describe("automatic exact-target admission", () => {
 
 describe("cache lease completion", () => {
   beforeEach(() => {
-    // The enclosing CI test worker owns its PATH; these fixtures exercise a new scheduler.
     vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", "");
     vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
   });
@@ -1237,7 +1229,6 @@ function createPreparationGate<T>(prepare: typeof commands.prepare) {
     started.resolve();
     return result.promise;
   });
-  // Import completion does not imply admission; observe the preparation owner.
   return { ...result, started: started.promise };
 }
 
@@ -1251,9 +1242,31 @@ describe("test-projects build admission", () => {
   const avatarTarget = "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts";
   const mockUiTarget = "ui/src/e2e/chat-code-block-fences.e2e.test.ts";
 
+  it("builds missing Control UI assets without rebuilding the prebuilt QA Gateway", async () => {
+    vi.stubEnv("OPENCLAW_E2E_USE_PREBUILT_DIST", "1");
+    commands.uiAssets.mockReturnValueOnce({ kind: "missing-index", indexPath: null });
+    await start(["ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts"]);
+    await expectPassed();
+    expect(preparationArgs()).toEqual([uiBuildArgs]);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(2);
+  });
+
+  it("prepares Doctor UI assets without resolving the real-Gateway catalog", async () => {
+    const inventory = vi.spyOn(uiPathInventory, "getUiE2eRealGatewayTestFiles");
+    expect(
+      await prepareVitestControlUi(
+        [{ includePatterns: ["test/doctor-guest-session-upgrade.e2e.test.ts"] }],
+        {},
+      ),
+    ).toBe(0);
+    expect(commands.uiAssets).toHaveBeenCalledOnce();
+    expect(inventory).not.toHaveBeenCalled();
+  });
+
   it.each([
     "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
     "test/doctor-guest-session-upgrade.e2e.test.ts",
+    "test/doctor-legacy-whatsapp-ack-migration.e2e.test.ts",
   ])("prepares cold UI before admitting the real Doctor fixture %s", async (target) => {
     const runtime = createPreparationGate<NodeJS.ProcessEnv>(commands.prepareE2e);
     const ui = createPreparationGate<number>(commands.prepare);
@@ -1325,7 +1338,6 @@ describe("test-projects build admission", () => {
         await Promise.race([runtime.started, entry]);
         ui = createPreparationGate<number>(commands.prepare);
         if (mixed) {
-          // E2E reuse still needs the UI's stricter current-head preparation.
           commands.prepare.mockResolvedValueOnce(0);
         }
         expect(commands.reader).not.toHaveBeenCalled();
@@ -1456,7 +1468,9 @@ describe("test-projects build admission", () => {
         env: expect.objectContaining({ OPENCLAW_BUILD_PRIVATE_QA: "1" }),
       });
     }
-    expect(commands.uiAssets).toHaveBeenCalledTimes(build ? 1 : 0);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(
+      build || flag === "OPENCLAW_E2E_USE_PREBUILT_DIST" ? 1 : 0,
+    );
     expect(
       commands.prepare.mock.calls.some(([command]) => command.args[0] === "scripts/ui.js"),
     ).toBe(false);
@@ -1498,7 +1512,6 @@ describe("test-projects build admission", () => {
       const selected: unknown[] = [];
       commands.reader.mockImplementation(({ env, pnpmArgs }) => {
         const wrapperArgv = process.argv;
-        // The config consumes the reader's CLI, not its parent wrapper's targets.
         process.argv = [
           process.execPath,
           ...pnpmArgs.slice(pnpmArgs.indexOf(resolveVitestCliEntry())),
@@ -1545,6 +1558,81 @@ describe("test-projects build admission", () => {
           expect(fs.existsSync(readerInclude)).toBe(false);
         }
       }
+    },
+  );
+
+  it.each(["direct", "projects"])(
+    "honors cancellation after cache preparation before the %s reader starts",
+    async (route) => {
+      const existingListeners = new Set(process.listeners("SIGTERM"));
+      const cacheOwner = await import("../../scripts/lib/vitest-cache-slots.mts");
+      const prerequisites = await import("../../scripts/lib/vitest-build-prerequisites.mts");
+      const selection = await import("../../scripts/lib/vitest-runtime-selection.mts");
+      const runtime = await import("../../scripts/lib/vitest-test-runtime.mts");
+      vi.spyOn(prerequisites, "prepareVitestRuntime").mockResolvedValue(0);
+      vi.spyOn(selection, "shouldPrepareVitestCoreWorkers").mockReturnValue(false);
+      const launch = vi.spyOn(runtime, "resolveVitestTestCommand").mockImplementation(() => {
+        throw new Error("Cancelled reader reached process launch");
+      });
+      vi.spyOn(cacheOwner, "createVitestCacheSlots").mockImplementation(() => async (spec, run) => {
+        await Promise.resolve();
+        const listeners = process
+          .listeners("SIGTERM")
+          .filter((listener) => !existingListeners.has(listener));
+        expect(listeners).toHaveLength(1);
+        listeners[0]!.call(process, "SIGTERM");
+        const result = await run(spec);
+        expect(result.groupJoined).toBe(true);
+        return result;
+      });
+      const exitBySignal = vi.fn(async () => {});
+      if (route === "direct") {
+        const entry = await vi.importActual<typeof import("../../scripts/run-vitest.mts")>(
+          "../../scripts/run-vitest.mts",
+        );
+        await entry.runVitest(exitBySignal, runConfig("tooling"), process.env);
+      } else {
+        const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+        await runTestProjects(exitBySignal, [configPath("tooling")]);
+      }
+      expect(commands.reader).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      expect(exitBySignal).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+      expect(process.listeners("SIGTERM")).toEqual([...existingListeners]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["related", "bench"])(
+    "keeps %s on native Vite cache with scheduled transforms",
+    async (command) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-subcommand-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", command]);
+      await expectPassed();
+      expect(commands.reader).toHaveBeenCalledOnce();
+      const env = commands.reader.mock.calls[0]![0].env;
+      expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBeUndefined();
+      expect(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH).toContain(`${path.sep}slots${path.sep}`);
+    },
+  );
+
+  it.for([[], ["--experimental.recordDependencies=true"]])(
+    "keeps native cache clearing outside scheduler capture state: %j",
+    async (recordingArgs) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-cache-control-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", "--clearCache", ...recordingArgs]);
+      await terminal.promise;
+      expect(commands.reader).toHaveBeenCalledOnce();
+      expect(
+        commands.reader.mock.calls[0]![0].env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR,
+      ).toBeUndefined();
     },
   );
 

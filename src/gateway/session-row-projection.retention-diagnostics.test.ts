@@ -11,11 +11,14 @@ import {
 } from "../infra/diagnostic-events.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
+import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import {
   createTestProjection,
   holdForeground,
   seedRow,
 } from "./session-row-projection.read-fixture.test-support.js";
+import { prepareSessionRowPublicationView } from "./session-row-publication.js";
+import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 
 it("samples the actual resident inventory and releases diagnostics with each projection", async () => {
   const enabled = areDiagnosticsEnabledForProcess();
@@ -57,9 +60,20 @@ it("samples the actual resident inventory and releases diagnostics with each pro
       using _ = holdForeground();
       using first = await createTestProjection({ cfg, modelCatalog: [] });
       using second = await createTestProjection({ cfg, modelCatalog: [] });
+      const presentation = prepareSessionRowPublication(first, Date.now())().getPresentation();
+      const compactRow = presentation.snapshot(
+        { agentId: "main", key },
+        { rowMode: "compact" },
+      ).row!;
+      presentation.list([compactRow], { rowMode: "compact" });
+      const encodingBytes = sessionRowEncodingBytes(compactRow);
+      expect(encodingBytes).toBeGreaterThan(0);
       expect(await sample()).toMatchObject({ projections: 2, entries: 2 });
       expect(observed!.estimatedBytes).toBeGreaterThan(0);
       const initialBytes = observed!.estimatedBytes;
+      prepareSessionRowPublicationView(first)().lists.clear();
+      clock.mockReturnValue(300_001);
+      expect((await sample())?.estimatedBytes).toBe(initialBytes + encodingBytes);
       const retired = first.selectEntries().map((row) => new WeakRef(row));
       const storePath = first.selectEntries()[0]!.storeTarget.storePath;
       await deleteSessionEntryLifecycle({
@@ -70,8 +84,8 @@ it("samples the actual resident inventory and releases diagnostics with each pro
       });
       await Promise.all([first.ensureMaterialized(), second.ensureMaterialized()]);
       expect(await sample()).toMatchObject({ projections: 2, entries: 0 });
-      expect(observed!.estimatedBytes).toBe(initialBytes);
-      clock.mockReturnValue(300_001);
+      expect(observed!.estimatedBytes).toBe(initialBytes + encodingBytes);
+      clock.mockReturnValue(600_001);
       await sample();
       expect(observed!.estimatedBytes).toBeLessThan(initialBytes);
       await expectCollected(...retired);

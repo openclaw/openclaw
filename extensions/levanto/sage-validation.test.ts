@@ -25,7 +25,6 @@ const list: SageContent = {
   kind: "list",
   value: ["a", "b"].map((id) => ({ id, content: id.toUpperCase() })),
 };
-// Synthetic one-pixel PNG; the normal media probe is supplied separately, never downloaded.
 const image = {
   kind: "image",
   media:

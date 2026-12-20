@@ -113,7 +113,6 @@ it.each([
   if (item.reset) {
     coordinator.reset();
   }
-  // A read from a surviving subscriber adopts only a wake that is still owed.
   coordinator.beginWindowRead(
     monotonicNow(),
     () => true,

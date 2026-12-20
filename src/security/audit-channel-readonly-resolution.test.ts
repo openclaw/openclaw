@@ -1,4 +1,3 @@
-// Verifies readonly channel audit resolution behavior.
 import { describe, expect, it } from "vitest";
 import { stubAuditChannelPlugin } from "./audit-channel-test-helpers.js";
 import { collectChannelSecurityFindingsCore } from "./audit-channel.js";

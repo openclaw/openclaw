@@ -1,4 +1,3 @@
-// Slack tests cover shared interactive plugin behavior.
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { describe, expect, it } from "vitest";
 import { buildSlackNativeDataAccessibilityText } from "./blocks-fallback.js";

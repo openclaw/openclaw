@@ -2,7 +2,6 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 
-// Frozen from v2026.10.7. Do not import current schemas: this proves rollback parsing.
 const managedHandoffBootSchema = z.union([
   z.strictObject({
     platform: z.enum(["linux", "darwin"]),
@@ -32,9 +31,7 @@ const GatewayProcessNamespaceSchema = z.discriminatedUnion("platform", [
 export const shippedLockPayloadSchema = z.object({
   pid: z.number(),
   ownerId: z.string().min(1).optional(),
-  /** A cold opener may wait for this transient owner, never enter while it is held. */
   stateOwnerKind: z.literal("schema").optional(),
-  /** Present when Gateway cron writes use the dynamic-default ownership projection. */
   cronOwnerProjection: z.literal("dynamic-default-v1").optional(),
   createdAt: z.string(),
   startupPhase: z.literal("starting").optional(),
@@ -45,7 +42,6 @@ export const shippedLockPayloadSchema = z.object({
     .optional(),
   stateDir: z.string().optional(),
   startTime: z.number().optional(),
-  // Null records an unavailable identity; absent fields retain legacy PID recovery.
   processNamespace: GatewayProcessNamespaceSchema.nullable().optional(),
 });
 

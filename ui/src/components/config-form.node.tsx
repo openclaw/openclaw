@@ -36,7 +36,6 @@ import { Checkbox } from "./solid/checkbox.tsx";
 import { SettingsToggleRow } from "./solid/settings-ui.tsx";
 import { Switch as ToggleSwitch } from "./solid/switch.tsx";
 
-// Past this a segmented control stops fitting the control column at a readable size.
 const SEGMENTED_MAX_OPTIONS = 3;
 const SEGMENTED_MAX_LABEL_CHARS = 12;
 
@@ -337,6 +336,7 @@ function JsonTextarea(props: { params: ConfigNodeRenderParams }): JSX.Element {
           schema={props.params.schema}
           path={props.params.path}
           ariaLabel={field().label}
+          ariaLabelledBy={props.params.ariaLabelledBy}
           descriptionId={field().helpId}
           sourceValue={props.params.sourceIdentity ?? props.params.value}
           fallback={jsonValue(

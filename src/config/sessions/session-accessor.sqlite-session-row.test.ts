@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFixtureSkillEntry } from "../../skills/test-support/test-helpers.js";
-import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
+import {
+  closeOpenClawAgentDatabases,
+  closeOpenClawAgentDatabasesAsync,
+} from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
@@ -14,6 +17,7 @@ import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { readSessionMaintenanceAgeQueries } from "./session-accessor.sqlite-maintenance-age-queries.js";
 import { readReferencedSessionIds } from "./session-accessor.sqlite-references.js";
 import {
+  projectExecutionSessionEntry,
   projectPublicSessionEntry,
   projectPublicSessionEntryPatch,
 } from "./session-entry-projection.js";
@@ -194,7 +198,6 @@ it("records committed owner facts before cancellation observers", async () => {
   expect(facts.map((entry) => entry.skillsSnapshot)).toEqual([skillsSnapshot]);
   expect(observed).toEqual([{ acceptedId: "successor", persistedId: "successor" }]);
   expect(result?.skillsSnapshot).toEqual(skillsSnapshot);
-  // Internal results share the frozen publication's nested facts (#186051).
   expect(() => result!.skillsSnapshot!.skills.push({ name: "caller-only" })).toThrow(TypeError);
   expect(readEntry(scope)?.skillsSnapshot).toEqual(skillsSnapshot);
 });
@@ -293,17 +296,23 @@ it("persists private workspace facts but excludes runtime-only resolved skills f
     sessionId: "runtime-skills-session",
     updatedAt: 42,
     pendingProjectGitUrl: "https://github.com/openclaw/openclaw.git",
-    pendingWorktree: { name: "session-startup", titleSource: "Start work" },
+    pendingWorktree: {
+      name: "session-startup",
+      titleSource: "Start work",
+      setupConsent: "a".repeat(64),
+    },
     skillsSnapshot: { ...savedSkills, resolvedSkills, discoverySkills: resolvedSkills },
   };
 
   await upsertEntry(scope, entry);
   const persisted = JSON.parse(String(readRow()?.entry_json)) as InternalSessionEntry;
+  await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
   for (const key of ["pendingProjectGitUrl", "pendingWorktree"] as const) {
     expect(persisted[key]).toEqual(entry[key]);
     expect(readEntry(scope)?.[key]).toEqual(entry[key]);
     expect(projectPublicSessionEntry(entry)).not.toHaveProperty(key);
     expect(projectPublicSessionEntryPatch(entry)).not.toHaveProperty(key);
+    expect(projectExecutionSessionEntry(entry)).not.toHaveProperty(key);
   }
   expect(persisted.skillsSnapshot).toBeUndefined();
   expect(readEntry(scope)?.skillsSnapshot).toEqual(savedSkills);

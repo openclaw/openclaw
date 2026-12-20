@@ -491,7 +491,6 @@ describe("createMattermostDraftStream forceNewMessage", () => {
   });
 
   it("deduplicates Unicode-safe previews and restores lossless chunks before rotating", async () => {
-    // Preview index 3997 straddles the emoji; rotation must restore it intact.
     const firstChunk = `${"a".repeat(3996)}\u{1F600}aa`;
     const secondChunk = "b".repeat(4000);
     const chunkText = vi.fn(() => [firstChunk, secondChunk]);

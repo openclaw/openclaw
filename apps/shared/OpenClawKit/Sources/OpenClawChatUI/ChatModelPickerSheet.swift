@@ -46,7 +46,8 @@ struct ChatModelPickerSheet: View {
     @State private var accounts = ChatModelAccountsOwner()
 
     var body: some View {
-        let catalog = self.viewModel.modelPickerCatalog(recentOrder: self.recentOrder)
+        let recentOrder = self.recentOrder ?? self.viewModel.modelPickerRecentIDs
+        let catalog = self.viewModel.modelPickerCatalog(recentOrder: recentOrder)
         NavigationStack(path: self.$path) {
             self.modelsRoot(catalog)
                 .toolbar {
@@ -110,7 +111,7 @@ struct ChatModelPickerSheet: View {
         }
         .tint(.primary)
         .accessibilityIdentifier("chat-model-picker")
-        .onAppear { self.recentOrder = self.recentOrder ?? self.viewModel.modelPickerRecentIDs }
+        .onAppear { self.recentOrder = recentOrder }
         // All pages share the same viewport, so Back reveals the laid-out list during the native pop.
         .presentationDetents([self.restingDetent, .large], selection: Binding(
             get: { self.detent == .large ? .large : self.restingDetent },
@@ -120,15 +121,8 @@ struct ChatModelPickerSheet: View {
         // and turns the grouped rows gray. One opaque grouped background, as on the Pages sheet, keeps the
         // sheet and its rows the same at every height.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
-        // A catalog that failed or came back empty loads again each time the picker opens, showing the
-        // loading state rather than the old failure while it does.
         .task {
-            if self.viewModel.modelChoices.isEmpty {
-                await self.viewModel.retryModelCatalog()
-            } else {
-                // The cached or last list shows now; a fresh one replaces it quietly if it changed.
-                await self.viewModel.fetchModels()
-            }
+            await self.viewModel.presentationModelCatalogRead(session: self.viewModel.currentSessionSnapshot()).value
         }
         .onChange(of: self.path) { previous, current in
             // The native option picker can cover the account page without popping its route.
@@ -211,7 +205,8 @@ struct ChatModelPickerSheet: View {
                 if let message = self.viewModel.modelCatalogMessage {
                     Text(message).font(OpenClawChatTypography.settingsBody).foregroundStyle(.secondary)
                         .accessibilityIdentifier("chat-model-picker-message")
-                    // As on the accounts page: the failure and the way to try again in one card.
+                }
+                if self.viewModel.modelCatalogIssue != nil {
                     ChatModelSignInButtonRow(
                         title: ChatModelAccountsCopy.tryAgain,
                         isBusy: false,

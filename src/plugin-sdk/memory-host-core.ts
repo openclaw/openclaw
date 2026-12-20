@@ -18,9 +18,10 @@ import {
   serializeMemoryHostEventExport,
 } from "../memory-host-sdk/event-export.js";
 import { listStoredMemoryHostEvents } from "../memory-host-sdk/event-store.js";
+import { normalizeMemoryArtifactRelativePath } from "../memory/memory-artifact-path.js";
 import type { MemoryPluginPublicArtifact } from "../plugins/memory-state.js";
 import { KeyedAsyncQueue } from "./keyed-async-queue.js";
-import { resolveMemoryDreamingWorkspaces } from "./memory-core-host-status.js";
+import { resolveMemoryWorkspaces } from "./memory-core-host-status.js";
 import {
   isMemoryHostEventArtifactAtIdentity,
   isRejectedWorkspaceArtifactPath,
@@ -146,8 +147,6 @@ async function readMemoryHostEventExportOwnership(
     typeof parsed.fileDev === "string" && typeof parsed.fileIno === "string"
       ? { dev: BigInt(parsed.fileDev), ino: BigInt(parsed.fileIno) }
       : undefined;
-  // Only v3 came from String(number stats); reject spellings that writer could
-  // never produce. Its rounded-ID blind spot lasts until the next exact marker.
   const legacyIdentity = parsed.schemaVersion === 3;
   if (
     legacyIdentity &&
@@ -174,7 +173,6 @@ async function readMemoryHostEventExportOwnership(
   }
   let exportContent: string | undefined;
   const exportIdentity = openedExport.exactIdentity;
-  // Numeric stats exposed unsigned IDs; bigint stats expose signed 64-bit IDs.
   const identityOwned =
     storedIdentity !== undefined &&
     (legacyIdentity
@@ -194,8 +192,6 @@ async function readMemoryHostEventExportOwnership(
   const exportSha256 = exportContent === undefined ? undefined : sha256Hex(exportContent);
   const currentSha256 = parsed.contentSha256;
   const pendingSha256 = parsed.pendingContentSha256;
-  // Hash-only markers never reach the owned branch; only the persisted inode
-  // identity authorizes later mutation of this workspace artifact.
   return identityOwned
     ? {
         kind: "owned",
@@ -249,9 +245,6 @@ async function materializeMemoryHostEventExport(params: {
   });
   const workspaceKey = workspaceRoot.rootReal;
   const owner = await resolveMemoryHostEventExportOwner(workspaceKey);
-  // The queue handles re-entrant calls in this process; the sidecar lock makes
-  // snapshot, cleanup, and replacement one ordered operation across processes.
-  // State-qualified paths keep different profiles from replacing each other's export.
   return memoryHostEventExportQueue.enqueue(owner.queueKey, async () => {
     const absolutePath = path.join(workspaceKey, ...owner.relativePath.split("/"));
     return await withFileLock(owner.lockTarget, MEMORY_HOST_EVENT_EXPORT_LOCK_OPTIONS, async () => {
@@ -380,7 +373,6 @@ async function materializeMemoryHostEventExport(params: {
   });
 }
 
-/** Lists public memory artifacts for one workspace, including notes and event logs. */
 async function listMemoryWorkspacePublicArtifacts(params: {
   workspaceDir: string;
   agentIds: string[];
@@ -401,31 +393,33 @@ async function listMemoryWorkspacePublicArtifacts(params: {
       contentType,
     });
   };
-  const workspaceEntries = new Set(
-    (await fs.readdir(params.workspaceDir, { withFileTypes: true }).catch(() => []))
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name),
-  );
+  const workspaceEntries = await fs
+    .readdir(params.workspaceDir, { withFileTypes: true })
+    .catch(() => []);
 
-  if (workspaceEntries.has("MEMORY.md")) {
+  if (workspaceEntries.some((entry) => entry.name === "MEMORY.md" && entry.isFile())) {
     const absolutePath = path.join(params.workspaceDir, "MEMORY.md");
     addArtifact("memory-root", "MEMORY.md", absolutePath);
   }
 
   const memoryDir = path.join(params.workspaceDir, "memory");
-  const memoryFiles = await walkDirectory(memoryDir, {
-    symlinks: "skip",
-    include: (entry) => entry.kind === "file" && entry.name.endsWith(".md"),
-  });
-  for (const { path: absolutePath } of memoryFiles.entries.toSorted((left, right) =>
+  const memoryFiles = workspaceEntries.some(
+    (entry) => entry.name === "memory" && entry.isDirectory(),
+  )
+    ? (
+        await walkDirectory(memoryDir, {
+          symlinks: "skip",
+          include: (entry) => entry.kind === "file" && entry.name.endsWith(".md"),
+        })
+      ).entries
+    : [];
+  for (const { path: absolutePath } of memoryFiles.toSorted((left, right) =>
     left.path.localeCompare(right.path),
   )) {
     const relativePath = path.relative(params.workspaceDir, absolutePath).replace(/\\/g, "/");
-    addArtifact(
-      relativePath.startsWith("memory/dreaming/") ? "dream-report" : "daily-note",
-      relativePath,
-      absolutePath,
-    );
+    if (normalizeMemoryArtifactRelativePath(relativePath)) {
+      addArtifact("daily-note", relativePath, absolutePath);
+    }
   }
 
   const eventExport = await materializeMemoryHostEventExport({
@@ -438,11 +432,10 @@ async function listMemoryWorkspacePublicArtifacts(params: {
   return artifacts;
 }
 
-/** Lists public memory artifacts across all configured memory workspaces. */
 export async function listMemoryHostPublicArtifacts(params: {
   cfg: OpenClawConfig;
 }): Promise<MemoryPluginPublicArtifact[]> {
-  const workspaces = resolveMemoryDreamingWorkspaces(params.cfg);
+  const workspaces = resolveMemoryWorkspaces(params.cfg);
   const artifacts: MemoryPluginPublicArtifact[] = [];
   for (const workspace of workspaces) {
     artifacts.push(

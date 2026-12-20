@@ -23,12 +23,12 @@ import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
 } from "../../gateway/session-history-tail.js";
-import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
+import { boundedJsonUtf8Bytes, jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
-import { requesterProfileSchema } from "../schema/typebox.js";
+import { optionalStringEnum, requesterProfileSchema } from "../schema/typebox.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
 import {
   describeSessionLinkRule,
@@ -60,10 +60,17 @@ import {
   isSessionToolMainAlias,
   resolveSessionReference,
   resolveSessionToolAccess,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   resolveVisibleSessionReference,
   shouldResolveSessionIdInput,
 } from "./sessions-helpers.js";
+import { projectActivityHistory } from "./sessions-history-activity-view.js";
+import { SESSIONS_HISTORY_MAX_BYTES } from "./sessions-history-limits.js";
+
+const MAX_SCAN_PAGES = 8;
+const MAX_SCAN_SOURCE_LIMIT = 256;
+const SCAN_STOP_REASONS = ["end", "target", "budget", "noCursor", "reset"] as const;
+type ScanStopReason = (typeof SCAN_STOP_REASONS)[number];
 
 const SessionsHistoryToolSchema = Type.Object({
   user: requesterProfileSchema({ defaultToTurnOwner: true }),
@@ -90,18 +97,51 @@ const SessionsHistoryToolSchema = Type.Object({
   }),
   includeTools: Type.Optional(Type.Boolean()),
   conversationOnly: Type.Optional(Type.Boolean()),
+  view: optionalStringEnum(["exec", "files"] as const),
+  matchLimit: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      maximum: MAX_SCAN_SOURCE_LIMIT,
+      description:
+        "Activity views: seek older from tail or olderCursor until at least this many matches. Whole pages may overshoot. Source page size: limit (default 32, capped at 64). Up to 8 Gateway reads, 256 summed limits.",
+    }),
+  ),
+  failuresOnly: Type.Optional(
+    Type.Boolean({ description: "Only known command failures (view=exec)." }),
+  ),
 });
 
 const SessionsHistoryOutputSchema = Type.Union([
   Type.Object(
     {
       sessionKey: Type.String(),
+      view: SessionsHistoryToolSchema.properties.view,
       messages: Type.Array(Type.Unknown()),
       truncated: Type.Boolean(),
       droppedMessages: Type.Boolean(),
       contentTruncated: Type.Boolean(),
       contentRedacted: Type.Boolean(),
       bytes: Type.Number(),
+      scan: Type.Optional(
+        Type.Object(
+          {
+            stopReason: Type.Union(SCAN_STOP_REASONS.map((reason) => Type.Literal(reason))),
+            pages: Type.Integer(),
+            requested: Type.Integer({
+              description: "Sum of requested Gateway page limits, including retries.",
+            }),
+            resultAnchors: Type.Optional(
+              Type.Array(
+                Type.String({
+                  description:
+                    "Reread around this result to identify its missing call; not a matched command or path.",
+                }),
+              ),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+      ),
       sessionLinkRule: Type.Optional(Type.String({ description: SESSION_LINK_RULE_DESCRIPTION })),
       offset: Type.Optional(Type.Number()),
       nextOffset: Type.Optional(Type.Number()),
@@ -110,7 +150,6 @@ const SessionsHistoryOutputSchema = Type.Union([
       hasMore: Type.Optional(Type.Boolean()),
       totalMessages: Type.Optional(Type.Number()),
       windowReset: Type.Optional(Type.Boolean()),
-      // Writer UI controls are not part of the model-facing history contract.
       pendingInputs: Type.Optional(
         Type.Object(
           {
@@ -118,7 +157,7 @@ const SessionsHistoryOutputSchema = Type.Union([
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,
-                ["steerNow"],
+                ["steerNow", "steerOutcome", "stuck"],
                 ObjectOptions(ChatPendingInputsPageSchema.properties.items.items),
               ),
               ArrayOptions(ChatPendingInputsPageSchema.properties.items),
@@ -139,10 +178,9 @@ const SessionsHistoryOutputSchema = Type.Union([
   ),
 ]);
 
-const SESSIONS_HISTORY_MAX_BYTES = 80 * 1024;
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
-type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs"> &
+type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
   Pick<
     ChatHistoryResponsePage,
     "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
@@ -186,7 +224,6 @@ function sanitizeHistoryMessage(
     truncated = true;
     return `${truncateUtf16Safe(text, fieldMaxChars)}\n…(truncated)…`;
   };
-  // Tool result details often contain very large nested payloads.
   for (const field of ["details", "usage", "cost"]) {
     if (field in entry) {
       delete entry[field];
@@ -196,7 +233,6 @@ function sanitizeHistoryMessage(
   if (typeof entry.content === "string") {
     entry.content = sanitizeText(entry.content);
   } else if (Array.isArray(entry.content)) {
-    // Filter blocks, not their parent rows: message IDs and paging still refer to those rows.
     const rawBlocks: unknown[] = entry.content;
     const blocks: unknown[] = [];
     for (const block of rawBlocks) {
@@ -215,7 +251,6 @@ function sanitizeHistoryMessage(
         continue;
       }
       const visibleText = isAssistantTextContentBlockType(record.type);
-      // Reuse the display owner for non-prose, including nested tool-result content.
       const preview = visibleText ? undefined : sanitizeChatHistoryContentBlock(record);
       const content = { ...asOptionalRecord(preview?.block ?? record) };
       if (preview?.truncated) {
@@ -245,8 +280,6 @@ function sanitizeHistoryMessage(
 }
 
 function boundPendingInputs(page: ChatPendingInputsPage) {
-  // Pending input is context for an intentional next action, never executable
-  // history. Keep the whole page addressable while sharing one hard byte cap.
   const metadata = page.items.map(({ id, state, acceptedAt, endCause }) => ({
     id,
     state,
@@ -280,14 +313,18 @@ function boundPendingInputs(page: ChatPendingInputsPage) {
   const pendingInputs = {
     items,
     total: page.total,
+    ...(page.queuedCount !== undefined ? { queuedCount: page.queuedCount } : {}),
     ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}),
   };
   return { pendingInputs, truncated };
 }
 
-function measureHistoryPayload(payload: { bytes: number }): number {
+function measureHistoryPayload(payload: { bytes: number }, boundProjection = false): number {
   payload.bytes = 0;
-  const otherBytes = jsonUtf8Bytes(payload) - 1;
+  const otherBytes =
+    (boundProjection
+      ? boundedJsonUtf8Bytes(payload, SESSIONS_HISTORY_MAX_BYTES).bytes
+      : jsonUtf8Bytes(payload)) - 1;
   let bytes = otherBytes + 1;
   while (bytes !== otherBytes + String(bytes).length) {
     bytes = otherBytes + String(bytes).length;
@@ -296,8 +333,164 @@ function measureHistoryPayload(payload: { bytes: number }): number {
   return bytes;
 }
 
+function historyWindow(messages: unknown[], after: number | undefined, recoverBoundary = false) {
+  if (after === undefined) {
+    return messages;
+  }
+  const newer = messages.filter((message) => {
+    const stamp = asOptionalRecord(message)?.timestamp;
+    return typeof stamp !== "number" || stamp > after;
+  });
+  return recoverBoundary && !newer.length && asOptionalRecord(messages.at(-1))?.timestamp === after
+    ? messages.slice(-1)
+    : newer;
+}
+
+async function readMatchingActivityPages(options: {
+  readPage: (limit: number, cursor?: string) => Promise<HistoryPage>;
+  displayKey: string;
+  sessionLinkRule?: string;
+  after?: number;
+  limit?: number;
+  cursor?: string;
+  matchLimit: number;
+  projection: Parameters<typeof projectActivityHistory>[1];
+}) {
+  const { projection, after } = options;
+  let cursor = options.cursor;
+  const seen = new Set(cursor ? [cursor] : []);
+  let pagesRead = 0;
+  let requestedSourceLimit = 0;
+  const sourceLimit = Math.min(options.limit ?? 32, 64);
+  let limit = sourceLimit;
+  let activitySources: unknown[] = [];
+  let receipts: NonNullable<HistoryPage["activity"]> = [];
+  const payload = (
+    rows: unknown[],
+    hasMore: boolean,
+    olderCursor?: string,
+    incomplete = false,
+    unresolved?: Set<string>,
+  ) => {
+    const scan: {
+      stopReason: ScanStopReason;
+      pages: number;
+      requested: number;
+      resultAnchors?: string[];
+    } = {
+      stopReason: "noCursor",
+      pages: MAX_SCAN_PAGES,
+      requested: MAX_SCAN_SOURCE_LIMIT,
+      ...(unresolved?.size ? { resultAnchors: [...unresolved] } : {}),
+    };
+    return {
+      sessionKey: options.displayKey,
+      view: projection.view,
+      messages: rows,
+      hasMore,
+      ...(olderCursor ? { olderCursor } : {}),
+      ...(options.sessionLinkRule ? { sessionLinkRule: options.sessionLinkRule } : {}),
+      truncated: incomplete,
+      contentTruncated: incomplete,
+      droppedMessages: false,
+      contentRedacted: false,
+      bytes: 0,
+      scan,
+    };
+  };
+  type ScanPage = ReturnType<typeof payload> & { windowReset?: boolean };
+  const finish = (page: ScanPage, reason: ScanStopReason) => {
+    page.scan.stopReason = reason;
+    page.scan.pages = pagesRead;
+    page.scan.requested = requestedSourceLimit;
+    return measureHistoryPayload(page, true) <= SESSIONS_HISTORY_MAX_BYTES
+      ? jsonResult(page)
+      : jsonResult({
+          status: "error",
+          error: "Session history metadata exceeds the 80 KiB result limit.",
+        });
+  };
+  let accepted: ScanPage | undefined;
+  for (;;) {
+    if (pagesRead >= MAX_SCAN_PAGES || requestedSourceLimit >= MAX_SCAN_SOURCE_LIMIT) {
+      return finish(accepted ?? payload([], true, cursor), "budget");
+    }
+    limit = Math.min(limit, MAX_SCAN_SOURCE_LIMIT - requestedSourceLimit);
+    pagesRead++;
+    requestedSourceLimit += limit;
+    const page = await options.readPage(limit, cursor);
+    if (page.windowReset) {
+      return finish({ ...payload([], false), windowReset: true }, "reset");
+    }
+    const oldest = asOptionalRecord(page.messages[0])?.timestamp;
+    const atCheckpoint = after !== undefined && typeof oldest === "number" && oldest <= after;
+    const next = atCheckpoint ? undefined : page.olderCursor;
+    const noProgress = Boolean(
+      next && (seen.has(next) || decodeChatHistoryPageCursor(next)?.direction !== "older"),
+    );
+    if (noProgress && accepted) {
+      delete accepted.olderCursor;
+      return finish(accepted, "noCursor");
+    }
+    const combined = historyWindow(page.messages, after).concat(activitySources);
+    const activity = (page.activity ?? []).concat(receipts);
+    const unresolved = new Set<string>();
+    const retainedSources: unknown[] = [];
+    const { rows, incomplete } = projectActivityHistory(combined, {
+      ...projection,
+      activity,
+      unresolvedFailures: unresolved,
+      retainedSources,
+    });
+    const hasMore = !atCheckpoint && Boolean(next || page.hasMore);
+    const candidate = payload(
+      rows.map((row) => row.message),
+      hasMore,
+      noProgress ? undefined : next,
+      incomplete || rows.some((row) => row.truncated),
+      unresolved,
+    );
+    if (measureHistoryPayload(candidate, true) > SESSIONS_HISTORY_MAX_BYTES) {
+      if (accepted) {
+        return finish(accepted, "budget");
+      }
+      if (limit > 1) {
+        limit = 1;
+        continue;
+      }
+      candidate.messages = [...new Set(rows.map((row) => row.source))].map((source) => ({
+        messageId: readChatHistoryMessageId(source),
+        timestamp: typeof source.timestamp === "number" ? source.timestamp : undefined,
+      }));
+      candidate.truncated = candidate.contentTruncated = candidate.droppedMessages = true;
+      return finish(candidate, "budget");
+    }
+    if (!hasMore) {
+      return finish(candidate, "end");
+    }
+    if (!next || noProgress) {
+      return finish(candidate, "noCursor");
+    }
+    const matches = rows.reduce(
+      (n, { message }) =>
+        n + Number(message.command !== undefined || message.operation !== undefined),
+      0,
+    );
+    if (matches >= options.matchLimit) {
+      return finish(candidate, "target");
+    }
+    seen.add(next);
+    cursor = next;
+    limit = sourceLimit;
+    accepted = candidate;
+    activitySources = retainedSources;
+    receipts = activity;
+  }
+}
+
 export function createSessionsHistoryTool(opts?: {
   historyAfter?: (key: string) => number | undefined;
+  recoverBoundary?: (key: string, offset: number) => boolean;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
@@ -337,11 +530,35 @@ export function createSessionsHistoryTool(opts?: {
       if (sessionId && !messageId) {
         throw new ToolInputError("sessionId requires messageId");
       }
-      // Keep redundant model arguments out of the strict Gateway pagination contract.
-      // A Scribe needs the tail page's pagination metadata before checkpointing it.
       const paginationOffset =
         messageId || cursor ? undefined : (offset ?? (opts?.sessionReadAgentOnly ? 0 : undefined));
       const conversationOnly = params.conversationOnly === true;
+      const view = params.view;
+      if (view !== undefined && view !== "exec" && view !== "files") {
+        throw new ToolInputError('view must be "exec" or "files" when specified');
+      }
+      if (view && conversationOnly) {
+        throw new ToolInputError("Use either an activity view or conversationOnly");
+      }
+      if (params.failuresOnly !== undefined && view !== "exec") {
+        throw new ToolInputError('failuresOnly requires view: "exec"');
+      }
+      const matchLimit = readPositiveIntegerParam(params, "matchLimit", {
+        max: MAX_SCAN_SOURCE_LIMIT,
+        message: "matchLimit must be an integer from 1 to 256",
+      });
+      if (
+        matchLimit !== undefined &&
+        (!view ||
+          messageId ||
+          offset !== undefined ||
+          pendingBefore !== undefined ||
+          pageCursor?.direction === "newer")
+      ) {
+        throw new ToolInputError(
+          "matchLimit requires view=exec or files and a tail or older cursor, without messageId, offset, or pendingBefore",
+        );
+      }
       const includeTools = !conversationOnly && Boolean(params.includeTools);
       const {
         cfg,
@@ -352,7 +569,8 @@ export function createSessionsHistoryTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } = await resolveSessionReadToolContext(opts, gatewayCall);
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -413,7 +631,6 @@ export function createSessionsHistoryTool(opts?: {
           error: visibleSession.error,
         });
       }
-      // From here on, use the canonical key (sessionId inputs already resolved).
       const resolvedKey = visibleSession.key;
       const displayKey = visibleSession.displayKey;
       const targetAgentId = resolveSessionToolTargetAgentId({
@@ -422,9 +639,6 @@ export function createSessionsHistoryTool(opts?: {
         resolvedAgentId: visibleSession.agentId,
         requesterAgentId,
       });
-      // An agent-qualified key already names its owner; repeating the same id
-      // only re-gates the read against the native roster and rejects configured
-      // ACP store owners (#164847).
       const resolvedKeyAgentId = parseAgentSessionKey(resolvedKey)?.agentId;
       const historyAgentId =
         resolvedKeyAgentId &&
@@ -449,6 +663,7 @@ export function createSessionsHistoryTool(opts?: {
         requesterOwned: visibleSession.requesterOwned,
         visibility,
         a2aPolicy,
+        creatorReads,
         callGateway: gatewayCall,
       });
       if (!access.allowed) {
@@ -472,50 +687,84 @@ export function createSessionsHistoryTool(opts?: {
           let initialVisibleCount: number | undefined;
           let windowReset = false;
           let readOffset = paginationOffset;
-          for (;;) {
-            const page = await gatewayCall<HistoryPage>({
+          const readPage = (readLimit: number | undefined, readCursor: string | undefined) =>
+            gatewayCall<HistoryPage>({
               method: "chat.history",
               params: {
                 sessionKey: resolvedKey,
                 ...(historyAgentId === undefined ? {} : { agentId: historyAgentId }),
-                limit: pageLimit,
-                // Keep upstream reasoning/tool previews independent of the prose limit.
+                limit: readLimit,
                 ...(maxChars !== undefined
                   ? { maxChars: Math.max(maxChars, DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS) }
                   : {}),
-                ...(readOffset !== undefined ? { offset: readOffset } : {}),
-                ...(cursor ? { cursor } : {}),
+                ...(readOffset !== undefined && !readCursor ? { offset: readOffset } : {}),
+                ...(readCursor ? { cursor: readCursor } : {}),
                 ...(pendingBefore !== undefined ? { pendingBefore } : {}),
                 ...(messageId ? { messageId } : {}),
                 ...(sessionId ? { sessionId } : {}),
               },
             });
+          const projection: Parameters<typeof projectActivityHistory>[1] | undefined = view
+            ? {
+                view,
+                includeTools,
+                failuresOnly: params.failuresOnly === true,
+                maxChars: maxChars ?? SESSIONS_HISTORY_TEXT_MAX_CHARS,
+                outputMaxChars: SESSIONS_HISTORY_TEXT_MAX_CHARS,
+                maxBytes: SESSIONS_HISTORY_MAX_BYTES,
+              }
+            : undefined;
+          if (projection && matchLimit !== undefined) {
+            return readMatchingActivityPages({
+              readPage,
+              displayKey,
+              sessionLinkRule: opts?.sessionLinkBase
+                ? describeSessionLinkRule(opts.sessionLinkBase)
+                : undefined,
+              projection,
+              limit,
+              matchLimit,
+              after,
+              cursor,
+            });
+          }
+          for (;;) {
+            const page = await readPage(pageLimit, cursor);
             windowReset ||= page.windowReset === true;
             if (page.windowReset && readOffset !== undefined) {
               readOffset = page.offset ?? 0;
             }
             const raw = page.messages;
-            // Already learned text cannot clip or consume the new Scribe window's budget.
-            const windowMessages =
-              after === undefined
-                ? raw
-                : raw.filter((message) => {
-                    const stamp = asOptionalRecord(message)?.timestamp;
-                    return typeof stamp !== "number" || stamp > after;
-                  });
-            const visible = includeTools
-              ? windowMessages
-              : stripToolMessages(windowMessages, { allResultRoles: conversationOnly });
-            const sanitized = visible.map((message) =>
-              sanitizeHistoryMessage(message, {
-                maxChars,
-                stripToolAndSignatureBlocks: conversationOnly,
-              }),
-            );
-            const pending = page.pendingInputs && boundPendingInputs(page.pendingInputs);
-            const contentTruncated =
-              sanitized.some((item) => item.truncated) || pending?.truncated === true;
             const pageOffset = messageId || cursor ? undefined : (page.offset ?? readOffset);
+            const messages =
+              view || includeTools
+                ? raw
+                : stripToolMessages(raw, { allResultRoles: conversationOnly });
+            const visible = historyWindow(
+              messages,
+              after,
+              conversationOnly &&
+                pageOffset !== undefined &&
+                !windowReset &&
+                opts?.recoverBoundary?.(displayKey, pageOffset),
+            );
+            const activity = projection
+              ? projectActivityHistory(visible, { ...projection, activity: page.activity })
+              : undefined;
+            const sanitized =
+              activity?.rows ??
+              visible.map((message) =>
+                sanitizeHistoryMessage(message, {
+                  maxChars,
+                  stripToolAndSignatureBlocks: conversationOnly,
+                }),
+              );
+            const pending =
+              !view && page.pendingInputs ? boundPendingInputs(page.pendingInputs) : undefined;
+            const contentTruncated =
+              activity?.incomplete === true ||
+              sanitized.some((item) => item.truncated) ||
+              pending?.truncated === true;
             initialVisibleCount ??= visible.length;
             const droppedMessages = visible.length < initialVisibleCount;
             const oldest = asOptionalRecord(raw[0])?.timestamp;
@@ -535,6 +784,7 @@ export function createSessionsHistoryTool(opts?: {
                   : page.hasMore;
             const payload = {
               sessionKey: displayKey,
+              ...(view ? { view } : {}),
               messages: sanitized.map((item) => item.message),
               truncated: droppedMessages || contentTruncated,
               droppedMessages,
@@ -555,7 +805,7 @@ export function createSessionsHistoryTool(opts?: {
               ...(olderCursor ? { olderCursor } : {}),
               ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
             };
-            const bytes = measureHistoryPayload(payload);
+            const bytes = measureHistoryPayload(payload, view === "files");
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
             if (
               bytes <= SESSIONS_HISTORY_MAX_BYTES &&
@@ -563,9 +813,6 @@ export function createSessionsHistoryTool(opts?: {
             ) {
               return jsonResult(payload);
             }
-            // Only the source reader knows the physical order, merged CLI ordinals and
-            // projection siblings. Ask it for a smaller complete window, never splice
-            // display messages or advance by counting them. Discard the whole old reply.
             if (pageLimit !== 1 && (raw.length || pendingBytes)) {
               const estimate =
                 pending && pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES
@@ -584,13 +831,19 @@ export function createSessionsHistoryTool(opts?: {
                 error: "Pending input metadata exceeds the 4 KiB limit for one row.",
               });
             }
-            // Even the minimum source window can project multiple fragments. Keep its
-            // references and its cursors; never present one surviving fragment as complete.
-            const placeholders = visible.map((message) => {
+            const sources = activity
+              ? [...new Set(activity.rows.map((row) => row.source))]
+              : visible;
+            const placeholders = sources.map((message) => {
               const entry = asOptionalRecord(message);
-              const transport = asOptionalRecord(
-                asOptionalRecord(entry?.["__openclaw"])?.transport,
-              );
+              if (view === "files") {
+                return {
+                  messageId: readChatHistoryMessageId(message),
+                  timestamp: typeof entry?.timestamp === "number" ? entry.timestamp : undefined,
+                };
+              }
+              const transport =
+                !view && asOptionalRecord(asOptionalRecord(entry?.["__openclaw"])?.transport);
               return {
                 role: entry?.role ?? "assistant",
                 timestamp: typeof entry?.timestamp === "number" ? entry.timestamp : undefined,
@@ -609,9 +862,10 @@ export function createSessionsHistoryTool(opts?: {
             if (measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES) {
               return jsonResult(payload);
             }
-            // An unbounded channel reference must not make the transcript anchor unreadable.
             for (const placeholder of placeholders) {
-              delete placeholder["__openclaw"].transport;
+              if (placeholder["__openclaw"]) {
+                delete placeholder["__openclaw"].transport;
+              }
             }
             return measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES
               ? jsonResult(payload)

@@ -32,8 +32,6 @@ export async function writeTarArchiveWithRetry<T>(params: {
         : ` (${attemptSuffix})`;
       throw new Error(`Backup archive write failed: ${final.message}${suffix}`, { cause: final });
     }
-    // The writer owns checked cleanup inside the private staging directory.
-    // A fresh path keeps retries independent when a changed entry is preserved.
     const backoff = BACKUP_TAR_BACKOFF_MS[attempt - 1] ?? 0;
     const offendingPath = (failure as NodeJS.ErrnoException).path;
     params.log?.(

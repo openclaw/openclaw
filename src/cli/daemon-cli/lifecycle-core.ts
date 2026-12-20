@@ -2,6 +2,8 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { resolveIsNixMode } from "../../config/paths.js";
 import { checkManagedServiceEnvDrift, checkTokenDrift } from "../../daemon/service-audit.js";
 import { readGatewayServiceLoadState } from "../../daemon/service-load-state.js";
+import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
+import { isGatewayServiceStateLive } from "../../daemon/service-runtime.js";
 import {
   collectGatewayServiceStartRepairIssues,
   formatGatewayServiceStartRepairIssues,
@@ -20,8 +22,10 @@ import {
 import { renderSystemdUnavailableHints } from "../../daemon/systemd-hints.js";
 import { isSystemdUserServiceAvailable } from "../../daemon/systemd.js";
 import { isGatewaySecretRefUnavailableError } from "../../gateway/credentials.js";
+import { inspectPortUsage } from "../../infra/ports-inspect.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
 import { isWSL } from "../../infra/wsl.js";
+import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliCommand } from "../command-format.js";
@@ -47,6 +51,8 @@ type ServiceTarget = {
   serviceNoun: string;
   service: GatewayService;
 };
+
+type StartReadinessTarget = "started" | "already-running" | "missing-entrypoint";
 
 type StartPostCheckContext = Pick<
   ReturnType<typeof createDaemonActionContext>,
@@ -97,7 +103,6 @@ async function resolveServiceLoadedOrFail(
   fail: ReturnType<typeof createDaemonActionContext>["fail"],
   opts: { acceptInstalledDefinition?: boolean; inspectionFailureMessage?: string } = {},
 ): Promise<boolean | null> {
-  // Keep native scope discovery in the adapter and failure emission in the action context.
   const hasInstalledDefinition = async () =>
     params.service.hasInstalledDefinition
       ? await params.service.hasInstalledDefinition({ env: process.env }).catch(() => false)
@@ -115,7 +120,6 @@ async function resolveServiceLoadedOrFail(
   );
 }
 
-/** Only observer cancellation belongs to the root; concurrent service failures still report. */
 export function commandInterrupted(error: unknown): boolean {
   const signal = getAsyncWorkSignal();
   return (
@@ -167,12 +171,14 @@ export async function runServiceUninstall(params: {
   if (loaded && params.stopBeforeUninstall) {
     try {
       await params.service.stop({ env: process.env, stdout });
-    } catch {
-      // Best-effort stop; final loaded check gates success when enabled.
-    }
+    } catch {}
   }
   try {
-    await params.service.uninstall({ env: process.env, stdout });
+    await params.service.uninstall({
+      env: process.env,
+      stdout,
+      warn: json ? (message) => warnings.push(message) : undefined,
+    });
   } catch (err) {
     fail(`${params.serviceNoun} uninstall failed: ${String(err)}`, params.renderFailureHints());
     return;
@@ -208,8 +214,9 @@ export async function runServiceStart(params: {
   repairLoadedService?: (
     ctx: ServiceStartRepairContext,
   ) => Promise<ServiceRecoveryResult<"started"> | null>;
-  /** Verifies readiness before start reports success, including an already-running process. */
-  postStartCheck?: (ctx: StartPostCheckContext) => Promise<void>;
+  postStartCheck?: (
+    ctx: StartPostCheckContext & { target: StartReadinessTarget; runningPid?: number },
+  ) => Promise<void | { pid?: number } | { exitedPort: number }>;
   expectedPort?: number;
 }) {
   const json = Boolean(params.opts?.json);
@@ -220,8 +227,10 @@ export async function runServiceStart(params: {
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
   let postCheckFailed = false;
-  const checkReadiness = async () => {
-    await params.postStartCheck?.({
+  const checkReadiness = (target: StartReadinessTarget, runningPid?: number) =>
+    params.postStartCheck?.({
+      target,
+      runningPid,
       json,
       stdout,
       warnings,
@@ -231,14 +240,13 @@ export async function runServiceStart(params: {
         fail(message, hints, result);
       },
     });
-    return !postCheckFailed;
-  };
   const emitStarted = async (result: {
     loaded: boolean;
     message?: string;
     reportedWarnings?: readonly string[];
   }) => {
-    if (!(await checkReadiness())) {
+    await checkReadiness("started");
+    if (postCheckFailed) {
       return;
     }
     emitMessage({
@@ -249,13 +257,45 @@ export async function runServiceStart(params: {
       service: buildDaemonServiceSnapshot(params.service, result.loaded),
     });
   };
+  const tryRepair = async (
+    initial: Pick<ServiceStartRepairContext, "state" | "issues">,
+    exited?: { entry: string; port: number },
+  ) => {
+    const repair = ({ state, issues }: typeof initial) =>
+      params.repairLoadedService?.({ json, stdout, warn, fail, state, issues });
+    const handled = exited
+      ? await withGatewayServiceOperationLock(initial.state.env, async () => {
+          const state = await readGatewayServiceState(params.service, { env: initial.state.env });
+          const issues = collectGatewayServiceStartRepairIssues(state, params.expectedPort);
+          if (
+            state.runtime?.status !== "stopped" ||
+            isGatewayServiceStateLive(state) ||
+            !issues.some((issue) => issue.missingEntrypoint === exited.entry) ||
+            (await inspectPortUsage(exited.port, { signal: getAsyncWorkSignal() })).status !==
+              "free"
+          ) {
+            return null;
+          }
+          return repair({ state, issues });
+        })
+      : await repair(initial);
+    if (!handled) {
+      return false;
+    }
+    appendServiceLifecycleRepairAudit({ serviceNoun: params.serviceNoun, action: "start" });
+    await emitStarted({
+      loaded: handled.loaded ?? true,
+      message: handled.message,
+      reportedWarnings: handled.warnings,
+    });
+    return true;
+  };
   const loaded = await resolveServiceLoadedOrFail(params, fail);
 
   if (loaded === null) {
     return;
   }
-  // Validate before both loaded and not-loaded start paths (#35862).
-  const preflight = await getServiceActionPreflightFailure("start");
+  const preflight = await getServiceActionPreflightFailure("start", params.serviceNoun, json);
   if (preflight) {
     fail(
       !preflight.hints
@@ -308,8 +348,20 @@ export async function runServiceStart(params: {
     }
     if (startResult.outcome === "already-running") {
       await resumeOperatorDisabledLaunchAgent(params, startResult.state.env, stdout);
+      const entry =
+        process.platform === "darwin" && params.repairLoadedService
+          ? startResult.issues.find((issue) => issue.missingEntrypoint)?.missingEntrypoint
+          : undefined;
+      let health = entry
+        ? await checkReadiness("missing-entrypoint", startResult.state.runtime?.pid)
+        : undefined;
+      if (entry && health && "exitedPort" in health) {
+        if (await tryRepair(startResult, { entry, port: health.exitedPort })) {
+          return;
+        }
+        health = await checkReadiness("started");
+      }
       if (startResult.issues.length > 0) {
-        // Only services with a repair callback can rebuild their definition during restart.
         const repairAction = params.repairLoadedService ? "restart" : "install --force";
         const warning = `${params.serviceNoun} service already running, but its installed service definition needs repair: ${formatGatewayServiceStartRepairIssues(startResult.issues)}; run \`${serviceCommand} ${repairAction}\` to apply.`;
         warnings.push(warning);
@@ -317,10 +369,13 @@ export async function runServiceStart(params: {
           defaultRuntime.log(warning);
         }
       }
-      if (!(await checkReadiness())) {
+      if (!entry) {
+        health = await checkReadiness("already-running", startResult.state.runtime?.pid);
+      }
+      if (postCheckFailed) {
         return;
       }
-      const pid = startResult.state.runtime?.pid;
+      const pid = health && "pid" in health ? health.pid : startResult.state.runtime?.pid;
       emitMessage({
         ok: true,
         result: "already-running",
@@ -332,24 +387,7 @@ export async function runServiceStart(params: {
     }
     if (startResult.outcome === "repair-required") {
       try {
-        const handled = await params.repairLoadedService?.({
-          json,
-          stdout,
-          warn,
-          fail,
-          state: startResult.state,
-          issues: startResult.issues,
-        });
-        if (handled) {
-          appendServiceLifecycleRepairAudit({
-            serviceNoun: params.serviceNoun,
-            action: "start",
-          });
-          await emitStarted({
-            loaded: handled.loaded ?? true,
-            message: handled.message,
-            reportedWarnings: handled.warnings,
-          });
+        if (await tryRepair(startResult)) {
           return;
         }
       } catch (err) {
@@ -403,37 +441,29 @@ export async function runServiceStop(params: {
   if (loaded === null) {
     return;
   }
-  if (!loaded && !params.stopWhenNotLoaded) {
-    try {
+  try {
+    let stopManaged = loaded || params.stopWhenNotLoaded;
+    if (!stopManaged && process.platform === "linux") {
+      const runtime = await params.service
+        .readRuntime(process.env)
+        .catch(ignoreNonCleanupCommandError);
+      stopManaged =
+        runtime?.status === "running" || Boolean(runtime?.state && runtime.status !== "stopped");
+    }
+    if (!stopManaged) {
       const handled = await params.onNotLoaded?.({ json, stdout, fail });
-      if (handled) {
-        warnServiceConfig(await getServiceActionPreflightFailure("stop"), { json, warnings });
-        emitMessage({
-          ok: true,
-          result: handled.result,
-          message: handled.message,
-          warnings: mergeWarnings(warnings, handled.warnings),
-          service: buildDaemonServiceSnapshot(params.service, false),
-        });
-        return;
-      }
-    } catch (err) {
-      if (err instanceof ExitError) {
-        throw err;
-      }
-      fail(`${params.serviceNoun} stop failed: ${String(err)}`, params.renderFailureHints());
+      warnServiceConfig(await getServiceActionPreflightFailure("stop"), { json, warnings });
+      emitMessage({
+        ok: true,
+        result: handled?.result ?? "not-loaded",
+        message: handled
+          ? handled.message
+          : `${params.serviceNoun} service ${params.service.notLoadedText}.`,
+        warnings: mergeWarnings(warnings, handled?.warnings),
+        service: buildDaemonServiceSnapshot(params.service, false),
+      });
       return;
     }
-    warnServiceConfig(await getServiceActionPreflightFailure("stop"), { json, warnings });
-    emitMessage({
-      ok: true,
-      result: "not-loaded",
-      message: `${params.serviceNoun} service ${params.service.notLoadedText}.`,
-      service: buildDaemonServiceSnapshot(params.service, loaded),
-    });
-    return;
-  }
-  try {
     await params.service.stop({
       env: process.env,
       stdout,
@@ -441,6 +471,9 @@ export async function runServiceStop(params: {
       onMutation: gatewayStopAudit,
     });
   } catch (err) {
+    if (err instanceof ExitError) {
+      throw err;
+    }
     fail(`${params.serviceNoun} stop failed: ${String(err)}`, params.renderFailureHints());
     return;
   }
@@ -489,13 +522,24 @@ export async function runServiceRestart(params: {
     json,
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
-  const renderRestartFailureHints = (error: unknown) =>
-    error instanceof GatewayRestartPreparationError && error.reason === "serving-owner"
+  const renderRestartFailureHints = (error: unknown) => {
+    if (
+      error instanceof GatewayRestartPreparationError &&
+      error.reason === "legacy-serving-owner"
+    ) {
+      return [
+        formatCliCommand("openclaw gateway stop --force"),
+        formatCliCommand("openclaw gateway start"),
+      ];
+    }
+    return error instanceof GatewayRestartPreparationError && error.reason === "serving-owner"
       ? [
           formatCliCommand("openclaw gateway status --deep"),
-          `Fix the reported startup failure, then run \`${formatCliCommand("openclaw gateway start")}\` to wait for readiness without restarting the process.`,
+          `If the Gateway is reachable, run \`${formatCliCommand("openclaw gateway restart --safe")}\` to have it restart itself after active work drains.`,
+          `Otherwise, fix the reported startup failure, then run \`${formatCliCommand("openclaw gateway start")}\` to wait for readiness without restarting the process.`,
         ]
       : params.renderStartHints();
+  };
   const restartIntent = params.opts?.restartIntent;
   const gatewayRestartAudit = createServiceLifecycleMutationAudit({
     serviceNoun: params.serviceNoun,
@@ -533,8 +577,6 @@ export async function runServiceRestart(params: {
     return false;
   }
 
-  // An invalid candidate must not prevent control of the installed service or
-  // regenerate its definition from config that Doctor has not repaired yet.
   const configIssue = await getServiceActionPreflightFailure("restart");
 
   if (params.restartOwnedProcess) {
@@ -660,9 +702,7 @@ export async function runServiceRestart(params: {
       if (issue) {
         warnDrift(issue.message, "environment");
       }
-    } catch {
-      // Drift inspection is best effort and must not block restart.
-    }
+    } catch {}
   }
 
   let postCheckFailed = false;
@@ -700,7 +740,6 @@ export async function runServiceRestart(params: {
       stdout,
       warnings,
       warn,
-      // Definition repair alone does not record native activation.
       activationAccepted: restartResult?.outcome === "completed" || Boolean(handledRecovery),
       preserveDefinition: configIssue ? true : params.opts?.preserveDefinition,
       fail: (message, hints, result) => {
@@ -724,7 +763,6 @@ export async function runServiceRestart(params: {
     });
     return true;
   } catch (err) {
-    // A non-exiting runtime unwinds after emission; never replace that result.
     if (postCheckFailed || err instanceof ExitError) {
       throw err;
     }

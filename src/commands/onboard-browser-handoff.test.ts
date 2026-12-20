@@ -90,6 +90,20 @@ async function runHandoff(
   return (await Promise.all([result, vi.advanceTimersByTimeAsync(advanceMs)]))[0];
 }
 
+it("opens the returned chat key under the dashboard base path with its pairing fragment", async () => {
+  sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
+  expect(
+    await runHandoff({
+      sessionKey: "agent:ada:dashboard:saved-welcome",
+      config: { gateway: { controlUi: { basePath: "/control" } } },
+    }),
+  ).toBe(true);
+  const url = new URL(sharedMocks.openUrlPrivately.mock.calls[0]![0]);
+  expect(url.pathname).toBe("/control/chat/ada/dashboard/saved-welcome");
+  expect(url.searchParams.get("__openclawComposerFocus")).toBe("1");
+  expect(url.hash).toContain("bootstrapToken=one-time-bootstrap");
+});
+
 it("opens utility-only setup on the custodian route", async () => {
   sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
   const result = await runHandoff({
@@ -307,7 +321,7 @@ it("uses the selected browser while retaining the connected-client proof", async
     openOptions,
     notice: "Opening Firefox for this session.",
   });
-  expect(await runHandoff()).toBe(true);
+  expect(await runHandoff({})).toBe(true);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl, openOptions);
   expect(displayedNotes()).toContain("Dashboard connected");
 });

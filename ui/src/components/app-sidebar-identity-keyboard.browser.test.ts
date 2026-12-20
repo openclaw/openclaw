@@ -23,19 +23,16 @@ describe.runIf("__vitest_browser__" in globalThis)("identity menu keyboard navig
       createSessions("main", ["agent:main:main"]),
     );
     sidebar.connected = true;
-    sidebar.canPairDevice = false;
     await sidebar.updateComplete;
 
     const identity = sidebar.querySelector<HTMLButtonElement>(".sidebar-identity-card");
     expect(identity).not.toBeNull();
     const tooltip = () =>
       document.querySelector<HTMLElementTagNameMap["openclaw-tooltip"]>("body > openclaw-tooltip");
-    // Keep the icon-only button named without surfacing its accessible label as a tooltip.
     await page.elementLocator(identity!).hover();
     expect(tooltip()).toBeNull();
     expect(page.getByRole("button", { name: /Owner/ }).elements()).toContain(identity);
     expect(identity?.getAttribute("aria-expanded")).toBe("false");
-    // A pointer left over the footer can open Help as the keyboard menu appears.
     await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
     identity?.focus();
     expect(tooltip()).toBeNull();
@@ -59,8 +56,6 @@ describe.runIf("__vitest_browser__" in globalThis)("identity menu keyboard navig
       "command:theme",
     ]);
     await expect.poll(() => document.activeElement).toBe(items[0]);
-    // Navigation loads on first open; until then keys are queued and replayed later
-    // (menu-navigation cold tests), so wait before asserting each step synchronously.
     await expect
       .poll(() => items[0]?.hasAttribute("data-highlighted"), { timeout: 5_000 })
       .toBe(true);

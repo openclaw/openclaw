@@ -248,7 +248,6 @@ it.skipIf(!available).each([true, false])(
           publication: { ...publication, publicationStatus: "published" },
         },
       });
-      // Pending publications refresh through the owner's 30-second polling interval.
       await page.clock.runFor(30_000);
       await compact.getByText("Published", { exact: true }).waitFor({ timeout: 10_000 });
       await capture("published", compact);
@@ -455,7 +454,6 @@ it.skipIf(!available)(
         await card.getByRole("button", { name: "Back to Template", exact: true }).click();
       }
       await card.getByRole("button", { name: /Workspace files/ }).click();
-      // Retained desktop sidebar + tablet/wide transcript widths must use the same owner.
       for (const [name, width, height] of [
         ["tablet", 820, 1000],
         ["desktop-sidebar", 1024, 900],

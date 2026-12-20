@@ -22,6 +22,7 @@ import {
   getRpcSourceProjectSessionActive,
   isRpcSourceWaitingForTurn,
   listRpcSourceEntries,
+  listRpcSourceEntriesForOwners,
   listRpcSourceEntriesForTarget,
   resolveRpcSourceSessionProgressState,
   type RpcSourceRef,
@@ -44,10 +45,8 @@ import type {
 
 export type { VisibleActiveSessionRunProjector } from "./shared-types.js";
 
-/** Active-run matcher including hidden remote lifecycle projections. */
 type TrackedActiveSessionRun = {
   runId: string;
-  /** The chat this run belongs to: its source's controller entry. */
   owner: SessionControllerEntry;
   terminalPersistence?: boolean;
   progress?: "queued" | "running";
@@ -66,7 +65,6 @@ function collectTrackedActiveSessionRuns(
     if (!matchesGateway(ref.input)) {
       continue;
     }
-    // Hidden and queued sources still correlate native operations in this Gateway.
     trackedRpcSourceRefs?.push(ref);
     const active = ref.adapter;
     const terminalPersistence =
@@ -86,7 +84,6 @@ function collectTrackedActiveSessionRuns(
   return runs;
 }
 
-/** The chat's controller entries; a rewind or reset keeps the chat, so no session id is read. */
 function findChatOwners(params: VisibleActiveSessionRunSelection): SessionControllerEntry[] {
   const agentId =
     params.agentId ??
@@ -96,11 +93,14 @@ function findChatOwners(params: VisibleActiveSessionRunSelection): SessionContro
   if (params.storePath !== undefined) {
     const chat = captureRuntimeSessionTarget(
       { storePath: params.storePath, physicalPaths: params.physicalPaths },
-      { sessionKey: params.canonicalKey, aliases: [params.requestedKey], agentId },
+      {
+        sessionKey: params.canonicalKey,
+        aliases: params.requestedKey === params.canonicalKey ? undefined : [params.requestedKey],
+        agentId,
+      },
     );
     return findSessionControllerEntries(chat.sessionKey, chat);
   }
-  // SDK publication callbacks select by logical identity; core rows supply their exact store.
   return [
     ...new Set(
       [params.canonicalKey, params.requestedKey].flatMap((key) =>
@@ -161,6 +161,7 @@ export function resolveVisibleActiveSessionRunState(
     includeTerminalPersistence?: boolean;
   },
   matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext),
+  owners = findChatOwners(params),
 ): VisibleActiveSessionRunState {
   const { canonicalKey, requestedKey, defaultAgentId } = params;
   const sessionId = params.sessionId?.trim();
@@ -168,16 +169,25 @@ export function resolveVisibleActiveSessionRunState(
     params.agentId ??
     parseAgentSessionKey(canonicalKey)?.agentId ??
     parseAgentSessionKey(requestedKey)?.agentId;
-  const owners = new Set(findChatOwners(params));
+  const ownerRpcSources =
+    params.trackedActiveRuns !== undefined || owners.length === 0
+      ? undefined
+      : listRpcSourceEntriesForOwners(owners);
   const trackedRuns =
     params.trackedActiveRuns ??
-    collectTrackedActiveSessionRuns(params.includeTerminalPersistence, undefined, matchesGateway);
+    (ownerRpcSources && ownerRpcSources.length > 0
+      ? collectTrackedActiveSessionRuns(
+          params.includeTerminalPersistence,
+          ownerRpcSources,
+          matchesGateway,
+        )
+      : []);
   const runIds: string[] = [];
   let hasTerminalPersistence = false;
   let trackedRunning = false;
   let trackedQueued = false;
   for (const active of trackedRuns) {
-    if (!owners.has(active.owner)) {
+    if (!owners.includes(active.owner)) {
       continue;
     }
     if (active.terminalPersistence) {
@@ -226,8 +236,7 @@ export function resolveVisibleActiveSessionRunState(
     defaultAgentId: defaultAgentId || undefined,
     index: params.projectedAgentRunIndex,
   });
-  // The chat's own active turn, including native attempts without RPC metadata.
-  const localOperations = [...owners].flatMap((entry) =>
+  const localOperations = owners.flatMap((entry) =>
     entry.active &&
     matchesGateway(entry.active) &&
     entry.attachment?.projectSessionActive !== false &&
@@ -235,22 +244,21 @@ export function resolveVisibleActiveSessionRunState(
       ? [entry.active]
       : [],
   );
-  // RPC metadata is correlation for this very same logical owner, not another
-  // liveness vote. Include hidden/queued refs in representation, not visibility.
   const representedLocally =
     localOperations.length > 0 &&
-    (params.trackedRpcSourceRefs ?? listRpcSourceEntries().map(([, ref]) => ref)).some((ref) => {
+    (
+      params.trackedRpcSourceRefs ??
+      (ownerRpcSources ?? listRpcSourceEntriesForOwners(owners)).map(([, ref]) => ref)
+    ).some((ref) => {
       const operation = ref.input.claim?.operation;
       return operation !== undefined && localOperations.some((local) => local === operation);
     });
-  // Native attempts without RPC metadata still belong to one captured physical owner.
   const embeddedRunState =
     localOperations.length === 0 || representedLocally
       ? undefined
       : localOperations.every((operation) => operation.phase === "waiting_for_global_lane")
         ? "queued"
         : "running";
-  // Remote lifecycle/subagent facts remain separately attributed projections.
   const running =
     ((hasLiveSubagent || hasQueuedSubagent) && !subagentCapacityWait) ||
     trackedRunning ||
@@ -262,8 +270,6 @@ export function resolveVisibleActiveSessionRunState(
     runIds.length > 0 ||
     embeddedRunState === "queued" ||
     projectedRunState === "queued";
-  // Terminal persistence is history visibility, not operational run identity.
-  // Omit the exact set until the persisted terminal projection releases it.
   const identitiesComplete =
     projectedRunState !== "running" &&
     projectedRunState !== "queued" &&
@@ -284,7 +290,6 @@ export function resolveVisibleActiveSessionRunState(
   };
 }
 
-/** History cuts may retire waiting input; admitted producers and terminal writers still block. */
 export function createSessionMessageCutRunProjector(
   resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
 ) {
@@ -295,7 +300,6 @@ export function createSessionMessageCutRunProjector(
   );
 }
 
-/** Request-scoped index; candidate selection must not rescan all controllers per row. */
 export function createVisibleActiveSessionRunProjector(
   projectedAgentRunIndex = buildProjectedAgentRunIndex(),
   captured?: Iterable<readonly [string, RpcSourceRef]>,
@@ -305,72 +309,113 @@ export function createVisibleActiveSessionRunProjector(
   const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
   const trackedRpcSourceRefs: RpcSourceRef[] = [];
   const byOwner = new Map<SessionControllerEntry, TrackedActiveSessionRun[]>();
-  const candidateKeys = new Set([
-    ...projectedAgentRunIndex.ownerlessSessionKeys.keys(),
-    ...listActiveSessionRunKeys(),
-  ]);
-  const candidateIds = new Set([
-    ...projectedAgentRunIndex.ownerlessSessionIds.keys(),
-    ...listActiveSessionRunIds(),
-  ]);
-  for (const [source, candidates] of [
-    [projectedAgentRunIndex.sessionKeys, candidateKeys],
-    [projectedAgentRunIndex.sessionIds, candidateIds],
-  ] as const) {
-    for (const identity of source.keys()) {
-      candidates.add(identity.slice(identity.indexOf("\0") + 1));
+  const ownerRefsByOwner = new Map<SessionControllerEntry, RpcSourceRef[]>();
+  let allOwnersLoaded = captured !== undefined;
+  const populateAllOwners = (source?: Iterable<readonly [string, RpcSourceRef]>) => {
+    const refs: RpcSourceRef[] = [];
+    for (const run of collectTrackedActiveSessionRuns(false, source, matchesGateway, refs)) {
+      const runs = byOwner.get(run.owner) ?? [];
+      runs.push(run);
+      byOwner.set(run.owner, runs);
     }
+    for (const ref of refs) {
+      if (captured !== undefined) {
+        trackedRpcSourceRefs.push(ref);
+      } else {
+        const owner = ref.input.mailbox.owner;
+        const ownerRefs = ownerRefsByOwner.get(owner) ?? [];
+        ownerRefs.push(ref);
+        ownerRefsByOwner.set(owner, ownerRefs);
+      }
+    }
+    allOwnersLoaded = true;
+  };
+  if (captured !== undefined) {
+    populateAllOwners(captured);
   }
-  for (const run of collectTrackedActiveSessionRuns(
-    false,
-    captured,
-    matchesGateway,
-    trackedRpcSourceRefs,
-  )) {
-    const runs = byOwner.get(run.owner) ?? [];
-    runs.push(run);
-    byOwner.set(run.owner, runs);
-  }
+  const readOwnerState = (owner: SessionControllerEntry) => {
+    let runs = byOwner.get(owner);
+    if (runs !== undefined) {
+      return { runs, refs: ownerRefsByOwner.get(owner) ?? [] };
+    }
+    if (allOwnersLoaded) {
+      return { runs: [], refs: ownerRefsByOwner.get(owner) ?? [] };
+    }
+    const refs: RpcSourceRef[] = [];
+    const ownerSources = listRpcSourceEntriesForOwners([owner]);
+    runs =
+      ownerSources.length > 0
+        ? collectTrackedActiveSessionRuns(false, ownerSources, matchesGateway, refs)
+        : [];
+    byOwner.set(owner, runs);
+    ownerRefsByOwner.set(owner, refs);
+    return { runs, refs };
+  };
   const project: VisibleActiveSessionRunProjector = (params) => {
-    const sessionId = params.sessionId?.trim() ?? "";
     const owners = findChatOwners({ ...params, physicalPaths });
-    // Inventory excludes absent owners; positive matches retain canonical agent policy.
-    if (
-      !owners.some((owner) => byOwner.has(owner) || owner.active) &&
-      !candidateKeys.has(params.canonicalKey) &&
-      !candidateKeys.has(params.requestedKey) &&
-      !candidateIds.has(sessionId) &&
-      !getLatestLiveSubagentRunByChildSessionKey(
-        params.canonicalKey,
-        (run) => isSubagentRunLive(run) || isSubagentRunQueued(run),
-      )
-    ) {
-      return { active: false, runIds: [] };
+    let ownerRuns: TrackedActiveSessionRun[] = [];
+    let ownerRefs: RpcSourceRef[] | undefined =
+      captured !== undefined ? trackedRpcSourceRefs : undefined;
+    if (owners.length === 1) {
+      const state = readOwnerState(owners[0]!);
+      ownerRuns = state.runs;
+      if (captured === undefined) {
+        ownerRefs = state.refs;
+      }
+    } else if (owners.length > 1) {
+      const refs: RpcSourceRef[] = [];
+      for (const owner of owners) {
+        const state = readOwnerState(owner);
+        ownerRuns.push(...state.runs);
+        refs.push(...state.refs);
+      }
+      if (captured === undefined) {
+        ownerRefs = refs;
+      }
+    } else if (captured === undefined) {
+      ownerRefs = [];
     }
     return resolveVisibleActiveSessionRunState(
       {
         ...params,
-        resolveGatewayContext,
-        physicalPaths,
         projectedAgentRunIndex,
-        trackedRpcSourceRefs,
-        trackedActiveRuns: owners.flatMap((owner) => byOwner.get(owner) ?? []),
+        trackedRpcSourceRefs: ownerRefs,
+        trackedActiveRuns: ownerRuns,
       },
       matchesGateway,
+      owners,
     );
   };
+  let identities: Set<string> | undefined;
   const candidateSessionIdsOrKeys = (): ReadonlySet<string> => {
-    const identities = new Set([
-      ...candidateKeys,
-      ...candidateIds,
-      ...listActiveSubagentSessionKeys(),
-    ]);
-    for (const owner of byOwner.keys()) {
-      for (const alias of owner.aliases) {
-        identities.add(alias);
+    if (!identities) {
+      if (!allOwnersLoaded) {
+        byOwner.clear();
+        ownerRefsByOwner.clear();
+        populateAllOwners();
       }
+      identities = new Set([
+        ...projectedAgentRunIndex.ownerlessSessionKeys.keys(),
+        ...listActiveSessionRunKeys(),
+        ...projectedAgentRunIndex.ownerlessSessionIds.keys(),
+        ...listActiveSessionRunIds(),
+        ...listActiveSubagentSessionKeys(),
+      ]);
+      for (const source of [
+        projectedAgentRunIndex.sessionKeys,
+        projectedAgentRunIndex.sessionIds,
+      ]) {
+        for (const identity of source.keys()) {
+          identities.add(identity.slice(identity.indexOf("\0") + 1));
+        }
+      }
+      for (const owner of byOwner.keys()) {
+        for (const alias of owner.aliases) {
+          identities.add(alias);
+        }
+      }
+      identities.delete("");
     }
-    identities.delete("");
     return identities;
   };
   return Object.assign(project, { candidateSessionIdsOrKeys });

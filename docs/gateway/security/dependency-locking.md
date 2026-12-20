@@ -17,11 +17,13 @@ The trusted ClawHub and Vercel release toolchains are separate exceptions: `.git
 
 These projects do not inherit root pnpm overrides. The Vercel project uses approved, version-scoped npm overrides for vulnerable upstream pins; remove each override when its owning dependency accepts a fixed version. Lock audits cover resolved package identities, not code already bundled into upstream CLI artifacts.
 
+Both release-tool locks still pin tar 7.5.22, and `pnpm deps:vuln:gate` keeps recording the December 2026 tar advisories (CVE-2026-140252 and the related symlink, PAX, and NUL advisories) against them. Forcing tar 8.0.5 breaks the pinned Vercel CLI: `@mapbox/node-pre-gyp`, `@vercel/fun`, and `@vercel/container` use the version 7 streaming parser and the removed `sync: true` extract option. Neither lock ships in an OpenClaw package, but downstream scans of the release-tool locks still fail with those advisories until the pinned Vercel CLI and ClawHub CLI move to versions built on tar 8.
+
 ## Check dependency advisories
 
 Ordinary pull-request, push, and scheduled CI do not run the production dependency audit. The `security-fast` job runs it only for `workflow_dispatch` IDs beginning with `full-release-validation-` or `release-native-android-`. These release checks and the optional production audit pre-commit hook print audit findings and turn every audit failure into a warning with exit code 0, including unavailable or invalid advisory data. Dependency advisories never block CI, local commits, or release verification.
 
-The separate daily [Dependency Audit workflow](/ci/scheduled-workflows#dependency-audit) remains strict: findings, unavailable advisories, or invalid data can leave it red as a triage signal, but it is not a required PR check. Investigate that signal and follow up with a dependency bump on `main`. These zero-install checks query npm bulk advisory data for the product production graph, not upstream repository advisories. A passing result is limited to that source and graph; it does not establish that dependencies are unaffected by all known vulnerabilities.
+The separate daily [Dependency Audit workflow](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#dependency-audit) remains strict: findings, unavailable advisories, or invalid data can leave it red as a triage signal, but it is not a required PR check. Investigate that signal and follow up with a dependency bump on `main`. These zero-install checks query npm bulk advisory data for the product production graph, not upstream repository advisories. A passing result is limited to that source and graph; it does not establish that dependencies are unaffected by all known vulnerabilities.
 
 `pnpm deps:vuln:gate`, used by release dependency evidence, audits the target's product pnpm lock plus each release-tool lock whose package is present in that target. It checks npm advisory data and adds published security advisories from verified public GitHub repositories. Repository mappings come from the manifests for exact locked npm package versions, not a package's latest manifest. The gate verifies that each repository is public before requesting advisories with the explicit `state=published` filter. It does not scan private repositories or unpublished advisories.
 
@@ -57,9 +59,11 @@ Neither path publishes a lockfile:
 
 ### Archive compression
 
-OpenClaw imports the public `tar/raw` entry and bundles it so installed packages carry the same archive implementation as source builds. The pinned `minizlib` dependency is patched to let Node's zlib concatenate its output without temporarily replacing the global `Buffer.concat` function. This preserves gzip backup and artifact support in runtimes with read-only built-ins, and avoids a process-wide patch on Node and Bun.
+OpenClaw imports the public `tar/raw` entry and bundles it so installed packages carry the same archive implementation as source builds. tar 8 drives `node:zlib` directly and has no runtime dependencies, so the `tar` → `minizlib` dependency edge is gone. Keep tar runtime bundling.
 
-The `tar/raw` entry uses the separate `minizlib` dependency instead of the copy embedded in tar's default minified entry. This removes the need to patch tar's package manifest. Keep the `minizlib` patch and runtime bundling until an upstream release provides the same behavior.
+`minizlib` remains in development tooling through Sigstore's signing dependencies: `@sigstore/sign` → `make-fetch-happen` → `minipass-fetch` → `minizlib`. OpenClaw uses Sigstore for provenance verification, whose TUF client uses native `fetch` instead of that compression path. OpenClaw does not use the signing path and no longer patches `minizlib`.
+
+tar 8's create-side gzip keeps the portable output the templates rely on: the pack's `portable` option sets the gzip OS byte to `255` (unknown) and omits host-specific header fields, so template archives stay byte-identical across builds.
 
 ## Validate npm dependency graphs
 
@@ -87,4 +91,4 @@ The `node_modules` entries prove that the plugin carries its bundled runtime pay
 
 ## Related
 
-- [Release performance sweep](/reference/release-performance-sweep) - the May 2026 package-size, dependency, and shrinkwrap audit this policy came out of
+- [Release performance sweep](https://github.com/openclaw/openclaw/blob/main/contributing/reference/release-performance-sweep.md) - the May 2026 package-size, dependency, and shrinkwrap audit this policy came out of

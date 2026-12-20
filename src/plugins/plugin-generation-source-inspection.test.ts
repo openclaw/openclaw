@@ -52,7 +52,6 @@ it("inspects retained import.meta reads and assignments without evaluating depen
 });
 
 it("reports used URL assets but not discarded URL calculations", () => {
-  // Generated codec glue like this once made a model-change plugin reload capture the host build.
   const root = temp.make("plugin-inspection-discarded-url-");
   const codec = path.join(root, "codec.mjs");
   writeTree(root, {

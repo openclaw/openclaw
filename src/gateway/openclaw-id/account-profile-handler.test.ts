@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { readStoredClaw } from "./claw-store.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
+import { createOpenClawIdService } from "./service.js";
 
 const issuer = vi.hoisted(() => ({ nonce: "", invalidNonce: false }));
-// Inject only external issuer I/O: the PKCE owner, token validation and storage are real.
 vi.mock("./account-sign-in.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./account-sign-in.js")>();
   return {
@@ -127,6 +131,85 @@ it.each([undefined, false])(
     }
     for (const call of Object.values(service)) {
       expect(call).not.toHaveBeenCalled();
+    }
+  },
+);
+
+const setupTest = stateTest("id-local-sign-in");
+setupTest(
+  "binds v2 setup to the local connection that completed issuer sign-in",
+  async ({ state }) => {
+    issuer.invalidNonce = false;
+    const settings = {
+      enabled: true,
+      protocol: "v2" as const,
+      issuerUrl: "https://issuer.example.test",
+      clientId: "control-ui",
+      discoveryUrl: "https://discovery.example.test",
+      loaderDomain: "example.test",
+      relayUrl: "https://relay.example.test",
+    };
+    const service = createOpenClawIdService({
+      getConfig: () => settings,
+      getStateDir: () => state.stateDir,
+      getGatewayServer: () => undefined,
+      log: { warn: vi.fn(), info: vi.fn() },
+    });
+    const context = createContext([], () => ({ gateway: { openclawId: settings } }));
+    const local = new AbortController();
+    const call = async (
+      params: Record<string, unknown>,
+      connectionSignal = local.signal,
+      tunnel = false,
+    ) => {
+      const respond = vi.fn();
+      const method = "openclawId.authority";
+      await openclawIdHandlers[method]!({
+        req: { id: "local", type: "req", method, params },
+        params,
+        client: {
+          connect: gatewayConnect(["operator.admin"]),
+          connectionSignal,
+          internal: {
+            isLocalClient: true,
+            ...(tunnel ? { openclawIdPeerKey: `iroh:${"a".repeat(64)}` } : {}),
+          },
+        },
+        context: { ...context, openclawIdService: service },
+        isWebchatConnect: () => false,
+        respond,
+      });
+      return respond.mock.calls[0]!;
+    };
+    try {
+      const start = { action: "setup_key", hostname: "studio-abcde.example.test" };
+      expect((await call(start))[0]).toBe(false);
+      const [, pending] = await call({
+        action: "account_begin",
+        redirectUri: "http://127.0.0.1:18789/openclaw-id/callback",
+      });
+      issuer.nonce = new URL(pending.authorizationUrl).searchParams.get("nonce")!;
+      expect(
+        (
+          await call({
+            action: "account_complete",
+            state: pending.state,
+            code: "issuer-code",
+            account: { sub: "forged" },
+          })
+        )[0],
+      ).toBe(true);
+      expect(await readStoredClaw()).toBeUndefined();
+      expect((await call(start, new AbortController().signal))[0]).toBe(false);
+      expect((await call(start, local.signal, true))[0]).toBe(false);
+      expect(await call(start)).toMatchObject([
+        true,
+        { accountId: "acct-owner", hostname: start.hostname },
+      ]);
+      local.abort();
+      expect((await call(start))[0]).toBe(false);
+    } finally {
+      await service.stop();
     }
   },
 );

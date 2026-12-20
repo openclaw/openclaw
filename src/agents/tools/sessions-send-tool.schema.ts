@@ -2,14 +2,24 @@ import { Type } from "typebox";
 import { SESSION_LABEL_MAX_LENGTH } from "../../sessions/session-label.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
 
+export const SESSIONS_SEND_DESCRIPTION_MAX_LENGTH = 280;
+
 export const SessionsSendToolSchema = Type.Object({
   user: requesterProfileSchema({ defaultToTurnOwner: true }),
   sessionKey: Type.Optional(Type.String()),
   label: Type.Optional(Type.String({ minLength: 1, maxLength: SESSION_LABEL_MAX_LENGTH })),
   agentId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   message: Type.String(),
+  description: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: SESSIONS_SEND_DESCRIPTION_MAX_LENGTH,
+      pattern: "\\S",
+      description:
+        "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
+    }),
+  ),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
-  watch: Type.Optional(Type.Boolean()),
   mode: Type.Optional(
     Type.Union([
       Type.Literal("notify"),
@@ -17,6 +27,16 @@ export const SessionsSendToolSchema = Type.Object({
       Type.Literal("followup"),
       Type.Literal("resume"),
     ]),
+  ),
+});
+
+export const WorkerReviewSendSchema = Type.Object({
+  ...SessionsSendToolSchema.properties,
+  revisionOf: Type.Optional(
+    Type.String({
+      minLength: 1,
+      description: "Only for a revision request. Use the result ID supplied in this review.",
+    }),
   ),
 });
 
@@ -88,7 +108,6 @@ export const SessionsSendOutputSchema = Type.Union([
       ),
       sessionKey: Type.Optional(Type.String()),
       sentBeforeError: Type.Optional(Type.Literal(true)),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -99,7 +118,12 @@ export const SessionsSendOutputSchema = Type.Union([
       sessionKey: Type.String(),
       targetDisposition: Type.Union([Type.Literal("queued"), Type.Literal("steered")]),
       delivery: SessionsSendDeliverySchema,
-      watched: Type.Optional(Type.Boolean()),
+      replyWait: Type.Optional(
+        Type.Object(
+          { status: Type.Literal("unavailable"), reason: Type.String() },
+          { additionalProperties: false },
+        ),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -111,7 +135,6 @@ export const SessionsSendOutputSchema = Type.Union([
       sentBeforeError: Type.Literal(true),
       sessionKey: Type.String(),
       delivery: Type.Optional(SessionsSendDeliverySchema),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -121,7 +144,6 @@ export const SessionsSendOutputSchema = Type.Union([
       status: Type.Literal("no_reply"),
       sessionKey: Type.String(),
       message: Type.String(),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -134,7 +156,6 @@ export const SessionsSendOutputSchema = Type.Union([
       reply: Type.String(),
       replyTruncated: Type.Optional(Type.Literal(true)),
       note: Type.Optional(Type.String()),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),

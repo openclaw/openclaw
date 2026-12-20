@@ -37,7 +37,6 @@ function resolveConversationDeliveryTarget({
   if (!channel || !conversationId) {
     return undefined;
   }
-  // A partial hook result owns its missing fields; only null/undefined requests generic fallback.
   return (
     getChannelPlugin(normalizeChannelId(channel) ?? channel)?.messaging?.resolveDeliveryTarget?.({
       conversationId,
@@ -46,7 +45,6 @@ function resolveConversationDeliveryTarget({
   );
 }
 
-/** Formats a conversation id into a target, including a fallback for thread-only hook results. */
 export function formatConversationTarget(params: ConversationTargetParams): string | undefined {
   const normalized = normalizeConversationTargetParams(params);
   return (

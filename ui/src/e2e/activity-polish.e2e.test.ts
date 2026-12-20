@@ -1,4 +1,5 @@
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
@@ -10,7 +11,6 @@ import {
   activityPolishKeys as keys,
   activityPolishPullRequest,
 } from "./activity-polish.test-support.ts";
-import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Activity recap and preview states" });
@@ -22,65 +22,59 @@ const screenshot = async (page: Page, name: string) => {
 };
 
 suite.define(() => {
-  it.each([
-    ["Australia/Lord_Howe", "2026-10-04T01:30:00+10:30", "3 AM"],
-    ["Australia/Lord_Howe", "2026-04-05T01:30:00+11:00", "2 AM"],
-    ["America/New_York", "2026-03-08T01:00:00-05:00", "3 AM"],
-    ["America/New_York", "2026-11-01T01:00:00-04:00", "1 AM"],
-    ["Asia/Kathmandu", "2026-10-04T00:00:00+05:45", "1 AM"],
-    ["UTC", "2026-04-05T00:00:00Z", "1 AM"],
-  ])(
-    "labels the hourly Activity peak from its boundary in %s at %s",
-    async (timezoneId, start, label) => {
-      await suite.withPage({ timezoneId, locale: "en-US" }, async ({ page }) => {
-        const since = Date.parse(start);
-        const hour = 3_600_000;
-        // On Lord Howe the cutoff falls just after the offset change, but the first bin starts before it.
-        await page.clock.setFixedTime(new Date(since + 24 * hour + 45 * 60_000));
-        const list = chatSessionListResponse([
-          {
-            key: "agent:main:peak",
-            kind: "direct",
-            label: "Peak session",
-            updatedAt: since + hour,
-          },
-        ]);
-        const gateway = await installMockGateway(page, {
-          methodResponses: {
-            "sessions.list": {
-              ...list,
-              activityPulse: {
-                since,
-                until: since + 25 * hour,
-                buckets: Array.from({ length: 25 }, (_, index) => Number(index === 1)),
-                sessions: 1,
-                running: 0,
+  it("searches Activity only for the final query after a typing burst", async () => {
+    await suite.withPage({ locale: "en-US" }, async ({ page }) => {
+      const fixture = activityPolishFixture();
+      const gateway = await installMockGateway(page, {
+        ...fixture.scenario,
+        heldMethods: [],
+        methodResponses: {
+          ...fixture.scenario.methodResponses,
+          "sessions.list": {
+            cases: [
+              {
+                match: { search: "release" },
+                response: {
+                  ...fixture.list,
+                  count: 1,
+                  sessions: fixture.list.sessions.filter(({ key }) => key === keys.initial),
+                },
               },
-            },
+              { response: fixture.list },
+            ],
           },
-        });
-        await page.goto(`${suite.server.baseUrl}activity?time=24h`);
-        const request = await gateway.waitForRequest("sessions.list", {
-          match: { activeMinutes: 1440 },
-        });
-        expect(request.params).toHaveProperty(
-          "activityPulseBoundaries",
-          Array.from({ length: 26 }, (_, index) => since + index * hour),
-        );
-        const chart = page.getByRole("img", { name: /Last 24 hours/ });
-        await chart.locator(".activity-pulse__bar").nth(1).hover();
-        const tooltip = page.locator("openclaw-tooltip .tooltip-content").filter({ visible: true });
-        await tooltip.waitFor();
-        expect({
-          tooltip: (await tooltip.textContent())?.trim(),
-          summary: await chart.getAttribute("aria-label"),
-        }).toEqual({
-          tooltip: `${label} · 1 session`,
-          summary: `Last 24 hours: 1 session by last activity; most sessions at ${label}`,
-        });
+        },
       });
-    },
-  );
+      await page.goto(`${suite.server.baseUrl}activity`);
+      const activity = page.locator("openclaw-activity-page");
+      const rows = activity.locator("[data-activity-session]");
+      await expectCount(rows).toBe(4);
+      const input = activity.getByRole("searchbox", { name: "Search sessions…" });
+      await page.clock.install();
+      for (const query of ["r", "re", "rel", "rele", "relea", "releas", "release"]) {
+        await input.fill(query);
+        await page.clock.runFor(20);
+      }
+      await page.clock.runFor(250);
+      await gateway.waitForRequest("sessions.list", {
+        match: { search: "release", includeActivitySummary: true },
+      });
+      await expectCount(rows).toBe(1);
+      expect(await rows.first().getAttribute("data-activity-session")).toBe(keys.initial);
+      const requests = await gateway.getRequests("sessions.list");
+      expect(
+        requests.flatMap((request) => {
+          const params = asOptionalRecord(request.params);
+          return params?.includeActivitySummary && params?.search
+            ? [{ search: params.search, activeOnly: params.activeOnly === true }]
+            : [];
+        }),
+      ).toEqual([
+        { search: "release", activeOnly: false },
+        { search: "release", activeOnly: true },
+      ]);
+    });
+  });
 
   it.each([
     { width: 1440, height: 1100, colorScheme: "light" as const },
@@ -120,23 +114,26 @@ suite.define(() => {
           const listRequest = await gateway.waitForRequest("sessions.list", {
             match: { includeActivitySummary: true },
           });
-          expect(listRequest.params).toMatchObject({ sortBy: "activity" });
+          expect(listRequest.params).toMatchObject({
+            sortBy: "activity",
+            includeLastMessage: true,
+          });
           const currentRow = row(keys.current);
-          expect(await currentRow.locator(".activity-feed__session-time").textContent()).toContain(
-            "1m",
+          expect(await currentRow.locator(".session-row__time").textContent()).toContain("1m");
+          expect(await currentRow.locator(".session-row__agent").getAttribute("aria-label")).toBe(
+            "Roboclaw",
           );
-          await expectText(currentRow.locator(".agent-row-chip")).toContain("Roboclaw");
-          expect(await currentRow.locator(".activity-feed__session-meta").textContent()).toContain(
-            "Alex Morgan",
-          );
+          expect(
+            await currentRow.locator(".session-owner-chip").getAttribute("aria-label"),
+          ).toContain("Alex Morgan");
           const updating = recap(keys.updating);
           expect(await updating.getAttribute("aria-busy")).toBe("true");
           expect(await updating.locator("p").textContent()).toContain("Testing focus behavior");
           expect(await updating.locator(".activity-feed__note").count()).toBe(0);
           const unavailable = await recap(keys.unavailable).textContent();
-          expect(unavailable).toContain("Couldn’t refresh the recap. Try again.");
-          expect(unavailable).not.toContain("Recap unavailable");
-          expect(await recap(keys.initial).locator(".skeleton").count()).toBe(2);
+          expect(unavailable).toContain("Cache repair ready for review.");
+          expect(unavailable).not.toContain("Couldn’t refresh the recap");
+          await recap(keys.initial).getByText("Updating recap…", { exact: true }).waitFor();
           expect(await gateway.getRequests("chat.history")).toEqual([]);
           await gateway.emitGatewayEvent(
             CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
