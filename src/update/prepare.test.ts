@@ -13,6 +13,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import * as archives from "../infra/archive.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
@@ -757,6 +758,7 @@ if (args[0] === 'pack') {
       }
       const staging = path.join(root, "staging");
       await fs.mkdir(staging);
+      const reads = vi.spyOn(archives, "readArchiveEntry");
       const selected = await resolveTarget({
         kind: "package",
         channel: "stable",
@@ -766,7 +768,7 @@ if (args[0] === 'pack') {
       if (selected.kind !== "package" || !selected.archivePath) {
         throw new Error("Expected a package target with an owned archive");
       }
-      expect(selected).toEqual({
+      expect(selected).toMatchObject({
         kind: "package",
         spec: `file:${archive}`,
         archivePath: expect.any(String),
@@ -792,8 +794,7 @@ if (args[0] === 'pack') {
         '{"workspaces":["staging/*"],"scripts":{"postinstall":"echo x > outer-hook"}}',
       );
       const result = await preparePackage({
-        spec: selected.spec,
-        archivePath: selected.archivePath,
+        ...selected,
         staging,
         npm: [requireNodeTool("npm")],
         env: {
@@ -816,6 +817,7 @@ if (args[0] === 'pack') {
         node: runner,
         timeoutMs: 10_000,
       });
+      expect(reads).toHaveBeenCalledTimes(1);
       const outerChange = /^(?:node_modules|outer-hook|package-lock\.json)$/u;
       expect((await fs.readdir(root)).filter((name) => outerChange.test(name))).toEqual([]);
       if (engine === ">=999" && runtime === "node") {
@@ -847,6 +849,41 @@ if (args[0] === 'pack') {
       );
     },
   );
+
+  it("rejects a staged archive replaced after target selection even at the same version", async () => {
+    const packed = path.join(root, "packed", "package");
+    const staging = path.join(root, "staging");
+    await fs.mkdir(packed, { recursive: true });
+    await fs.mkdir(staging);
+    await fs.writeFile(
+      path.join(packed, "package.json"),
+      '{"name":"openclaw","version":"2026.11.21"}',
+    );
+    const pack = (file: string) =>
+      exec("tar", ["-czf", file, "-C", path.dirname(packed), "package"]);
+    const tag = path.join(root, "original.tgz");
+    await pack(tag);
+    const selected = await resolveTarget({ kind: "package", channel: "stable", tag, staging });
+    if (selected.kind !== "package" || !selected.archivePath) {
+      throw new Error("Expected a staged package");
+    }
+    await fs.writeFile(path.join(packed, "changed"), "replacement");
+    await pack(selected.archivePath);
+    const run = vi.spyOn(processExec, "runCommandWithTimeout");
+    const result = await preparePackage({
+      ...selected,
+      staging,
+      npm: [requireNodeTool("npm")],
+      node,
+      env: { HOME: root, PATH: process.env.PATH, npm_config_offline: "true" },
+      timeoutMs: 10_000,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      stderrTail: expect.stringContaining("archive changed"),
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["pack-destination"],

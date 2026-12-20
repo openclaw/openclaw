@@ -4,6 +4,7 @@ import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
+import { sha256File } from "../infra/directory-durability.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { applyNpmFreshnessBypassEnv } from "../infra/npm-install-env.js";
@@ -14,9 +15,28 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { checkNodeEngine, runsOnBun } from "./preflight.js";
 import type { PrepareResult } from "./prepare-git.js";
 
+type PackageManifest = {
+  name?: string;
+  version?: string;
+  engines?: { node?: string };
+  devDependencies?: unknown;
+  workspaces?: unknown;
+  scripts?: Record<string, string>;
+};
+
+export type StagedManifest = { digest: string; manifest: PackageManifest };
+
+export async function readPackageArchive(archivePath: string, stage = false) {
+  const digest = stage ? (await sha256File(archivePath)).digest : undefined;
+  const entry = await readArchiveEntry(archivePath, "package/package.json", { maxBytes: 1 << 20 });
+  const manifest: PackageManifest = JSON.parse(entry.toString("utf8"));
+  return { archivePath, manifest, staged: digest ? { digest, manifest } : undefined };
+}
+
 export async function preparePackage(params: {
   spec: string;
   archivePath?: string;
+  staged?: StagedManifest;
   staging: string;
   npm: string[];
   node: string;
@@ -93,18 +113,14 @@ export async function preparePackage(params: {
     } else {
       await inspectTarArchive(archive);
     }
-    const manifestBytes = await readArchiveEntry(archivePath, "package/package.json", {
-      maxBytes: 1024 * 1024,
-    });
+    const { staged } = params;
+    if (staged && (await sha256File(archivePath)).digest !== staged.digest) {
+      throw new Error("The staged package archive changed after target selection.");
+    }
+    const manifest = staged
+      ? structuredClone(staged.manifest)
+      : (await readPackageArchive(archivePath)).manifest;
     await params.onStep?.("pack", "completed");
-    const manifest: {
-      name?: string;
-      version?: string;
-      engines?: { node?: string };
-      devDependencies?: unknown;
-      workspaces?: unknown;
-      scripts?: Record<string, string>;
-    } = JSON.parse(manifestBytes.toString("utf8"));
     if (manifest.name !== "openclaw") {
       throw new Error("Prepared archive is not the openclaw package.");
     }
@@ -157,20 +173,12 @@ export async function preparePackage(params: {
       }
       const spec = `file:${path.resolve(archivePath)}`;
       const dependencies = { openclaw: spec };
-      await fs.writeFile(
-        path.join(prefix, "package.json"),
-        JSON.stringify({ private: true, dependencies, allowScripts: { [spec]: true } }),
-      );
-      await fs.writeFile(
-        path.join(prefix, "package-lock.json"),
-        JSON.stringify({
-          lockfileVersion: 3,
-          packages: {
-            "": { dependencies },
-            "node_modules/openclaw": { ...manifest, resolved: spec },
-          },
-        }),
-      );
+      const project = { private: true, dependencies, allowScripts: { [spec]: true } };
+      const release = { ...manifest, resolved: spec };
+      const packages = { "": { dependencies }, "node_modules/openclaw": release };
+      await fs.writeFile(path.join(prefix, "package.json"), JSON.stringify(project));
+      const lock = { lockfileVersion: 3, packages };
+      await fs.writeFile(path.join(prefix, "package-lock.json"), JSON.stringify(lock));
       await runNpm(
         [
           "install",

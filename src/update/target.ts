@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
-import { readArchiveEntry } from "../infra/archive.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
@@ -41,6 +40,7 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { resolveGitReleaseCheckout } from "./git-wrapper.js";
+import { readPackageArchive, type StagedManifest } from "./prepare-package.js";
 
 export type UpdateTarget = {
   version: string;
@@ -48,7 +48,7 @@ export type UpdateTarget = {
   schemaVersions?: OpenClawSchemaVersions;
 } & (
   | { kind: "git"; checkout: string; sha: string; replayedRoot?: string }
-  | { kind: "package"; spec: string; archivePath?: string }
+  | { kind: "package"; spec: string; archivePath?: string; staged?: StagedManifest }
 );
 
 export function localGitCommit(opts: { sha?: string }) {
@@ -189,13 +189,7 @@ export async function resolveTarget(params: {
       } else if (spec.startsWith(".") || path.isAbsolute(spec)) {
         spec = path.resolve(spec);
       }
-      type Manifest = { name?: string; version?: string; engines?: { node?: string } };
-      const read = async (archivePath: string) => {
-        const entry = await readArchiveEntry(archivePath, "package/package.json", {
-          maxBytes: 1 << 20,
-        });
-        return { archivePath, manifest: JSON.parse(entry.toString("utf8")) as Manifest }; // SAFETY: name/version are checked below.
-      };
+      const read = (file: string) => readPackageArchive(file, Boolean(params.staging));
       const readTarget = async (cwd: string): Promise<UpdateTarget> => {
         const local = spec.replace(/^file:/u, "");
         const staged = path.join(cwd, "openclaw.tgz");
@@ -225,7 +219,7 @@ export async function resolveTarget(params: {
         return {
           kind: "package",
           spec,
-          ...(params.staging ? { archivePath } : {}),
+          ...(params.staging ? { archivePath, staged: archive.staged } : {}),
           version: manifest.version,
           engines: manifest.engines ?? {},
           schemaVersions: parsePackageOpenClawSchemaVersions(manifest),

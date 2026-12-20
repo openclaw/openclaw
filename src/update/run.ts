@@ -463,20 +463,13 @@ export async function prepareUpdate(params: {
         }
       }
       const build = { staging: staging.path, node, env, timeoutMs: remainingMs(), onStep };
+      const nodeEngine = target.engines?.node;
       const prepared: PrepareResult =
         target.kind === "git"
-          ? await prepareGit({
-              ...build,
-              checkout: target.checkout,
-              runningRoot,
-              sha: target.sha,
-              replayedRoot: target.replayedRoot,
-              nodeEngine: target.engines?.node,
-            })
+          ? await prepareGit({ ...target, ...build, runningRoot, nodeEngine })
           : await preparePackage({
+              ...target,
               ...build,
-              spec: target.spec,
-              archivePath: target.archivePath,
               npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {
