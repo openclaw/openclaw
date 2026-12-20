@@ -1,7 +1,7 @@
 import "./browser-tool.test-support.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createBrowserTool } from "./browser-tool.js";
 import { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
+import { createBrowserTool } from "./browser-tool.js";
 
 const {
   browserActionsMocks,
