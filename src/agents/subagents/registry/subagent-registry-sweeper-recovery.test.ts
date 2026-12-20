@@ -572,6 +572,8 @@ describe("subagent registry cleanup scheduling", () => {
           },
           timeoutMs: 10_000,
           assertDispatchCurrent: expect.any(Function),
+          prepareDispatchCurrent: expect.any(Function),
+          onDispatch: expect.any(Function),
         });
       }
       expect(runs.has(entry.runId)).toBe(false);

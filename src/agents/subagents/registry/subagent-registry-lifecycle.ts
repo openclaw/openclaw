@@ -389,7 +389,8 @@ export class SubagentLifecycleController {
     return (
       this.terminalEffectUsers.has(identity) ||
       this.cleanupReservations.has(identity) ||
-      this.activeCleanupAttempts.has(identity)
+      this.activeCleanupAttempts.has(identity) ||
+      this.scheduledResumeTimers.has(identity)
     );
   };
   isCleanupOwnerCurrent = (entry: SubagentRunRecord): boolean => {

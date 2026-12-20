@@ -39,6 +39,8 @@ type CompletionRuntime = ReturnType<typeof createSubagentRegistryCompletionRunti
 
 export function createSubagentRegistrySweeper(params: {
   runs: Map<string, SubagentRunRecord>;
+  isTerminalTailActive: SubagentLifecycleController["isTerminalTailActive"];
+  countPendingDescendantRuns: SubagentLifecycleController["options"]["countPendingDescendantRuns"];
   clearPendingLifecycleError: (runId: string) => void;
   sweepPendingLifecycle: (now: number) => void;
   completeSubagentRunWithRecovery: CompletionRuntime["completeSubagentRunWithRecovery"];

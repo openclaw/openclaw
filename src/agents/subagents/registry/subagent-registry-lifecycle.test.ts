@@ -1122,11 +1122,18 @@ describe("subagent registry lifecycle hardening", () => {
     }
   });
 
-  it.each([true, false])(
-    "retires a pending history retry when Stop cancels its requester reply (wake=%s)",
-    async (withWake) => {
+  it.each([
+    { withWake: true, cleanup: "keep", pendingDescendants: 0 },
+    { withWake: false, cleanup: "keep", pendingDescendants: 0 },
+    { withWake: false, cleanup: "delete", pendingDescendants: 0 },
+    { withWake: false, cleanup: "delete", pendingDescendants: 1 },
+  ] as const)(
+    "retires a pending history retry when Stop cancels its requester reply (wake=$withWake, cleanup=$cleanup, descendants=$pendingDescendants)",
+    async ({ withWake, cleanup, pendingDescendants }) => {
       vi.useFakeTimers();
       const entry = createRunEntry({
+        cleanup,
+        childSessionIdentity,
         endedAt: Date.now() - 1_000,
         expectsCompletionMessage: true,
         requesterTurnRunId: "requester-turn",
@@ -1140,15 +1147,24 @@ describe("subagent registry lifecycle hardening", () => {
       });
       const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
       settle.mockResolvedValueOnce("requesterBusy");
+      const runs = new Map([[entry.runId, entry]]);
+      let pending = 0;
       const controller = createLifecycleController({
         entry,
-        runs: new Map([[entry.runId, entry]]),
+        runs,
+        countPendingDescendantRuns: async () => pending,
+        resumeSubagentRun: (runId) => {
+          const current = runs.get(runId);
+          if (current) {
+            controller.startSubagentAnnounceCleanupFlow(current);
+          }
+        },
         runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
       });
+      const join = observeRootWork();
       try {
-        const join = observeRootWork();
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-        await join();
+        await join(true);
         expect(settle).toHaveBeenCalledOnce();
         const completion = structuredClone(readLifecycleRun(entry).completion);
         expect(
@@ -1157,19 +1173,42 @@ describe("subagent registry lifecycle hardening", () => {
             retirePendingDelivery: true,
           }),
         ).toBe(true);
+        pending = pendingDescendants;
         await vi.advanceTimersByTimeAsync(1_000);
+        await join(true);
+        if (pending) {
+          expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+          pending = 0;
+          await vi.advanceTimersByTimeAsync(1_000);
+          await join(true);
+        }
+        expect(gatewayMocks.callGateway).toHaveBeenCalledTimes(cleanup === "delete" ? 1 : 0);
         expect(settle).toHaveBeenCalledOnce();
-        expect(readLifecycleRun(entry).delivery?.status).toBe("not_required");
-        expect(readLifecycleRun(entry).completion).toEqual(completion);
-        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        if (cleanup === "delete") {
+          expect(runs.has(entry.runId)).toBe(false);
+          expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
+            expect.objectContaining({
+              method: "sessions.delete",
+              params: expect.objectContaining({
+                expectedSessionId: childSessionIdentity.sessionId,
+              }),
+            }),
+          );
+        } else {
+          expect(readLifecycleRun(entry).delivery?.status).toBe("not_required");
+          expect(readLifecycleRun(entry).completion).toEqual(completion);
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        }
         expect(
-          await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
+          await controller.retireSubagentObligations(runs.get(entry.runId) ?? entry, () => {}, {
             requesterNotified: true,
             retirePendingDelivery: true,
           }),
         ).toBe(false);
       } finally {
         controller.clearRuntimeState();
+        await join();
         vi.useRealTimers();
       }
     },

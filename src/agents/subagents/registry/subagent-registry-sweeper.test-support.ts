@@ -97,6 +97,8 @@ export function createSubagentSweeperHarness(
           requesterSessionKey,
     );
   const sweeper = createSubagentRegistrySweeper({
+    isTerminalTailActive: () => false,
+    countPendingDescendantRuns: async () => 0,
     ...callbacks,
     runs,
     clearPendingLifecycleError: vi.fn(),

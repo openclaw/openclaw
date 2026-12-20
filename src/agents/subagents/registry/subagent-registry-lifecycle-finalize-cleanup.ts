@@ -35,6 +35,7 @@ import {
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
+import { createSubagentChildSessionCleanup } from "./subagent-registry-lifecycle-session-cleanup.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -428,6 +429,18 @@ async function finishSubagentCleanup(
 ): Promise<void> {
   const { cleanup, cleanupGeneration, stateContext, isCurrent } = args;
   let entry = args.entry;
+  if (cleanup === "delete" && isSubagentDeliveryClosed(entry)) {
+    const childSessionCleanup = createSubagentChildSessionCleanup(
+      context,
+      entry,
+      cleanupGeneration,
+      stateContext,
+    );
+    if (!(await childSessionCleanup.cleanupChildSession())) {
+      return;
+    }
+    entry = getCurrentSubagentRunOwner(context.options.runs, entry) ?? entry;
+  }
   const sessionEffectsCurrent = () => isCurrent() && context.sessionEffectsHostCurrent(entry);
   if (shouldRemoveSubagentAttachments(entry, cleanup) && sessionEffectsCurrent()) {
     await safeRemoveAttachmentsDir(entry, sessionEffectsCurrent);

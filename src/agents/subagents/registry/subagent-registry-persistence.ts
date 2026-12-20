@@ -539,6 +539,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
       ? await options.commit(planned, authority)
       : await commitRows(planned, context, authority, runs);
     try {
+      authority.assertDatabase();
       const postimages = committed.postimages ?? new Map<string, SubagentRunRecord | null>();
       bindPostimages(postimages, true);
       const failures: unknown[] = [];

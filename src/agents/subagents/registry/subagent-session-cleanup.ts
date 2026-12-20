@@ -9,9 +9,23 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
+import { buildSubagentSessionListReadIndex } from "./subagent-registry-read.js";
+
+export function isSubagentSessionIdleForCleanup(params: {
+  sessionId: string;
+  childSessionKey: string;
+}): boolean {
+  return (
+    !isSessionRunActive(params.sessionId) &&
+    buildSubagentSessionListReadIndex(Date.now(), [
+      params.childSessionKey,
+    ]).countPendingDescendantRuns(params.childSessionKey) === 0
+  );
+}
 
 export const loadSubagentSessionCleanupRuntime = createLazyRuntimeModule(
   () => import("../../../gateway/server-methods/sessions-delete.js"),

@@ -43,6 +43,7 @@ import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
 } from "./subagent-control-native.test-support.js";
+import * as registryHelpers from "./subagent-registry-helpers.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
@@ -64,6 +65,7 @@ import { testing } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
+vi.mock("./subagent-registry-helpers.js", { spy: true });
 vi.mock("./subagent-registry-read-cache.js", { spy: true });
 vi.mock("../../../plugins/hook-runner-global.js", { spy: true });
 type AgentTurnService = ReturnType<
@@ -645,6 +647,87 @@ it.each([
       await fixture.settle();
       await closeOpenClawStateDatabaseAsync();
       await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    }
+  },
+);
+
+it.each(["idle", "active child", "pending descendant"] as const)(
+  "archives a live run after cleanup retries exhaust (%s)",
+  async (mode) => {
+    vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
+    const run = await registerCompletion("exhausted-cleanup", {
+      cleanup: "delete",
+      expectsCompletionMessage: false,
+    });
+    let failing = true;
+    let failures = 0;
+    let deletions = 0;
+    const gateway = fixture.gateway.getMockImplementation()!;
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method !== "sessions.delete") {
+        return gateway(request);
+      }
+      await request.prepareDispatchCurrent?.();
+      request.assertDispatchCurrent?.();
+      if (asOptionalRecord(request.params)?.key === run.childSessionKey) {
+        if (failing) {
+          failures += 1;
+          throw new Error("temporary child deletion failure");
+        }
+        deletions += 1;
+      }
+      return {};
+    });
+    let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
+    let descendant: Awaited<ReturnType<typeof registerCompletion>> | undefined;
+    try {
+      completeRegistered(run);
+      await vi.waitFor(() => expect(failures).toBe(4), { timeout: 20_000 });
+      await fixture.settle();
+      expect(currentRun(run.runId)?.cleanupHandled).toBe(false);
+      expect(currentRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
+      expect(subagentRuns.isCompletionAuthorityRetired(currentRun(run.runId)!)).toBe(false);
+      failing = false;
+      if (mode === "active child") {
+        activeChild = createEmbeddedRunHandle();
+        attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+      } else if (mode === "pending descendant") {
+        descendant = await registerCompletion("exhausted-cleanup-descendant", {
+          requesterSessionKey: run.childSessionKey,
+          expectsCompletionMessage: false,
+        });
+      }
+      await updateRun(run.runId, (entry) => {
+        entry.archiveAtMs = Date.now() - 1;
+      });
+      await testing.sweepOnceForTests();
+      await fixture.settle();
+      if (mode !== "idle") {
+        expect(deletions).toBe(0);
+        expect(storedAnnouncement(run.runId)).toBeDefined();
+        if (activeChild) {
+          await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+          activeChild = undefined;
+        }
+        if (descendant) {
+          completeRegistered(descendant);
+          descendant = undefined;
+          await fixture.settle();
+        }
+        await testing.sweepOnceForTests();
+        await fixture.settle();
+      }
+      expect(deletions).toBe(1);
+      expect(currentRun(run.runId)).toBeUndefined();
+      expect(storedAnnouncement(run.runId)).toBeUndefined();
+    } finally {
+      if (activeChild) {
+        await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+      }
+      if (descendant) {
+        completeRegistered(descendant);
+      }
+      await fixture.settle();
     }
   },
 );

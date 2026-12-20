@@ -48,7 +48,9 @@ import {
   holdSessionControllerSourceWithdrawal,
   beginSessionControllerSourceInjection,
 } from "../../../sessions/session-controller.mailbox.js";
+import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { setTestEnvValue } from "../../../test-utils/env.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   createSubagentRunRecord,
@@ -758,6 +760,97 @@ describe("killSubagentRunAdmin", () => {
       }
       retireSessionControllerInput(input);
       await input.settlement.promise;
+    }
+  });
+
+  it("holds requester withdrawal when the state source changes after commit", async () => {
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("withdrawal-source-change", {
+      ...adminOwner,
+      endedAt,
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "completed", capturedAt: endedAt },
+      delivery: { status: "pending" },
+    });
+    const source = captureOpenClawStateWorkerContext();
+    const replacementDir = path.join(fixture.stateDir, "replacement-state");
+    openOpenClawStateDatabase({
+      path: path.join(replacementDir, path.basename(source.admission.databasePath)),
+    });
+    let switched = false;
+    fixture.worker.mockImplementation(async (context, operation, options) => {
+      let retirementCommitted = false;
+      const result = await runSubagentStateWorkerOperation(
+        context,
+        (scope) =>
+          operation({
+            ...scope,
+            execute: async (command, executeOptions) => {
+              const value = await scope.execute(command, executeOptions);
+              if (
+                isSubagentRegistryWriteCommand(command) &&
+                command.input.values.some((row) => row.run_id === run.runId)
+              ) {
+                retirementCommitted = true;
+              }
+              return value;
+            },
+          }),
+        options,
+      );
+      if (retirementCommitted && !switched) {
+        switched = true;
+        setTestEnvValue("OPENCLAW_STATE_DIR", replacementDir);
+      }
+      return result;
+    });
+    let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
+    const cancel = vi.fn();
+    const retire = subagentRegistry.retireSubagentObligations;
+    using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
+    retirement.mockImplementation((...args) => {
+      const pending = retire(...args);
+      input = reserveSessionControllerSource(run.requesterSessionKey, {
+        sourceTurnId: subagentCompletionSourceId(run),
+        policy: { mode: "followup" },
+        adapter: { cancel },
+        target: captureSessionTarget({
+          storeScope: run.requesterStorePath ?? storePath,
+          physicalStorePath: run.requesterStorePath,
+          sessionKey: run.requesterSessionKey,
+          agentId: run.requesterAgentId ?? "main",
+          incarnation: "withdrawal-recovery",
+        }),
+      });
+      return pending;
+    });
+    try {
+      await expect(
+        adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+      ).rejects.toThrow("original database");
+      expect(switched).toBe(true);
+      expect(input).toBeDefined();
+      expect(input!.withdrawalHolds).toBe(1);
+      expect(input!.abortSignal.aborted).toBe(false);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+      setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+      fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      expect(input!.withdrawalHolds).toBe(0);
+      expect(input!.abortSignal.aborted).toBe(true);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+    } finally {
+      setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+      fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      if (input) {
+        retireSessionControllerInput(input);
+        await input.settlement.promise;
+      }
     }
   });
 

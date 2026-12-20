@@ -144,6 +144,9 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
     async sweep() {
       const sweeper = createSubagentRegistrySweeper({
         runs: subagentRuns,
+        isTerminalTailActive: controller.isTerminalTailActive,
+        countPendingDescendantRuns: (...args) =>
+          controller.options.countPendingDescendantRuns(...args),
         clearPendingLifecycleError: vi.fn(),
         sweepPendingLifecycle: vi.fn(),
         completeSubagentRunWithRecovery: vi.fn(),
