@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { loadGatewayTlsServerRuntime } from "../infra/tls/gateway.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeForLogger } from "../logging/subsystem.js";
@@ -324,7 +325,7 @@ export async function prepareGatewayKernelState(params: {
     uniqueStrings([
       ...nextBaseGatewayMethods,
       ...listStartupChannelGatewayMethods(registry),
-    ]).filter((method) => isGatewayMethodAvailable(method, methodServices));
+    ]).filter((method) => isGatewayMethodAvailable(method, gatewaySubsystems, methodServices));
   const runtimeConfig = await startupTrace.measure("runtime.config", async () => {
     const { resolveGatewayRuntimeConfig } = await import("./server-runtime-config.js");
     return resolveGatewayRuntimeConfig({
