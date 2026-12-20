@@ -5,7 +5,10 @@ import {
   trackSessionBrowserTab,
   untrackSessionBrowserTab,
 } from "./session-tab-registry.js";
-import { installSessionTabRegistrySqliteHarness } from "./session-tab-registry.sqlite.test-harness.js";
+import {
+  clearProcessLocalTabState,
+  installSessionTabRegistrySqliteHarness,
+} from "./session-tab-registry.sqlite.test-harness.js";
 import { durableOwnership } from "./session-tab-registry.sqlite.test-helpers.js";
 
 const route = { kind: "browser-control" as const, baseUrl: "http://127.0.0.1:19001" };
@@ -108,7 +111,7 @@ describe("latestSessionBrowserTabTargetId", () => {
     ).resolves.toBe("A-NATIVE");
   });
 
-  it("orders durable tabs by cold activity recorded before a restart", async () => {
+  it("orders durable tabs by the touch recorded before a restart, with process-local state cleared", async () => {
     const durableRoute = { kind: "browser-control" as const };
     for (const [targetId, now] of [
       ["A-OLD", 1_000],
@@ -130,6 +133,7 @@ describe("latestSessionBrowserTabTargetId", () => {
       profile,
       now: 5_000,
     });
+    clearProcessLocalTabState();
 
     await expect(
       latestSessionBrowserTabTargetId({
