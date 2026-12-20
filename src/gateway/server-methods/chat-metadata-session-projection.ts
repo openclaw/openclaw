@@ -88,7 +88,14 @@ export function readPreparedChatMetadata(
   const projected = metadata.models
     ? {
         ...metadata,
-        models: projectSessionModelCatalog(readParams, metadata.models, config, runtimeOwnership),
+        models: projectSessionModelCatalog(
+          readParams,
+          metadata.modelSelectionPolicy?.restricted
+            ? retainSessionModelChoice(metadata.models, readParams)
+            : metadata.models,
+          config,
+          runtimeOwnership,
+        ),
       }
     : metadata;
   if (!readParams.sessionKey) {
@@ -343,6 +350,22 @@ export function resolveRequiredWorkerInferenceProfileId(
     workerInferenceMetadata({ providerId: profile.provider, profileSnapshot: profile }).inference
     ? required
     : undefined;
+}
+
+export function retainSessionModelChoice(
+  rows: ModelChoice[],
+  session: Pick<ChatMetadataReadParams, "sessionEntry" | "turnModel"> | undefined,
+): ModelChoice[] {
+  const turn = session?.turnModel;
+  if (
+    !turn ||
+    turn.unsupportedChat ||
+    (!turn.inherited && (turn.replacedOverride || !session.sessionEntry?.modelOverride)) ||
+    rows.some((row) => row.provider === turn.provider && row.id === turn.model)
+  ) {
+    return rows;
+  }
+  return [...rows, { provider: turn.provider, id: turn.model, name: turn.model, available: false }];
 }
 
 export function projectSessionModelCatalog(

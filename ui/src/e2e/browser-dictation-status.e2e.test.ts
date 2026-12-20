@@ -519,6 +519,56 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );
+  it.each(["missing", "retry"] as const)(
+    "does not borrow audio for an agent-only %s selection",
+    (kind) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const missing = kind === "missing";
+        const { gateway } = await openDictation(page, {
+          ...recordingScenario,
+          agentModel: missing ? "custom/blocked" : "custom/voice",
+          sessions: recordingScenario.sessions.map((row) => ({
+            ...row,
+            model: missing ? "removed" : "voice",
+            modelProvider: missing ? "demo" : "custom",
+            modelOverrideSource: missing ? "user" : null,
+          })),
+          methodResponses: {
+            "models.list": {
+              models: [
+                ...recordingScenario.models,
+                missing
+                  ? { id: "removed", name: "removed", provider: "demo", available: false }
+                  : runtimeModel("voice", "custom", "Blocked voice", [], {
+                      input: ["text", "audio"],
+                      manualSelectionAllowed: false,
+                    }),
+              ],
+              modelSelectionPolicy: {
+                restricted: true,
+                defaultModel: missing ? "demo/voice" : null,
+              },
+            },
+          },
+        });
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Dictation");
+        if (missing) {
+          await expect
+            .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+            .toContain("removed");
+        } else {
+          await page
+            .getByText("Choose a model", { exact: true })
+            .first()
+            .waitFor({ timeout: 5000 });
+        }
+        await mic.click();
+        await gateway.waitForRequest("talk.session.create");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      }),
+  );
   it("keeps dictation for an allowed missing pin until the operator denies it", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway } = await openDictation(page, {

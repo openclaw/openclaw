@@ -231,7 +231,7 @@ export function resolveSessionSelectedModelRef(
         ...channel,
         probeFallback: stored,
         replacedOverride: true,
-        storedOverrideSource: "session",
+        storedOverrideSource: null,
       };
     }
   }

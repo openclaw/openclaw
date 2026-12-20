@@ -6,7 +6,6 @@ import type {
   ModelsListResult,
   ModelChoice,
 } from "../../packages/gateway-protocol/src/index.js";
-import type { ModelsListParams } from "../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import { isDefaultAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
@@ -47,7 +46,10 @@ import type {
   ChatMetadataResult,
   ChatMetadataReadParams,
 } from "./server-methods/chat-metadata-contract.js";
-import { resolveSessionCatalogRuntime } from "./server-methods/chat-metadata-session-projection.js";
+import {
+  resolveSessionCatalogRuntime,
+  retainSessionModelChoice,
+} from "./server-methods/chat-metadata-session-projection.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { projectModelFastModeCatalog } from "./session-fast-mode-presentation.js";
 import { getSessionDefaults } from "./session-utils-model.js";
@@ -544,23 +546,8 @@ export function prepareOperatorModelPolicyPresentation(params: {
               provider: defaultModel.provider,
             })
           : undefined;
-      const sessionModels = (rows: ModelChoice[], includeSelection: boolean) => {
+      const sessionModels = (rows: ModelChoice[]) => {
         const visible = filterModels(rows);
-        if (
-          includeSelection &&
-          saved &&
-          !savedModelDenied &&
-          !session?.turnModel?.unsupportedChat &&
-          (sessionEntry?.modelOverride || session?.turnModel?.inherited) &&
-          !visible.some((row) => row.provider === saved.provider && row.id === saved.model)
-        ) {
-          visible.push({
-            provider: saved.provider,
-            id: saved.model,
-            name: saved.model,
-            available: false,
-          });
-        }
         if (!defaultModel || !runtime || isDefaultAgentRuntimeId(runtime)) {
           return visible;
         }
@@ -606,19 +593,13 @@ export function prepareOperatorModelPolicyPresentation(params: {
       };
       return {
         resolveAllowedModel,
-        catalog(
-          result: ModelsListResult,
-          request?: Pick<ModelsListParams, "view" | "provider">,
-        ): ModelsListResult {
+        catalog(result: ModelsListResult): ModelsListResult {
           const { utilityModel: selectedUtilityModel, ...catalogResult } = result;
           const visibleUtilitySelection =
             !selectedUtilityModel?.modelRef || allowedReference(selectedUtilityModel.modelRef)
               ? projectUtilitySelection(result)
               : undefined;
-          const models = sessionModels(
-            result.models,
-            request?.view === "configured" && !request.provider,
-          );
+          const models = sessionModels(result.models);
           const decisionModels = result.decisionModels && filterModels(result.decisionModels);
           const utilityModel = result.defaultModels?.automaticUtilityModel
             ? allowedReference(result.defaultModels.automaticUtilityModel)
@@ -679,7 +660,15 @@ export function prepareOperatorModelPolicyPresentation(params: {
         metadata(result: ChatMetadataResult): ChatMetadataResult {
           return {
             ...result,
-            ...(result.models ? { models: sessionModels(result.models, true) } : {}),
+            ...(result.models
+              ? {
+                  models: sessionModels(
+                    savedModelDenied || result.modelSelectionPolicy?.restricted
+                      ? result.models
+                      : retainSessionModelChoice(result.models, session),
+                  ),
+                }
+              : {}),
             modelSelectionPolicy,
           };
         },

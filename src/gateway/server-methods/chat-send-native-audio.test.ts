@@ -1180,27 +1180,35 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "admits a recording on the replacement only when the missing pin is denied (permitted: %s)",
-  async (permitted) => {
+it.each([
+  { permitted: true, operator: true },
+  { permitted: false, operator: true },
+  { permitted: true, operator: false },
+])(
+  "admits a recording on the replacement only when the missing pin is denied (permitted: $permitted, operator: $operator)",
+  async ({ permitted, operator }) => {
     await withOpenClawTestState({ label: "missing-recording" }, async (state) => {
       const cfg = enabledConfig(state, { mode: "off" });
       cfg.agents = {
         ...cfg.agents,
         defaults: {
           ...cfg.agents?.defaults,
-          model: "fixture/voice",
+          model: operator
+            ? "fixture/voice"
+            : { primary: "custom/blocked", fallbacks: ["fixture/voice"] },
           modelPolicy: { allow: ["fixture/*"] },
         },
       };
-      const operatorAuthority = createTestOperatorAuthority({
-        profileId: "operator",
-        scopes: ["operator.write"],
-        modelPolicy: prepareOperatorModelPolicy({
-          cfg,
-          policy: { allow: ["fixture/voice", ...(permitted ? ["fixture/removed"] : [])] },
-        }),
-      });
+      const operatorAuthority = operator
+        ? createTestOperatorAuthority({
+            profileId: "operator",
+            scopes: ["operator.write"],
+            modelPolicy: prepareOperatorModelPolicy({
+              cfg,
+              policy: { allow: ["fixture/voice", ...(permitted ? ["fixture/removed"] : [])] },
+            }),
+          })
+        : undefined;
       const entry = makeEntry({
         providerOverride: "fixture",
         modelOverride: "removed",
@@ -1652,6 +1660,146 @@ it.each(["voice", "plain"])(
         expect(result.ok).toBe(expected === "voice");
         expect(entry.modelOverride).toBe("removed");
       }
+    });
+  },
+);
+
+it.each([false, true])(
+  "applies current agent policy to a due primary retry (fallback enabled: %s)",
+  async (enabled) => {
+    await withOpenClawTestState({ label: "retry-policy" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: { primary: "custom/voice", fallbacks: enabled ? ["remote/plain"] : [] },
+          modelPolicy: { allow: ["remote/*"] },
+        },
+      };
+      const sessionKey = `agent:main:retry-policy-${enabled}`;
+      const entry = makeEntry({
+        providerOverride: "remote",
+        modelOverride: "plain",
+        modelOverrideSource: "auto",
+        modelOverrideFallbackOriginProvider: "custom",
+        modelOverrideFallbackOriginModel: "voice",
+      });
+      const entries = [
+        {
+          provider: "custom",
+          id: "voice",
+          name: "Voice",
+          api: "openai-responses" as const,
+          baseUrl: "https://custom.invalid/v1",
+          input: ["text" as const, "audio" as const],
+        },
+        {
+          provider: "remote",
+          id: "plain",
+          name: "Plain",
+          api: "openai-responses" as const,
+          baseUrl: "https://remote.invalid/v1",
+          input: ["text" as const],
+        },
+      ];
+      const preparedModelCatalog = { entries, routeVariants: entries };
+      const copy = { ...entry };
+      const session = {
+        sessionKey,
+        sessionEntry: copy,
+        sessionStore: { [sessionKey]: copy },
+        primaryProvider: "custom",
+        primaryModel: "voice",
+        preparedModelCatalog,
+      };
+      const reply = createInitialState(cfg, "custom", "voice", {
+        ...session,
+        skipStoredModelOverride: true,
+      });
+      if (enabled) {
+        await expect(reply).resolves.toMatchObject({ provider: "remote", model: "plain" });
+      } else {
+        await expect(reply).rejects.toThrow(/model fallback is disabled/);
+      }
+      const turn = await resolveGatewaySessionTurnModelRef({
+        cfg,
+        agentId: "main",
+        sessionKey,
+        entry,
+        catalog: preparedModelCatalog,
+      });
+      expect(turn?.probeFallback).toEqual({ provider: "remote", model: "plain" });
+      const row = buildGatewaySessionRow({
+        cfg,
+        agentId: "main",
+        key: sessionKey,
+        entry,
+        store: { [sessionKey]: entry },
+        storePath: "",
+        skipTranscriptUsageFallback: true,
+        lightweightListRow: true,
+      });
+      expect.soft(row.modelOverrideSource).toBeNull();
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: entries,
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "custom:key": { type: "api_key", provider: "custom", key: "fixture" },
+          "remote:key": { type: "api_key", provider: "remote", key: "fixture" },
+        }),
+      });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      const scope = { agentId: "main", sessionKey, sessionEntry: entry, turnModel: turn };
+      for (const authority of [
+        undefined,
+        createTestOperatorAuthority({
+          profileId: "operator",
+          scopes: ["operator.write"],
+          modelPolicy: prepareOperatorModelPolicy({
+            cfg,
+            policy: { allow: ["custom/voice", "remote/plain"] },
+          }),
+        }),
+      ]) {
+        const read = await prepareSessionModelsList({
+          context,
+          client: null,
+          authority,
+          request: {
+            agentId: "main",
+            params: { view: "configured", sessionKey },
+            includeManualSelection: true,
+            readScope: scope,
+          },
+          publicationScope: scope,
+          assertCurrent: () => {},
+        });
+        const picker = read(cfg);
+        expect
+          .soft(picker.catalog.modelSelectionPolicy?.defaultModel)
+          .toBe(enabled ? "remote/plain" : null);
+        expect
+          .soft(picker.catalog.models.find((m) => m.id === "voice")?.manualSelectionAllowed)
+          .toBe(false);
+        if (turn) {
+          expect.soft(picker.resolveAllowedModel(turn)?.model).toBe(enabled ? "plain" : undefined);
+        }
+        const params = attachmentParams("due-policy", "clip.wav", wav, { sessionKey, message: "" });
+        assert(params.attachments[0]);
+        Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+        const { result } = await prepareAttachmentFixture({
+          params,
+          session: { cfg, entry, resolvedSessionModel: turn },
+          admission: { operatorAuthority: authority },
+          abortCleanup: () => {},
+          context,
+        });
+        expect.soft(result.ok).toBe(false);
+      }
+      expect(entry.modelOverride).toBe("plain");
+      expect(entry.modelOverrideSource).toBe("auto");
     });
   },
 );

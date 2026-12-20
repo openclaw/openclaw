@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -70,7 +71,13 @@ export function allowsStoredModelOverride(
   model: ModelRef,
   directEntry: Parameters<typeof hasSessionAutoModelSelection>[0],
 ) {
-  return hasSessionAutoModelSelection(directEntry) || visibility.allows(model);
+  return (
+    visibility.allows(model) ||
+    (hasSessionAutoModelSelection(directEntry) &&
+      directEntry?.modelOverride?.trim() === model.model &&
+      (!directEntry.providerOverride?.trim() ||
+        normalizeProviderId(directEntry.providerOverride) === normalizeProviderId(model.provider)))
+  );
 }
 
 export function resolveStoredModelReset(params: {

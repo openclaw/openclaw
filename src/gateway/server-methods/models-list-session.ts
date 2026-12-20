@@ -15,7 +15,10 @@ import {
 } from "../operator-model-presentation.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
-import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
+import {
+  projectSessionModelCatalog,
+  retainSessionModelChoice,
+} from "./chat-metadata-session-projection.js";
 import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -71,7 +74,9 @@ export async function prepareSessionModelsList({
               : {}),
             models: projectSessionModelCatalog(
               scope ?? { agentId },
-              result.models,
+              params.view === "configured" && !params.provider
+                ? retainSessionModelChoice(result.models, scope)
+                : result.models,
               currentConfig,
               runtimeOwnership,
             ),
@@ -121,7 +126,7 @@ export async function prepareSessionModelsList({
           : primary;
       });
     return {
-      catalog: policy ? policy.catalog(projected, params) : projected,
+      catalog: policy ? policy.catalog(projected) : projected,
       restricted: Boolean(policy),
       resolveAllowedModel,
     };
