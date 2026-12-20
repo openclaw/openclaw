@@ -124,6 +124,38 @@ describe("parseCliJsonl errors", () => {
     );
   });
 
+  it.each(["json", "jsonl"] as const)(
+    "keeps Claude's explanation for a bare %s failure",
+    (outputMode) => {
+      const diagnostic = "Usage limit reached. Switch models to continue.";
+      const snapshot = {
+        type: "assistant",
+        error: "rate_limit",
+        message: { model: "<synthetic>", content: [{ type: "text", text: diagnostic }] },
+      };
+      const parse = (...frames: unknown[]) =>
+        parseCliOutput({
+          raw: joinJsonlFrames(...frames),
+          backend: createClaudeBackend(),
+          providerId: "claude-cli",
+          outputMode,
+        });
+      const failure = resultFrame({
+        subtype: "success",
+        is_error: true,
+        terminal_reason: "api_error",
+      });
+      expect(parse(snapshot, failure)).toMatchObject({ text: "", errorText: diagnostic });
+      expect(parse(snapshot, { ...failure, result: "More detail" }).errorText).toBe("More detail");
+      expect(parse(snapshot, resultFrame({ result: "Recovered" }))).toMatchObject({
+        text: "Recovered",
+      });
+      expect(parse(snapshot, resultFrame({ result: "Recovered" }), failure).errorText).toBe(
+        parse(failure).errorText,
+      );
+    },
+  );
+
   it("extracts and classifies nested Claude API errors", () => {
     const { message, jsonl } = createClaudeApiErrorFixture();
     expect(extractCliErrorMessage(jsonl)).toBe(message);

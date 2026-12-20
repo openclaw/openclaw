@@ -154,6 +154,28 @@ export function isClaudeAssistantDiagnostic(record: Record<string, unknown>): bo
   );
 }
 
+export function createClaudeDiagnosticTracker() {
+  let pending: string | undefined;
+  return (record: Record<string, unknown>) => {
+    if (isClaudeSubagentRecord(record)) {
+      return undefined;
+    }
+    if (record.type === "assistant") {
+      pending =
+        isClaudeAssistantDiagnostic(record) && !isClaudeSyntheticNoResponse(record)
+          ? collectCliText(record.message).trim()
+          : undefined;
+    } else if (record.type === "result") {
+      const diagnostic = pending;
+      pending = undefined;
+      return record.is_error === true ? diagnostic : undefined;
+    } else if (record.type === "user" || (record.type === "system" && record.subtype === "init")) {
+      pending = undefined;
+    }
+    return undefined;
+  };
+}
+
 export function isClaudeSyntheticNoResponse(parsed: Record<string, unknown>): boolean {
   if (parsed.type !== "assistant" || !isRecord(parsed.message)) {
     return false;
@@ -445,7 +467,10 @@ export function unwrapNestedCliResultText(raw: string): string {
   return text;
 }
 
-export function collectExplicitCliErrorText(parsed: Record<string, unknown>): string {
+export function collectExplicitCliErrorText(
+  parsed: Record<string, unknown>,
+  diagnostic?: string,
+): string {
   const subtype = typeof parsed.subtype === "string" ? parsed.subtype.trim() : "";
   const isResultError =
     parsed.is_error === true ||
@@ -466,6 +491,9 @@ export function collectExplicitCliErrorText(parsed: Record<string, unknown>): st
     return unwrapCliErrorText(nested);
   }
   if (isResultError) {
+    if (diagnostic) {
+      return unwrapCliErrorText(diagnostic);
+    }
     return subtype ? `Claude CLI result subtype ${subtype}.` : "CLI result was marked as an error.";
   }
 
@@ -574,8 +602,9 @@ function readClaudeResultErrorsText(parsed: Record<string, unknown>): string | u
 export function resolveCliTerminalErrorText(
   parsed: Record<string, unknown>,
   terminalFailure: CliTerminalFailure | undefined,
+  diagnostic?: string,
 ): string {
-  const explicit = collectExplicitCliErrorText(parsed);
+  const explicit = collectExplicitCliErrorText(parsed, diagnostic);
   if (explicit || !terminalFailure) {
     return explicit;
   }
@@ -711,20 +740,23 @@ export function pickCliResumeCheckpointId(
   return checkpointId || undefined;
 }
 
-export function parseClaudeCliJsonlResult(params: {
-  backend: CliBackendConfig;
-  providerId: string;
-  parsed: Record<string, unknown>;
-  sessionId?: string;
-  usage?: CliUsage;
-}): CliOutput | null {
+export function parseClaudeCliJsonlResult(
+  params: {
+    backend: CliBackendConfig;
+    providerId: string;
+    parsed: Record<string, unknown>;
+    sessionId?: string;
+    usage?: CliUsage;
+  },
+  diagnostic?: string,
+): CliOutput | null {
   if (!supportsCliJsonlToolEvents(params) || params.parsed.type !== "result") {
     return null;
   }
   const terminalFailure = isClaudeStreamJsonDialect(params)
     ? readClaudeTerminalFailure(params.parsed)
     : undefined;
-  const errorText = resolveCliTerminalErrorText(params.parsed, terminalFailure);
+  const errorText = resolveCliTerminalErrorText(params.parsed, terminalFailure, diagnostic);
   let text = "";
   if (!errorText) {
     if (typeof params.parsed.result !== "string") {
