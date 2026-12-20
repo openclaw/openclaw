@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -80,7 +77,7 @@ describe("isolated automation actual-start policy", () => {
     "rechecks actual-start policy after foreground work settles (%s)",
     async (afterWait, { signal }) => {
       const clock = controlClock();
-      const waiting = createDeferred();
+      const waiting = createTestCheckpoint();
       const providerEffect = vi.fn();
       const onExecutionStarted = vi.fn();
       const cancellation = new AbortController();
@@ -141,14 +138,7 @@ describe("isolated automation actual-start policy", () => {
       });
       const pending = runAgent({ ...params, waitForIdle });
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            waiting.promise,
-            pending,
-            "Automation bypassed foreground idle admission",
-          ),
-          signal,
-        );
+        await waiting.waitBefore(pending, "Automation bypassed foreground idle admission", signal);
         expectNoEffect(providerEffect, onExecutionStarted);
         if (afterWait === "window-closed") {
           clock.mockReturnValue(afterWindow);

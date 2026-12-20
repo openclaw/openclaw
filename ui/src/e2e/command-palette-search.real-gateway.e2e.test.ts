@@ -564,9 +564,16 @@ suite.define(() => {
               revision,
               keys: metadataKeys,
             });
-            expect(notices).toEqual(
-              noMatches ? [expect.stringContaining("No results match your search.")] : [],
-            );
+            expect(notices).toEqual([
+              ...(response.truncated
+                ? [
+                    expectedHits > 0
+                      ? "More matches may exist. Refine your search."
+                      : "No matching messages in recent history. Add a distinctive word to search older messages.",
+                  ]
+                : []),
+              ...(noMatches ? [expect.stringContaining("No results match your search.")] : []),
+            ]);
             expect(
               await palette
                 .getByText(/Search notices|incomplete|unavailable|indexing older/i)

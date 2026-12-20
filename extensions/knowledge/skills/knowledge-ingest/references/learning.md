@@ -49,7 +49,10 @@ owner's time zone).
    progress. If an entry is ambiguous, verify its original time and normalize
    only that entry before continuing.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
-   active only or `"all"` to include archived, and `excludeSubagents: true`. Follow
+   active only or `"all"` to include archived, and `excludeSubagents: true`.
+   List across channels without `relationship`, `ownerId`, or `creatorId`:
+   an authorized chat need not be linked to the dashboard profile. If `visibility.mode`
+   is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
    activity is inside the prompt's window. Exclude this run, sessions whose
    `displayName` or `label` starts with `Scribe · `. For each page, send all eligible keys

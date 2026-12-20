@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import {
   reconcileSessionWorktreeAvailability,
   sessionWorktreeAvailability,
@@ -50,6 +51,8 @@ import { createSessionRowProjectionTranscriptUpdates } from "./session-row-proje
 import * as rowScope from "./session-row-scope.js";
 import { presentSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
+
+const projectionWork = channel("openclaw.session.projection");
 
 export async function createSessionRowProjection(params: records.ProjectionOptions) {
   const inOwnerContext = AsyncLocalStorage.snapshot();
@@ -899,6 +902,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     dispose,
   };
   stop.push(observeSessionRowProjectionRetention(rows, projection));
+  if (projectionWork.hasSubscribers) {
+    const sample = channel("openclaw.session.projection.sample");
+    const report = () =>
+      projectionWork.publish({
+        pending: projection.needsMaterialization,
+        dirty: projection.dirtyRowCount,
+        invalidations: epoch,
+      });
+    sample.subscribe(report);
+    stop.push(() => sample.unsubscribe(report));
+  }
   return projection;
 }
 

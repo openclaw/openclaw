@@ -82,31 +82,41 @@ function prepareEnvelopeSerialization(
   serializeRow: (row: SessionRow) => string,
 ) {
   const segments: Array<{ prefix: Buffer; field: "ancestorSessions" | "ancestorSessionRefs" }> = [];
-  const entries: [string, unknown][] = [];
-  const flush = () => {
-    if (entries.length === 0) {
-      return "";
-    }
-    const encoded = JSON.stringify(Object.fromEntries(entries)).slice(1, -1);
-    entries.length = 0;
+  const encode = (group: Record<string, unknown>) => {
+    const encoded = JSON.stringify(group).slice(1, -1);
     return encoded ? `${encoded},` : "";
   };
   let prefix = ',"payload":{';
-  for (const field of Object.keys(payload)) {
-    if (field === "session" || (field === "message" && separateMessage)) {
-      continue;
+  if (!hasAncestors) {
+    const stable: Record<string, unknown> = { ...payload, session: undefined };
+    if (separateMessage) {
+      stable.message = undefined;
     }
-    if (hasAncestors && (field === "ancestorSessions" || field === "ancestorSessionRefs")) {
-      segments.push({ prefix: Buffer.from(prefix + flush()), field });
-      prefix = "";
-    } else {
-      const entry = (fields[entries.length] ??= [field, undefined]);
-      entry[0] = field;
-      entry[1] = payload[field];
-      entries.push(entry);
+    prefix += encode(stable);
+  } else {
+    const entries: [string, unknown][] = [];
+    const flush = () => {
+      const encoded = entries.length ? encode(Object.fromEntries(entries)) : "";
+      entries.length = 0;
+      return encoded;
+    };
+    for (const field of Object.keys(payload)) {
+      if (field === "session" || (field === "message" && separateMessage)) {
+        continue;
+      }
+      if (field === "ancestorSessions" || field === "ancestorSessionRefs") {
+        segments.push({ prefix: Buffer.from(prefix + flush()), field });
+        prefix = "";
+      } else {
+        const entry = (fields[entries.length] ??= [field, undefined]);
+        entry[0] = field;
+        entry[1] = payload[field];
+        entries.push(entry);
+      }
     }
+    prefix += flush();
   }
-  const suffix = Buffer.from(prefix + flush());
+  const suffix = Buffer.from(prefix);
   const stableBytes = segments.reduce(
     (bytes, segment) => bytes + segment.prefix.length,
     suffix.length,
@@ -114,6 +124,7 @@ function prepareEnvelopeSerialization(
   let lastAncestors: string | undefined;
   let lastReferences: string | undefined;
   let envelope = suffix;
+  const payloads = new Map<Buffer, readonly Buffer[]>();
   return (
     plan: PublicationDelivery["plan"],
     serializeSession: () => Buffer,
@@ -147,11 +158,16 @@ function prepareEnvelopeSerialization(
         lastAncestors = ancestors;
         lastReferences = references;
         envelope = bytes;
+        payloads.clear();
       }
     }
-    return serializeMessage
-      ? [envelope, serializeMessage(), serializeSession()]
-      : [envelope, serializeSession()];
+    const session = serializeSession();
+    let fragments = payloads.get(session);
+    if (!fragments) {
+      fragments = serializeMessage ? [envelope, serializeMessage(), session] : [envelope, session];
+      payloads.set(session, fragments);
+    }
+    return fragments;
   };
 }
 
@@ -163,7 +179,7 @@ export function prepareSessionEventProjection(
     encodeMessage?: true;
     reuseEnvelope?: true;
     omitMessage?: (client: GatewayClient) => boolean;
-    skipRosterFrame?: boolean;
+    skipRosterFrame?: (client: GatewayClient) => boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -240,7 +256,7 @@ export function prepareSessionEventProjection(
     const reuseEnvelope = prepared?.reuseEnvelope && !eventScope.singleRecipient;
     const ancestorRevision = randomUUID();
     const contentAudiences = new Map<
-      string,
+      string | SessionRow,
       {
         row: GatewaySessionRow;
         rowFields?: string[];
@@ -280,7 +296,7 @@ export function prepareSessionEventProjection(
     const runProjector = connection.createRunProjector();
     return (client) => {
       if (
-        (prepared?.skipRosterFrame && prepared.omitMessage?.(client)) ||
+        prepared?.skipRosterFrame?.(client) ||
         (prepared?.controlUiOnly && !isControlUiClient(client.connect.client))
       ) {
         return undefined;
@@ -311,7 +327,8 @@ export function prepareSessionEventProjection(
           return undefined;
         }
         const hiddenAncestors: Array<{ key: string; histories: Map<object, object> }> = [];
-        const ancestorRowIds: number[] | undefined = reuseEnvelope ? [] : undefined;
+        const ancestorRowIds: number[] | undefined =
+          reuseEnvelope && ancestors?.length ? [] : undefined;
         const ancestorRows = ancestors?.every((ancestor) => projection.isCurrent(ancestor))
           ? ancestors.flatMap((ancestor) => {
               const presented = presentation.present(ancestor, enrichment, "readable");
@@ -323,13 +340,15 @@ export function prepareSessionEventProjection(
               return [prepareSessionAncestor(presented)];
             })
           : undefined;
-        const contentKey = reuseEnvelope
-          ? JSON.stringify([
-              sessionRowId(row),
-              ancestorRows && ancestorRowIds,
-              hiddenAncestors.map((ancestor) => ancestor.key),
-            ])
-          : undefined;
+        const contentKey = !reuseEnvelope
+          ? undefined
+          : !ancestors?.length
+            ? row
+            : JSON.stringify([
+                sessionRowId(row),
+                ancestorRows && ancestorRowIds,
+                hiddenAncestors.map((ancestor) => ancestor.key),
+              ]);
         audience = (contentKey === undefined ? undefined : contentAudiences.get(contentKey)) ?? {
           row,
           ancestors: ancestorRows,

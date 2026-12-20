@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
@@ -513,6 +514,13 @@ export async function attachAuthenticatedGatewayConnect(
     sharedGatewaySessionGeneration: sessionSharedGatewaySessionGeneration,
     authPolicy: state.authPolicy,
     presenceKey,
+    presenceDeferred:
+      role === "operator" &&
+      connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+      connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF) &&
+      connectParams.caps.includes(GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS)
+        ? connectParams.caps.includes(GATEWAY_CLIENT_CAPS.PRESENCE_ON_DEMAND)
+        : undefined,
     ...(authenticatedUserId ? { authenticatedUserId } : {}),
     ...(authenticatedFactoryGitHubAccountId ? { authenticatedFactoryGitHubAccountId } : {}),
     ...(repositoryIdentity
