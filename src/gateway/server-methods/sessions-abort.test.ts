@@ -28,6 +28,7 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
 import { createActiveRun, createChatAbortContext } from "./chat.abort.test-helpers.js";
+import type { GatewayClient } from "./client-types.js";
 
 setupGatewaySessionsHandlerTestHarness();
 
@@ -238,15 +239,21 @@ test("sessions.abort reports where a session Stop spends its time", async () => 
   const listener = (message: unknown) => {
     published.push(message as (typeof published)[number]);
   };
+  const client: GatewayClient = {
+    connId: "abort-phases-client",
+    connect: {
+      minProtocol: 1,
+      maxProtocol: 1,
+      client: { id: "test", version: "1", platform: "test", mode: "test" },
+      scopes: ["operator.admin"],
+    },
+  };
   stages.subscribe(listener);
   try {
     const result = await directSessionReq(
       "sessions.abort",
       { key: sessionKey },
-      {
-        context: detachedAbortContext(new Map([["run-phases", activeRun]])),
-        client: { connect: { scopes: ["operator.admin"] } } as never,
-      },
+      { context: detachedAbortContext(new Map([["run-phases", activeRun]])), client },
     );
     expect(result).toMatchObject({ ok: true, payload: { status: "aborted" } });
   } finally {

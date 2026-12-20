@@ -269,6 +269,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
   let result = plan.result;
   const prepare = prepareSession
     ? async () => {
+        params.markPhase?.("prepare");
         const session = await prepareSession();
         params = {
           ...params,
@@ -285,7 +286,6 @@ export async function abortChatRunsForSessionKeyWithPartials(
   const preparedEarly = Boolean(params.cascadeDescendants && !plan.canCascade && prepare);
   try {
     if (preparedEarly) {
-      params.markPhase?.("prepare");
       await prepare?.();
     }
     if (params.cascadeDescendants && plan.canCascade) {
@@ -302,7 +302,16 @@ export async function abortChatRunsForSessionKeyWithPartials(
         execCancellation: plan.commands,
         sessionOrigin: plan.sessionOrigin,
         prepareSelection:
-          prepare && !preparedEarly ? { acceptsRequest: plan.acceptsRequest, prepare } : undefined,
+          prepare && !preparedEarly
+            ? {
+                acceptsRequest: plan.acceptsRequest,
+                prepare: async () => {
+                  const prepared = await prepare();
+                  params.markPhase?.("descendants");
+                  return prepared;
+                },
+              }
+            : undefined,
         assertCurrent: params.assertCurrent,
         beforeKill: async () => {
           plan.abort();
@@ -312,7 +321,6 @@ export async function abortChatRunsForSessionKeyWithPartials(
       });
     } else {
       if (prepare && !preparedEarly) {
-        params.markPhase?.("prepare");
         await prepare();
       }
       const custody = params.announceRunStopped
