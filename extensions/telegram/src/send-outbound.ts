@@ -63,7 +63,7 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
   opts: TelegramMessageActionOpts & { topicTarget?: TelegramActionTopic },
   operation: (context: TelegramMessageActionContext<TMessageId>) => Promise<T>,
   shouldRetry?: (error: unknown) => boolean,
-  writebackAuthority: "caller" | "internal" = "caller",
+  writeback: "confirmed" | "skip" = "confirmed",
 ): Promise<T> {
   return withTelegramApiContext(opts, async (context) => {
     const { cfg } = context;
@@ -72,7 +72,7 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
       lookupTarget: parseTelegramTarget(rawTarget).chatId,
       persistTarget: rawTarget,
       verbose: opts.verbose,
-      gatewayClientScopes: writebackAuthority === "internal" ? undefined : opts.gatewayClientScopes,
+      gatewayClientScopes: opts.gatewayClientScopes,
     });
     const runRequest = createTelegramRequestWithDiag({
       cfg,
@@ -91,7 +91,7 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
       ...context,
       chatId,
       ...(messageIdInput !== undefined ? { messageId: normalizeMessageId(messageIdInput) } : {}),
-      request,
+      request: writeback === "skip" ? runRequest : request,
     } as TelegramMessageActionContext<TMessageId>);
   });
 }

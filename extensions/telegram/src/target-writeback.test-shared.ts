@@ -1,3 +1,4 @@
+import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { maybePersistResolvedTelegramTarget } from "./target-writeback.js";
 
@@ -366,6 +367,70 @@ export function installMaybePersistResolvedTelegramTargetTests() {
         expect(saveCronStore).not.toHaveBeenCalled();
       },
     );
+
+    it.each([
+      "only account",
+      "implicit token",
+      "implicit file",
+      "binding",
+      "account removed",
+    ] as const)("checks effective scheduled servers after lookup with %s", async (mode) => {
+      await withEnvAsync({ TELEGRAM_BOT_TOKEN: undefined }, async () => {
+        const apiRoot = "https://example.org/custom";
+        const rawTarget = "@mychannel:topic:77";
+        const account = { apiRoot, defaultTo: rawTarget };
+        const initial = { channels: { telegram: { accounts: { work: account } } } };
+        const latest = {
+          channels: {
+            telegram: {
+              accounts: mode === "account removed" ? {} : { work: account },
+              ...(mode === "implicit token" ? { botToken: "fixture" } : {}),
+              ...(mode === "implicit file" ? { tokenFile: "fixture.txt" } : {}),
+            },
+          },
+          ...(mode === "binding"
+            ? {
+                bindings: [{ agentId: "main", match: { channel: "telegram", accountId: "other" } }],
+              }
+            : {}),
+        };
+        for (const runtimeConfig of [initial, latest]) {
+          readConfigFileSnapshotForWrite.mockResolvedValueOnce({
+            snapshot: { runtimeConfig, valid: true, hash: "original" },
+            writeOptions: {},
+          });
+        }
+        const delivery = { channel: "telegram", to: rawTarget };
+        const jobs = [
+          { id: "selected", delivery: { ...delivery, accountId: "work" } },
+          { id: "inherited", delivery },
+          { id: "unknown", delivery: { ...delivery, accountId: "absent" } },
+          { id: "alert", delivery: { ...delivery, failureDestination: { accountId: "absent" } } },
+        ];
+        loadCronStore.mockResolvedValue({ version: 1, jobs });
+        await maybePersistResolvedTelegramTarget({
+          accountId: "work",
+          apiRoot,
+          rawTarget,
+          resolvedChatId: "-100123",
+          gatewayClientScopes: ["operator.admin"],
+        });
+        expect(requireWriteConfigCall()[0].channels?.telegram?.accounts?.work?.defaultTo).toBe(
+          "-100123:topic:77",
+        );
+        if (mode === "only account") {
+          expect(saveCronStore).toHaveBeenCalledTimes(1);
+          expect(requireSaveCronStoreCall()[1].jobs.map((job) => job.delivery.to)).toEqual([
+            "-100123:topic:77",
+            "-100123:topic:77",
+            rawTarget,
+            rawTarget,
+          ]);
+        } else {
+          expect(saveCronStore).not.toHaveBeenCalled();
+        }
+      });
+    });
 
     it.each(["inherited", "explicit"] as const)(
       "keeps %s defaults and scheduled aliases local to their server",

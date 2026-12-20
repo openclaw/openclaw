@@ -650,6 +650,43 @@ describe("Telegram physical send acceptance over HTTP", () => {
     return { read, load };
   }
 
+  it("keeps typing transient until a named topic receives a confirmed message", async () => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat"
+        ? { id: -100123, type: "supergroup", title: "Resolved" }
+        : method === "unpinChatMessage"
+          ? true
+          : undefined;
+    const opts = { cfg, api: bot.api };
+    const to = "@fixture:topic:77";
+    await sendTypingTelegram(to, opts);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+
+    rejections.push("", "Bad Request: CHAT_WRITE_FORBIDDEN");
+    await expect(sendMessageTelegram(to, "refused", opts)).rejects.toThrow("CHAT_WRITE_FORBIDDEN");
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+
+    await sendMessageTelegram(to, "accepted", opts);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+    await unpinMessageTelegram("@fixture", undefined, opts);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(requests.map(({ method }) => method)).toEqual([
+      "getChat",
+      "sendChatAction",
+      "getChat",
+      "sendMessage",
+      "getChat",
+      "sendMessage",
+      "getChat",
+      "unpinChatMessage",
+    ]);
+  });
+
   it.each([
     ["createForumTopic", "refused", /CHAT_WRITE_FORBIDDEN/],
     ["createForumTopic", "response lost", /did not confirm topic creation/],

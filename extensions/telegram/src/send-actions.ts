@@ -91,7 +91,7 @@ export async function sendTypingTelegram(
         return { ok: true };
       },
       isRecoverableTelegramNetworkError,
-      "internal",
+      "skip",
     );
   } finally {
     opts.signal?.removeEventListener("abort", abort);
