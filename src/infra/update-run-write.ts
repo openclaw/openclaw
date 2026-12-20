@@ -86,6 +86,14 @@ export function applyUpdateRunStep(
     }
   };
   if (
+    record.status === "succeeded" &&
+    step.status === "completed" &&
+    step.step === "finalize:owed:service-definition"
+  ) {
+    upsertStep(record, step);
+    return;
+  }
+  if (
     record.finishedAtMs !== null &&
     (record.status === "succeeded" ||
       (record.status === "skipped" && record.reason === "already-current") ||
