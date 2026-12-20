@@ -406,7 +406,8 @@ export const finalizeResumedAnnounceGiveUp = async (
       return;
     }
   }
-  const retainCompletedResult = (cleanup ?? entry.cleanup) === "keep";
+  const retainCompletedResult =
+    (cleanup ?? entry.cleanup) === "keep" && entry.execution.outcome !== undefined;
   await finishSubagentCleanup(context, {
     entry,
     cleanup: cleanup ?? entry.cleanup,

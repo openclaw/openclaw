@@ -3304,9 +3304,14 @@ describe("subagent registry lifecycle hardening", () => {
       outcome: { status: "error" as const, error: "child failed" },
     },
     {
-      name: "killed",
+      name: "killed without a result",
       endedReason: SUBAGENT_ENDED_REASON_KILLED,
       outcome: undefined,
+    },
+    {
+      name: "killed with a saved result",
+      endedReason: SUBAGENT_ENDED_REASON_KILLED,
+      outcome: { status: "ok" as const },
     },
   ])(
     "keeps $name completion cleanup terminal when settling in history",
@@ -3345,10 +3350,12 @@ describe("subagent registry lifecycle hardening", () => {
       expect(finalPostimage?.delivery?.payload).toBeUndefined();
       expect(finalPostimage?.delivery?.suspendedAt).toBeUndefined();
       expect(finalPostimage?.delivery?.suspendedReason).toBeUndefined();
-      if (endedReason === SUBAGENT_ENDED_REASON_KILLED) {
+      if (endedReason === SUBAGENT_ENDED_REASON_KILLED && outcome === undefined) {
         expect(runs.has(entry.runId)).toBe(false);
       } else {
-        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        const saved = readLifecycleRun(entry);
+        expect(saved.cleanupCompletedAt).toBeTypeOf("number");
+        expect(saved.execution.outcome).toEqual(outcome);
       }
       expect(beforeWrite).toHaveBeenCalled();
     },
@@ -4435,6 +4442,8 @@ describe("requester settle wake trigger", () => {
   it("keeps the complete requester batch unchanged when its atomic settlement fails", async () => {
     const entry = createRunEntry({
       endedAt: 4_000,
+      outcome: { status: "ok" },
+      cleanupCompletedAt: 4_000,
       expectsCompletionMessage: true,
       requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
     });
@@ -4445,13 +4454,9 @@ describe("requester settle wake trigger", () => {
         settleParams = params;
         return false;
       }),
-      runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
     });
-    await completeAndJoinCleanup(controller, entry, {
-      triggerCleanup: true,
-      terminalReply: { disposition: "empty" },
-    });
-    expect(settleParams).toBeDefined();
+    controller.resumeRequesterSettleWake(entry.runId, entry);
+    await waitForLifecycleState(() => expect(settleParams).toBeDefined());
     const before = structuredClone(readLifecycleRun(entry));
     completionDeliveryMocks.mutateRequesterCompletionBatch.mockRejectedValueOnce(
       new Error("bookkeeping write failed"),
