@@ -63,12 +63,6 @@ const reset: SessionTreeEntry = {
   reason: "reset",
 };
 const cleared = [...initial, reset, user("unrelated", "reset")];
-const projectedUser = (content: string, text: string): SessionTreeEntry => ({
-  ...user("projected", "unrelated", content),
-  message: Object.assign(makeAgentUserMessage({ content }), {
-    __openclaw: { modelPromptProjection: { version: 1, text } },
-  }),
-});
 const context: SessionTreeEntry = {
   type: "custom_message",
   id: "context",
@@ -179,27 +173,24 @@ const cases: Array<{
     name: "native prompt projection",
     events: [
       ...cleared,
-      projectedUser(
-        "A reply",
-        projectRuntimeContextFragments([{ kind: "conversation-data", text: contextText }]),
-      ),
+      {
+        type: "message",
+        id: "projected",
+        parentId: "unrelated",
+        timestamp,
+        message: Object.assign(makeAgentUserMessage({ content: "A reply" }), {
+          __openclaw: {
+            modelPromptProjection: {
+              version: 1,
+              text: projectRuntimeContextFragments([
+                { kind: "conversation-data", text: contextText },
+              ]),
+            },
+          },
+        }),
+      },
     ],
     present: true,
-  },
-  {
-    name: "root envelope in user context",
-    events: [...cleared, user("quoted", "unrelated", contextText)],
-    present: true,
-  },
-  {
-    name: "partial root envelope",
-    events: [...cleared, user("quoted", "unrelated", assistantText)],
-    present: false,
-  },
-  {
-    name: "projection replaces canonical root quote",
-    events: [...cleared, projectedUser(contextText, "Unrelated model-visible text")],
-    present: false,
   },
   {
     name: "edited root",

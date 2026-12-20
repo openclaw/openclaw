@@ -5,7 +5,7 @@ import {
   readRuntimeContextFragments,
 } from "../../agents/internal-runtime-context.js";
 import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
-import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import { readModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import {
   extractAssistantTextForPhase,
   prepareAssistantTranscriptText,
@@ -123,15 +123,9 @@ export function readSessionContextTextPresence(
             return prepared?.trim() ? [prepared] : [];
           })
         : [];
-    const projected = projectRecordedModelPrompt(message);
-    if (projected.role === "user") {
-      const text = normalizeInboundTextNewlines(
-        typeof projected.content === "string"
-          ? projected.content
-          : projected.content
-              .flatMap((block) => (block.type === "text" ? [block.text] : []))
-              .join("\n"),
-      );
+    const projection = readModelPromptProjection(message);
+    if (projection) {
+      const text = normalizeInboundTextNewlines(projection);
       if (text.includes(contextText) || text.includes(encodedContextText)) {
         return { contextTextPresent: true };
       }
