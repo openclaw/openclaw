@@ -6,6 +6,7 @@ import { finishBootFrame } from "../app/boot-composer.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
+import { listSelectableAgents } from "../lib/agents/display.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import {
   buildCatalogSessionKey,
@@ -283,7 +284,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.sidebarPluginSnapshot = null;
     }
     if (this.sidebarMenus.agentMenuPosition !== null) {
-      this.ensureAgentIdentities(this.activeChipAgent().agents.map((agent) => agent.id));
+      this.ensureAgentMenuIdentities();
       return;
     }
     const context = this.context;
@@ -307,7 +308,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.ensureAgentIdentities([this.expandedAgentId()]);
   }
 
-  ensureAgentIdentities(agentIds: readonly string[]): void {
+  ensureAgentMenuIdentities(): void {
+    const agents = listSelectableAgents(this.context.agents.state.agentsList?.agents ?? []);
+    this.ensureAgentIdentities(agents.map((agent) => agent.id));
+  }
+
+  private ensureAgentIdentities(agentIds: readonly string[]): void {
     if (this.connected) {
       void this.context.agentIdentity.ensure(agentIds);
     }
