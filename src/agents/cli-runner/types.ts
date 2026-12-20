@@ -234,6 +234,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
+  toolNames?: readonly string[];
   cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,

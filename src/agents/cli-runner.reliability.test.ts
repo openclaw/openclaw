@@ -940,6 +940,7 @@ describe("runCliAgent reliability", () => {
       sessionKey: "agent:main:main",
       runId: "run-visible-source-reply",
     });
+    context.toolNames = ["message", "memory_store"];
     context.mcpDeliveryCapture = true;
     context.params.sourceReplyDeliveryMode = "message_tool_only";
     context.params.sessionFile = sessionFile;
@@ -954,6 +955,9 @@ describe("runCliAgent reliability", () => {
     const llmOutputEvent = hookEvent(hookRunner.runLlmOutput);
     expect(llmOutputEvent.assistantTexts).toEqual(["visible source reply"]);
     const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
+    expect(callArg(hookRunner.runAgentEnd, 0, 1, "agent_end context")).toMatchObject({
+      toolNames: ["message", "memory_store"],
+    });
     const messages = requireArray(agentEndEvent.messages, "agent_end messages");
     const lastMessage = requireRecord(messages.at(-1), "agent_end assistant message");
     expect(lastMessage).toMatchObject({ role: "assistant" });
@@ -1399,8 +1403,18 @@ describe("runCliAgent reliability", () => {
   it.each(["fresh", "missing", "omitted", "persisted"] as const)(
     "records fresh Claude reseed proof for a %s user turn",
     async (proof) => {
-      supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "hello from claude" }));
+      const hookRunner = createLifecycleHooks(["agent_end"]);
       const { dir, sessionTarget } = createSessionFixture();
+      supervisorSpawnMock.mockImplementationOnce(async () => {
+        if (proof === "fresh") {
+          await createCliUserTurnRecorder({
+            text: "input admitted during execution",
+            sessionTarget,
+            workspaceDir: dir,
+          }).persistApproved();
+        }
+        return makeManagedRun({ stdout: "hello from claude" });
+      });
       vi.mocked(cliTranscript.claudeCliSessionTranscriptHasContent).mockResolvedValue(true);
       const context = makeClaudePreparedContext({
         model: "claude-opus-4-6",
@@ -1438,6 +1452,13 @@ describe("runCliAgent reliability", () => {
 
       const result = await runPreparedCliAgent(context);
       const receipt = result.meta.agentMeta?.cliSessionBinding?.reseedReceipt;
+      if (proof === "fresh") {
+        const messages = requireArray(hookEvent(hookRunner.runAgentEnd).messages, "hook history");
+        const persisted = await readTranscriptMessages(sessionTarget);
+        expect(
+          messages.filter((message) => requireRecord(message, "hook message").role === "user"),
+        ).toEqual(persisted);
+      }
       if (proof === "missing") {
         expect(receipt).toBeUndefined();
         await expect(readTranscriptMessages(sessionTarget)).resolves.not.toContainEqual(

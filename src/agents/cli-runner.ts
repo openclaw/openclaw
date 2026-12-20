@@ -286,7 +286,7 @@ async function runPreparedCliAgentOwned(
   const hasLlmOutputHooks = hookRunner?.hasHooks("llm_output") === true;
   const hasAgentEndHooks = hookRunner?.hasHooks("agent_end") === true;
   const hasBeforeAgentRunHooks = hookRunner?.hasHooks("before_agent_run") === true;
-  const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
+  const needsHookHistory = hasLlmInputHooks || hasBeforeAgentRunHooks;
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
   const forkImages = context.historyImages ?? context.forkImages;
@@ -319,6 +319,7 @@ async function runPreparedCliAgentOwned(
     ...(context.memoryAudience ? { memoryAudience: context.memoryAudience } : {}),
     workspaceDir: params.workspaceDir,
     trigger: params.trigger,
+    toolNames: context.toolNames,
     ...(params.config ? { config: params.config } : {}),
     ...contextWindowFields(),
     ...buildAgentHookContextChannelFields(params),
@@ -334,14 +335,22 @@ async function runPreparedCliAgentOwned(
     history: () => historyMessages,
   });
 
-  const buildAgentEndMessages = (lastAssistant?: unknown): unknown[] =>
-    buildAgentHookConversationMessages({
-      historyMessages,
+  const buildAgentEndMessages = async (lastAssistant?: unknown): Promise<unknown[]> => {
+    const canonicalHistory =
+      hasAgentEndHooks && Boolean(params.sessionManager || params.sessionTarget);
+    const persistedUser = params.userTurnTranscriptRecorder?.getPersistedMessage?.();
+    return buildAgentHookConversationMessages({
+      historyMessages: canonicalHistory
+        ? await loadCliSessionHistoryMessages(params)
+        : historyMessages,
       currentTurnMessages: [
-        buildCliHookUserMessage(promptForHooks),
+        ...(!canonicalHistory || !persistedUser
+          ? [persistedUser ?? buildCliHookUserMessage(promptForHooks)]
+          : []),
         ...(lastAssistant ? [lastAssistant] : []),
       ],
     });
+  };
 
   const finishAgentEndHook = async (
     messages: unknown[],
@@ -362,8 +371,8 @@ async function runPreparedCliAgentOwned(
       hookRunner,
     });
   };
-  const finishFailedAgentEndHook = (error: unknown) =>
-    finishAgentEndHook(buildAgentEndMessages(), formatErrorMessage(error));
+  const finishFailedAgentEndHook = async (error: unknown) =>
+    finishAgentEndHook(await buildAgentEndMessages(), formatErrorMessage(error));
 
   const finishBlockedRun = async (message: string, pluginId: string) => {
     await persistCliRunBlock(params, { message, pluginId });
@@ -679,6 +688,7 @@ async function runPreparedCliAgentOwned(
           usage: output.usage,
           turnUsage: output.diagnosticUsage,
         });
+        const agentEndMessages = await buildAgentEndMessages(lastAssistant);
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
           ...resolveCliAssistantRows({
@@ -766,7 +776,7 @@ async function runPreparedCliAgentOwned(
           ? formatCliTerminalInterruption(terminalInterruption)
           : undefined;
         await finishAgentEndHook(
-          buildAgentEndMessages(lastAssistant),
+          agentEndMessages,
           interruptionError,
           assistantTranscript.terminalAnchor,
         );
