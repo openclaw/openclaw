@@ -1,6 +1,7 @@
 import { checkShellCompletionStatus } from "../../commands/doctor-completion.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import {
   readOwedUpdateSteps,
   recordUpdateRunOwedStep,
@@ -9,9 +10,14 @@ import {
 import {
   formatUpdateOwedStep,
   isUpdateOwedStepId,
+  selectUpdateOwedSteps,
+  UPDATE_OWED_STEP_HISTORY,
+  updateOwedStepRow,
   type UpdateOwedStep,
   type UpdateOwedStepId,
 } from "../../infra/update-run-owed-step.js";
+import { listUpdateRunsAsync } from "../../infra/update-run-reader.js";
+import { recordUpdateRunStepAsync } from "../../infra/update-run-write.async.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -142,9 +148,9 @@ export async function shellProfileStillOwes(reason: string): Promise<string | un
   return (await checkShellCompletionStatus(CLI_NAME)).usesSlowPattern ? reason : undefined;
 }
 
-async function serviceDefinitionStillOwes(
+export async function serviceDefinitionStillOwes(
   root: string,
-  env: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv | undefined,
   reason: string,
   timeoutMs: number,
 ): Promise<string | undefined> {
@@ -159,6 +165,23 @@ async function serviceDefinitionStillOwes(
     (verdict.kind === "owned" && !verdict.requiresInstallRootRefresh)
     ? undefined
     : reason;
+}
+
+export async function settleOwedServiceDefinition(runId: string): Promise<void> {
+  try {
+    const runs = await listUpdateRunsAsync({ limit: UPDATE_OWED_STEP_HISTORY });
+    const owed = selectUpdateOwedSteps(runs).find((step) => step.id === "service-definition");
+    const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+    if (
+      owed &&
+      root &&
+      !(await serviceDefinitionStillOwes(root, process.env, owed.reason, 10_000))
+    ) {
+      await recordUpdateRunStepAsync(runId, updateOwedStepRow(owed.id));
+    }
+  } catch (error) {
+    defaultRuntime.error(`Owed service definition check failed: ${formatErrorMessage(error)}`);
+  }
 }
 
 export async function settleOwedStepsAfterFinalization(

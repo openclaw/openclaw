@@ -43,6 +43,8 @@ export type EmbeddingProviderAdapter = {
   transport?: "local" | "remote";
   authProviderId?: string;
   normalizeModel?: (options: EmbeddingProviderCreateOptions) => string;
+  /** Predict the wire ID without rewriting create options or guessing a live cache key. */
+  resolveIndexModel?: (model: string, provider?: string) => string;
   resolveIndexIdentity?: (
     options: EmbeddingProviderCreateOptions,
   ) => EmbeddingProviderIndexIdentity;

@@ -22,9 +22,12 @@ import { createSessionEventSubscriptionOwner } from "./session-event-subscriptio
 import { createSessionGitHubPublication } from "./session-github-publication.ts";
 import { createSessionGroupCatalog } from "./session-group-catalog.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
-import { isPrimarySessionListQuery, isSessionListInvalidation } from "./session-list-query.ts";
+import {
+  agentActivityKeys,
+  isPrimarySessionListQuery,
+  isSessionListInvalidation,
+} from "./session-list-query.ts";
 import { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import { createSessionReconciliation } from "./session-reconciliation.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
@@ -176,7 +179,31 @@ export function createSessionCapability(
       roster.observations.rowRevision,
       owner.scope.agentId,
     );
-    const decorated = deletions.apply(mutations.applyRows(projected, owner.scope.agentId), owner);
+    let decorated = deletions.apply(mutations.applyRows(projected, owner.scope.agentId), owner);
+    if (decorated?.agentActivity) {
+      const previous = decorated.activityExclusions;
+      const excluded = new Map<string, "hidden" | "removed">();
+      for (const item of decorated.agentActivity) {
+        const { agentId } = item;
+        for (const key of agentActivityKeys(item)) {
+          if (!key || excluded.has(key)) {
+            continue;
+          }
+          const involvement = owner.scope.involvingMe && mutations.pendingInvolvement(key, agentId);
+          if (involvement ? involvement.next : previous?.get(key) === "hidden") {
+            excluded.set(key, "hidden");
+          } else if (deletions.deletionState(key, agentId) || mutations.archiveVisibility(key)) {
+            excluded.set(key, "removed");
+          }
+        }
+      }
+      if (
+        (previous?.size ?? 0) !== excluded.size ||
+        ![...excluded].every(([key, reason]) => previous?.get(key) === reason)
+      ) {
+        decorated = { ...decorated, activityExclusions: excluded };
+      }
+    }
     roster.observations.inherit(decorated, result);
     return decorated;
   };
@@ -217,6 +244,7 @@ export function createSessionCapability(
   const permissions = createSessionPermissionProjection(gateway, () => roster);
 
   const roster = createSessionRosterRefresh({
+    initialRosterVisible: cacheOptions.initialRosterVisible,
     background,
     connection,
     snapshot: () => gateway.snapshot,
@@ -243,13 +271,7 @@ export function createSessionCapability(
       const projected = permissions.reconcileList(admitted, revision, agentId);
       roster.observations.inherit(projected, admitted);
       for (const row of admitted?.sessions ?? []) {
-        mutations.observePendingFields(
-          row,
-          row.rowMode
-            ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
-            : optimisticSessionRowFields,
-          agentId,
-        );
+        mutations.observePendingFields(row, agentId);
       }
       return projected;
     },
@@ -395,6 +417,9 @@ export function createSessionCapability(
       publishReconciledState({ ...state, result });
     }
     notify();
+    if (terminal.runId && !isSessionRunStateActive(terminal)) {
+      cacheOptions.connectionBootstrap?.completeReply(terminal.sessionKeys, terminal.runId);
+    }
     return changed;
   };
 
@@ -634,10 +659,19 @@ export function createSessionCapability(
     list: roster.list,
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
-    subscribeList: (scope, listener) =>
-      roster.isPrimaryList(scope)
-        ? registerListener(listeners, () => listener(roster.listSnapshot(scope)))
-        : roster.subscribeList(scope, listener),
+    setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    subscribeList: (scope, listener) => {
+      if (!roster.isPrimaryList(scope)) {
+        return roster.subscribeList(scope, listener);
+      }
+      const notify = () => listener(roster.listSnapshot(scope));
+      const stop = registerListener(listeners, notify);
+      roster.setPrimaryDemand(notify, true);
+      return () => {
+        stop();
+        roster.setPrimaryDemand(notify, false);
+      };
+    },
     refreshList: roster.refreshList,
     wakeList: roster.wakeList,
     reconcile,

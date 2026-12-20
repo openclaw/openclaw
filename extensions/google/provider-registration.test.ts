@@ -235,6 +235,7 @@ describe("Google catalog transport defaults", () => {
 
   it.each([
     ["gemini-4-argon", "google-interactions"],
+    ["gemini-helium", "google-interactions"],
     ["gemini-3.1-pro-preview", "google-interactions"],
     ["gemma-4-26b-a4b-it", "google-generative-ai"],
   ] as const)("defaults %s on AI Studio to %s", (modelId, api) => {

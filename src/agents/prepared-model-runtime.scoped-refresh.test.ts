@@ -1,11 +1,12 @@
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPreparedGatewayModelCatalogSnapshot } from "../gateway/server-model-catalog.js";
 import { refreshModelRuntimeAfterHotReload } from "../gateway/server-reload-model-runtime-scope.js";
+import * as gatewayResourceProfile from "../infra/gateway-resource-profile.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -610,20 +611,29 @@ describe("prepared model runtime scoped refresh", () => {
     containsEntries(published(config).readFullModelCatalog!()?.entries, unrelated);
   });
 
-  it.each([undefined, ["demo"]])(
-    "defers headless inventory until its first request and keeps reloads scoped (%j)",
-    async (providerIds) => {
+  it.each(
+    [undefined, ["demo"]].flatMap((providerIds) => [
+      { providerIds, profile: "standard" as const, controlUi: false },
+      { providerIds, profile: "lean" as const, controlUi: true },
+    ]),
+  )(
+    "defers cold inventory until demand and keeps reloads scoped (%j)",
+    async ({ providerIds, profile, controlUi }) => {
+      const resourceProfile = vi.spyOn(gatewayResourceProfile, "getResourceProfile");
+      resourceProfile.mockReturnValue(profile);
+      onTestFinished(() => resourceProfile.mockRestore());
       mocks.configuredAgentIds = ["pro"];
       mocks.authStorage.getAll.mockReturnValue({
         demo: { type: "api_key", key: "startup-synthetic-credential" },
       });
       const config: OpenClawConfig = {
         ...proConfig,
-        gateway: { controlUi: { enabled: false } },
+        gateway: { controlUi: { enabled: controlUi } },
       };
       const unrelated = entry("unrelated", "found", "Found");
       serveCatalog(makeCatalog([entry("demo", "learned", "Learned"), unrelated]));
       await refreshPreparedModelRuntimeSnapshots(config, gatewayOptions);
+      await gatewayCatalog(config);
       expect(catalogWorker).not.toHaveBeenCalled();
 
       await published(config).loadFullModelCatalog!(

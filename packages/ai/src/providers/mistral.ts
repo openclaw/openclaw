@@ -46,6 +46,7 @@ import { requireApiKey } from "../utils/required-api-key.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { resolveOpenAICacheSplit } from "./openai-cache-split.js";
 import { mapOpenAIStopReason } from "./openai-stop-reason.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
 import {
@@ -368,11 +369,15 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             record.prompt_tokens_details?.cached_tokens ??
             record.cachedTokens ??
             record.cached_tokens;
-          const cachedTokens =
-            typeof rawCachedTokens === "number" && Number.isFinite(rawCachedTokens)
-              ? rawCachedTokens
-              : 0;
-          const cacheRead = Math.min(promptTokens, Math.max(0, cachedTokens));
+          const split = resolveOpenAICacheSplit({
+            read: rawCachedTokens,
+            write: undefined,
+            prompt: promptTokens,
+          });
+          // Preserve Mistral's billing clamp. A clamped overflow is not a
+          // measurement of a full cache hit, even when the result is positive.
+          const cacheRead = Math.min(promptTokens, split.cacheRead);
+          usageOutput.cacheTelemetry = split.cacheTelemetry ?? { state: "unavailable" };
           usageOutput.input = Math.max(0, promptTokens - cacheRead);
           usageOutput.output = usage.completionTokens || 0;
           usageOutput.cacheRead = cacheRead;

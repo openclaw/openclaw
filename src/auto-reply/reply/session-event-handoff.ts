@@ -16,10 +16,12 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import {
@@ -40,6 +42,7 @@ import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -62,6 +65,7 @@ import type {
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
+  SessionEventTarget,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -72,12 +76,15 @@ import {
   getSessionEventRuntimeConfig,
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetPermissionCeiling,
   readSessionEventTargetScheduledOrigin,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
+  reauthorizeSessionEventInteraction,
+  readSessionEventInteraction,
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
@@ -89,6 +96,10 @@ import {
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
 export type { SessionEventReceipt, SessionEventTarget } from "./session-event-contract.js";
+
+export type InteractionExecution = {
+  readInteractionSenderName?: () => string | undefined;
+};
 
 const log = createSubsystemLogger("session-events");
 
@@ -163,6 +174,7 @@ export function enqueueSessionEventForHost(
   let acceptanceAssertion = input.acceptanceAssertion;
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
   let target = options.expectedTarget;
+  let leaseTarget: SessionEventTarget | undefined;
   let generationLease: Awaited<ReturnType<typeof prepareSessionEventTargetForHost>> | undefined;
   let preparedBinding: { sessionId: string; lifecycleRevision?: string } | undefined;
   let route = input.route;
@@ -177,6 +189,14 @@ export function enqueueSessionEventForHost(
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
   let abandoned = false;
+  let checkInteraction: (() => Promise<void>) | undefined;
+  let senderPolicyChanged = false;
+  const admissionPolicy = {
+    get changed() {
+      return senderPolicyChanged || input.configPolicy.changed;
+    },
+    canReadmit: (attempt: number) => input.configPolicy.canReadmit(attempt),
+  };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
@@ -259,6 +279,11 @@ export function enqueueSessionEventForHost(
   });
   const assertEffectCurrent = composeSessionSourceAssertion([assertCurrent], (assertSource) => {
     assertSource();
+    if (senderPolicyChanged) {
+      throw new SessionWorkStartChangedError(
+        "The sender needs a fresh tool permission check. Try the interaction again.",
+      );
+    }
     input.configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [
       route?.channel,
       target?.deliveryContext?.channel,
@@ -275,26 +300,29 @@ export function enqueueSessionEventForHost(
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
   };
-  const prepareCurrent = async () => {
+  const prepareCurrent = async (mode?: "rotation-only") => {
     assertOwnerCurrent();
     if (operation && preparedBinding && operation.sessionId !== preparedBinding.sessionId) {
       const replacement = await captureSessionEventTargetForHost(agentId, sessionKey, {
         env,
         assertCurrent: assertOwnerCurrent,
       });
-      if (replacement.sessionId !== operation.sessionId) {
-        throw new Error("Session event reply owner lost its rotated destination");
-      }
       const replacementLease = await prepareSessionEventTargetForHost(replacement);
       try {
         assertOwnerCurrent();
+        if (replacement.sessionId !== operation.sessionId) {
+          throw new Error("Session event reply owner lost its rotated destination");
+        }
       } catch (error) {
         replacementLease.release();
         throw error;
       }
       generationLease?.release();
       generationLease = replacementLease;
+      leaseTarget = replacement;
       preparedBinding = replacement;
+    } else if (mode === "rotation-only") {
+      return;
     }
     await options.scheduledAutomation?.prepare?.();
     for (let read = generationLease?.prepareRead(); read; read = generationLease?.prepareRead()) {
@@ -354,6 +382,9 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
+    }
+    if (checkInteraction) {
+      await checkInteraction();
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
     const handoff = runId ? beforeNoticeExposure : undefined;
@@ -424,7 +455,7 @@ export function enqueueSessionEventForHost(
         facts: () => ({
           source: options.source,
           failure,
-          configPolicy: input.configPolicy,
+          configPolicy: admissionPolicy,
           inputSettled,
           accepted,
           adopted,
@@ -542,6 +573,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
   signal.addEventListener("abort", onAbort, { once: true });
@@ -565,6 +597,7 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
     });
+    leaseTarget = target;
     const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
     if (admittedOperatorAuthority && admittedOperatorAuthority !== operatorAuthority) {
       const release = admittedOperatorAuthority.retain?.();
@@ -634,6 +667,18 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
+    const interaction = readSessionEventInteraction(target);
+    if (interaction) {
+      checkInteraction = async () => {
+        const changed = await reauthorizeSessionEventInteraction(interaction, ctx);
+        senderPolicyChanged ||= changed;
+        assertEffectCurrent();
+      };
+      await checkInteraction();
+    }
+    const interactionExecution: InteractionExecution = interaction
+      ? { readInteractionSenderName: () => ctx.SenderName }
+      : {};
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -686,7 +731,8 @@ export function enqueueSessionEventForHost(
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
-        toolsAllow,
+        senderPermissionMode: readSessionEventTargetPermissionCeiling(target),
+        ...projectToolGrant(toolsAllow),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },
@@ -701,10 +747,14 @@ export function enqueueSessionEventForHost(
         queueModeOverride: "followup",
         suppressTyping: true,
         typingPolicy: "system_event",
+        onQueuedFollowupAdmitted: options.scheduledAutomation
+          ? () => prepareCurrent("rotation-only")
+          : undefined,
         onReplyOperationAdmitted: (owned) => {
           operation = owned;
         },
         internalEventExecution: {
+          ...interactionExecution,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId
@@ -855,6 +905,9 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            if (delivery.delivered) {
+              setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+            }
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {
@@ -891,8 +944,8 @@ export function enqueueSessionEventForHost(
               preparedBinding &&
               !generationLease?.isCreationAdopted() &&
               preparedBinding.sessionId === operation.sessionId &&
-              (target?.sessionId !== preparedBinding.sessionId ||
-                target?.lifecycleRevision !== preparedBinding.lifecycleRevision)
+              (leaseTarget?.sessionId !== preparedBinding.sessionId ||
+                leaseTarget?.lifecycleRevision !== preparedBinding.lifecycleRevision)
             ) {
               generationLease?.release();
               generationLease = undefined;
@@ -904,7 +957,7 @@ export function enqueueSessionEventForHost(
             accept();
           },
           onAbandoned: () => {
-            abandoned ||= !input.configPolicy.changed;
+            abandoned ||= !admissionPolicy.changed;
             genericFailure ??= "Session event was abandoned before execution";
           },
           onSettled: () => {

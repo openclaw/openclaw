@@ -75,6 +75,15 @@ async function withAdminTool(
   );
 }
 
+it("does not reassign an automation to main for an unrepresentable agent ID", async () => {
+  await withAdminTool("unknown", undefined, async (tool, calls) => {
+    await expect(
+      tool.execute("update", { action: "update", jobId, job: { agentId: "客服" } }),
+    ).rejects.toThrow("agentId");
+    expect(calls).toEqual([]);
+  });
+});
+
 const command = { kind: "command", argv: ["printf", "proof"] };
 it.each([
   { origin: "channel-owner", input: { ...command, timeoutSeconds: 30 }, stored: undefined },

@@ -37,7 +37,7 @@ source, package bytes, version, and baselines. Keep independently trusted **P**
 requires a new request, admission, and successful parent, not a new C unless
 product source changes. Missing contracts need a deliberate Q repair or candidate
 backport, never a moving-main fallback. Follow the
-[qualification-tooling recovery procedure](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate)
+[qualification-tooling recovery procedure](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate)
 and the CI skill's [C ≠ Q decision and command guide](../../release-openclaw-ci/SKILL.md#repair-release-tooling-without-changing-the-product-c--q).
 Use new Q for changed qualification workflow/harness behavior, P for admission/aggregate/verifier/publisher
 repairs, and new C only for changed product bytes. For a drained FRV with a sealing/collector

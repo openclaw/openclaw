@@ -13,7 +13,7 @@ import type { CronJob } from "../../api/types.ts";
 import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import { createMethodRequest, createStateWithRequest } from "./cron.test-support.ts";
 import { invalidateStaleDeliveryRoute } from "./form.ts";
-import { addCronJob, cancelCronEdit, startCronEdit, switchCronJobToScript } from "./index.ts";
+import { addCronJob, applyCronReviewOffer, cancelCronEdit, startCronEdit } from "./index.ts";
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
@@ -93,11 +93,33 @@ it.each([15, 600, 900, undefined])(
       },
     });
     const state = createSaveState(stored);
-    await switchCronJobToScript(state, readPublicJob(stored), "return {};");
+    await applyCronReviewOffer(state, readPublicJob(stored), {
+      kind: "script",
+      script: "return {};",
+      reason: "Same steps every run.",
+    });
     expect(state.cronError).toBeNull();
     expect(stored.payload).toMatchObject({ kind: "script", timeoutSeconds: timeoutSeconds ?? 300 });
   },
 );
+
+it("Use new instructions replaces only the message", async () => {
+  const stored = storedJob({
+    payload: { kind: "agentTurn", message: "Read the meter", timeoutSeconds: 600 },
+  });
+  const state = createSaveState(stored);
+  await applyCronReviewOffer(state, readPublicJob(stored), {
+    kind: "prompt",
+    message: "Read the meter and report only changes.",
+    reason: "Less noise.",
+  });
+  expect(state.cronError).toBeNull();
+  expect(stored.payload).toMatchObject({
+    kind: "agentTurn",
+    message: "Read the meter and report only changes.",
+    timeoutSeconds: 600,
+  });
+});
 
 describe("automation save editor ownership", () => {
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {

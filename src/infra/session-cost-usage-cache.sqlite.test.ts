@@ -388,6 +388,61 @@ describe("session cost usage SQLite cache", () => {
     });
   });
 
+  it("refreshes a one-row estimate before pruning a grown usage cache", async () => {
+    const stateDir = tempDirs.make("openclaw-usage-cache-prune-plan-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      const agentId = "prune-cache";
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId }).db);
+      db.exec(`
+        INSERT INTO cache_entries (scope, key, value_json, updated_at)
+          VALUES ('session-cost-usage-rollup-v3', 'gone.jsonl', '{}', 1);
+        ANALYZE main.cache_entries;
+        WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM items WHERE i < 1024)
+        INSERT INTO cache_entries (scope, key, value_json, updated_at)
+          SELECT 'unrelated', 'keep-' || i, '{}', 2 FROM items;
+      `);
+      const estimate = db.prepare(
+        "SELECT CAST(stat AS INTEGER) AS n FROM sqlite_stat1 WHERE idx = 'sqlite_autoindex_cache_entries_1'",
+      );
+      expect(estimate.get()?.n).toBe(1);
+      await pruneUsageCostRollupsForTest({
+        agentId,
+        liveKeys: new Set(),
+        rows: [{ key: "gone.jsonl", updatedAt: 1, valueJson: "{}" }],
+      });
+      expect(estimate.get()?.n).toBeGreaterThan(1);
+      const remaining = db.prepare("SELECT scope, count(*) AS n FROM cache_entries GROUP BY scope");
+      expect(remaining.all()).toEqual([{ scope: "unrelated", n: 1024 }]);
+    });
+  });
+
+  it("refreshes a stale child estimate before pruning usage quarters", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "prune-quarters";
+      const { row } = await cacheSession(agentId, state.path("gone.jsonl"));
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId }).db);
+      db.exec(`
+        INSERT INTO session_usage_tools (source_id, quarter_time, tool, calls)
+          SELECT source_id, quarter_time, 'first', 1 FROM session_usage_quarters LIMIT 1;
+        ANALYZE main.session_usage_tools;
+        ANALYZE main.session_usage_sources;
+        WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM items WHERE i < 1024)
+        INSERT INTO session_usage_tools (source_id, quarter_time, tool, calls)
+          SELECT source_id, quarter_time, 'tool-' || i, 1
+          FROM session_usage_tools CROSS JOIN items WHERE tool = 'first';
+      `);
+      const estimate = db.prepare(
+        "SELECT max(CAST(stat AS INTEGER)) AS n FROM sqlite_stat1 WHERE tbl = ?",
+      );
+      expect(estimate.get("session_usage_tools")?.n).toBe(1);
+      await pruneUsageCostRollupsForTest({ agentId, liveKeys: new Set(), rows: [row] });
+      expect(estimate.get("session_usage_tools")?.n).toBeGreaterThan(1);
+      expect(estimate.get("session_usage_sources")?.n).toBe(1);
+      expect(db.prepare("SELECT count(*) AS n FROM session_usage_tools").get()?.n).toBe(0);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    });
+  });
+
   it("prunes stale rollups off-thread while preserving each snapshot comparison", async () => {
     const stateDir = tempDirs.make("openclaw-usage-cache-prune-batch-");
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
@@ -496,7 +551,7 @@ describe("session cost usage SQLite cache", () => {
   );
 });
 
-it("writes SQLite refreshes only to session_usage_* tables and retires legacy cache_entries usage scopes", async () => {
+it("writes SQLite refreshes only to session_usage_* tables and retires migrated quarters but keeps rollups and projections for older builds", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const agentId = "usage-sqlite-tables-only";
     const sessionFile = state.path("tables-only.jsonl");
@@ -513,8 +568,8 @@ it("writes SQLite refreshes only to session_usage_* tables and retires legacy ca
       count: 1,
     });
 
-    // Seed migrated and unmigrated legacy cache_entries usage scopes and verify retirement
-    // deletes migrated rows while preserving unmigrated rows and unrelated scopes.
+    // Older builds carry unreadable-transcript spend forward only from rollup-v3 rows plus their
+    // projection rows, so retirement keeps both; older builds rebuild quarter rows from projections.
     runOpenClawAgentWriteTransaction(
       ({ db: writeDb }) => {
         const insert = writeDb.prepare(
@@ -553,8 +608,13 @@ it("writes SQLite refreshes only to session_usage_* tables and retires legacy ca
     expect(cacheRows(db).map((row) => [row.scope, row.key])).toEqual([
       [
         "session-cost-usage-projection-v2",
+        partitions.usageCostPartitionKey(sessionFile, "2026-09-01"),
+      ],
+      [
+        "session-cost-usage-projection-v2",
         partitions.usageCostPartitionKey("unmigrated-key", "2026-09-01"),
       ],
+      ["session-cost-usage-rollup-v3", sessionFile],
       ["session-cost-usage-rollup-v3", "unmigrated-key"],
       ["unrelated-scope", "keep-me"],
     ]);

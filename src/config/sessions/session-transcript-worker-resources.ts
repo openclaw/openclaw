@@ -285,7 +285,7 @@ export async function settleSessionHistoryWorkerEviction(
 ): Promise<void> {
   const resource = historyDatabases.get(JSON.stringify(database));
   if (resource) {
-    await closeDatabaseWorkerResource(resource, lane, lane.pool.getSnapshot().activeTasks === 0);
+    await closeDatabaseWorkerResource(resource, lane, !lane.pool.hasActiveDatabaseReads());
   }
 }
 

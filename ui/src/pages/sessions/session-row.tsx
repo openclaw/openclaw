@@ -181,7 +181,7 @@ function useSessionLink(props: SessionsProps, row: () => GatewaySessionRow) {
   return { canLink, href };
 }
 
-export type SessionRowProps = SessionsProps & {
+type SessionRowProps = SessionsProps & {
   row: GatewaySessionRow;
   subagents: readonly GatewaySessionRow[];
   selecting: boolean;

@@ -20,7 +20,6 @@ import {
 import { type Hunk, parsePatchText } from "./apply-patch-parse.js";
 import { resolveApplyPatchInputPath, toDisplayPath } from "./apply-patch-paths.js";
 import { applyUpdateHunk } from "./apply-patch-update.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   preserveAtPrefixedRelativePath,
   resolvePathFromInput,
@@ -34,6 +33,7 @@ import {
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { assertNoGitPathSegment, resolveHostRootAsync } from "./workspace-write-scope.js";
 
 export type ApplyPatchSummary = {
   added: string[];
@@ -91,7 +91,6 @@ export function createApplyPatchTool(
     strictWorkspaceRoot?: boolean;
     containmentSource?: ApplyPatchContainmentSource;
     abortSignal?: AbortSignal;
-    memoryWriteProvenance?: MemoryWriteProvenanceObserver;
     prepareHostFileMutation?: ApplyPatchFileOptions["prepareHostFileMutation"];
   } = {},
 ): AgentTool<typeof applyPatchSchema, ApplyPatchToolDetails> {
@@ -127,7 +126,6 @@ export function createApplyPatchTool(
           sandbox,
           workspaceOnly,
           strictWorkspaceRoot: options.strictWorkspaceRoot,
-          memoryWriteProvenance: options.memoryWriteProvenance,
           prepareHostFileMutation: options.prepareHostFileMutation,
           signal: executionSignal,
         });
@@ -339,11 +337,13 @@ async function resolveOrderedPatchPath(
     target = await resolvePatchPath(rawFilePath, options, aliasPolicy);
   } catch (error) {
     const removed = findUnlinkedPath(unlinked, { lexical }, options);
-    const placeholder = { resolved: lexical, display: rawFilePath };
     if (removed) {
+      if (!options.sandbox && options.workspaceOnly !== false) {
+        assertNoGitPathSegment(lexical);
+      }
       const queueKey = removed.key;
       return {
-        target: { ...placeholder, queueKey },
+        target: { resolved: lexical, display: rawFilePath, queueKey },
         stage: removed.stage,
         keys: [queueKey],
         readmit: true,
@@ -740,18 +740,22 @@ async function resolvePatchPath(
   }
 
   const workspaceOnly = options.workspaceOnly !== false;
+  const root = options.root ?? options.cwd;
   const resolved = workspaceOnly
     ? (
         await assertSandboxPath({
           filePath,
           cwd: options.cwd,
-          root: options.root ?? options.cwd,
+          root,
           allowLinkedWorktrees: !options.strictWorkspaceRoot,
           allowFinalSymlinkForUnlink: aliasPolicy.allowFinalSymlinkForUnlink,
           allowFinalHardlinkForUnlink: aliasPolicy.allowFinalHardlinkForUnlink,
         })
       ).resolved
     : resolvePathFromInput(filePath, options.cwd);
+  if (workspaceOnly && options.strictWorkspaceRoot) {
+    await resolveHostRootAsync(root, resolved, options.strictWorkspaceRoot);
+  }
   return {
     resolved,
     queueKey: await resolveFileMutationQueueKey(resolved),

@@ -132,8 +132,6 @@ describe("createWhatsAppLoginTool", () => {
       .properties.currentQrDataUrl?.pattern;
 
     expect(pattern).toBe("^data:image/png;base64,.+$");
-    expect(pattern?.startsWith("^")).toBe(true);
-    expect(pattern?.endsWith("$")).toBe(true);
 
     const expression = new RegExp(pattern ?? "");
     expect(expression.test("data:image/png;base64,YQ==")).toBe(true);

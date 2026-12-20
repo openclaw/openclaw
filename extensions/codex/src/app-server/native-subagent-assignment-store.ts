@@ -42,20 +42,26 @@ export function createNativeSubagentAssignmentStore(params: {
   return {
     assertCurrent,
     assertCurrentAsync,
-    read: async () => {
+    read: async (childThreadId, onAcknowledged) => {
       const assignments =
-        (await bindingStore.readNativeSubagentAssignments?.(identity, owner)) ?? [];
+        (await bindingStore.readNativeSubagentAssignments?.(
+          identity,
+          owner,
+          childThreadId,
+          onAcknowledged,
+        )) ?? [];
       await assertCurrentAsync();
       return assignments;
     },
-    record: (assignment, assertSourceCurrent) =>
+    record: (assignment, assertSourceCurrent, condition) =>
       bindingStore.mutate(
         identity,
-        { kind: "record-native-subagent-assignment", owner, assignment },
+        { kind: "record-native-subagent-assignment", owner, assignment, ...condition },
         assertSourceCurrent,
         params.authority,
       ),
-    consume: async (assignment, assertSourceCurrent, undelivered) => {
+    consume: async (assignment, assertSourceCurrent, reason) => {
+      const undelivered = reason && "status" in reason ? reason : undefined;
       const applied = await bindingStore.mutate(
         identity,
         {
@@ -63,6 +69,7 @@ export function createNativeSubagentAssignmentStore(params: {
           owner,
           assignment,
           ...(undelivered ? { undelivered: true } : {}),
+          ...(reason && !("status" in reason) ? reason : {}),
         },
         assertSourceCurrent,
         params.authority,

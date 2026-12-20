@@ -7,7 +7,9 @@ import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { createAgentRunDirectAbortError } from "../run-termination.js";
@@ -174,10 +176,7 @@ describe("CLI execution cancellation", () => {
     context.params.abortSignal = controller.signal;
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",
@@ -252,12 +251,8 @@ describe("CLI execution cancellation", () => {
   it.each([false, true])(
     "finishes started execution unless cancelled (cancelled=%s)",
     async (cancelled) => {
-      const entered = createDeferred();
-      const prepared = createDeferred();
-      context.preparedBackend.beforeExecution = async () => {
-        entered.resolve();
-        await prepared.promise;
-      };
+      const enteredGate = createEnteredGate();
+      context.preparedBackend.beforeExecution = enteredGate.wait;
       const revoke = cancelled ? () => controller.abort() : expiringAuthority(context);
       const pluginExecute = vi.fn(async function* () {
         yield { type: "result", result: "completed" };
@@ -270,9 +265,9 @@ describe("CLI execution cancellation", () => {
       const outcome = cancelled
         ? expect(run).rejects.toMatchObject({ name: "AbortError" })
         : expect(run).resolves.toMatchObject({ text: "completed" });
-      await entered.promise;
+      await enteredGate.entered;
       revoke();
-      prepared.resolve();
+      enteredGate.release();
 
       await outcome;
       expect(spawn).not.toHaveBeenCalled();

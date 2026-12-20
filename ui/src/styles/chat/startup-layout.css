@@ -57,13 +57,13 @@
   flex: 1 1 0;
   min-height: 0;
   padding: var(--chat-thread-padding-top) 0 var(--chat-thread-padding-bottom);
-}
 
-.chat-thread-viewport > .chat-thread {
-  position: absolute;
-  inset: 0 auto auto 0;
-  height: 100%;
-  width: 100%;
+  & > .chat-thread {
+    position: absolute;
+    inset: 0 auto auto 0;
+    height: 100%;
+    width: 100%;
+  }
 }
 
 .chat-thread {
@@ -157,10 +157,10 @@ div.chat-thread:where(.chat-thread--annotations) {
 
 .creation-composer {
   max-height: var(--chat-footer-max-height, 60%);
-}
 
-.creation-composer > .callout {
-  margin-inline: var(--chat-composer-side-inset, 16px);
+  & > .callout {
+    margin-inline: var(--chat-composer-side-inset, 16px);
+  }
 }
 
 .creation-composer__loading {
@@ -293,13 +293,13 @@ div.chat-thread:where(.chat-thread--annotations) {
     --chat-message-max-width,
     min(980px, calc(100% - var(--chat-avatar-gutter)))
   );
-}
 
-.chat-group.assistant .chat-bubble {
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
+  & .chat-bubble {
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
 }
 
 .chat-thread--direct :where(.chat-group:not(.chat-group--inter-session)) .chat-avatar,
@@ -337,11 +337,11 @@ div.chat-thread:where(.chat-thread--annotations) {
     --chat-group-inset: 0px;
     --chat-avatar-column: 0px;
     --chat-avatar-gap: 0px;
-  }
 
-  .chat-group .chat-avatar,
-  .chat-group .chat-avatar-slot {
-    display: none;
+    & .chat-avatar,
+    & .chat-avatar-slot {
+      display: none;
+    }
   }
 }
 
@@ -994,6 +994,17 @@ openclaw-chat-sidebar-region,
   min-width: 0;
 }
 
+:where(.sidebar-region [data-region="main"]),
+:where(.sidebar-region [data-region="side"], .sidebar-region [data-region-header="side"]) > * {
+  --side-panel-width: initial;
+  --side-panel-height: initial;
+  --desktop-side-reserve: initial;
+  --desktop-panel-width: initial;
+  --desktop-panel-height: initial;
+  --desktop-panel-start: initial;
+  --desktop-panel-top: initial;
+}
+
 .sidebar-region__primary,
 .chat-pane-primary-column,
 .side-panel__panel {
@@ -1264,17 +1275,14 @@ openclaw-chat-sidebar-region,
       --desktop-divider-reserve
     ) minmax(0, 1fr);
   grid-template-areas: "side-header divider main-header" "side divider main";
-}
 
-.sidebar-region--desktop.sidebar-region--left.sidebar-region--open:is(
-    :not(.sidebar-region--expanded),
-    .sidebar-region--expanded-side
-  ) {
-  --desktop-panel-start: 0px;
-  grid-template-columns: minmax(0, var(--desktop-side-reserve)) var(
-      --desktop-divider-reserve
-    ) minmax(0, 1fr);
-  grid-template-areas: "side-header divider main-header" "side divider main";
+  &.sidebar-region--open:is(:not(.sidebar-region--expanded), .sidebar-region--expanded-side) {
+    --desktop-panel-start: 0px;
+    grid-template-columns: minmax(0, var(--desktop-side-reserve)) var(
+        --desktop-divider-reserve
+      ) minmax(0, 1fr);
+    grid-template-areas: "side-header divider main-header" "side divider main";
+  }
 }
 
 .sidebar-region--desktop.sidebar-region--bottom {
@@ -1290,51 +1298,50 @@ openclaw-chat-sidebar-region,
       --desktop-header-reserve
     ) minmax(0, var(--desktop-side-reserve));
   grid-template-areas: "main-header" "main" "divider" "side-header" "side";
+
+  &.sidebar-region--open:is(:not(.sidebar-region--expanded), .sidebar-region--expanded-side) {
+    --desktop-side-reserve: min(var(--side-panel-height), var(--side-panel-max-height));
+    --desktop-panel-top: calc(100% - var(--desktop-panel-height) - var(--desktop-header-height));
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) var(--desktop-divider-reserve) var(
+        --desktop-header-reserve
+      ) minmax(0, var(--desktop-side-reserve));
+    grid-template-areas: "main-header" "main" "divider" "side-header" "side";
+  }
 }
 
-.sidebar-region--desktop.sidebar-region--bottom.sidebar-region--open:is(
-    :not(.sidebar-region--expanded),
-    .sidebar-region--expanded-side
-  ) {
-  --desktop-side-reserve: min(var(--side-panel-height), var(--side-panel-max-height));
-  --desktop-panel-top: calc(100% - var(--desktop-panel-height) - var(--desktop-header-height));
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) var(--desktop-divider-reserve) var(
-      --desktop-header-reserve
-    ) minmax(0, var(--desktop-side-reserve));
-  grid-template-areas: "main-header" "main" "divider" "side-header" "side";
-}
+@scope (.sidebar-region--desktop) to (.sidebar-region) {
+  :scope [data-region="side"],
+  :scope [data-region-header="side"] {
+    position: absolute;
+    z-index: 3;
+    grid-area: auto;
+    top: calc(var(--desktop-panel-top) + var(--desktop-header-height));
+    inset-inline-start: var(--desktop-panel-start);
+    width: var(--desktop-panel-width);
+    height: var(--desktop-panel-height);
+    opacity: 1;
+    transition:
+      top var(--chat-details-motion),
+      inset-inline-start var(--chat-details-motion),
+      width var(--chat-details-motion),
+      height var(--chat-details-motion),
+      opacity var(--chat-details-motion),
+      display var(--chat-details-motion) allow-discrete;
+  }
 
-.sidebar-region--desktop [data-region="side"],
-.sidebar-region--desktop [data-region-header="side"] {
-  position: absolute;
-  z-index: 3;
-  grid-area: auto;
-  top: calc(var(--desktop-panel-top) + var(--desktop-header-height));
-  inset-inline-start: var(--desktop-panel-start);
-  width: var(--desktop-panel-width);
-  height: var(--desktop-panel-height);
-  opacity: 1;
-  transition:
-    top var(--chat-details-motion),
-    inset-inline-start var(--chat-details-motion),
-    width var(--chat-details-motion),
-    height var(--chat-details-motion),
-    opacity var(--chat-details-motion),
-    display var(--chat-details-motion) allow-discrete;
-}
+  :scope [data-region-header="side"] {
+    top: var(--desktop-panel-top);
+    height: var(--desktop-header-height);
+    min-height: var(--desktop-header-height);
+  }
 
-.sidebar-region--desktop [data-region-header="side"] {
-  top: var(--desktop-panel-top);
-  height: var(--desktop-header-height);
-  min-height: var(--desktop-header-height);
-}
-
-.sidebar-region--desktop:not(.sidebar-region--open) [data-region="side"],
-.sidebar-region--desktop:not(.sidebar-region--open) [data-region-header="side"],
-.sidebar-region--desktop [data-region="side"][hidden] {
-  opacity: 0;
-  pointer-events: none;
+  :scope:not(.sidebar-region--open) [data-region="side"],
+  :scope:not(.sidebar-region--open) [data-region-header="side"],
+  :scope [data-region="side"][hidden] {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .sidebar-region--desktop.sidebar-region--expanded-side.sidebar-region--open {

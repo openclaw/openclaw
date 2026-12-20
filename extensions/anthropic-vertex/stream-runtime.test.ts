@@ -129,6 +129,22 @@ describe("createAnthropicVertexStreamFn", () => {
       await import("./stream-runtime.js"));
   });
 
+  it("uses resolver defaults only when no environment override is supplied", () => {
+    vi.stubEnv("ANTHROPIC_VERTEX_PROJECT_ID", "default-project");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "us-east5");
+    const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
+    createAnthropicVertexStreamFnForModel({}, undefined, deps);
+    createAnthropicVertexStreamFnForModel(
+      {},
+      { GOOGLE_CLOUD_PROJECT: "explicit-project", CLOUD_ML_REGION: "global" },
+      deps,
+    );
+    expect(anthropicVertexCtorMock.mock.calls).toEqual([
+      [{ googleAuth: googleAuthClient, projectId: "default-project", region: "us-east5" }],
+      [{ googleAuth: googleAuthClient, projectId: "explicit-project", region: "global" }],
+    ]);
+  });
+
   it("omits projectId when ADC credentials are used without an explicit project", () => {
     const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
     createAnthropicVertexStreamFn(undefined, "global", undefined, deps);
@@ -288,6 +304,14 @@ describe("createAnthropicVertexStreamFn", () => {
       effort: "medium",
     },
     { id: "claude-mythos-5", effort: "high" },
+    { id: "claude-opus-5", effort: "high" },
+    { id: "claude-opus-5-5", effort: "medium" },
+    {
+      id: "production-opus",
+      params: { canonicalModelId: "claude-opus-5.5" },
+      reasoning: false,
+      effort: "medium",
+    },
   ])("sends the shared Vertex default for $id", async ({ effort, ...modelOptions }) => {
     const payload = await capturePayload(
       { ...modelOptions, maxTokens: 128000 },
@@ -323,6 +347,17 @@ describe("createAnthropicVertexStreamFn", () => {
       }
     },
   );
+
+  it("preserves explicit Opus 5.5 effort on Vertex", async () => {
+    const payload = await capturePayload(
+      { id: "production-opus", params: { canonicalModelId: "claude-opus-5-5" } },
+      { reasoning: "xhigh" },
+    );
+    expect(payload).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "xhigh" },
+    });
+  });
 
   it("uses canonical Claude policy for Vertex deployment aliases", async () => {
     const payload = await capturePayload(
@@ -413,6 +448,32 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(payload).toMatchObject({ thinking: { type: "enabled", budget_tokens: 16_384 } });
     expect(payload).not.toHaveProperty("output_config");
   });
+
+  it.each([
+    ["claude-sonnet-5", undefined],
+    ["claude-opus-5", undefined],
+    ["production-claude", "claude-opus-5.5"],
+  ] as const)(
+    "reserves a manual budget for %s when effort is omitted",
+    async (id, canonicalModelId) => {
+      const payload = await capturePayload(
+        {
+          id,
+          maxTokens: 128_000,
+          params: {
+            ...(canonicalModelId ? { canonicalModelId } : {}),
+            claudeCapabilities: { adaptiveThinking: false },
+          },
+        },
+        { maxTokens: 1024 },
+      );
+      expect(payload).toMatchObject({
+        thinking: { type: "enabled", budget_tokens: 16_384 },
+        max_tokens: 17_408,
+      });
+      expect(payload).not.toHaveProperty("output_config");
+    },
+  );
 
   it("honors explicit max opt-outs for Vertex aliases", async () => {
     const payload = await capturePayload(

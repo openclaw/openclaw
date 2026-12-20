@@ -3,7 +3,7 @@ import { omit, Show } from "solid-js";
 import { t } from "../../lib/reactive/i18n.ts";
 import { Icon } from "./icon.tsx";
 
-export type InlineAlertTone = "danger" | "warning" | "info" | "success";
+type InlineAlertTone = "danger" | "warning" | "info" | "success";
 
 const TONE_CLASS: Record<InlineAlertTone, string> = {
   danger: "danger",

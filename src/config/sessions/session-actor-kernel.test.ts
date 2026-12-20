@@ -78,7 +78,6 @@ function kernelFixture() {
   });
   return {
     ...f,
-    options,
     target,
     write,
     writeContext,

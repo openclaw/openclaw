@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
 import { createCronServiceState as createCronServiceStateBase } from "../../cron/service/state.js";
 import { onTimer } from "../../cron/service/timer.test-support.js";
@@ -163,7 +164,7 @@ describe("cron service timer seam coverage", () => {
       fire: true;
       state: { revision: number };
     }>();
-    const evaluationEntered = createDeferred();
+    const evaluationEntered = createTestCheckpoint();
     const evaluateCronTrigger = vi.fn(() => {
       evaluationEntered.resolve();
       return evaluation.promise;
@@ -186,11 +187,7 @@ describe("cron service timer seam coverage", () => {
 
     const result = executeJobCore(state, job, controller.signal);
     try {
-      await awaitGateBeforeSettlement(
-        evaluationEntered.promise,
-        result,
-        "Cron did not enter trigger evaluation",
-      );
+      await evaluationEntered.waitBefore(result, "Cron did not enter trigger evaluation");
       expect(evaluateCronTrigger).toHaveBeenCalledOnce();
       controller.abort(new Error("operator cancelled the scheduled run"));
       evaluation.resolve({ kind: "evaluated", fire: true, state: { revision: 2 } });

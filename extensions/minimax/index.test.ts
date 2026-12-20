@@ -16,6 +16,8 @@ import type {
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import minimaxPlugin from "./index.js";
+import { MINIMAX_M3_DEFAULT_THINKING_LEVELS } from "./model-profiles/m3.generated.js";
+import { MINIMAX_M31_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/m31-flash.generated.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
 
 const m31Model: Model<"anthropic-messages"> = {
@@ -331,6 +333,20 @@ describe("minimax provider hooks", () => {
     });
   });
 
+  it("admits the exact M3 preference only while its generated default applies", () => {
+    using lookup = vi.spyOn(MINIMAX_M3_DEFAULT_THINKING_LEVELS, "get").mockReturnValue(undefined);
+    for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
+      const profile = resolve?.({
+        provider: "minimax",
+        modelId: "MiniMax-M3",
+        agentRuntime: "openclaw",
+        modelProfileDefaultThinkingLevel: "adaptive",
+      });
+      expect(profile?.defaultLevel).toBe("adaptive");
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+    }
+    expect(lookup).toHaveBeenCalledWith("MiniMax-M3");
+  });
   it("accepts the adaptive M3 profile default through the cold and registered policies", () => {
     for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
       expect(
@@ -573,6 +589,29 @@ describe("minimax provider hooks", () => {
       }
     },
   );
+
+  it("uses the generated Flash fallback for policy and both request hooks", () => {
+    using fallback = vi
+      .spyOn(MINIMAX_M31_FLASH_DEFAULT_THINKING_LEVELS, "get")
+      .mockReturnValue("medium");
+    for (const provider of [apiProvider, portalProvider]) {
+      for (const id of [m31Model.id, "MiniMax-M3.1-Flash-Preview"]) {
+        const ref = { provider: provider.id, modelId: id };
+        expect(provider.resolveThinkingProfile?.(ref)?.defaultLevel).toBe("medium");
+        for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+          const payload: Record<string, unknown> = {};
+          const wrapped = provider[hook]?.({
+            ...ref,
+            sourceApi: "anthropic-messages",
+            streamFn: payloadStream(payload),
+          });
+          void wrapped?.({ ...m31Model, id, provider: provider.id }, { messages: [] }, {});
+          expect(payload.output_config).toEqual({ effort: "medium" });
+        }
+      }
+    }
+    expect(fallback).toHaveBeenCalledWith(m31Model.id);
+  });
 
   it("preserves M3.1 output configuration and resolves effort per call", async () => {
     const payload: Record<string, unknown> = { output_config: { format: { type: "json_schema" } } };

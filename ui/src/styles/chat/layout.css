@@ -879,19 +879,19 @@ openclaw-pending-session-create {
     opacity var(--duration-slow) var(--ease-in-out),
     background-color var(--duration-fast) var(--ease-out),
     border-color var(--duration-fast) var(--ease-out);
-}
 
-.chat-scroll-to-bottom[data-visible="true"] {
-  pointer-events: auto;
-  visibility: visible;
-  opacity: 1;
-  transform: translate(-50%, 0) scale(1);
-  transition:
-    transform var(--duration-normal) var(--ease-out),
-    opacity var(--duration-normal) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out),
-    visibility 0s;
+  &[data-visible="true"] {
+    pointer-events: auto;
+    visibility: visible;
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+    transition:
+      transform var(--duration-normal) var(--ease-out),
+      opacity var(--duration-normal) var(--ease-out),
+      background-color var(--duration-fast) var(--ease-out),
+      border-color var(--duration-fast) var(--ease-out),
+      visibility 0s;
+  }
 }
 
 @media (hover: hover) {
@@ -1498,18 +1498,18 @@ openclaw-chat-video-player {
 
 .chat-bubble--reply-target {
   isolation: isolate;
-}
 
-.chat-bubble--reply-target::after {
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--bg-hover);
-  opacity: 0;
-  pointer-events: none;
-  content: "";
-  animation: chat-reply-target-flash var(--duration) ease-out;
+  &::after {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--bg-hover);
+    opacity: 0;
+    pointer-events: none;
+    content: "";
+    animation: chat-reply-target-flash var(--duration) ease-out;
+  }
 }
 
 @keyframes chat-reply-target-flash {
@@ -1576,14 +1576,14 @@ openclaw-chat-video-player {
   gap: 2px;
   padding: 3px;
   animation: fade-in 0.12s var(--ease-out);
-}
 
-.chat-selection-popup button {
-  gap: 6px;
-  min-height: 24px;
-  padding: 3px 8px;
-  font-size: 12px;
-  white-space: nowrap;
+  & button {
+    gap: 6px;
+    min-height: 24px;
+    padding: 3px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
 }
 
 .chat-gutter-stack {
@@ -1605,13 +1605,13 @@ openclaw-chat-video-player {
   align-items: start;
   width: 100%;
   pointer-events: none;
-}
 
-.chat-gutter-header .chat-topbar-notices {
-  position: static;
-  justify-self: center;
-  max-width: min(34rem, 100%);
-  transform: none;
+  & .chat-topbar-notices {
+    position: static;
+    justify-self: center;
+    max-width: min(34rem, 100%);
+    transform: none;
+  }
 }
 
 .session-suggestions {
@@ -2367,30 +2367,6 @@ openclaw-chat-ci-details {
     flex: 1;
     text-overflow: clip;
     mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-  }
-}
-
-.chat-session-rail__composer.agent-chat__input {
-  --chat-composer-min-height: auto;
-  --chat-composer-editor-inset-block: 4px;
-
-  flex: 0 0 auto;
-  margin: 0 10px 10px;
-}
-
-.shell:not(.shell--mobile-nav) .chat-session-rail__composer.agent-chat__input {
-  margin-bottom: 20px;
-}
-
-.chat-session-rail__composer.agent-chat__input .agent-chat__composer-footer {
-  margin-bottom: 4px;
-}
-
-@media (max-width: 1100px) {
-  .chat-session-rail__composer.agent-chat__input {
-    --chat-composer-editor-inset-inline: 10px;
-
-    margin-inline: 6px;
   }
 }
 

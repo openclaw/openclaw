@@ -8,10 +8,10 @@
   min-height: 0;
   overflow: hidden;
   background: color-mix(in srgb, var(--panel) 35%, transparent);
-}
 
-.board-session-surface[hidden] {
-  display: none;
+  &[hidden] {
+    display: none;
+  }
 }
 
 .board-session-surface__board {
@@ -21,14 +21,14 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-}
 
-.board-session-surface__board > openclaw-board-view[data-initial-loading] {
-  overflow: hidden;
-}
+  & > openclaw-board-view[data-initial-loading] {
+    overflow: hidden;
+  }
 
-.board-session-surface__board > openclaw-board-view:defined + openclaw-panel-loading-skeleton {
-  display: none;
+  & > openclaw-board-view:defined + openclaw-panel-loading-skeleton {
+    display: none;
+  }
 }
 
 .board-session-surface__state {
@@ -74,10 +74,10 @@
   color: var(--accent);
   opacity: 0.45;
   transition: opacity 120ms ease;
-}
 
-.chat-dashboard-menu__trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
-  opacity: 1;
+  &:is(:hover, :focus-visible, [aria-expanded="true"]) {
+    opacity: 1;
+  }
 }
 
 .board-session-surface:has(

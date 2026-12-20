@@ -1,6 +1,9 @@
 import fs from "node:fs";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import {
+  listUsageCountedTranscriptSources,
   resolveUsageCostTranscriptFiles,
   type UsageCostCollectionAccess,
 } from "./session-cost-usage-collection.js";
@@ -14,6 +17,46 @@ const access: UsageCostCollectionAccess = {
   listSqliteInstances: async () => [],
   readSqliteStats: async () => [],
 };
+
+it("resolves the SQLite store once for all matching usage sources", async () => {
+  vi.spyOn(fs.promises, "readdir").mockResolvedValue([]);
+  const storePath = "sessions.json";
+  const resolved = path.join("data", "agent.sqlite");
+  const resolveSqliteStorePath = vi.fn(access.resolveSqliteStorePath).mockReturnValue(resolved);
+  const options = {
+    ...access,
+    storePath,
+    sessionsDir: "sessions",
+    resolveSqliteStorePath,
+    listSqliteInstances: async () => [
+      { agentId: "main", sessionId: "a:1", updatedAtMs: 12, generation: "first" },
+      { agentId: "other", sessionId: "foreign", updatedAtMs: 15 },
+      { agentId: "main", sessionId: "old", updatedAtMs: 9 },
+      { agentId: "main", sessionId: "b", updatedAtMs: 10, generation: null },
+    ],
+  };
+
+  const sources = await listUsageCountedTranscriptSources("MAIN", { ...options, minMtimeMs: 10 });
+  expect(resolveSqliteStorePath).toHaveBeenCalledExactlyOnceWith("main", storePath);
+  const marker = (sessionId: string) =>
+    formatSqliteSessionFileMarker({ agentId: "main", sessionId, storePath: resolved });
+  expect(sources).toEqual([
+    {
+      kind: "sqlite",
+      sourcePath: marker("a:1"),
+      sessionId: "a:1",
+      mtimeMs: 12,
+      generation: "first",
+    },
+    { kind: "sqlite", sourcePath: marker("b"), sessionId: "b", mtimeMs: 10, generation: null },
+  ]);
+
+  resolveSqliteStorePath.mockClear();
+  await expect(
+    listUsageCountedTranscriptSources("main", { ...options, minMtimeMs: 13 }),
+  ).resolves.toEqual([]);
+  expect(resolveSqliteStorePath).not.toHaveBeenCalled();
+});
 
 it("treats a removed selected transcript as absent", async () => {
   vi.spyOn(fs.promises, "stat").mockRejectedValueOnce(

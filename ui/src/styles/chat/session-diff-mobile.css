@@ -27,17 +27,17 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   min-height: 40px;
   padding-inline: 8px;
   border-bottom: 1px solid var(--border);
-}
 
-.session-diff-mobile__rail .session-diff__scope {
-  flex: 1;
-  gap: 6px;
-  min-width: 0;
-  min-height: 32px;
-  padding: 0;
-  font-size: 14px;
-  font-weight: 400;
-  text-align: start;
+  & .session-diff__scope {
+    flex: 1;
+    gap: 6px;
+    min-width: 0;
+    min-height: 32px;
+    padding: 0;
+    font-size: 14px;
+    font-weight: 400;
+    text-align: start;
+  }
 }
 
 .session-diff-mobile__rail .btn,
@@ -109,28 +109,28 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   min-width: 0;
   font-size: 12px;
   line-height: 16px;
-}
 
-.session-diff-mobile__branch > svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-}
+  & > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--muted);
+  }
 
-.session-diff-mobile__branch > span {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
+  & > span {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
 
-.session-diff-mobile__branch > span > * {
-  min-width: 0;
-  overflow: hidden;
-  direction: rtl;
-  text-align: match-parent;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  & > span > * {
+    min-width: 0;
+    overflow: hidden;
+    direction: rtl;
+    text-align: match-parent;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .session-diff-mobile__counts {
@@ -270,11 +270,11 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   color: var(--muted);
   font: inherit;
   cursor: var(--cursor-action);
-}
 
-.session-diff-mobile__commits svg {
-  width: 14px;
-  height: 14px;
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
 }
 
 .session-diff--desktop > .callout,

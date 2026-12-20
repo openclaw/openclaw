@@ -120,6 +120,7 @@ const PROVIDER_ICON_ALIASES: Readonly<Record<string, string>> = {
   "xiaomi-token-plan": "mimo",
   "vercel-ai-gateway": "vercel",
   "vertex-ai": "vertexai",
+  vibe: "mistral",
   "z-ai": "zai",
 };
 

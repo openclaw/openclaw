@@ -290,7 +290,16 @@ export function createPluginModuleLoader(options: {
         const preparedArtifact = capture
           ? await (
               await import("./plugin-generation-worker.js")
-            ).preparePluginGenerationArtifact(capture)
+            ).preparePluginGenerationArtifact({
+              ...capture,
+              hostRoot:
+                preparePluginLoaderAliases({
+                  modulePath,
+                  moduleUrl: import.meta.url,
+                  devSourceRoot: captured.devSourceRoot,
+                  pluginSdkResolution: captured.pluginSdkResolution,
+                }).packageRoot ?? undefined,
+            })
           : undefined;
         try {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {

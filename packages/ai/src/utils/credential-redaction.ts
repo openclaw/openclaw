@@ -5,6 +5,12 @@ import {
   stableStringify,
 } from "@openclaw/normalization-core";
 import { parseRetryAfterHeadersSeconds } from "../internal/retry-after.js";
+import { CONDITIONAL_COMPARISON_PREFIX } from "./diagnostic-source-pattern.js";
+import {
+  createDiagnosticSourceValuePredicate,
+  isSymbolicTokenizerValue,
+  normalizeDiagnosticFieldName,
+} from "./diagnostic-source.js";
 
 const NON_CREDENTIAL_FIELD_NAMES = new Set([
   "passwordfile",
@@ -24,7 +30,6 @@ const MEDIA_FIELD_NAME_RE = new RegExp(
 );
 const MEDIA_PAYLOAD_SUFFIX_RE = new RegExp(`^(?:${MEDIA_PAYLOAD_SUFFIXES})$`, "u");
 const MEDIA_WRAPPER_NAME_RE = /^(?:input_|output_)?(?:audio|image|video)s?(?:_|$)/iu;
-const DIAGNOSTIC_FIELD_SEPARATOR_RE = /[^a-z0-9]/g;
 const MEDIA_TYPE_RE = /^(?:input|output)?(?:audio|image|video)/u;
 const MEDIA_MIME_RE = /^(?:audio|image|video)\//iu;
 const MEDIA_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/u;
@@ -40,12 +45,14 @@ const MEDIA_MIME_FIELDS = [
 const AUTHORIZATION_VALUE_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9+/._~=-]{8,}/giu;
 const JWT_VALUE_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu;
 const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/giu;
-const QUOTED_CREDENTIAL_HEADER_RE =
-  /(["'])((?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?(?:api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token))\1\s*:\s*([^,}\r\n]+)/giu;
+const QUOTED_CREDENTIAL_HEADER_RE = new RegExp(
+  String.raw`(?<!${CONDITIONAL_COMPARISON_PREFIX})(["'])((?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?(?:api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token))\1\s*:\s*([^,}\r\n]+)`,
+  "gimu",
+);
 const CREDENTIAL_HEADER_NAME = String.raw`api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token`;
 const CREDENTIAL_HEADER_RE = new RegExp(
-  String.raw`(?=(?:${CREDENTIAL_HEADER_NAME})\s*:)(?<=\b|\b[A-Za-z][A-Za-z0-9_.-]*[_.-])(${CREDENTIAL_HEADER_NAME})\s*:\s*([^\r\n]+)`,
-  "giu",
+  String.raw`(?=(?:${CREDENTIAL_HEADER_NAME})\s*:)(?<!${CONDITIONAL_COMPARISON_PREFIX}(?:[A-Za-z_][A-Za-z0-9_.]*[_.])?)(?<=\b|\b[A-Za-z][A-Za-z0-9_.-]*[_.-])(${CREDENTIAL_HEADER_NAME})\s*:\s*([^\r\n]+)`,
+  "gimu",
 );
 const LOOSE_QUOTED_CREDENTIAL_PAIR_RE =
   /\b((?!(?:api|endpoint|method|model|provider|status|type)=)[A-Za-z][A-Za-z0-9_.-]{0,64})=(["'])([A-Za-z0-9+/._~%=-]{16,})\2/giu;
@@ -65,8 +72,10 @@ const PROSE_ASSIGNMENT_RE =
   /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\s*(?:=\s*)+(?=([^=;&\s\]'"},]+))/gu;
 const PRIVATE_KEY_HEADER_RE = /-----BEGIN [A-Z ]*PRIVATE KEY/iu;
 const JSON_ARRAY_START_RE = /\[\s*(?:[{"\d\]-]|true\b|false\b|null\b)/u;
-const MALFORMED_JSON_RE =
-  /\{|(?:"[^"]+"|\b(?:b64_json|data|(?:input|output)?(?:audio|image|video)[\w-]*))\s*:/iu;
+const MALFORMED_JSON_RE = new RegExp(
+  String.raw`\{|(?:(?<!${CONDITIONAL_COMPARISON_PREFIX})"[^"]+"|\b(?:b64_json|data|(?:input|output)?(?:audio|image|video)[\w-]*))\s*:`,
+  "imu",
+);
 
 const UNPARSED_DISCRIMINATOR_RE = /\\*"(?:name|key)\\*"\s*:\s*\\*"([^"\\]{1,128})/giu;
 const UNPARSED_MEDIA_TYPE_RE =
@@ -139,21 +148,6 @@ function hasSensitiveProseContent(value: string): boolean {
   return false;
 }
 
-const normalizedDiagnosticFieldNames = new Map<string, string>();
-const NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES = 4_096;
-
-function normalizeDiagnosticFieldName(value: string): string {
-  let normalized = normalizedDiagnosticFieldNames.get(value);
-  if (normalized === undefined) {
-    normalized = value.toLowerCase().replaceAll(DIAGNOSTIC_FIELD_SEPARATOR_RE, "");
-    if (normalizedDiagnosticFieldNames.size >= NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES) {
-      normalizedDiagnosticFieldNames.clear();
-    }
-    normalizedDiagnosticFieldNames.set(value, normalized);
-  }
-  return normalized;
-}
-
 export function isCredentialFieldName(name: string): boolean {
   const normalized = normalizeDiagnosticFieldName(name);
   if (!normalized || NON_CREDENTIAL_FIELD_NAMES.has(normalized)) {
@@ -166,13 +160,48 @@ export function isCredentialFieldName(name: string): boolean {
   );
 }
 
+function preserveCredentialTextValue(
+  text: string,
+  offset: number,
+  key: string,
+  raw: string,
+  sourceValue: ReturnType<typeof createDiagnosticSourceValuePredicate>,
+): boolean {
+  const quoted = /^(["'])([^"']*)\1[ \t]*$/u.exec(raw);
+  const symbolic = quoted?.[2] ?? raw.trim();
+  let prefix = "";
+  if (key === "token" && /^<(?:pad|bos|eos|unk)>$/u.test(symbolic)) {
+    let start = offset;
+    while (start > 0 && /[A-Za-z0-9_.-]/u.test(text[start - 1] ?? "")) {
+      start--;
+    }
+    prefix = text.slice(start, offset);
+  }
+  return (
+    isSymbolicTokenizerValue(prefix + key, symbolic) || (!quoted && sourceValue(text, offset, raw))
+  );
+}
+
 function redactCredentialText(value: string): string {
+  const sourceValue = createDiagnosticSourceValuePredicate();
   return value
     .replace(AUTHORIZATION_VALUE_RE, "$1 <redacted>")
     .replace(JWT_VALUE_RE, "<redacted-jwt>")
     .replace(COOKIE_HEADER_RE, "$1<redacted>")
-    .replace(QUOTED_CREDENTIAL_HEADER_RE, "$1$2$1: <redacted>")
-    .replace(CREDENTIAL_HEADER_RE, "$1: <redacted>")
+    .replace(
+      QUOTED_CREDENTIAL_HEADER_RE,
+      (match: string, quote: string, key: string, raw: string, offset: number, text: string) =>
+        preserveCredentialTextValue(text, offset, key, raw, sourceValue)
+          ? match
+          : `${quote}${key}${quote}: <redacted>`,
+    )
+    .replace(
+      CREDENTIAL_HEADER_RE,
+      (match: string, key: string, raw: string, offset: number, text: string) =>
+        preserveCredentialTextValue(text, offset, key, raw, sourceValue)
+          ? match
+          : `${key}: <redacted>`,
+    )
     .replace(LOOSE_QUOTED_CREDENTIAL_PAIR_RE, "$1=$2<redacted>$2")
     .replace(LOOSE_CREDENTIAL_PAIR_RE, "$1=<redacted>");
 }
@@ -367,7 +396,8 @@ function projectValue(
       redactValueField =
         keys.length > maxKeys ||
         (typeof rawName === "string" &&
-          isCredentialFieldName(normalizeDiagnosticFieldName(rawName)));
+          isCredentialFieldName(normalizeDiagnosticFieldName(rawName)) &&
+          !isSymbolicTokenizerValue(rawName, readDiagnosticField(value, descriptors, "value")));
     }
     const redactMedia =
       mediaPayload || keys.length > maxKeys || isDiagnosticMediaPayload(value, descriptors);
@@ -393,7 +423,9 @@ function projectValue(
       const normalized = policy.omitField?.(key) ? undefined : normalizeDiagnosticFieldName(key);
       if (
         normalized === undefined ||
-        (policy.redactCredentials !== false && isCredentialFieldName(normalized))
+        (policy.redactCredentials !== false &&
+          isCredentialFieldName(normalized) &&
+          !isSymbolicTokenizerValue(normalized, child))
       ) {
         state.changed = true;
         continue;

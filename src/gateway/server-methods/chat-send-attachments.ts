@@ -1,5 +1,7 @@
 import { performance } from "node:perf_hooks";
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -13,11 +15,12 @@ import {
   type OffloadedRef,
   logAttachmentFailure,
   parseMessageWithAttachments,
-  stripImageMediaMarkers,
+  stripAttachmentMarkers,
 } from "../chat-attachments.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveGatewayModelSupportsImages } from "../session-utils.js";
+import { recordingAdmissionError } from "./attachment-normalize.js";
 import { resolveExplicitOriginBindingTargets } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -65,6 +68,20 @@ export async function prepareChatSendAttachments(params: {
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
+    const recordings = normalizedAttachments.flatMap((item, index) =>
+      item.type === "native-audio" ? [index] : [],
+    );
+    const hasRecording =
+      recordings.length > 0 || mediaPathOffloads.some((fact) => fact.nativeAudio);
+    const recordingError = recordingAdmissionError(cfg, hasRecording);
+    if (recordingError) {
+      throw new Error(recordingError);
+    }
+    if (request.turnKind === "btw" && hasRecording) {
+      throw new Error(
+        "Side questions cannot send recordings. Send the recording in the main chat instead.",
+      );
+    }
     if (normalizedAttachments.length > 0) {
       const deviceFolder = Boolean(
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
@@ -105,10 +122,48 @@ export async function prepareChatSendAttachments(params: {
             assertCurrent: assertInputCurrent,
           });
           const parsedSupportsImages = imageSupport.value !== false;
-          parsedMessage = parsedSupportsImages
-            ? parsed.message
-            : stripImageMediaMarkers(parsed.message, parsed.offloadedRefs);
           offloadedRefs = parsed.offloadedRefs;
+          if (recordings.length) {
+            const unsupported = "Choose a model that accepts audio input to send this recording.";
+            if (
+              explicitOriginTargets.acp ||
+              explicitOriginTargetsPlugin ||
+              !resolvedSessionModel?.model
+            ) {
+              throw new Error(unsupported);
+            }
+            const snapshot = await context.loadGatewayModelCatalogSnapshot?.({ agentId });
+            const catalog =
+              snapshot?.entries ?? (await context.loadGatewayModelCatalog({ agentId }));
+            assertInputCurrent();
+            const model = findModelCatalogEntry(catalog, {
+              provider: resolvedSessionModel.provider,
+              modelId: resolvedSessionModel.model,
+            });
+            if (
+              model?.api !== "openai-responses" ||
+              (!model.input?.includes("audio") &&
+                !snapshot?.acceptedDiscoveryOrigins?.some(
+                  ({ provider }) => provider === model.provider,
+                ))
+            ) {
+              throw new Error(unsupported);
+            }
+            for (const index of recordings) {
+              const ref = offloadedRefs.find((entry) => entry.sourceIndex === index);
+              if (!ref || !isNativeAudioMime(ref.mimeType)) {
+                throw new Error("Recordings must be WAV or MP3 audio.");
+              }
+              ref.nativeAudio = true;
+            }
+          }
+          parsedMessage = stripAttachmentMarkers(
+            parsed.message,
+            offloadedRefs.filter(
+              (ref) =>
+                ref.nativeAudio || (!parsedSupportsImages && ref.mimeType.startsWith("image/")),
+            ),
+          );
           if (normalizedAttachments.some((a) => a.videoUploadId !== undefined)) {
             const bytes =
               offloadedRefs.reduce((n, ref) => n + ref.sizeBytes, 0) +
@@ -126,6 +181,7 @@ export async function prepareChatSendAttachments(params: {
               url: ref.mediaRef,
               contentType: ref.mimeType,
               fileName: ref.label,
+              nativeAudio: ref.nativeAudio,
             }));
         },
         {

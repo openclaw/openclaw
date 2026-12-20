@@ -130,14 +130,14 @@ reference for commands rather than redispatching the release parent.
   its evidence. An untouched test or passing replay alone does not prove a
   flake or a fix. A flake gets at most two recorded reruns on the same Release
   SHA and a fix-in-parallel issue or PR on `main`; never re-cut for it. A deliberate
-  [Q-owned grant](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers)
+  [Q-owned grant](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers)
   requires a new pinned Q request/admission and successful FRV validation, with C
   unchanged and eligible raw receipts reevaluated under Q’s grants
 - regular changelog-only failure before tagging: change the selected release entry and only
   its permitted record/index paths, freeze a new Release SHA, and reuse green
   Code SHA evidence after `split-changelog-release-v1` delta proof
 - source fix after tagging: use a new version unless the release owner authorizes
-  a tag change under the [release policy](../../../../docs/reference/RELEASING.md#version-naming);
+  a tag change under the [release policy](../../../../contributing/reference/RELEASING.md#version-naming);
   never rerun fresh candidate acceptance against the superseded tag target
 - extended-stable branch change: apply approved backports and release metadata
   directly to the canonical branch, not through a release-branch PR. New fixes

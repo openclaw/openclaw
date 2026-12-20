@@ -119,8 +119,11 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
     const invocation = controller.operations.beginSnapshot(client);
     try {
       const snapshot = await listTabs(client);
+      if (!current()) {
+        return "rejected";
+      }
+      invocation.epoch = controller.operations.epoch;
       if (
-        current() &&
         controller.operations.acceptSnapshot(
           invocation,
           controller.activeTargetId,

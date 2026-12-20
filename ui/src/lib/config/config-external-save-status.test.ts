@@ -40,7 +40,6 @@ describe("config external save status", () => {
 
   it("leaves writes that didn't ask for it alone", async () => {
     const { client, state, status } = setup();
-    state.configAutoSaveStatus = "idle";
     await status.track(async () => undefined, {})(client);
     status.settle(
       { ok: false, reason: "error", error: "nope" },

@@ -497,7 +497,6 @@ suite.define(() => {
         const activity = page.locator("openclaw-activity-page");
         expect(await activity.locator(".page-title").textContent()).toBe("Activity");
         expect(await activity.locator(".page-subtitle").isVisible()).toBe(false);
-        expect(await activity.locator(".activity-pulse").count()).toBe(0);
         expect(await activity.locator(".activity-feed__people-trigger").textContent()).toBe(
           "All sessions",
         );

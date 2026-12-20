@@ -34,6 +34,7 @@ import {
 import {
   isDerivedWorkspacePath,
   isIgnoredWorkspaceBuildOutput,
+  isWorkspaceBuildOutput,
   buildCacheInputPaths,
   type LegacyDerivedEligibilitySubset,
 } from "./workspace-path-exclusions.js";
@@ -197,10 +198,17 @@ type ActualWorkspaceManifestOptions = {
   includePaths?: ReadonlySet<string>;
   buildCacheInputs?: ReadonlySet<string>;
   gitIgnore?: { paths: ReadonlySet<string>; retainedPaths: ReadonlySet<string> };
+  checkDiscoveredCount?: (count: number) => void;
   signal?: AbortSignal;
 };
 
 type ActualWorkspaceNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
+
+export class WorkspaceInventoryByteLimitError extends Error {
+  constructor() {
+    super("Gateway workspace manifest exceeds its eligible byte limit");
+  }
+}
 
 export async function scanActualWorkspaceManifest(
   params: ActualWorkspaceManifestOptions & {
@@ -208,6 +216,7 @@ export async function scanActualWorkspaceManifest(
     legacyDerivedEligibilitySubset?: LegacyDerivedEligibilitySubset;
     unchangedProbe?: boolean;
     btrfsSnapshot?: boolean;
+    loadGitIgnore?: () => Promise<NonNullable<ActualWorkspaceManifestOptions["gitIgnore"]>>;
     reuseFile?: (
       entryPath: string,
       stats: BigIntStats,
@@ -229,7 +238,7 @@ export async function scanActualWorkspaceManifest(
   const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
   const absolutePath = (relative: string) =>
     path.sep === "/" ? rootPrefix + relative : path.join(root, relative);
-  const ignored = params.gitIgnore?.paths;
+  let pendingGitIgnore: ReturnType<NonNullable<typeof params.loadGitIgnore>> | undefined;
   const isExcluded = async (relative: string): Promise<boolean> => {
     const retainedInput = retained.has(relative) || (await isStagedInput(relative));
     if (
@@ -242,10 +251,19 @@ export async function scanActualWorkspaceManifest(
     ) {
       return true;
     }
-    if (!ignored?.size || retainedInput || params.gitIgnore?.retainedPaths.has(relative)) {
+    if (retainedInput) {
       return false;
     }
-    return isIgnoredWorkspaceBuildOutput(relative, ignored);
+    const gitIgnore =
+      params.gitIgnore ??
+      (params.loadGitIgnore && isWorkspaceBuildOutput(relative)
+        ? await (pendingGitIgnore ??= params.loadGitIgnore())
+        : undefined);
+    return Boolean(
+      gitIgnore?.paths.size &&
+      !gitIgnore.retainedPaths.has(relative) &&
+      isIgnoredWorkspaceBuildOutput(relative, gitIgnore.paths),
+    );
   };
   let entryCount = 0;
   let totalBytes = 0;
@@ -255,7 +273,7 @@ export async function scanActualWorkspaceManifest(
   const addBytes = (bytes: number): void => {
     totalBytes += bytes;
     if (totalBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
-      throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+      throw new WorkspaceInventoryByteLimitError();
     }
   };
   const addEntry = (
@@ -361,7 +379,7 @@ export async function scanActualWorkspaceManifest(
       addEntry({ path: relative, ...snapshot }, 0, identity, reusable);
       return;
     }
-    throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+    throw new WorkspaceInventoryByteLimitError();
   };
   const addLeaf = async (
     relative: string,
@@ -558,12 +576,17 @@ export async function scanActualWorkspaceManifest(
       await walk("");
     });
   }
+  // Directory entries, links and memoized files are already counted. Each
+  // pending file can contribute at most one more entry to the final manifest.
+  params.checkDiscoveredCount?.(entryCount + filePaths.length);
   await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
   scanSignal.throwIfAborted();
 }
 
 export async function readActualWorkspaceManifestImpl(
-  params: ActualWorkspaceManifestOptions,
+  params: ActualWorkspaceManifestOptions & {
+    checkFileDigest?: (path: string, sha256: string) => void;
+  },
   reuseFile?: Parameters<typeof scanActualWorkspaceManifest>[0]["reuseFile"],
   observeFile?: (path: string, identity: string, reusable?: boolean) => void,
 ): Promise<{ manifest: WorkerWorkspaceManifest; manifestRef: string; rawManifest: string }> {
@@ -576,6 +599,9 @@ export async function readActualWorkspaceManifestImpl(
       if (entry.type === "directory") {
         directories.push(entry.path);
       } else {
+        if (entry.type === "file") {
+          params.checkFileDigest?.(entry.path, entry.sha256);
+        }
         entries.push(entry);
       }
       if (identity !== undefined) {

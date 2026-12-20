@@ -6,9 +6,11 @@ import { markInboundContextLabel } from "../../../auto-reply/reply/inbound-conte
 import { buildTimestampPrefix } from "../../../gateway/server-methods/agent-timestamp.js";
 import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
+import { prepareModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
-import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
+import { captureUserMessageExcerptResolver } from "../../tools/user-message-excerpt.js";
+import { findActiveUserMessageIndex, resolveUserTranscriptContexts } from "./attempt-history.js";
 import {
   installModelPromptProjection,
   normalizeMessagesForCurrentPromptBoundary,
@@ -42,6 +44,39 @@ function contentOf(message: AgentMessage | undefined) {
 }
 
 describe("normalizeMessagesForLlmBoundary", () => {
+  it("returns authored words when a quote copies the timestamp displayed for that input", () => {
+    const text = "Please remember this correction.\nI work in Portland.";
+    const original = user(text);
+    const context = { runtimeMessage: original, transcriptMessage: original };
+    const project = (includeTimestamp: boolean) =>
+      normalizeMessagesForLlmBoundary([original], {
+        ...options,
+        includeTimestamp,
+        userTranscriptContexts: [context],
+      });
+    const [displayed] = project(true);
+    const resolve = captureUserMessageExcerptResolver([context]);
+    expect(contentOf(displayed)).toBe(stamped(text));
+    expect(resolve(stamped(text))).toBe(text);
+    expect(resolve(stamped(text, timestamp + 60_000))).toBeUndefined();
+    expect(resolve(stamped(text.replace("Portland", "Seattle")))).toBeUndefined();
+    expect(resolve(stamped(""))).toBeUndefined();
+    expect(captureUserMessageExcerptResolver([user(text)])(stamped(text))).toBeUndefined();
+    expect(
+      captureUserMessageExcerptResolver([
+        {
+          transcriptMessage: { ...original, synthetic: true },
+          timestampedExcerpt: stamped(text),
+        },
+      ])(stamped(text)),
+    ).toBeUndefined();
+    project(false);
+    expect(captureUserMessageExcerptResolver([context])(stamped(text))).toBeUndefined();
+
+    const literal = user(stamped(text));
+    expect(captureUserMessageExcerptResolver([literal])(stamped(text))).toBe(stamped(text));
+  });
+
   it.each(["text", "blocks"] as const)(
     "preserves completion provenance after context-engine reconstruction (%s)",
     (shape) => {
@@ -273,7 +308,7 @@ describe("normalizeMessagesForLlmBoundary", () => {
     const transcriptA = { ...runtimeA, __openclaw: { senderName: "Alice" } };
     const transcriptB = { ...runtimeB, __openclaw: { senderName: "Bob" } };
     expect(
-      resolveUserTranscriptMessages(
+      resolveUserTranscriptContexts(
         [imageUser("b"), imageUser("a")],
         [
           { runtimeMessage: runtimeA, transcriptMessage: transcriptA },
@@ -283,10 +318,39 @@ describe("normalizeMessagesForLlmBoundary", () => {
       ),
     ).toEqual(
       new Map([
-        [0, transcriptB],
-        [1, transcriptA],
+        [0, { runtimeMessage: runtimeB, transcriptMessage: transcriptB }],
+        [1, { runtimeMessage: runtimeA, transcriptMessage: transcriptA }],
       ]),
     );
+  });
+
+  it("keeps an audio-only turn blank on replay without discarding literal user text", () => {
+    const clip = {
+      __openclaw: {
+        media: [{ url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true }],
+      },
+    };
+    const output = normalizeMessagesForLlmBoundary(
+      [
+        { ...user(""), ...clip },
+        { ...user(MEDIA_ONLY_USER_TEXT), ...clip },
+      ],
+      options,
+    );
+    expect(output).toMatchObject([{ content: "" }, { content: stamped(MEDIA_ONLY_USER_TEXT) }]);
+    const runtimeMessage = { ...user(MEDIA_ONLY_USER_TEXT), ...clip };
+    const transcriptMessage = { ...user(""), ...clip };
+    const stored = prepareModelPromptProjection(transcriptMessage, MEDIA_ONLY_USER_TEXT);
+    expect(stored).toBeDefined();
+    expect(
+      normalizeMessagesForLlmBoundary([expectDefined(stored, "stored audio")], options),
+    ).toMatchObject([{ content: "" }]);
+    expect(
+      normalizeMessagesForLlmBoundary([runtimeMessage], {
+        ...options,
+        userTranscriptContexts: [{ runtimeMessage, transcriptMessage }],
+      }),
+    ).toMatchObject([{ content: "" }]);
   });
 
   it("injects media-only text before timestamping without changing persisted facts", () => {

@@ -4,15 +4,13 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import type { SessionProgressCardRefreshAction } from "../../components/session-progress-card.ts";
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
+import { focusComposerInput, selectComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiSelectedSessionAgentId,
-} from "../../lib/sessions/session-key.ts";
+import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -21,7 +19,7 @@ import {
   projectDetailsOutputs,
   type DetailsOutputsBinding,
 } from "./chat-details-outputs-binding.ts";
-import { loadChatBranches, retireChatBranchRequests } from "./chat-history-branches.ts";
+import { refreshChatBranches, retireChatBranchRequests } from "./chat-history-branches.ts";
 import {
   chatHistoryRequests,
   getAcceptedChatHistorySession,
@@ -573,7 +571,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       this.dashboardPresentationActivation = undefined;
       this.retainedProgressCard = undefined;
       this.forgetMobilePresentation();
-      this.syncSessionCompanionPresentation(false);
       this.activeSessionResources.sync(null);
       if (this.state) {
         cancelChatModelRecovery(this.state);
@@ -600,12 +597,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         const row = selectedChatSessionRow(state);
         this.markSessionRead(row);
         this.catchUpPresentedRun(state, row);
-        if (
-          !areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey) ||
-          state.chatBranchesConnectionEpoch !== state.connectionEpoch
-        ) {
-          void loadChatBranches(state);
-        }
+        void refreshChatBranches(state, { ifStale: true });
       }
       this.refreshSwarmRoster();
       void this.refreshSessionPullRequests();
@@ -687,6 +679,22 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state.composerDraftChanged?.();
     if (handoff.editorAttachmentsIncomplete) {
       this.showIncompleteEditorRestore();
+    }
+    if (handoff.focus) {
+      void this.awaitDomCommit().then(() => {
+        if (
+          this.state !== state ||
+          state.sessionKey !== sessionKey ||
+          !this.active ||
+          !this.isConnected ||
+          state.chatMessage !== handoff.draft
+        ) {
+          return;
+        }
+        const input = getChatComposerState(this.presentationId).composerTextarea;
+        focusComposerInput(input, { preventScroll: true });
+        selectComposerInput(input, handoff.draft.length, handoff.draft.length);
+      });
     }
     if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);
