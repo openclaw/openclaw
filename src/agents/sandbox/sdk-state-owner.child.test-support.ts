@@ -43,6 +43,7 @@ function makeConfig(mode: "all" | "off"): OpenClawConfig {
     browser: { enabled: false },
   } as const;
   return {
+    logging: { file: process.env.OPENCLAW_TEST_LOG_FILE },
     agents: {
       defaults: { skipBootstrap: true, sandbox },
       entries: { main: { workspace: path.join(root, "workspace") } },
