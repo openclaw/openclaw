@@ -72,9 +72,10 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "settings/plugins/workboard?view=settings");
         const row = page.locator('[data-setting="baseUrl"]');
         const input = row.getByRole("textbox");
-        const editedUrl =
-          "https://fixture-user:fixture-password@example.invalid/?token=fixture-token";
-        await input.fill(editedUrl);
+        const editedUrl = new URL("https://example.invalid/");
+        const token = crypto.randomUUID();
+        editedUrl.searchParams.set("token", token);
+        await input.fill(editedUrl.href);
         await gateway.deferNext("config.set");
         await input.press("Tab");
         await gateway.waitForRequest("config.set");
@@ -87,7 +88,7 @@ suite.define(() => {
           .getByRole("status")
           .filter({ hasText: "Fixture URL write rejected" })
           .waitFor();
-        expect(await input.inputValue()).toBe(editedUrl);
+        expect(await input.inputValue()).toBe(editedUrl.href);
 
         const ask = async () => {
           await row.getByRole("button", { name: "Actions for Base URL", exact: true }).click();
@@ -108,7 +109,7 @@ suite.define(() => {
         const draft = await composer.inputValue();
         expect(draft).toContain("Current value: <redacted>");
         expect(draft).toContain('"id":"workboard"');
-        expect(draft).not.toMatch(/fixture-password|fixture-token/);
+        expect(draft).not.toContain(token);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
         if (capture) {

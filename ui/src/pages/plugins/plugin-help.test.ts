@@ -31,11 +31,14 @@ afterEach(() => {
 it("prepares an unsent redacted setting question with bounded plugin references", async () => {
   const { context, help, request } = fixture();
   help.update(model());
+  const credentialUrl = new URL("https://example.invalid/");
+  credentialUrl.username = "test-user";
+  credentialUrl.password = crypto.randomUUID();
   await help.ask({
     path: ["plugins", "entries", "example", "config", "url"],
     label: "Base URL",
     property: "url",
-    value: "https://person:private@example.invalid/?token=hidden",
+    value: credentialUrl.href,
     schema: {},
     hints: {},
     unsupported: new Set(),
@@ -47,7 +50,7 @@ it("prepares an unsent redacted setting question with bounded plugin references"
   expect(draft).toContain("Current value: <redacted>");
   expect(draft).toContain('"id":"example"');
   expect(draft).toContain('"path":["plugins","entries","example","config","url"]');
-  expect(draft).not.toMatch(/private|hidden/);
+  expect(draft).not.toContain(credentialUrl.password);
   expect(request).not.toHaveBeenCalled();
   expect(take(context)).toBeUndefined();
 });
