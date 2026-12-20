@@ -10,6 +10,10 @@ import { bindGatewayDeviceRevocation } from "./device-revocation.js";
 import { repositoryChatDispatchCredentialReader } from "./repository-dispatch.js";
 import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dispatch-admission.js";
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
+import {
+  isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
+} from "./worker-environments/placement-destination.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
 export function createRequiredWorkerSessionPreparation(options: {
@@ -61,6 +65,14 @@ export function createRequiredWorkerSessionPreparation(options: {
         retainEntryFields: ["agentRuntimeOverride", "execNode"],
       },
       async (source) => {
+        const sandboxError = requiredSandboxDevicePlacementError(
+          source.entry.sandbox,
+          isPairedDeviceDestination(options.getConfig(), { profileId: required }),
+          required,
+        );
+        if (sandboxError) {
+          throw new RequiredWorkerProfileError(sandboxError);
+        }
         const assertCurrent = composeSessionSourceAssertion(
           [source.assertCurrent],
           (assertSource) => {
@@ -83,6 +95,7 @@ export function createRequiredWorkerSessionPreparation(options: {
             assertPolicyCurrent,
           );
         const placement = await options.dispatch.ensurePlacement({
+          sandbox: source.entry.sandbox,
           request: {
             sessionId: identity.sessionId,
             sessionKey: identity.sessionKey!,
