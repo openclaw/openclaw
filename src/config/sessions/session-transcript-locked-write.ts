@@ -41,7 +41,6 @@ import {
 import { withLockedSessionTranscriptReads } from "./session-transcript-execution-read.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
-import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -264,7 +263,7 @@ export async function withWorkerTranscriptWriteLock<T>(
             }
             return receipt;
           };
-          const withLockedReads = <R>(prepare: () => Promise<R>) =>
+          const prepareWithLockedReads = <R>(prepare: () => Promise<R>) =>
             withTranscriptLockSettlement((queueRead) =>
               withLockedSessionTranscriptReads(
                 {
@@ -335,7 +334,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                     input,
                   })
                 : undefined;
-            const authority = await withLockedReads(() =>
+            const authority = await prepareWithLockedReads(() =>
               prepareSessionSourceAuthority(
                 expected?.pending || expected?.existing ? undefined : freshGuard,
               ),
@@ -364,7 +363,7 @@ export async function withWorkerTranscriptWriteLock<T>(
             try {
               let message: TMessage | undefined = originalMessage;
               if (prepare && expected && !expected.pending && !expected.existing) {
-                message = await withLockedReads(() => prepare(originalMessage));
+                message = await prepareWithLockedReads(() => prepare(originalMessage));
               }
               assertCurrent();
               const preparedMessageJson =
@@ -415,23 +414,21 @@ export async function withWorkerTranscriptWriteLock<T>(
                 readEvents: () =>
                   queued(async () => {
                     let digest = createEmptySqliteTranscriptSnapshotDigest();
-                    const read = await withLockedReads(() =>
-                      withSessionTranscriptReadSource(fenced, async (source) => {
-                        if (!source.expectedIdentity) {
-                          return undefined;
-                        }
-                        return source.owner.readTranscript(
+                    const read = await withSessionHistoryWorkerDatabase(
+                      database,
+                      (owner) =>
+                        owner.readTranscript(
                           {
                             caller: "history-mutation",
                             target: {
-                              agentId: source.scope.agentId,
+                              agentId: resolved.agentId,
                               sessionId: resolved.sessionId,
                               sessionKey: resolved.sessionKey,
-                              storePath: source.scope.storePath,
-                              env: source.scope.env,
+                              storePath: scope.path,
+                              env: resolved.env,
                             },
-                            resolvedScope: source.resolved,
-                            expectedIdentity: source.expectedIdentity,
+                            resolvedScope: resolved,
+                            expectedIdentity: identity,
                           },
                           undefined,
                           (eventJson, seq) => {
@@ -440,15 +437,15 @@ export async function withWorkerTranscriptWriteLock<T>(
                               seq,
                             });
                           },
-                        );
-                      }),
+                        ),
+                      sessionStoreLane,
                     );
                     assertCurrent();
-                    if (read && read.kind !== "full") {
+                    if (read.kind !== "full") {
                       throw new Error("Locked transcript read requires its complete history");
                     }
                     snapshot = { kind: "current", digest };
-                    return read?.snapshot.events ?? [];
+                    return read.snapshot.events;
                   }),
                 readMessageFacts: (params) =>
                   queued(async () => {
