@@ -386,6 +386,7 @@ export function retargetFailureDelivery(
   }
   const direct =
     (clearNested || clearAlert) &&
+    next.delivery &&
     hasFailureRepairOwner(next) &&
     !hasJobFailureDestination(next, "announce");
   if (clearNested || direct) {

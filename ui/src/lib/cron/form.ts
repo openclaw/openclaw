@@ -76,10 +76,15 @@ export function invalidateStaleDeliveryRoute(
       : patch;
   if (editing && (patch.deliveryChannel || patch.failureAlertChannel)) {
     if (changedChannel(current.deliveryChannel, patch.deliveryChannel)) {
-      resolved = { ...resolved, deliveryAccountId: patch.deliveryAccountId ?? "" };
+      const saved = editing.delivery;
+      const account = patch.deliveryChannel === saved?.channel ? saved?.accountId : "";
+      resolved = { ...resolved, deliveryAccountId: patch.deliveryAccountId ?? account ?? "" };
     }
-    if (alertChannelChanged(editing, { ...current, ...patch })) {
-      resolved = { ...resolved, failureAlertAccountId: patch.failureAlertAccountId ?? "" };
+    const moved = alertChannelChanged(editing, { ...current, ...patch });
+    if (moved || alertChannelChanged(editing, current)) {
+      const account = moved || !editing.failureAlert ? "" : editing.failureAlert.accountId;
+      const failureAlertAccountId = patch.failureAlertAccountId ?? account ?? "";
+      resolved = { ...resolved, failureAlertAccountId };
     }
   }
   return failureAlertIdentityChanged && patch.failureAlertThreadId === undefined

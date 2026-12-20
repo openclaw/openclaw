@@ -85,3 +85,43 @@ it.each([
     page.remove();
   }
 });
+
+it.each([false, true])(
+  "restores accounts on returning to the saved channel (explicit replacements: %s)",
+  async (replace) => {
+    const row = scheduledJob("digest", {
+      delivery: { mode: "announce", channel: "slack", to: "channel:C123", accountId: "report" },
+      failureAlert: { after: 1, accountId: "alerts" },
+    });
+    const update = vi.fn((_params?: unknown) => row);
+    const { page } = mountCronPage(
+      cronRpc({ "cron.list": () => cronListResponse([row]), "cron.update": update }),
+      { render: false },
+    );
+    try {
+      page.selectJob(await heldJob(page, row.id), null, true);
+      page.patchForm({ deliveryChannel: "telegram" });
+      expect(page.cron.cronForm).toMatchObject({
+        deliveryAccountId: "",
+        failureAlertAccountId: "",
+      });
+      const accounts = { deliveryAccountId: "new-report", failureAlertAccountId: "new-alerts" };
+      page.patchForm({ deliveryChannel: "slack", ...(replace ? accounts : {}) });
+      expect
+        .soft(page.cron.cronForm)
+        .toMatchObject(
+          replace ? accounts : { deliveryAccountId: "report", failureAlertAccountId: "alerts" },
+        );
+      page.submitForm();
+      await waitForCronPage(() => expect(update).toHaveBeenCalledOnce());
+      const wire = JSON.stringify(update.mock.calls[0]?.[0]);
+      const { patch }: CronUpdateParams = JSON.parse(wire);
+      expect.soft(patch.delivery?.accountId).toBe(replace ? "new-report" : "report");
+      expect(patch.failureAlert).toEqual(
+        replace ? { after: 1, accountId: "new-alerts" } : { after: 1 },
+      );
+    } finally {
+      page.remove();
+    }
+  },
+);

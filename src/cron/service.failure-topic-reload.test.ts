@@ -337,3 +337,39 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
     resumed.stop();
   }
 });
+
+it("does not create report delivery when clearing an owned alert account", async () => {
+  const { storePath } = await makeStorePath();
+  const cronConfig = { failureAlert: { enabled: true, channel: "telegram" } };
+  const cron = new CronService(cronTestDeps({ storePath, cronConfig }));
+  try {
+    await cron.start();
+    const currentJob = await cron.add(
+      cronTestInput({
+        ...owned,
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Daily reminder" },
+        failureAlert: { channel: "slack", ...account },
+      }),
+    );
+    expect(currentJob.delivery).toBeUndefined();
+    const patch = { failureAlert: { channel: null } };
+    const preview = await assertValidCronUpdatePatch({
+      cfg: { cron: cronConfig },
+      currentJob,
+      patch: structuredClone(patch),
+    });
+    expect.soft(preview.delivery).toBeUndefined();
+    const saved = await cron.update(currentJob.id, patch);
+    const stored = expectDefined((await loadCronStore(storePath)).jobs[0], "persisted job");
+    for (const job of [saved, stored]) {
+      expect.soft(job.delivery).toBeUndefined();
+      expect.soft(job.failureAlert).toEqual({});
+      expect
+        .soft(resolveCronOperatorExecutionRevision(job))
+        .toBe(resolveCronOperatorExecutionRevision(preview));
+    }
+  } finally {
+    cron.stop();
+  }
+});
