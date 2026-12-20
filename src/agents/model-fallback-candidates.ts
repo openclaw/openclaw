@@ -18,6 +18,7 @@ import {
 import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { resolveAgentConfig, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
+import { findConfiguredImageModelRefs } from "./configured-image-model-refs.js";
 import {
   allowsPluginModelNormalization,
   hasExactConfiguredProviderModel,
@@ -42,6 +43,7 @@ import {
   resolveModelAliasFromPair,
   resolveModelRefFromString,
 } from "./model-selection-resolve.js";
+import { resolveConfiguredOpenRouterCompatAlias } from "./model-selection-shared.js";
 import { normalizeProviderModelIdWithRuntime } from "./provider-model-normalization.runtime.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 
@@ -162,13 +164,26 @@ export function resolveImageFallbackCandidates(
   const { candidates, addCandidate } = createModelCandidateCollector();
 
   const addRaw = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
-    const resolved = resolveModelRefFromString({
+    const selection = {
       cfg: params.cfg,
       raw,
       defaultProvider,
       aliasIndex,
       manifestPlugins: params.manifestPlugins,
-    });
+    };
+    let resolved = resolveModelRefFromString(selection);
+    if (
+      routeOrigin !== "requested" &&
+      resolved &&
+      !resolved.alias &&
+      !raw.includes("/") &&
+      !resolveConfiguredOpenRouterCompatAlias(selection)
+    ) {
+      const matches = findConfiguredImageModelRefs({ cfg: params.cfg, ref: raw });
+      if (matches.length === 1 && matches[0]) {
+        resolved = resolveModelRefFromString({ ...selection, raw: matches[0] });
+      }
+    }
     if (!resolved) {
       log.warn(
         `Unresolved image model "${sanitizeForLog(raw)}"; skipped ${routeOrigin} candidate.`,

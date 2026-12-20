@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { findConfiguredImageModelRefs } from "../configured-image-model-refs.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
 import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
 import type { ModelRef } from "../model-ref-shared.js";
@@ -23,43 +24,7 @@ function resolveProviderlessConfiguredImageModelRef(params: {
   ref: string;
 }): string {
   const ref = params.ref.trim();
-  if (!ref || ref.includes("/")) {
-    return ref;
-  }
-
-  const providers = params.cfg?.models?.providers;
-  const matchedRefs = new Set<string>();
-  for (const [providerKey, providerConfig] of Object.entries(providers ?? {})) {
-    const provider = normalizeProviderId(providerKey);
-    if (!provider || !Array.isArray(providerConfig?.models)) {
-      continue;
-    }
-    for (const entry of providerConfig.models) {
-      const modelId = entry?.id?.trim();
-      if (!modelId || !Array.isArray(entry?.input) || !entry.input.includes("image")) {
-        continue;
-      }
-      const candidates = [modelId];
-      const slash = modelId.indexOf("/");
-      if (slash > 0 && normalizeProviderId(modelId.slice(0, slash)) === provider) {
-        candidates.push(modelId.slice(slash + 1));
-      }
-      const normalizedRef = normalizeLowercaseStringOrEmpty(ref);
-      if (
-        !candidates.some(
-          (candidate) => normalizeLowercaseStringOrEmpty(candidate) === normalizedRef,
-        )
-      ) {
-        continue;
-      }
-      matchedRefs.add(
-        slash > 0 && normalizeProviderId(modelId.slice(0, slash)) === provider
-          ? modelId
-          : `${provider}/${modelId}`,
-      );
-    }
-  }
-  const matches = [...matchedRefs];
+  const matches = findConfiguredImageModelRefs(params);
   if (matches.length <= 1) {
     return matches.at(0) ?? ref;
   }
