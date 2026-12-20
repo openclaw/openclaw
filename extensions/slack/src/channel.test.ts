@@ -589,7 +589,8 @@ describe("slackPlugin outbound", () => {
     ).toBe(THREAD_TS);
   });
 
-  it("does not stringify numeric thread ids in tool context", () => {
+  it("uses message addressing and ignores numeric thread IDs in tool context", () => {
+    expect(threading.threadAddressing).toBe("message");
     const context = threading.buildToolContext!({
       cfg,
       context: { To: "channel:C123", MessageThreadId: 1712345678.123456 },
@@ -600,6 +601,7 @@ describe("slackPlugin outbound", () => {
 
   const off = { chatType: "channel", replyToMode: "off" } as const;
   it.each([
+    ["explicit child", "1712345688.654321", THREAD_TS, undefined, true, "1712345688.654321"],
     ["internal ID", "msg-internal-1", THREAD_TS, undefined, undefined, THREAD_TS],
     ["off without thread", "9999999999.999999", undefined, off, undefined, null],
     ["inherited child", "1712345688.654321", THREAD_TS, undefined, false, THREAD_TS],

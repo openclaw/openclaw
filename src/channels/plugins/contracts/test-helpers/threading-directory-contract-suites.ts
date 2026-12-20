@@ -1,6 +1,7 @@
 import { expect } from "vitest";
 import type { OpenClawConfig } from "../../../../config/config.js";
 import type { RuntimeEnv } from "../../../../runtime.js";
+import { resolveThreadActions } from "../../thread-actions.js";
 import type { ChannelDirectoryEntry } from "../../types.core.js";
 import type { AnyChannelPlugin, ChannelPlugin } from "../../types.plugin.js";
 import type { channelPluginSurfaceKeys } from "./manifest.js";
@@ -42,11 +43,49 @@ function expectDirectoryEntryShape(entry: ChannelDirectoryEntry) {
   });
 }
 
+const requiredThreadingAdapters = new Set([
+  "discord",
+  "googlechat",
+  "line",
+  "matrix",
+  "mattermost",
+  "msteams",
+  "slack",
+  "telegram",
+  "x",
+  "zalo",
+  "zalouser",
+]);
+
 export function expectChannelThreadingReturnValuesNormalized(
-  plugin: Pick<ChannelPlugin, "id" | "threading">,
+  plugin: Pick<ChannelPlugin, "id" | "capabilities" | "threading">,
 ) {
   const threading = plugin.threading;
-  expect(threading).toBeDefined();
+  const operations = threading?.operations;
+  const reply = operations?.reply;
+  expect(resolveThreadActions([], operations)).toEqual({});
+  const basic = resolveThreadActions(["send", "reply"], operations);
+  expect(basic).toEqual(reply && reply.action !== "thread-reply" ? { reply: reply.action } : {});
+  if (!plugin.capabilities.threads) {
+    expect(operations).toBeUndefined();
+    expect(threading?.discovery).toBeUndefined();
+    expect(threading?.threadAddressing).toBeUndefined();
+  }
+  if (requiredThreadingAdapters.has(plugin.id)) {
+    expect(threading, plugin.id).toBeDefined();
+  }
+  if (!threading) {
+    return;
+  }
+  expectContractFields(threading, { threadAddressing: optional(oneOf("address", "message")) });
+  if (reply) {
+    expect(reply.resolveTarget).toBeTypeOf("function");
+    expect(resolveThreadActions([reply.action], operations)).toEqual({ reply: reply.action });
+  }
+  if (threading.discovery) {
+    expect(["parent", "guild", "current"]).toContain(threading.discovery.scope);
+    expect(["native", "known"]).toContain(threading.discovery.source);
+  }
   const account = <const T>(extra: T) => ({ cfg: {}, accountId: "default", ...extra });
   const context = () =>
     ({
@@ -61,14 +100,14 @@ export function expectChannelThreadingReturnValuesNormalized(
       NativeChannelId: "native:test",
     }) as const;
 
-  if (threading?.resolveReplyToMode) {
+  if (threading.resolveReplyToMode) {
     expect(["off", "first", "all"]).toContain(
       threading.resolveReplyToMode(account({ chatType: "group" })),
     );
   }
 
   const repliedRef = { value: false };
-  const toolContext = threading?.buildToolContext?.(
+  const toolContext = threading.buildToolContext?.(
     account({ context: context(), hasRepliedRef: repliedRef }),
   );
 
@@ -86,14 +125,14 @@ export function expectChannelThreadingReturnValuesNormalized(
     });
   }
 
-  const autoThreadId = threading?.resolveAutoThreadId?.(
+  const autoThreadId = threading.resolveAutoThreadId?.(
     account({ to: "group:test", toolContext, replyToId: null }),
   );
   if (autoThreadId !== undefined) {
     expect(nonempty(autoThreadId)).toBe(true);
   }
 
-  const replyTransport = threading?.resolveReplyTransport?.(
+  const replyTransport = threading.resolveReplyTransport?.(
     account({ threadId: "thread-0", replyToId: "msg-0" }),
   );
   if (replyTransport) {
@@ -103,7 +142,7 @@ export function expectChannelThreadingReturnValuesNormalized(
     });
   }
 
-  const focusedBinding = threading?.resolveFocusedBinding?.(account({ context: context() }));
+  const focusedBinding = threading.resolveFocusedBinding?.(account({ context: context() }));
   if (focusedBinding) {
     expectContractFields(focusedBinding, {
       conversationId: nonempty,
@@ -203,7 +242,9 @@ export function expectChannelSurfaceContract({
 }) {
   const adapter = surface === "setup" ? (plugin.setupContract ?? plugin.setup) : plugin[surface];
   expect(
-    hooks[surface].some((key) => adapter && typeof Reflect.get(adapter, key) === "function"),
+    (surface === "threading" &&
+      typeof plugin.threading?.operations?.reply?.resolveTarget === "function") ||
+      hooks[surface].some((key) => adapter && typeof Reflect.get(adapter, key) === "function"),
   ).toBe(true);
   if (surface === "outbound") {
     expect(["direct", "gateway", "hybrid"]).toContain(plugin.outbound?.deliveryMode);
