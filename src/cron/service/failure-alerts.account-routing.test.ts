@@ -290,6 +290,57 @@ it("does not inherit the primary account for another channel", () => {
   ).toMatchObject({ channel: "slack", to: undefined, accountId: undefined });
 });
 
+it("keeps an explicit failure destination without the owner target when the global webhook has no URL", () => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { mode: "webhook", after: 1 } } } },
+      {
+        delivery: {
+          mode: "announce",
+          channel: "last",
+          target: "owner",
+          failureDestination: { channel: "last" },
+        },
+      },
+    ),
+  ).toMatchObject({ mode: "announce", channel: "last", target: undefined });
+});
+
+it.each([
+  ["failureAlert", { failureAlert: { mode: "webhook" as const, accountId: "a" } }],
+  ["failureDestination", { failureDestination: { mode: "webhook" as const, accountId: "a" } }],
+])("treats a %s webhook without a URL as no alert route", (_name, route) => {
+  const delivery = { mode: "announce" as const, channel: "last", target: "owner" as const };
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { after: 1 } } } },
+      "failureAlert" in route
+        ? { delivery, failureAlert: route.failureAlert }
+        : { delivery: { ...delivery, failureDestination: route.failureDestination } },
+    ),
+  ).toMatchObject({ mode: "announce", channel: "last", accountId: undefined, target: "owner" });
+});
+
+it.each([
+  [
+    "job webhook mode with the global URL",
+    { to: "https://hooks.example.test/cron" },
+    { mode: "webhook" },
+  ],
+  [
+    "global webhook mode with the job URL",
+    { mode: "webhook" },
+    { to: "https://hooks.example.test/cron" },
+  ],
+] as const)("combines %s", (_name, failureAlert, jobAlert) => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert } } },
+      { delivery: primaryDelivery, failureAlert: jobAlert },
+    ),
+  ).toMatchObject({ mode: "webhook", to: "https://hooks.example.test/cron" });
+});
+
 it("routes required delivery failure outside the failed topic", async () => {
   const { send, apply, drain } = routingFixture({
     delivery: { ...primaryDelivery, bestEffort: false, failureDestination },

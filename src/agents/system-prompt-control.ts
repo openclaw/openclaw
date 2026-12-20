@@ -7,14 +7,19 @@ import {
 export function buildOpenClawControlSection({
   hasGateway,
   hasExec,
+  hasInteractiveChannel = true,
   restartCommandsEnabled,
   setupIssue,
 }: {
   hasGateway: boolean;
   hasExec: boolean;
+  hasInteractiveChannel?: boolean;
   restartCommandsEnabled: boolean;
   setupIssue?: string;
 }): string[] {
+  if (!hasOpenClaw && !hasGateway && !setupIssue && !hasInteractiveChannel) {
+    return [];
+  }
   return [
     "## OpenClaw Control",
     ...[

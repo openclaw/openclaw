@@ -192,7 +192,12 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: { exec: { mode: "full" } },
       };
       const prompts = [
-        await buildPrompt({ config, agentId: id, toolNames: ["exec"] }),
+        await buildPrompt({
+          config,
+          agentId: id,
+          toolNames: ["exec"],
+          runtimeInfo: { channel: "webchat" },
+        }),
         buildAgentHarnessBasePrompt({ config, toolNames: ["exec"] }),
       ];
       for (const prompt of prompts) {
@@ -258,7 +263,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     async ({ toolNames }) => {
       const config: OpenClawConfig = { commands: { restart: false } };
       const prompts = [
-        await buildPrompt({ config, toolNames }),
+        await buildPrompt({ config, toolNames, runtimeInfo: { channel: "webchat" } }),
         buildAgentHarnessBasePrompt({ config, toolNames }),
       ];
       for (const prompt of prompts) {
@@ -289,7 +294,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     "keeps bounded local config recovery available with tools $toolNames",
     async ({ toolNames }) => {
       for (const prompt of [
-        await buildPrompt({ toolNames }),
+        await buildPrompt({ toolNames, runtimeInfo: { channel: "webchat" } }),
         buildAgentHarnessBasePrompt({ toolNames }),
       ]) {
         const recovery = prompt.split("\n").find((line) => line.startsWith("Config recovery:"));
@@ -359,13 +364,18 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     async ({ toolNames }) => {
       const disabled = await buildPrompt({
         toolNames,
+        runtimeInfo: { channel: "webchat" },
         config: { commands: { restart: false } },
       });
       expect(disabled).not.toContain("`/update`");
       expect(disabled).not.toContain("`/restart`");
       expect(disabled).toContain("Keep a working restart path");
       expect(disabled).toContain("Toggle /reasoning; /status shows when enabled.");
-      const enabled = await buildPrompt({ toolNames, config: {} });
+      const enabled = await buildPrompt({
+        toolNames,
+        runtimeInfo: { channel: "webchat" },
+        config: {},
+      });
       expect(enabled).toContain("`/update`");
     },
   );

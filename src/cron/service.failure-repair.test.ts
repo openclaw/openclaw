@@ -221,6 +221,7 @@ describe("CronService failure repair", () => {
     ["inherited global destination", undefined, 1],
     ["threshold-only override", { after: 1, cooldownMs: 0 }, 1],
     ["mode-only override", { after: 1, mode: "announce" }, 1],
+    ["cleared webhook account", { after: 1, mode: "webhook", accountId: "webhook-account" }, 1],
     ["job opt-out", false, 0],
   ])("keeps repair policy for %s", (_name, failureAlert, repairs) =>
     withFailureAlertCron(

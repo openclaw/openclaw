@@ -896,7 +896,7 @@ src/gateway/server-methods/session-activity-summary.ts	4
 src/gateway/server-methods/session-catalog-entry-snapshot.ts	2
 src/gateway/server-methods/session-change-event.ts	2
 src/gateway/server-methods/session-create-durable.ts	6
-src/gateway/server-methods/session-create-project.ts	17
+src/gateway/server-methods/session-create-project.ts	5
 src/gateway/server-methods/session-discovery-access.ts	4
 src/gateway/server-methods/session-processes.ts	8
 src/gateway/server-methods/session-repository-workspace-access.ts	6
@@ -1211,7 +1211,7 @@ src/infra/postgres-sync/transaction.ts	1
 src/infra/push-apns-store.errors.ts	1
 src/infra/restart-sentinel-store.ts	2
 src/infra/restart-sentinel.worker.ts	2
-src/infra/session-cost-usage-refresh-inputs.worker.ts	5
+src/infra/session-cost-usage-refresh-inputs.worker.ts	3
 src/infra/session-cost-usage-reporting.ts	8
 src/infra/session-cost-usage-worker-overview.ts	1
 src/infra/session-cost-usage-worker-refresh.ts	2
