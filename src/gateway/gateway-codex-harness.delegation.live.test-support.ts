@@ -267,6 +267,7 @@ async function seedNativeChildResults(params: {
     ],
     {
       ...nativeOptions,
+      input: "",
       baseEnv: { ...nativeOptions.baseEnv, CODEX_API_KEY: instance.env.OPENAI_API_KEY },
     },
   );
