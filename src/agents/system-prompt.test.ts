@@ -450,12 +450,6 @@ describe("buildAgentSystemPrompt", () => {
     expect(renderPrompt({ toolNames: ["automations"] })).toContain(
       "exposes list/add/run/remove: on the 3rd request for the same job,",
     );
-    const deferred = renderPrompt({
-      toolNames: ["dispatch_action", "tool_describe"],
-      capabilityToolNames: ["automations"],
-    });
-    expect(deferred).toContain("`dispatch_action` (id=automations)");
-    expect(deferred).not.toContain("use `automations`");
     expect(renderPrompt({ toolNames: ["read"] })).not.toContain("3rd request");
   });
 

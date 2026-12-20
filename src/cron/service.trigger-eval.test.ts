@@ -347,13 +347,16 @@ describe("cron trigger evaluation", () => {
     const evaluateCronTrigger = vi
       .fn<Evaluator>()
       .mockResolvedValueOnce(evaluated(false, { state: "previous" }))
+      .mockResolvedValueOnce({ kind: "error", code: "timeout", error: "deadline exceeded" })
       .mockResolvedValueOnce(evaluated(false))
       .mockResolvedValueOnce(evaluated(true));
     const h = await createHarness({ evaluateCronTrigger });
-    const job = await h.cron.add(watcher({ deleteAfterRun: true }), {
+    const job = await h.cron.add(watcher({ deleteAfterRun: true, delivery: {mode: "announce", channel: "matrix", to: "room"} }), {
       sourceConversation: { sessionKey: "agent:main:build", sessionId: "build" },
     });
     expect(job.state.triggerState).toBe("previous");
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)?.state).toMatchObject({lastRunStatus: "error", lastDeliveryStatus: "not-requested"});
     await runWhenDue(h.cron, job.id);
     expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
     await runWhenDue(h.cron, job.id);
@@ -560,57 +563,53 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it.each([
-    { mode: "webhook", to: "https://example.invalid/hook" },
-    { mode: "announce", channel: "matrix", to: "room" },
-  ] as const)(
-    "backs off evaluator errors without reporting $mode delivery or publishing private failure details",
-    async (delivery) => {
-      const sendCronWebhook = vi.fn();
-      const h = await createHarness({
-        evaluateCronTrigger: async () => ({
-          kind: "error",
-          code: "timeout",
-          error: "deadline exceeded",
-        }),
-        sendCronWebhook,
+  it("backs off evaluator errors without reporting webhook delivery or publishing private failure details", async () => {
+    const sendCronWebhook = vi.fn();
+    const h = await createHarness({
+      evaluateCronTrigger: async () => ({
+        kind: "error",
+        code: "timeout",
+        error: "deadline exceeded",
+      }),
+      sendCronWebhook,
+    });
+    const job = await h.cron.add(
+      watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
+    );
+    const dueAt = job.state.nextRunAtMs!;
+    h.events.length = 0;
+    h.eventContexts.length = 0;
+    await runWhenDue(h.cron, job.id);
+    const state = h.cron.getJob(job.id)?.state;
+    expect(state).toMatchObject({
+      consecutiveErrors: 1,
+      triggerEvalCount: 1,
+      lastRunStatus: "error",
+      lastDeliveryStatus: "not-requested",
+    });
+    expect(state?.nextRunAtMs).toBeGreaterThan(dueAt);
+    expect(state?.lastDelivered).toBeUndefined();
+    expect(state?.lastDeliveryError).toBeUndefined();
+    expect(sendCronWebhook).not.toHaveBeenCalled();
+    expect(h.eventContexts[1]).toEqual({
+      failureNotificationDetail: { kind: "script-failure", source: "trigger", code: "timeout" },
+    });
+    expect(h.events[1]).not.toHaveProperty("failureNotificationDetail");
+    expect(h.events.map((event) => event.action)).toEqual(["started", "finished"]);
+    const history = readHistory(h.storePath, job.id);
+    expect(history).toHaveLength(1);
+    for (const result of [h.events[1], history[0]]) {
+      expect(result).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("deadline exceeded"),
+        deliveryStatus: "not-requested",
       });
-      const job = await h.cron.add(watcher({ delivery }));
-      const dueAt = job.state.nextRunAtMs!;
-      h.events.length = 0;
-      h.eventContexts.length = 0;
-      await runWhenDue(h.cron, job.id);
-      const state = h.cron.getJob(job.id)?.state;
-      expect(state).toMatchObject({
-        consecutiveErrors: 1,
-        triggerEvalCount: 1,
-        lastRunStatus: "error",
-        lastDeliveryStatus: "not-requested",
-      });
-      expect(state?.nextRunAtMs).toBeGreaterThan(dueAt);
-      expect(state?.lastDelivered).toBeUndefined();
-      expect(state?.lastDeliveryError).toBeUndefined();
-      expect(sendCronWebhook).not.toHaveBeenCalled();
-      expect(h.eventContexts[1]).toEqual({
-        failureNotificationDetail: { kind: "script-failure", source: "trigger", code: "timeout" },
-      });
-      expect(h.events[1]).not.toHaveProperty("failureNotificationDetail");
-      expect(h.events.map((event) => event.action)).toEqual(["started", "finished"]);
-      const history = readHistory(h.storePath, job.id);
-      expect(history).toHaveLength(1);
-      for (const result of [h.events[1], history[0]]) {
-        expect(result).toMatchObject({
-          status: "error",
-          error: expect.stringContaining("deadline exceeded"),
-          deliveryStatus: "not-requested",
-        });
-        expect(result?.delivered).toBeUndefined();
-        expect(result?.deliveryError).toBeUndefined();
-      }
-      const persisted = await readStoredJob(h.storePath, job.id);
-      expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
-    },
-  );
+      expect(result?.delivered).toBeUndefined();
+      expect(result?.deliveryError).toBeUndefined();
+    }
+    const persisted = await readStoredJob(h.storePath, job.id);
+    expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
+  });
 
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
     const operatorSource = {

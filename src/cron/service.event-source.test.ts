@@ -206,29 +206,26 @@ describe("event automation durable admission", () => {
     }
   });
 
+  function addWatch(f: Awaited<ReturnType<typeof fixture>>, sessionId: string) {
+    return f.cron.add(
+      { ...f.input, deleteAfterRun: true },
+      { sourceConversation: { sessionKey: `agent:main:${sessionId}`, sessionId } },
+    );
+  }
+
   it("refuses an unavailable event before saving a temporary watch", async () => {
     const f = await fixture({
       validateEventWatch: async () => {
         throw new TypeError("Missing event source");
       },
     });
-    await expect(
-      f.cron.add(
-        { ...f.input, deleteAfterRun: true },
-        {
-          sourceConversation: { sessionKey: "agent:main:request", sessionId: "request" },
-        },
-      ),
-    ).rejects.toThrow("Missing event source");
+    await expect(addWatch(f, "request")).rejects.toThrow("Missing event source");
     expect((await loadCronStore(f.storePath)).jobs.map((job) => job.id)).toEqual([f.job.id]);
   });
 
   it("consumes a temporary watch on its first event even when the run fails", async () => {
     const f = await fixture();
-    const watch = await f.cron.add(
-      { ...f.input, deleteAfterRun: true },
-      { sourceConversation: { sessionKey: "agent:main:build", sessionId: "build" } },
-    );
+    const watch = await addWatch(f, "build");
     const queue = eventQueue(watch);
     const first = await claimEvent(queue, eventInput(watch, "first"));
     const second = await claimEvent(queue, eventInput(watch, "second"));
@@ -241,13 +238,8 @@ describe("event automation durable admission", () => {
 
   it("retires only the ending chat's watches and keeps others through reload", async () => {
     const f = await fixture();
-    const add = (sessionId: string) =>
-      f.cron.add(
-        { ...f.input, deleteAfterRun: true },
-        { sourceConversation: { sessionKey: `agent:main:${sessionId}`, sessionId } },
-      );
-    const first = await add("first");
-    const other = await add("other");
+    const first = await addWatch(f, "first");
+    const other = await addWatch(f, "other");
     sessionChanges.emit({ sessionKey: "agent:main:first", facts: { kind: "removed" } });
     await f.state.schedulerDrain;
     expect(await f.cron.readJob(first.id)).toBeUndefined();

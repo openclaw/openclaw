@@ -111,7 +111,6 @@ const QUERY_EXPANSIONS: ReadonlyArray<{ terms: readonly string[]; add: readonly 
     terms: ["remind", "reminder", "later", "tomorrow", "daily", "weekly", "recurring"],
     add: ["schedule", "automations", "cron", "reminder"],
   },
-  { terms: ["watch", "notify", "alert", "monitor"], add: ["automations", "trigger"] },
   { terms: ["say", "tell", "reply", "respond", "answer"], add: ["message", "send"] },
   { terms: ["picture", "photo", "meme", "screenshot"], add: ["image"] },
   { terms: ["speak", "say", "voice"], add: ["audio", "speech"] },

@@ -39,8 +39,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     terminal: "Manage operator-opened terminals (never open shells; input follows exec policy)",
     canvas: "Present/hide/navigate Canvas",
     nodes: "Paired node status/control/media",
-    [AUTOMATIONS_TOOL_NAME]:
-      "Watch for changes, send alerts and schedule reminders (call it automations, never cron)",
+    [AUTOMATIONS_TOOL_NAME]: "Schedule/wake automations (call it automations, never cron)",
     message: "Message/channel actions",
     conversations_list: "List exact external conversation addresses",
     conversations_send: "Send directly to an external conversation",

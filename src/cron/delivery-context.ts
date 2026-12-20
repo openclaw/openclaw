@@ -13,6 +13,7 @@ import {
   cronDeliveryUsesDefaultDestination,
   resolveCronDefaultDeliveryDestination,
 } from "./delivery-defaults.js";
+import { isTemporaryWatch } from "./source-schedule.js";
 import type { CronDelivery, CronMessageChannel } from "./types.js";
 
 function isInternalDeliveryContext(context?: DeliveryContext): boolean {
@@ -68,14 +69,15 @@ export async function resolveCronStoredDeliveryContext(params: {
 export async function resolveCronCreationDelivery(params: {
   cfg: OpenClawConfig;
   agentId?: string;
-  job?: { agentId?: unknown } & Parameters<typeof cronDeliveryUsesDefaultDestination>[0];
+  job?: { agentId?: unknown; delivery?: Record<string, unknown> } & Parameters<typeof isTemporaryWatch>[0];
   requesterOrigin?: RequesterOrigin;
   currentDeliveryContext?: DeliveryContext;
   agentSessionKey?: string;
 }): Promise<CronDelivery | null> {
   const jobAgentId = typeof params.job?.agentId === "string" ? params.job.agentId.trim() : "";
   if (
-    cronDeliveryUsesDefaultDestination(params.job ?? {}, "announce") &&
+    !isTemporaryWatch(params.job ?? {}) &&
+    cronDeliveryUsesDefaultDestination({ delivery: params.job?.delivery }, "announce") &&
     resolveCronDefaultDeliveryDestination({
       cronConfig: params.cfg.cron,
       agentId: jobAgentId || params.agentId,
