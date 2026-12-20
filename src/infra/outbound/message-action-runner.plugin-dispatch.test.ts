@@ -628,6 +628,61 @@ describe("runMessageAction plugin dispatch", () => {
     expectUncalled(resolveAutoThreadId, handleAction, mocks.callGatewayLeastPrivilege);
   });
 
+  it.each([
+    { mode: "automatic", params: {}, threadId: "77", lookups: 1 },
+    { mode: "explicit", params: { threadId: "001" }, threadId: "001", lookups: 0 },
+    { mode: "suppressed", params: { threadId: null }, threadId: undefined, lookups: 0 },
+    { mode: "top-level", params: { topLevel: true }, threadId: undefined, lookups: 0 },
+    { mode: "prepared empty", params: {}, threadId: undefined, lookups: 1 },
+  ])(
+    "previews the same $mode thread as native dispatch",
+    async ({ mode, params, threadId, lookups }) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(({ replyToId }: { replyToId?: string | null }) =>
+        mode !== "prepared empty" && replyToId === "005" ? "77" : undefined,
+      );
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["thread-reply"],
+          gatewayActions: [],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          threading: {
+            resolveAutoThreadId,
+            ...(mode === "prepared empty"
+              ? { resolveCurrentChannelId: ({ to }: { to: string }) => to }
+              : {}),
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      const request = { target: "room", message: "Update", replyTo: "005", ...params };
+      const preview = await runDelegated(
+        channel,
+        "thread-reply",
+        { ...request },
+        {
+          dryRun: true,
+          cliThreadAction: "thread-reply",
+        },
+      );
+      expect(preview.kind === "action" && preview.threadPreview).toStrictEqual({
+        target: "room",
+        ...(threadId ? { threadId } : {}),
+      });
+      expectUncalled(handleAction, mocks.callGatewayLeastPrivilege);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups);
+      await runDelegated(channel, "thread-reply", { ...request });
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(handleAction.mock.calls[0]?.[0].params.threadId ?? undefined).toBe(threadId);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups * 2);
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["send", "poll", "thread-reply", "gateway"] as const)(
     "keeps an empty automatic thread decision through %s dispatch",
     async (mode) => {

@@ -106,6 +106,11 @@ it.each([
     expected: { threadId: "topic:007" },
   },
   {
+    action: "thread-reply",
+    args: { messageId: "007", cliThreadRootMessageId: "007" },
+    expected: { rootMessageId: "007" },
+  },
+  {
     action: "reply",
     args: { messageId: "007" },
     expected: { rootMessageId: "007" },
@@ -130,6 +135,20 @@ it.each([
     expect(dispatch).not.toHaveBeenCalled();
   },
 );
+
+it("keeps a quoted message resource out of the thread preview", async () => {
+  pinConfig({ profile: "full" });
+  const dispatch = registerPreviewChannel();
+  const output = createThrowingTestRuntime();
+  await messageCommand(
+    { ...opts, action: "thread-reply", cliThreadAction: "thread-reply", messageId: "005" },
+    {},
+    output,
+  );
+  const report = JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
+  expect(report.threadPreview).toStrictEqual({ target: opts.target });
+  expect(dispatch).not.toHaveBeenCalled();
+});
 
 it("prints a terminal-safe thread address without dispatching or quoting the message", async () => {
   pinConfig({ profile: "full" });

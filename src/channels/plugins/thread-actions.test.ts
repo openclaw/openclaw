@@ -127,6 +127,47 @@ describe("channel thread operations", () => {
     });
   });
 
+  it.each(["messageId", "message_id"] as const)(
+    "keeps a translated %s resource until the typed adapter supplies a root",
+    (field) => {
+      const adapt = (messageId?: string, dryRun = true) =>
+        resolveCliThreadAction(
+          {
+            threading: {
+              operations: {
+                reply: {
+                  action: "thread-reply",
+                  resolveTarget: () => ({ target: "room/001", messageId }),
+                },
+              },
+            },
+            actions: {
+              describeMessageTool: () => ({ actions: [] }),
+              resolveCliActionRequest: ({ action }) => ({
+                action,
+                args: { conversationId: "room", [field]: "005" },
+              }),
+              messageActionTargetAliases: {
+                "thread-reply": {
+                  aliases: ["conversationId", field],
+                  deliveryTargetAliases: ["conversationId"],
+                },
+              },
+            },
+          },
+          "thread-reply",
+          { target: "room", replyTo: "005", dryRun },
+        ).args;
+      expect(adapt()).toStrictEqual({ target: "room/001", [field]: "005" });
+      expect(adapt("007")).toStrictEqual({
+        target: "room/001",
+        messageId: "007",
+        cliThreadRootMessageId: "007",
+      });
+      expect(adapt("007", false)).toStrictEqual({ target: "room/001", messageId: "007" });
+    },
+  );
+
   it.each(["callback", "resource"] as const)(
     "distinguishes a %s alias without a delivery list",
     (kind) => {

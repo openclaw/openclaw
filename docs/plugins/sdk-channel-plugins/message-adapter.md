@@ -137,6 +137,12 @@ keeps resource references such as a post ID. If you provide
 declared aliases as destinations. Set `deliveryTargetAliases` explicitly
 when the same action also accepts resource references.
 
+If the hook translates a quote to `messageId` or `message_id`, declare
+that spelling as a resource alias. An explicit `messageId` returned by
+`resolveTarget` replaces both spellings. Only the thread anchor appears
+as `rootMessageId` in a reply preview. The preview runs automatic
+thread selection without calling the action handler.
+
 Without a reply declaration, the hook also selects the action. For
 creation, `operations.create` selects the advertised action after the hook
 has translated the options.

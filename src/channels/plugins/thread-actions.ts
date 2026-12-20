@@ -76,13 +76,26 @@ export function resolveCliThreadAction(
         "channel_id",
         "threadId",
         "thread_id",
-        "messageId",
-        "message_id",
+        "cliThreadRootMessageId",
         ...deliveryAliases,
       ]) {
         delete options[key];
       }
-      return { action: operations.reply.action, args: { ...options, ...resolved } };
+      // A translated quote can be a resource. Only an explicit root from
+      // resolveTarget owns both message ID spellings and the preview anchor.
+      const { messageId, ...destination } = resolved;
+      for (const key of ["messageId", "message_id"]) {
+        if (messageId || !aliases?.aliases.includes(key)) {
+          delete options[key];
+        }
+      }
+      if (messageId) {
+        options.messageId = messageId;
+        if (args.dryRun === true) {
+          options.cliThreadRootMessageId = messageId;
+        }
+      }
+      return { action: operations.reply.action, args: { ...options, ...destination } };
     }
     if (threadId !== undefined) {
       throw new Error("This channel does not accept a separate --thread-id for thread replies.");
