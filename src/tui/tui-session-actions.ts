@@ -74,6 +74,7 @@ type SessionActionContext = {
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: () => void;
   onHistoryLoaded?: () => void;
+  onHistoryRetrying?: () => void;
   onHistoryRetryFailed?: () => void;
   flushEditorSubmit?: () => void;
 };
@@ -99,6 +100,7 @@ export function createSessionActions(context: SessionActionContext) {
     rememberSessionKey,
     onSessionSelection,
     onHistoryLoaded,
+    onHistoryRetrying,
     onHistoryRetryFailed,
   } = context;
   let historyLoadGeneration = 0;
@@ -687,6 +689,7 @@ export function createSessionActions(context: SessionActionContext) {
           }
         }, delayMs);
         historyRetryTimer.unref?.();
+        onHistoryRetrying?.();
       } else if (!state.historyLoaded) {
         // Terminal outcome on the common load path: an explicit /session
         // recovery clears the pending timer before loading, so reporting

@@ -1400,6 +1400,45 @@ describe("tui session actions", () => {
     expect(state.historyLoaded).toBe(true);
   });
 
+  it("publishes the replacing session outcome when startup is superseded first", async () => {
+    const historyA = createDeferred<unknown>();
+    const historyB = createDeferred<unknown>();
+    const loadHistoryBackend = vi
+      .fn()
+      .mockImplementationOnce(() => historyA.promise)
+      .mockImplementationOnce(() => historyB.promise);
+    const onHistoryRetrying = vi.fn();
+    const onHistoryRetryFailed = vi.fn();
+    const { loadHistory, setSession, state } = createHarness({
+      state: { currentSessionKey: "agent:main:A" },
+      backend: { loadHistory: loadHistoryBackend },
+      context: { onHistoryRetrying, onHistoryRetryFailed },
+    });
+
+    const startupLoad = loadHistory();
+    const switchLoad = setSession("agent:main:B");
+
+    // Startup A finishes after B was selected but before B resolves: A is
+    // superseded and must not decide readiness for B.
+    historyA.resolve(switchHistory("A"));
+    await expect(startupLoad).resolves.toEqual({ loaded: false, superseded: true });
+    expect(state.currentSessionKey).toBe("agent:main:B");
+    expect(state.historyLoaded).toBe(false);
+    expect(onHistoryRetryFailed).not.toHaveBeenCalled();
+
+    historyB.reject(
+      new GatewayClientRequestError({
+        code: "UNAVAILABLE",
+        message: "session history is unavailable",
+        retryable: false,
+      }),
+    );
+    await switchLoad;
+    expect(state.historyLoaded).toBe(false);
+    expect(onHistoryRetrying).not.toHaveBeenCalled();
+    expect(onHistoryRetryFailed).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores stale session info after switching away and back to the same key", async () => {
     const firstHistoryA = createDeferred<unknown>();
     const historyB = createDeferred<unknown>();

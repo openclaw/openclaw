@@ -1111,10 +1111,14 @@ async function runTuiUnlocked(
         setConnectionStatus(readyStatus, 4000);
       }
     },
+    onHistoryRetrying: () => {
+      setConnectionStatus("session history unavailable — retrying");
+    },
     onHistoryRetryFailed: () => {
-      if (state.connectionStatus.startsWith("session history unavailable")) {
-        setConnectionStatus("session history unavailable");
-      }
+      // The callback only fires for the current selection's terminal load,
+      // so publish it even when a superseded startup load left a connected
+      // footer behind while the selected session was still loading.
+      setConnectionStatus("session history unavailable");
     },
   });
   const {
@@ -1518,17 +1522,21 @@ async function runTuiUnlocked(
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
-      if (
-        historyResult &&
-        !historyResult.loaded &&
-        !historyResult.superseded &&
-        !state.historyLoaded
-      ) {
-        setConnectionStatus(
-          historyResult.retrying
-            ? "session history unavailable — retrying"
-            : "session history unavailable",
-        );
+      if (historyResult && !historyResult.loaded && !state.historyLoaded) {
+        // A superseded startup load says nothing about the session that
+        // replaced it: keep that session's published outcome when it has
+        // one, and otherwise report unavailable instead of connected
+        // while its history is still loading.
+        if (
+          !historyResult.superseded ||
+          !state.connectionStatus.startsWith("session history unavailable")
+        ) {
+          setConnectionStatus(
+            historyResult.retrying
+              ? "session history unavailable — retrying"
+              : "session history unavailable",
+          );
+        }
       } else {
         setConnectionStatus(
           isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
