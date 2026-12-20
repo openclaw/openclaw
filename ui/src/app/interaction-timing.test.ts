@@ -117,22 +117,8 @@ function createFakeRouter(initialPath: string | null = null) {
   };
 }
 
-function installFakeRaf() {
-  const rafQueue: FrameRequestCallback[] = [];
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-    rafQueue.push(cb);
-    return rafQueue.length;
-  });
-  vi.stubGlobal("cancelAnimationFrame", () => {});
-
-  return {
-    flushRaf: () => {
-      while (rafQueue.length > 0) {
-        const cb = rafQueue.shift()!;
-        cb(performance.now());
-      }
-    },
-  };
+function flushRaf() {
+  vi.advanceTimersByTime(20);
 }
 
 function setVisibility(state: DocumentVisibilityState) {
@@ -160,13 +146,11 @@ describe("startControlUiInteractionTiming", () => {
   afterEach(() => {
     Reflect.deleteProperty(document, "visibilityState");
     vi.useRealTimers();
-    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
   it("measures owner-driven interactions including retained-then-acked send, settings_open, session_edit, and leaks no content", async () => {
     vi.useFakeTimers();
-    const { flushRaf } = installFakeRaf();
     const { gateway, requests, setPhase } = createFakeGateway();
     const { router, navigate } = createFakeRouter(null);
 
@@ -282,7 +266,6 @@ describe("startControlUiInteractionTiming", () => {
 
   it("records in-flight switch_session and send as abandoned with elapsed time when the tab hides", async () => {
     vi.useFakeTimers();
-    const { flushRaf } = installFakeRaf();
     const { gateway, requests, setPhase } = createFakeGateway();
     const { router, navigate } = createFakeRouter("/chat/main");
 
@@ -327,7 +310,6 @@ describe("startControlUiInteractionTiming", () => {
 
   it("resumes exports after transient UNAVAILABLE busy errors and stops only on diagnostics-disabled", async () => {
     vi.useFakeTimers();
-    const { flushRaf } = installFakeRaf();
     let callCount = 0;
     const { gateway, requests, setPhase } = createFakeGateway(
       [CONTROL_UI_INTERACTIONS_METHOD],
@@ -378,7 +360,6 @@ describe("startControlUiInteractionTiming", () => {
 
   it("retires app_open on hidden startup and when initial non-chat page loaded before late advertisement", async () => {
     vi.useFakeTimers();
-    const { flushRaf } = installFakeRaf();
 
     setVisibility("hidden");
     const hiddenGw = createFakeGateway();
