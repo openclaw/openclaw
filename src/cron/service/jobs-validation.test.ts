@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   assertExternalSourceScheduleSupport,
+  assertScriptPayloadSupport,
   assertSupportedJobSpec,
   assertTriggerSupport,
 } from "./jobs-validation.js";
@@ -66,6 +67,7 @@ describe("event source schedule validation", () => {
 });
 
 const triggerJob = {
+  payload: { kind: "agentTurn" as const, message: "check" },
   schedule: { kind: "every" as const, everyMs: 30_000 },
   trigger: { script: "json({ fire: true })" },
 };
@@ -89,5 +91,36 @@ describe("cron trigger enablement", () => {
     ).toThrow(
       "cron triggers are disabled because the operator set cron.triggers.enabled: false; remove it or set it to true",
     );
+  });
+});
+
+describe("cron save-time tool caps", () => {
+  const check = (toolsAllow: string[], script = "await exec({})") =>
+    assertTriggerSupport(
+      { ...triggerJob, trigger: { script }, payload: { ...triggerJob.payload, toolsAllow } },
+      { validateAuthoredTrigger: true, lint: true },
+    );
+
+  it("validates script payload caps while preserving legacy uncapped scripts", () => {
+    const checkPayload = (toolsAllow?: string[]) =>
+      assertScriptPayloadSupport(
+        { payload: { kind: "script", script: "await read({})", toolsAllow } },
+        { lint: true },
+      );
+    expect(() => checkPayload([])).toThrow(
+      "cron script payload would fail on every run: it calls read()",
+    );
+    checkPayload(["read"]);
+    checkPayload();
+  });
+
+  it("checks empty and restrictive caps without rejecting aliases or local bindings", () => {
+    expect(() => check([])).toThrow("calls exec(), which is not in this job's payload.toolsAllow");
+    expect(() => check(["read"])).toThrow("calls exec()");
+    check(["group:runtime"]);
+    check(["bash"]);
+    check([], "const exec = () => true; exec();");
+    check([], "json({ fire: false })");
+    check(["group:custom"]);
   });
 });

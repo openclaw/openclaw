@@ -27,6 +27,8 @@ describe("isCronInvalidRequestError", () => {
   it.each([
     "cron script payload has a syntax error: Unexpected token (line 1, column 10)",
     "cron trigger script has a syntax error: Unexpected token (line 1, column 10)",
+    "cron trigger script would fail on every run: it calls read(), which is not in this job's payload.toolsAllow",
+    "cron script payload would fail on every run: it calls read(), which is not in this job's payload.toolsAllow",
     "cron script payload must not be empty",
     "cron script payloads cannot be combined with a condition trigger",
     "cron script payloads are disabled because the operator set cron.triggers.enabled: false; remove it or set it to true to allow unattended scripts",

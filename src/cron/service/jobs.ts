@@ -152,10 +152,12 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
+      lint: context.kind !== "declarative",
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
       requireEnabled: scriptTouched,
+      lint: context.kind !== "declarative",
       ...(context.kind === "patch" ? { validateSyntax: context.patch.payload !== undefined } : {}),
     });
     assertExternalSourceScheduleSupport(job, { cronConfig, requireEnabled: sourceTouched });
