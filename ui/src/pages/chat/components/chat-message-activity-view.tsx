@@ -336,7 +336,7 @@ function ActivityGroupBody(props: {
           "chat-activity-group--inline": props.inline,
           "chat-activity-group--bubble": compact(),
           "chat-activity-group--working": liveBubble(),
-          "chat-activity-group--movable": Boolean(moveToBackground()),
+          "chat-activity-group--movable": !exposed() && Boolean(moveToBackground()),
           "is-open": !soleStep() && state().activityExpanded,
         },
       ]}

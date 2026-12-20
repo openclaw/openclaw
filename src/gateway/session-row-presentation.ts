@@ -823,6 +823,7 @@ export function prepareProjectedSessionPresentation(
     const continuation = incoming?.turn;
     const useParentTitle = incoming && !hasExplicitSessionName(record.entry);
     let parentTitle: string | undefined;
+    let firstRequest: string | undefined;
     if (useParentTitle) {
       let link: ReturnType<typeof backgroundParent> = incoming;
       const visited = new Set([record.key]);
@@ -831,6 +832,7 @@ export function prepareProjectedSessionPresentation(
         if (parentTitle) {
           break;
         }
+        firstRequest = link.turn.request ?? firstRequest;
         visited.add(link.parent.key);
         link = backgroundParent(link.parent);
       }
@@ -860,7 +862,8 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[19] = continuation?.status;
     recipientFacts[20] = backgroundChatKey;
     recipientFacts[21] = parentTitle;
-    recipientFacts.length = 22;
+    recipientFacts[22] = firstRequest;
+    recipientFacts.length = 23;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -891,7 +894,7 @@ export function prepareProjectedSessionPresentation(
     if (continuation) {
       if (useParentTitle) {
         row.displayName = parentTitle;
-        row.derivedTitle = undefined;
+        row.derivedTitle = parentTitle ? undefined : firstRequest;
       }
       row.workflowContinuation = true;
       row.backgroundAfterEntryId = continuation.afterEntryId;

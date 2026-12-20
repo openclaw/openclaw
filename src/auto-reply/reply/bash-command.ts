@@ -6,6 +6,7 @@ import {
   acknowledgeNotifyOnExitFrom,
   getFinishedSession,
   getSession,
+  matchesSessionProcessScope,
 } from "../../agents/bash-process-registry.js";
 import { CHAT_BASH_SCOPE_KEY } from "../../agents/bash-process-scope.js";
 import { renderExecExitLabel } from "../../agents/bash-tools.exec-output.js";
@@ -188,9 +189,19 @@ export async function handleBashChatCommand(params: {
   }
 
   let liveJob = activeJobs.get(scopeKey);
-  if (liveJob?.state === "running" && !getScopedSession(scopeKey, liveJob.sessionId).running) {
-    activeJobs.delete(scopeKey);
-    liveJob = undefined;
+  if (liveJob?.state === "running") {
+    const { running, finished } = getScopedSession(scopeKey, liveJob.sessionId);
+    if (!running) {
+      activeJobs.delete(scopeKey);
+      if (
+        request.action !== "poll" ||
+        !params.ctx.GatewayUiCommandTarget ||
+        !finished ||
+        !matchesSessionProcessScope(finished, [params.sessionKey], agentId)
+      ) {
+        liveJob = undefined;
+      }
+    }
   }
 
   if (request.action === "help") {

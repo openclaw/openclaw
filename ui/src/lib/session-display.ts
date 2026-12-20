@@ -137,7 +137,7 @@ type SessionDisplayRow = {
   label?: string;
   displayName?: string;
   derivedTitle?: string;
-  backgroundRequest?: string;
+  workflowContinuation?: boolean;
   titlePending?: boolean;
   accountId?: string;
 } & SessionWorktreeDisplayRow;
@@ -156,7 +156,7 @@ export function isSessionTitlePending(key: string, row?: SessionDisplayRow): boo
     row?.titlePending &&
     isDashboardSessionKey(key) &&
     !explicitTitle(key, row) &&
-    !usableTitle(row.backgroundRequest, key),
+    !(row.workflowContinuation && usableTitle(row.derivedTitle, key)),
   );
 }
 
@@ -164,7 +164,7 @@ export function resolveSessionTitleText(key: string, row?: SessionDisplayRow): s
   return (
     row &&
     (explicitTitle(key, row) ??
-      (row.titlePending && isDashboardSessionKey(key)
+      (row.workflowContinuation || (row.titlePending && isDashboardSessionKey(key))
         ? undefined
         : usableTitle(row.derivedTitle, key)))
   );
@@ -249,7 +249,8 @@ export function resolveSessionDisplayName(key: string, row?: SessionDisplayRow):
 
   const title =
     resolveSessionTitleText(key, row) ?? (row?.worktree && resolveSessionWorkSubtitle(row));
-  let name = title || usableTitle(row?.backgroundRequest, key) || fallbackName;
+  let name =
+    title || (row?.workflowContinuation && usableTitle(row.derivedTitle, key)) || fallbackName;
   if (title && kind && prefix) {
     const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*`, "i");
     if (kind === "subagent") {

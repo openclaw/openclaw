@@ -45,10 +45,16 @@ it("renames the same dashboard title displayed after naming settles", () => {
 describe("resolveSessionDisplayName", () => {
   it("keeps the background request visible until the original chat gets its title", () => {
     const key = "agent:main:dashboard:current";
-    const row = { backgroundRequest: "Check the warehouse", titlePending: true };
+    const row = {
+      workflowContinuation: true,
+      derivedTitle: "Check the warehouse",
+      backgroundRequest: "Count the pallets",
+      titlePending: true,
+    };
     expect(isSessionTitlePending(key, row)).toBe(false);
     expect(resolveSessionDisplayName(key, row)).toBe("Check the warehouse");
     expect(resolveSessionTitleText(key, row)).toBeUndefined();
+    expect(resolveSessionTitleText(key, { ...row, titlePending: false })).toBeUndefined();
     expect(resolveSessionDisplayName(key, { ...row, displayName: "Inventory" })).toBe("Inventory");
   });
 

@@ -533,6 +533,20 @@ describe("sessions view", () => {
     await renderSettled([{ ...source, sessionId: "replacement" }, copy]);
     expect(keys()).toEqual([source.key, copy.key]);
     expect(query(".session-row__spinner")).toBeNull();
+    const onNavigateToChat = vi.fn();
+    const backgroundChatKey = "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef";
+    await renderSettled(
+      { ...source, backgroundChatKey },
+      {
+        onNavigateToChat,
+        searchQuery: "Birch Ledger",
+      },
+    );
+    expect(attr(".session-row__main", "href")).toContain("1234567890abcdef1234567890abcdef");
+    getButton(".session-row__main")?.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(onNavigateToChat).toHaveBeenCalledWith(backgroundChatKey);
   });
 
   it("keeps subagents off partial pages and follows their parent across updates", async () => {

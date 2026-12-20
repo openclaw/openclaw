@@ -86,8 +86,14 @@ it.each([false, true])(
         {
           sessionId: "a",
           updatedAt: 1,
-          displayName: "Kyoto itinerary",
-          $backgroundTurn: { runId: "incoming", sourceId: "a", key: middle, sessionId: "b" },
+          displayName: archived ? "Kyoto itinerary" : undefined,
+          $backgroundTurn: {
+            runId: "incoming",
+            sourceId: "a",
+            key: middle,
+            sessionId: "b",
+            request: "Plan two days in Kyoto.",
+          },
         },
       );
       await upsertSessionEntryCore(
@@ -98,7 +104,13 @@ it.each([false, true])(
           parentSessionKey: first,
           sidebarRoot: true,
           forkSource: { sessionKey: first, sessionId: "a" },
-          $backgroundTurn: { runId: "outgoing", sourceId: "b", key: next, sessionId: "c" },
+          $backgroundTurn: {
+            runId: "outgoing",
+            sourceId: "b",
+            key: next,
+            sessionId: "c",
+            request: "Count the boxes",
+          },
         },
       );
       await upsertSessionEntryCore(
@@ -123,7 +135,12 @@ it.each([false, true])(
         () => [query],
         () => view.snapshot(query),
       );
-      expect(copy.row?.displayName).toBe("Kyoto itinerary");
+      expect(copy.row?.backgroundRequest).toBe("Count the boxes");
+      if (archived) {
+        expect(copy.row?.displayName).toBe("Kyoto itinerary");
+      } else {
+        expect(copy.row?.derivedTitle).toBe("Plan two days in Kyoto.");
+      }
       expect(view.snapshot({ key: middle, agentId: "main" }).row).toMatchObject({
         parentSessionKey: first,
         sidebarRoot: true,

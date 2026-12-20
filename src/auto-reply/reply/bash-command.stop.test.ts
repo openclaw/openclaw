@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { addSession, appendOutput, markExited } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import type { RunnerExecToolDefaults } from "../../agents/bash-tools.exec-types.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -184,6 +187,19 @@ describe("handleBashChatCommand", () => {
     expect(state.replyCompletion?.outcome).toBe("silent");
     expect(backgroundBashChatCommand(target)).toBe(false);
     expect(move).toHaveBeenCalledOnce();
+    const session = createProcessSessionFixture({ id: "slow", backgrounded: true });
+    session.scopeKey = "chat:bash";
+    session.sessionKey = target.sessionKey;
+    session.agentId = target.agentId;
+    onTestFinished(resetProcessRegistryForTests);
+    addSession(session);
+    appendOutput(session, "stdout", "First line\n" + "x".repeat(5_000));
+    markExited(session, 0, null, "completed");
+    getFinishedSessionMock.mockReturnValue(session);
+    const poll = buildParams("!poll");
+    poll.ctx.GatewayUiCommandTarget = params.ctx.GatewayUiCommandTarget;
+    const output = await handleBashChatCommand({ ...poll, agentId: target.agentId });
+    expect(output.text).toContain("First line");
     expect(execute).toHaveBeenCalledOnce();
     expect(cancelBackgroundExecSessionMock).not.toHaveBeenCalled();
   });

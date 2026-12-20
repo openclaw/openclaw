@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
+import { pageDestination } from "./command-palette-navigation.ts";
 import { buildCommandPaletteSessionItems } from "./command-palette-session-search.ts";
 
 it("opens the current chat for a shared title and the original chat for its own message", () => {
@@ -31,6 +32,14 @@ it("opens the current chat for a shared title and the original chat for its own 
     transcriptResult: null,
   });
   expect(items.map((item) => item.session?.key)).toEqual([copy.key, fork.key]);
+  const [titleOnly] = buildCommandPaletteSessionItems({
+    visibleRows: [{ ...source, backgroundChatKey: copy.key }],
+    visibleKeys: new Set([source.key]),
+    search: "Birch Ledger",
+    transcriptResult: null,
+  });
+  const scope = { basePath: "", defaultAgentId: "main", mainKey: "main" };
+  expect(pageDestination(titleOnly!, scope)?.href).toBe("/chat/main/dashboard/current");
   const match = {
     sessionId: "original",
     sessionKey: source.key,
@@ -52,6 +61,10 @@ it("opens the current chat for a shared title and the original chat for its own 
     { category: "chats", session: { key: fork.key } },
     { category: "messages", messageHit: match, session: { key: source.key } },
   ]);
+  const message = { ...titleOnly!, messageHit: match };
+  expect(pageDestination(message, scope)?.href).toContain(
+    "/chat/main/dashboard/source?message=result",
+  );
   const inherited = { ...match, sessionId: "current", sessionKey: copy.key };
   expect(hits([match, inherited]).map((item) => item.session?.key)).toEqual([copy.key, fork.key]);
   const reply = { ...match, messageId: "reply", score: 0.5 };

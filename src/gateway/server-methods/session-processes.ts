@@ -136,7 +136,8 @@ async function observeProcesses(
       owner.state !== "reclaimed" &&
       (owner.state !== "active" ||
         owner.executionMode !== "remote-exec" ||
-        (readBackgroundProcesses(scope).processes.length === 0 &&
+        (action !== "background" &&
+          readBackgroundProcesses(scope).processes.length === 0 &&
           (await resolveWorkerPlacementSessionRuntimeAsync({
             cfg: context.getRuntimeConfig(),
             entry: selected.entry,

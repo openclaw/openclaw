@@ -190,6 +190,7 @@ suite.define(() => {
         const output = `Captured beginning.\nPrevious phase.\n${"current output ".repeat(28)}LATEST: ready.`;
         await tool("wrapped", { phase: "update", partialResult: { content: textContent(output) } });
         await expect.poll(() => preview.textContent()).toBe(output);
+        await pane.locator(".chat-activity-group__background").waitFor();
         const measurements = [];
         for (const width of [1200, 820, 400]) {
           await page.setViewportSize({ width, height: 800 });
@@ -207,7 +208,11 @@ suite.define(() => {
               );
               range.setEnd(element.firstChild!, element.textContent!.length);
               const newest = range.getBoundingClientRect();
+              const commandBox = element.closest(".chat-tool-msg-collapse")!;
+              const group = commandBox.closest(".chat-activity-group")!;
               return {
+                commandWidth: commandBox.getBoundingClientRect().width,
+                groupWidth: group.getBoundingClientRect().width,
                 rows: bounds.height / Number.parseFloat(getComputedStyle(element).lineHeight),
                 newestVisible: newest.top >= bounds.top - 1 && newest.bottom <= bounds.bottom + 1,
               };
@@ -215,6 +220,7 @@ suite.define(() => {
           );
         }
         for (const measurement of measurements) {
+          expect(measurement.commandWidth).toBeCloseTo(measurement.groupWidth);
           expect(measurement.rows).toBeLessThanOrEqual(3.05);
           expect(measurement.newestVisible).toBe(true);
         }

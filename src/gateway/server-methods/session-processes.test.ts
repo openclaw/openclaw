@@ -182,6 +182,20 @@ it.each([true, false])(
         expect(JSON.stringify(listed.mock.calls[0]?.[2])).toContain(
           "remote process owner is unavailable",
         );
+        const command = await import("../../auto-reply/reply/bash-command.js");
+        const release = vi.spyOn(command, "backgroundBashChatCommand").mockReturnValue(true);
+        const moved = await request("sessions.processes.background", {
+          key,
+          sessionId,
+          runId: "first",
+        });
+        expect(moved).toHaveBeenCalledWith(true, { requested: true });
+        expect(release).toHaveBeenCalledWith({
+          sessionKey: key,
+          sessionId,
+          agentId: "main",
+          runId: "first",
+        });
         return;
       }
       expect(listed).toHaveBeenCalledWith(

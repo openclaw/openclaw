@@ -167,19 +167,20 @@ export function SessionStateSlot(props: {
 
 function useSessionLink(props: SessionsProps, row: () => GatewaySessionRow) {
   const canLink = createMemo(() => row().kind !== "global");
+  const key = () => row().backgroundChatKey ?? row().key;
   const href = createMemo(() =>
     canLink()
       ? sessionNavigationTarget({
-          face: resolveSessionPreferredFace(row()),
-          sessionKey: row().key,
+          face: row().backgroundChatKey ? "chat" : resolveSessionPreferredFace(row()),
+          sessionKey: key(),
           fallbackAgentId: props.agentId,
           basePath: props.basePath,
-          row: row(),
+          row: row().backgroundChatKey ? undefined : row(),
           mainKey: props.mainKey,
         }).href
       : undefined,
   );
-  return { canLink, href };
+  return { canLink, href, key };
 }
 
 type SessionRowProps = SessionsProps & {
@@ -307,7 +308,7 @@ export function SessionRow(props: SessionRowProps) {
               return;
             }
             if (link.canLink()) {
-              handleNavigationClick(event, () => props.onNavigateToChat(row().key));
+              handleNavigationClick(event, () => props.onNavigateToChat(link.key()));
             }
           }}
           onKeyDown={(event: KeyboardEvent) => {
@@ -429,7 +430,7 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
         href={link.href()}
         aria-label={title()}
         onClick={(event: MouseEvent) =>
-          handleNavigationClick(event, () => props.onNavigateToChat(row().key))
+          handleNavigationClick(event, () => props.onNavigateToChat(link.key()))
         }
       >
         <span class="session-row__title" title={title()}>
