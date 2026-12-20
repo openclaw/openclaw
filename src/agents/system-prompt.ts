@@ -20,6 +20,7 @@ import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -421,7 +422,17 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     // workspace is not another read root, so a reference inside it but
     // outside the bound root would still be refused.
     const readRoot = params.fsReadRoot?.trim() || runtimeCwd;
-    return isPathInside(readRoot, trimmed) ? referencePath : undefined;
+    // The bound root may be canonicalized while discovery returns a
+    // symlinked spelling of the same directory (or the reverse). The read
+    // guard admits that alias, so compare canonical spellings. This also
+    // drops a reference that only lexically sits inside the root but
+    // canonicalizes outside it through a symlink.
+    return isPathInside(
+      resolveIdentityPathViaExistingAncestorSync(readRoot),
+      resolveIdentityPathViaExistingAncestorSync(trimmed),
+    )
+      ? referencePath
+      : undefined;
   };
   const docsPath = reachableReferencePath(params.docsPath);
   const sourcePath = reachableReferencePath(params.sourcePath);

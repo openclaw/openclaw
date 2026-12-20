@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -368,6 +371,31 @@ describe("buildAgentSystemPrompt", () => {
       ["Working directory: /tmp/repo-injected (tools, deliverables, and relative reply"],
     ],
   ])("%s", expectPromptCase);
+
+  it("keeps readable local docs when the workspace is a symlink alias of the read root", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docs-alias-"));
+    try {
+      const realRoot = path.join(base, "openclaw");
+      fs.mkdirSync(path.join(realRoot, "docs"), { recursive: true });
+      const linkRoot = path.join(base, "openclaw-link");
+      fs.symlinkSync(realRoot, linkRoot, "junction");
+      const prompt = renderPrompt({
+        workspaceDir: linkRoot,
+        runtimeCwd: realRoot,
+        fsReadRoot: realRoot,
+        docsPath: path.join(linkRoot, "docs"),
+        sourcePath: linkRoot,
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      });
+      expect(prompt).toContain(`Docs: ${path.join(linkRoot, "docs")}`);
+      expect(prompt).toContain(`Source: ${linkRoot}`);
+      expect(prompt).not.toContain("say the docs could not be checked");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("does not inspect owner identities when minimal prompts omit owner guidance", () => {
     const ownerNumbers = new Proxy(["private-owner"], {
       get() {
