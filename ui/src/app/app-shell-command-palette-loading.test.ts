@@ -298,7 +298,6 @@ describe("cold command palette input custody", () => {
           replacement.selectionEnd,
           replacement.selectionDirection,
         ]).toEqual([start, end, "backward"]);
-        // The removed Solid root cleans up after its replacement has mounted.
         await Promise.resolve();
       }
       expect(take()).toEqual({
@@ -326,7 +325,6 @@ describe("cold command palette input custody", () => {
     expect(accepted).not.toHaveBeenCalled();
     expect(state.waitingForComposition()).toBe(true);
     compose(input, true, "日本");
-    // Some engines emit the final input after compositionend.
     type(input, "日本");
     input.setSelectionRange(1, 2, "backward");
     expect(accepted).not.toHaveBeenCalled();
@@ -357,7 +355,6 @@ describe("cold command palette input custody", () => {
         disposeOwner();
       } else {
         state.clear();
-        // A late ref/input from the old render cannot resurrect custody.
         state.inputRef(undefined);
         state.captureInput();
         state.begin();

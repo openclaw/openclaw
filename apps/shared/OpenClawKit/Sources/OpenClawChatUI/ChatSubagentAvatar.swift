@@ -153,20 +153,20 @@ struct ChatSubagentAvatarStack: View {
     private func avatars(_ shown: [String], elapsed: Double) -> some View {
         let side = max(19, self.scaledSide)
         let pitch = side + 2 * Self.gap - Self.overlap
-        let radius = side * 4 / 19
         let lifts = shown.indices.map { Self.hop.value(time: max(0, elapsed - Double($0) * Self.stagger)) }
         return ZStack(alignment: .topLeading) {
             ForEach(Array(shown.enumerated()), id: \.element) { index, key in
                 let colors = ChatSubagentAvatarColors.pill(key, scheme: self.colorScheme)
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                // Round and proportioned like the Subagents sheet's avatar, so a child looks the same in both.
+                Circle()
                     .fill(colors.tile)
                     .overlay {
                         ChatSubagentBotGlyph()
                             .stroke(colors.ink, style: StrokeStyle(
-                                lineWidth: side * 16 / 19 * 1.55 / 24,
+                                lineWidth: side * 1.5 / 32,
                                 lineCap: .round,
                                 lineJoin: .round))
-                            .padding(side * 1.5 / 19)
+                            .padding(side * 3 / 16)
                     }
                     .frame(width: side, height: side)
                     // The tile in front keeps a ring of the pill around it, cut out of the one behind.
@@ -174,7 +174,7 @@ struct ChatSubagentAvatarStack: View {
                         ZStack(alignment: .topLeading) {
                             Rectangle()
                             if index > 0 {
-                                RoundedRectangle(cornerRadius: radius + Self.gap, style: .continuous)
+                                Circle()
                                     .frame(width: side + 2 * Self.gap, height: side + 2 * Self.gap)
                                     .offset(x: -pitch - Self.gap, y: lifts[index - 1] - lifts[index] - Self.gap)
                                     .blendMode(.destinationOut)

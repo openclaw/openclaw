@@ -1,4 +1,3 @@
-/** Cumulative output-token usage for one active agent run. */
 type AgentRunUsage = {
   outputTokens: number;
   usageReport?: { state: "available" | "unavailable" };
@@ -6,7 +5,6 @@ type AgentRunUsage = {
 
 const usageByRun = new Map<string, Map<string, AgentRunUsage>>();
 
-/** Adds one completed model call and emits the new generation-scoped total. */
 export function recordAgentRunOutputTokens(params: {
   runId: string;
   lifecycleGeneration: string;

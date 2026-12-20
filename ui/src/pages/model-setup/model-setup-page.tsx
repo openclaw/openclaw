@@ -25,7 +25,6 @@ export function ModelSetupPage(props: ModelSetupPageProps) {
   );
 }
 
-/** First-run additions on the Models page: recovery, detected models and local discovery. */
 export function FirstRunModelSetup(props: Omit<ModelSetupPageProps, "routeData">) {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);

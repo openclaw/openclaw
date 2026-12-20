@@ -610,7 +610,6 @@ it("retires idle readers under memory pressure and reopens for later reads", asy
     const first = lastChild();
     expect(first.exitCode).toBeNull();
     channel("openclaw.memory.critical").publish(true);
-    // Both callers select while native retirement is still joining the old slot.
     const successors = Promise.all([readFromPool(), readFromPool()]);
     await expect.poll(() => first.exitCode, { timeout: 5_000 }).toBe(0);
     await sessions[0]!.closed;
@@ -698,7 +697,7 @@ it.each([false, true])(
   },
 );
 
-it("releases startup metadata maintenance before admitting a Gateway", async () => {
+it("declines an ownerless startup metadata read without blocking Gateway admission", async () => {
   const root = tempDirs.make("openclaw-startup-metadata-owner-");
   const stateEnv = {
     ...process.env,
@@ -728,7 +727,7 @@ it("releases startup metadata maintenance before admitting a Gateway", async () 
           },
         ),
       ),
-    ).resolves.toMatchObject({ value: { ok: true } });
+    ).resolves.toBeUndefined();
 
     expect(brokerSpawn).toHaveBeenCalledTimes(1);
     const reader = brokerSpawn.mock.results[0]?.value;

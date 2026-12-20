@@ -1,5 +1,3 @@
-// OpenClaw command gate: prove inference before starting conversational setup.
-
 import { requestExitAfterOneShotOutput } from "../cli/one-shot-exit.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
@@ -28,11 +26,6 @@ function failOneShotExecution(
   }
 }
 
-/**
- * Start OpenClaw only after the configured default model completes a real
- * turn. Interactive failures return to inference onboarding; automation fails
- * closed with a stable command operators can run to repair the prerequisite.
- */
 export async function runSystemAgentWithInference(
   opts: SystemAgentCommandOptions = {},
   runtime: RuntimeEnv = defaultRuntime,

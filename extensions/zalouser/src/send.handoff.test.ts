@@ -132,6 +132,9 @@ describe("Zalouser registered send handoff", () => {
   it("sendPayload uploads and delivers an allowed group image", async () => {
     const result = await harness.send("sendPayload", { mediaUrl: imageUrl, to: "group:300" });
     expect(result.messageId).toBe("message-1");
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt?.parts[0]).toMatchObject({ raw: { conversationId: "300" } });
+    expect(result.receipt?.parts[0]).not.toHaveProperty("threadId");
     expect(harness.requests.map(({ path }) => path)).toEqual([
       "/api/group/photo_original/upload",
       "/api/group/photo_original/send",
@@ -298,6 +301,9 @@ describe("Zalouser registered send handoff", () => {
     });
     expect(result.messageId).toBe("message-1");
     expect(result.receipt?.platformMessageIds).toEqual(["message-1"]);
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt?.parts[0]).toMatchObject({ raw: { conversationId: "200" } });
+    expect(result.receipt?.parts[0]).not.toHaveProperty("threadId");
     expect(dispatchAtRequest).toEqual([
       { path: "/api/message/asyncfile/upload", visibleDispatch: false },
       { path: "/voice.aac", visibleDispatch: false },
@@ -321,6 +327,7 @@ describe("Zalouser registered send handoff", () => {
       },
     });
     await expect(send).rejects.toThrow("503");
+    await expect(send).rejects.not.toHaveProperty("deliveryResult.receipt.threadId");
     await expect(send).rejects.toMatchObject({
       deliveryResult: {
         messageIds: [captionId],

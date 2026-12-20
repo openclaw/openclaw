@@ -13,14 +13,12 @@ import {
 } from "../shared/chat-message-content.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
 
-/** Public widgets must have a visible result, including nested tool activity. */
 export function readPublicWidgetReceipt(message: unknown): Record<string, unknown> | undefined {
   return readNestedToolActivity(message) || publicSessionMessageEntry(message)
     ? readInlineWidgetReceipt(message)
     : undefined;
 }
 
-/** Publication excludes private runtime input, including its attachments and tool activity. */
 export function publicSessionMessageEntry(message: unknown): Record<string, unknown> | undefined {
   const entry = asOptionalRecord(message);
   if (
@@ -92,7 +90,6 @@ export function publicSessionMessageText(entry: Record<string, unknown>): string
       ? stripUserEnvelopeForDisplay(text)
       : stripInternalMetadataForDisplay(text);
   if (entry.role === "assistant") {
-    // An incomplete reasoning tag must never become public prose during live refresh.
     text = sanitizeAssistantVisibleTextWithProfile(text, "history", true);
   }
   const roleContent = { role: entry.role, content: text };

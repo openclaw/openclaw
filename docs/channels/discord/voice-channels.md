@@ -122,11 +122,12 @@ the originating speaker's Discord identity and tool permissions. Room controls
 clear buffered local playback before requesting their spoken result; they keep
 the continuous provider stream open so it can deliver that result.
 The Gateway paces microphone input continuously, including silence between
-speaker captures. Playback preserves quiet PCM within an active stream, including
-pauses delivered after earlier speech has already played. When no unheard speech
-remains for the player's two-second idle grace, accepted audio drains before the
-room player is released. Speech arriving during that retirement queues under a
-fresh resource so it is not discarded with the old stream.
+speaker captures. Playback preserves accepted audio and pauses. After about two
+seconds of incoming quiet audio, that playback segment stops accepting further
+silence, even while it is waiting behind another speaker. The quiet chunk that
+crosses this boundary is kept in full. Accepted audio drains in order before the
+next speaker plays; later speech starts a new segment rather than being discarded
+or interrupting an earlier reply.
 Continuous playback builds a 120 ms startup buffer to absorb brief delivery
 gaps. A 120 ms startup deadline keeps short replies from waiting for a completed
 response event.
@@ -177,7 +178,7 @@ Notes:
 - OpenClaw uses the bundled `libopus-wasm` codec for Discord voice receive and realtime raw PCM playback. It ships a pinned libopus WebAssembly build and does not require native opus addons. Discord voice sockets, codecs, playback conversion, and packet pacing run in a worker thread. GPT-Live continuous output travels directly from its media worker to the Discord playback worker rather than relaying every audio chunk through the Gateway event loop. Speaker admission, agent work, and transcripts remain on the Gateway; a busy Gateway can still delay those control operations.
 - DAVE's native encryption pool initializes one Rayon thread per CPU on the first membership rekey and is outside JavaScript Worker counts. Operators can bound it by setting `RAYON_NUM_THREADS` in the Gateway service environment; OpenClaw does not set this variable. The limit also applies to child processes that inherit that environment.
 - `voice.connectTimeoutMs` controls the initial `@discordjs/voice` Ready wait for `/vc join` and auto-join attempts. Default: `30000`.
-- `voice.reconnectGraceMs` controls how long OpenClaw waits for a disconnected voice session to begin reconnecting before destroying it. Default: `15000`.
+- `voice.reconnectGraceMs` controls how long OpenClaw waits for a disconnected voice session to begin reconnecting before destroying it. Default: `15000`. When a session ends this way, or its audio worker stops, OpenClaw logs `discord voice: session ended` with the guild and channel and, if that channel is the guild's `voice.autoJoin` target, joins it again. This includes a moderator disconnecting the bot. `/vc leave` does not trigger a rejoin.
 - In `stt-tts` mode, voice playback does not stop just because another user starts speaking. To avoid feedback loops, OpenClaw does not admit new conversational turns while TTS is playing; an explicitly started capture still records that speech. Speak after playback finishes for the next conversational turn. Response-based realtime models receive audible authorized microphone input as barge-in signals when interruption is enabled; GPT-Live handles incoming audio itself.
 - In GA OpenAI Realtime, echo from speakers into an open mic can look like barge-in and interrupt playback. For echo-heavy Discord rooms, set `voice.realtime.providers.openai.interruptResponseOnInputAudio: false` to keep the provider from auto-interrupting on input audio. Add `voice.realtime.bargeIn: true` if you still want audible Discord microphone input to interrupt active playback. The GA OpenAI realtime bridge ignores playback truncations shorter than `voice.realtime.minBargeInAudioEndMs` as likely echo/noise and logs them as skipped instead of clearing Discord playback. These controls do not override GPT-Live's native interruption.
 - `voice.captureSilenceGraceMs` controls how long OpenClaw waits after Discord reports a speaker has stopped before finalizing that audio segment for STT. Default: `2000`; raise it if Discord splits normal pauses into choppy partial transcripts.

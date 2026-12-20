@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { searchWorkspaceEntries } from "./workspace-files.js";
+import { searchWorkspaceEntries } from "./workspace-file-search.js";
 
 const roots: string[] = [];
 
@@ -24,12 +24,9 @@ afterEach(() => {
   }
 });
 
-// The Control UI can only trust a bare filename match when the search is complete.
 describe("searchWorkspaceEntries budget fairness", () => {
   it("finds shallow and deep matches before the walk cap even after another search caps", async () => {
     const root = makeRoot();
-    // This early subtree exceeds the walk budget by itself. Put the sparse deep
-    // match about 3,000 entries in, well after the broad query's 500-match cap.
     for (let dir = 0; dir < 51; dir += 1) {
       const dirName = `aaa-wide/${String(dir).padStart(2, "0")}`;
       for (let file = 0; file < 100; file += 1) {
@@ -63,7 +60,6 @@ describe("searchWorkspaceEntries budget fairness", () => {
 
   it("completes both searches when they fold to the same query", async () => {
     const root = makeRoot();
-    // The target is beyond half the walk budget but the whole tree fits in one walk.
     for (let dir = 0; dir < 30; dir += 1) {
       const dirName = `fff-${String(dir).padStart(2, "0")}`;
       for (let file = 0; file < 100; file += 1) {

@@ -100,7 +100,6 @@ export class AutomaticModelSetup {
   }
 
   retry(): Promise<void> {
-    // Verification and plugin preparation can exceed a minute. The Gateway owns the lifetime.
     return this.run((client) =>
       client.request<SetupAutoResult>("openclaw.setup.auto", {}, { timeoutMs: null }),
     );

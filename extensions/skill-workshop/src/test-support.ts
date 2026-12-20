@@ -8,16 +8,10 @@ function isClass(value: unknown): boolean {
   return typeof value === "function" && Function.prototype.toString.call(value).startsWith("class");
 }
 
-/**
- * Loads the bundled skill-workshop plugin through the real loader once per test file. Workshop
- * code authors skills through the host, which requires the plugin's own call scope; `run` and
- * `scoped` enter it the way the host enters it for tools, hooks, commands and services.
- */
 export function useWorkshopPluginScope() {
   let plugin: LoadedPlugin | undefined;
   beforeAll(async () => {
     plugin = await loadPluginInstanceForTest({
-      // Vitest runs with plugins off by default; enable only this one.
       config: { plugins: { enabled: true, allow: ["skill-workshop"] } },
       pluginId: "skill-workshop",
     });
@@ -32,7 +26,6 @@ export function useWorkshopPluginScope() {
     }
     return plugin.run(fn);
   };
-  /** The module's functions, each entering the plugin scope; classes and values pass through. */
   const scoped = <T extends object>(module: T): T => {
     const wrapped: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(module)) {
@@ -47,7 +40,6 @@ export function useWorkshopPluginScope() {
   return { run, scoped };
 }
 
-/** Adds Workshop settings at the plugin's own config path, marked as already migrated. */
 export function workshopPluginConfig(
   settings: Record<string, unknown>,
   base: OpenClawConfig = {},

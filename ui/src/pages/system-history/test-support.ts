@@ -98,9 +98,6 @@ export function createContext(
   });
   const routeListeners = new Set<() => void>();
   const overlayListeners = new Set<OverlayListener>();
-  // The real overlay owner bootstraps against the Gateway. These tests account for
-  // Custodian RPCs, so provide only the per-context observation surface used by the
-  // real Inbox; its existing unsubscribe retires the listener with the mount.
   const overlays = {
     snapshot: {
       updateAvailable: null,
@@ -119,6 +116,8 @@ export function createContext(
       updateFailureReportNotice: null,
       updateRun: null,
       updateRunAcknowledged: false,
+      updateRunRestartScheduled: false,
+      updateRunLive: false,
       controlUiRefreshRequired: false,
       approvalQueue: [],
       approvalBusy: false,
@@ -174,6 +173,13 @@ export function createContext(
     },
     sessions: { state: { result: null } },
     agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+    agentIdentity: {
+      get: () => null,
+      entries: () => [],
+      ensure: async () => undefined,
+      invalidate: () => undefined,
+      subscribe: () => () => undefined,
+    },
     acquireChannels: () => channels,
     overlays,
     basePath: "",

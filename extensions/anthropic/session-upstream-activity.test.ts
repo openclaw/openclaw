@@ -195,7 +195,6 @@ describe("Claude upstream activity", () => {
     const declined = await continueLink({
       readRemote: async () => [{ type: "userMessage", text: "hi" }] as never,
     });
-    // UUID-less newest item cannot baseline safely; no upstream link is seeded.
     expect(declined).toEqual({ sessionKey: "agent:main:adopted" });
 
     const linked = await continueLink({

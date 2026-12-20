@@ -2125,7 +2125,7 @@ impl DesktopState {
                     if snapshot.reachable {
                         if let Ok(ready) = gateway::dashboard(&cli, snapshot) {
                             app.state::<gateway_ws::GatewayClient>()
-                                .configure(&app, ready.gateway_ws.clone());
+                                .configure(&app, ready.gateway_ws);
                             if preserve_dashboard {
                                 state.update_tray(&ready.snapshot);
                                 break;

@@ -46,6 +46,7 @@ it("retains both descriptors when a synchronous lookup races database creation",
   const pool = createPool();
   const result = pool.run({ path: location, nested: true, broker: true, writeProof: true }, {});
   let pair: number[] = [];
+  let lookup: ReturnType<typeof databaseAdmission.retainSqliteDatabaseAdmissionForPath> = undefined;
   try {
     await withinTest(
       awaitGateBeforeSettlement(held.entered, result, "Expected async creation"),
@@ -61,7 +62,7 @@ it("retains both descriptors when a synchronous lookup races database creation",
       return statSync(...args);
     });
     try {
-      databaseAdmission.readSqliteDatabaseCleanClose(location);
+      lookup = databaseAdmission.retainSqliteDatabaseAdmissionForPath(location);
       expect(monitor.drain().stalls).toEqual([
         expect.objectContaining({ task: "sync-wait:sqlite-path-admission", taskMs: 300 }),
       ]);
@@ -86,6 +87,7 @@ it("retains both descriptors when a synchronous lookup races database creation",
     held.release();
     await Promise.allSettled([result]);
     await pool.close();
+    lookup?.release();
     databaseAdmission.retireSqliteDatabaseAdmissionForPath(location);
   }
   for (const fd of pair) {
@@ -229,7 +231,6 @@ it("refuses nested creation when its actual task relay retires during physical p
       signal,
     );
     assert(host && worker, "Expected the actual host and outer task worker");
-    // Retire the real owner while leaving the native request waiting; cancellation alone would only test assertWaiting.
     host.workerRetiring(worker, "closed");
     inspecting.release();
     await withinTest(outcome, signal);
@@ -270,7 +271,6 @@ it.for([
       return created;
     });
     const pool = createPool();
-    // Unowned run retains its actual completion in the retiring slot; owned task.result intentionally rejects early.
     const result = pool.run(
       { path: databasePath, nested: true, broker: true, writeProof: true },
       {},

@@ -12,7 +12,14 @@ it.each(["", "?onboarding=1"])(
       context,
       createRouteLoaderOptions({ pathname: "/custodian", search, hash: "" }, search),
     );
-    expect(JSON.stringify(result)).toContain("/chat");
+    expect(result).toMatchObject({
+      type: "redirect",
+      location: {
+        pathname: expect.stringContaining("/chat"),
+        search: "?__openclawComposerFocus=1",
+        hash: "",
+      },
+    });
     expect(request).not.toHaveBeenCalled();
   },
 );

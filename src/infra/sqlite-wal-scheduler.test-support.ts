@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createGatewaySchedulerClock } from "../test-utils/gateway-scheduler-clock.js";
 import { GatewayScheduler } from "./gateway-scheduler.js";
 
-/** Trigger selected WAL work through real scheduler dispatch at a controlled admission boundary. */
 export function observeSqliteWalPeriodicWork(
   select: () => boolean = () => true,
   phase: "periodic" | "tick" = "periodic",
@@ -34,8 +33,6 @@ export function observeSqliteWalPeriodicWork(
             if (scope.signal.aborted) {
               return;
             }
-            // Move only this job's next deadline; retain its owner, callback, and authority.
-            // Other scheduled work stays pending while normal dispatch owns the join.
             registrationContext(() => scope.schedule({ ...params, delayMs: 0 }));
             return clock.wake();
           };

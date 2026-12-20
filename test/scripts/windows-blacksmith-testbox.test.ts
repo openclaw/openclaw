@@ -17,7 +17,6 @@ const run = workflow.jobs.windows.steps.find((step) => step.name === "Run Testbo
 if (!run) {
   throw new Error("Missing Windows Testbox run step");
 }
-// Execute the actual monitor after its ready banner, without contacting Blacksmith.
 const banner = 'echo "============================================"';
 const monitor = run.slice(run.lastIndexOf(banner) + banner.length);
 
@@ -320,7 +319,6 @@ foreach ($case in $cases) {
       }
       return value.slice(0, 2048);
     };
-    // A failed or timed-out spawn can have no status or stderr; expose its cause without paths.
     const error = result.error as NodeJS.ErrnoException | undefined;
     const outcome = {
       status: result.status,

@@ -3,7 +3,6 @@ doc-schema-version: 1
 summary: "The Home dock, the operator terminal, and the browser panel"
 read_when:
   - Opening a terminal or browser beside a conversation
-  - Opening contextual help in Home
   - Using the Home dock
 title: "Panels and docks"
 sidebarTitle: "Panels and docks"
@@ -26,17 +25,9 @@ disclosure. Task progress remains independently collapsible. If the connection
 drops, progress shows **Disconnected · Activity may be outdated** while keeping
 the saved steps visible. A failed refresh keeps the last update and offers a retry.
 
-<a id="openclaw-system-care" />
-
-## Help in Home
-
-Plugin and field help opens the selected agent’s Home with an editable, unsent question. Existing draft text and attachments stay in the conversation. Model setup, agent creation, and recovery open their own controls; they do not send a chat message.
-
-Administrators can read previous setup conversations under **Settings → System history**. Those conversations are not copied into Home.
-
 ## Home dock
 
-Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. Select the session name in the header to continue in that session’s chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
+Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. The agent's avatar and name sit at the top of the dock; select either to continue that conversation in its chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
 
 Home stays on the right and starts at 400 pixels wide. Drag its left edge, or focus the divider and use the arrow keys, to adjust it between 360 and 480 pixels. The browser remembers your choice separately from other panels. On phones, Home overlays the page as a full-width sheet without changing its saved desktop width.
 
@@ -48,7 +39,7 @@ The Home transcript leaves out participant avatars and their columns. Sender nam
 
 Your Home draft and attachments follow the conversation between the page and dock. Files still being prepared keep their progress and Remove action, and Send waits until preparation finishes.
 
-To see pull requests or saved task progress, open Home full page and select **Details**. Neither appears above the dock composer.
+While Home has running subagents, task progress, a goal, or pull requests, compact pills appear above the dock composer. Select a pull request to open it on GitHub. Select any other pill to open Home full page, where **Details** shows the full activity. The pills disappear when there is no current activity. The dock also skips the temporary notices that appear when chat switches to a fallback model or returns to the selected model.
 
 Opening Home does not automatically attach the current page to your messages. While the Home dock is open beside another chat, highlighting text in that chat replaces **Ask in side chat** with **Add to Home agent** in the selection popup. Add an optional comment and save it to the Home composer. Home sends the quoted passage and comment with your message; the source draft stays unchanged.
 
@@ -57,7 +48,7 @@ The reference stays out of your message text, and the Home dock does not show **
 ## Plugin conversation docks
 
 A plugin page can offer an action to open its conversation beside the page.
-It shares Home’s chat pane, drafts, and attachments. A plugin conversation dock has its own resize range and can move between the right and bottom edges. Opening it replaces Home
+It shares Home’s chat pane, drafts, and attachments. A plugin conversation dock has its own resize range and can move between the right and bottom edges. Opening it replaces Home, Ask OpenClaw,
 or another conversation dock. It stays open across page navigation and hides
 while the same conversation is open as the Chat or Dashboard page. Closing
 leaves no dock open. Read-only access and session errors follow the normal
@@ -103,6 +94,8 @@ On desktop, Chat shows the shell directly when the only listed terminal is alrea
 The unified panel also hosts **Browser**, **Files**, **Review**, **Side chat**, and capability-dependent **Desktop** and **Discussion** tabs. Its open or minimized state, active tab, tab order, width, dock, and expanded state are stored per session in the current browser profile, so on desktop switching sessions or reloading restores each session's own working layout. A chat conversation without a saved panel layout does not inherit panels open in another session. Drag tabs to reorder them, close a tab without closing the other tools, or use the panel close button to minimize the whole panel.
 
 In **Review**, choose **Sync locally** to copy the command for mirroring the session’s committed changes in a local checkout. **Files** distinguishes a search with no results (**No files match your search.**) from a filter with no matches (**No files match this filter.**).
+
+Chat keeps filename links clickable when it can't finish checking whether the file is available. Use a path relative to the workspace, such as `notes/report.md`, to identify a file in a large checkout.
 
 The side-panel divider follows the pointer and arrow-key direction in both
 left-to-right and right-to-left layouts.

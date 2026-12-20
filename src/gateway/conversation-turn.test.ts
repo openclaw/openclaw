@@ -138,16 +138,16 @@ function expectNoOperation(turnId: string) {
   expect(readConversationDeliveryStateForTest(deps.scope, turnId)).toBeUndefined();
 }
 
-async function recordReply(operationId: string, text: string, messageId = "reply-1") {
+async function recordReply(operationId: string, text: string) {
   await beginTurn(deps.scope, operationId);
   await markConversationDeliverySent(deps.scope, operationId, "reef-outbound-1");
   await markConversationDeliveryReplied(deps.scope, {
     operationId,
-    reply: { messageId, replyToId: "reef-outbound-1", text, timestamp: 300 },
+    reply: { messageId: "reply-1", replyToId: "reef-outbound-1", text, timestamp: 300 },
   });
 }
 
-function claimReply(replyToId: string, text: string, messageId = "reef-inbound-1") {
+function claimReply(replyToId: string, text: string, messageId: string) {
   return claimPendingConversationTurnReply({
     agentId: "main",
     conversationRef: conversation.conversationRef,

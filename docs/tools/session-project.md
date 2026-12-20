@@ -32,6 +32,8 @@ project…** operator action or undo a move that already happened.
 ## What a move does
 
 - The conversation keeps its key, transcript, model and permissions.
+- If OpenClaw can't continue the turn automatically, the chat reports that
+  separately from whether the move completed.
 - For sandboxed conversations, project moves require Docker or Podman.
 - The move prepares the same [managed worktree](/concepts/managed-worktrees)
   as a new project session. When the move succeeds, Files can open the checkout

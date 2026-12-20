@@ -7,9 +7,10 @@ import Testing
 struct OpenClawIDRemovalTests {
     static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @Test(arguments: [MacOpenClawIDRemoval.Origin.here, .elsewhere])
-    func `removal retires local state and new enrollment clears recovery`(origin: MacOpenClawIDRemoval
-        .Origin) async throws
+    @Test(arguments: [MacOpenClawIDRemoval.Origin.here, .elsewhere], [MacOpenClawIDDevice.Approval.device, .recoveryV2])
+    func `removal retires local state and new enrollment clears recovery`(
+        origin: MacOpenClawIDRemoval.Origin,
+        approval: MacOpenClawIDDevice.Approval) async throws
     {
         let suite = "ocid-removal-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -22,7 +23,7 @@ struct OpenClawIDRemovalTests {
             discoveryOrigin: #require(URL(string: "https://id.example.test")),
             deviceEnrollmentID: UUID(),
             nodeEnrollmentID: nil,
-            approvedWith: .device)
+            approvedWith: approval)
         store.save(device)
         var effects: [String] = []
         await store.remove(
@@ -154,15 +155,19 @@ struct OpenClawIDRemovalTests {
     @Test func `missing local trust is not reported as verified removal`() async throws {
         let peer = try await OpenClawIDNodeIdentity.loadOrCreate(store: RemovalFixtureIdentity())
         await #expect(throws: OpenClawIDDeviceRouteError.trustUnavailable) {
-            try await OpenClawIDDeviceRoute.refresh(
-                hostname: "studio.example.test",
-                discoveryOrigin: #require(URL(string: "https://id.example.test")),
-                peer: peer,
-                admission: .owner,
-                node: nil,
-                session: nil,
-                store: MissingRemovalTrust())
+            try await Self.refreshWithoutTrust(peer: peer)
         }
+    }
+
+    private nonisolated static func refreshWithoutTrust(peer: OpenClawIDNodeIdentity) async throws {
+        _ = try await OpenClawIDDeviceRoute.refresh(
+            hostname: "studio.example.test",
+            discoveryOrigin: #require(URL(string: "https://id.example.test")),
+            peer: peer,
+            admission: .owner,
+            node: nil,
+            session: { nil },
+            store: MissingRemovalTrust())
     }
 
     @Test func `settings offers enrollment without a remote primary and preserves migration`() {

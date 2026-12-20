@@ -2,7 +2,6 @@ import type { ApplicationContext } from "../../ui/src/app/context.ts";
 import type { BoardSnapshot } from "../../ui/src/lib/board/types.ts";
 import type { ControlUiMockGateway } from "../../ui/src/test-helpers/control-ui-e2e-contract.ts";
 
-/** Renew the ticket without changing the document generation on warm reload. */
 export function installRotatingBoardTickets(
   snapshot: BoardSnapshot,
   gateway: Pick<ControlUiMockGateway, "setRequestHandler">,
@@ -22,7 +21,6 @@ export function installRotatingBoardTickets(
   });
 }
 
-/** Serialized before app modules; all timestamps use the host document's clock. */
 export function installWidgetReadiness() {
   const ready = new Map<string, number>();
   const boardFrames = new Map<HTMLIFrameElement, number>();
@@ -47,7 +45,6 @@ export function installWidgetReadiness() {
     ) {
       return;
     }
-    // The provider announces before connect; request its existing context before shell render.
     const consumer = document.createElement("span");
     provider.contextTarget.append(consumer);
     try {

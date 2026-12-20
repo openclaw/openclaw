@@ -32,18 +32,11 @@ vi.mock("../agents/subagents/registry/subagent-registry-read.js", async (importO
   >()),
   listSubagentSessionListRunsForControllers: () => [],
 }));
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory row opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory row allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory row opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory row allocated a worker"));
 
 const cfg = { agents: { entries: { main: {}, work: {} } } };
 const env = { OPENCLAW_STATE_DIR: "/synthetic/memory-row-projection" };

@@ -16,7 +16,6 @@ beforeEach(bindSessionMcpRuntimeTestScheduler);
 afterEach(disposeAllSessionMcpRuntimes);
 afterEach(() => vi.restoreAllMocks());
 
-// Reports serving PIDs; optional socket + ignored SIGTERM/EOF expose forced retirement.
 const SOURCES_SERVER = `
 import fs from "node:fs";
 import net from "node:net";
@@ -43,6 +42,7 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
   const root = tempDirs.make("openclaw-cron-mcp-");
   const serverPath = path.join(root, "sources.mjs");
   const startLog = path.join(root, "starts.log");
+  const prefixLog = path.join(root, "prefix.log");
   const workspace = path.join(root, "workspace");
   fs.mkdirSync(workspace);
   fs.writeFileSync(serverPath, SOURCES_SERVER);
@@ -54,7 +54,7 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
     mcp: {
       servers: {
         sources: command([serverPath, startLog, ...serverArgs]),
-        // Safe server names may themselves contain the `__` separator.
+        team: command([serverPath, prefixLog]),
         team__sources: command([serverPath, startLog]),
         broken: command(["-e", "process.exit(3)"]),
       },
@@ -69,6 +69,7 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
         state: null,
         ...input,
       }),
+    prefixStarted: () => fs.existsSync(prefixLog),
     starts: () =>
       (fs.existsSync(startLog) ? fs.readFileSync(startLog, "utf8").split("\n") : []).filter(Boolean)
         .length,
@@ -85,6 +86,7 @@ return { fire: false, state: {
 it.each([
   { server: "sources", tool: "list_sources", cursor: "c1" },
   { server: "team__sources", tool: "*", cursor: null },
+  { server: "team__sources", tool: "list_sources", cursor: null },
 ] as const)("authorizes $server/$tool and retires MCP", async ({ server, tool, cursor }) => {
   const fixture = createMcpFixture([], tool === "*" ? ["team__sources__delete_source"] : undefined);
   const result = await fixture.evaluate({
@@ -99,7 +101,7 @@ it.each([
   });
   const state = "state" in result ? (result.state as { pid: number }) : undefined;
   expect(() => process.kill(state?.pid ?? 0, 0)).toThrow();
-  // A cold catalog is listed by a short-lived server; the call starts the session's own.
+  expect(fixture.prefixStarted()).toBe(false);
   expect(fixture.starts()).toBe(2);
   if (server === "sources") {
     await expect(
@@ -132,7 +134,6 @@ it.for([
 });
 
 it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", async (outcome) => {
-  // Forced shutdown takes 3 s; a finished evaluation waits at most the 1 s cleanup grace.
   const dispose = mcpClientLifecycle.disposeMcpClient;
   vi.spyOn(mcpClientLifecycle, "disposeMcpClient").mockImplementation((session) =>
     dispose(session, 3_000),
@@ -149,7 +150,6 @@ it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", a
     toolsAllow: ["sources__*"],
     abortSignal: controller.signal,
   });
-  // The server holds this socket until it is killed, so its close proves retirement.
   const socket = await connected.promise;
   const closed = once(socket, "close");
   if (outcome === "aborted") {

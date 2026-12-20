@@ -12,6 +12,7 @@ import {
   contextWithClient,
   createPage,
   focusDocument,
+  loadUsagePage,
   preloadUsage,
   refreshButton,
   settleUsageTimers,
@@ -21,8 +22,72 @@ import { openUsageDisplay, openUsageFilter } from "./view-render.test-support.ts
 
 afterEach(cleanupUsagePageTest);
 
+function setupTimedQuery(status: "fresh" | "partial") {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
+  focusDocument();
+  return cacheSnapshot(status);
+}
+
+function createDeferredOverviewPage(readOverview: () => unknown) {
+  const request = vi.fn(async (method: string) =>
+    method === "sessions.usage" ? readOverview() : { updatedAt: Date.now(), providers: [] },
+  );
+  // SAFETY: The fixture exercises only the mocked request method.
+  return createPage({ request } as unknown as GatewayBrowserClient, true);
+}
+
 describe("Usage query failure ownership", () => {
-  it("submits the same pending query once but accepts a different query and a later repeat", async () => {
+  it("does not repeat a date change already sent with another filter", async () => {
+    const { result } = setupTimedQuery("fresh");
+    const request = vi.fn(async (method: string, _params?: Record<string, unknown>) =>
+      method === "sessions.usage" ? result : { updatedAt: Date.now(), providers: [] },
+    );
+    const { page } = await loadUsagePage(request);
+    request.mockClear();
+
+    const { filters } = page.read().callbacks;
+    filters.onDatesChange({ startDate: "2026-08-01" });
+    filters.onScopeChange({ timeZone: "utc" });
+    await settleUsageTimers(page, 400);
+
+    expect(usageCalls(request)).toHaveLength(1);
+    expect(usageCalls(request)[0]?.[1]).toMatchObject({ startDate: "2026-08-01", mode: "utc" });
+  });
+
+  it("replaces a pending overview on explicit refresh", async () => {
+    vi.useFakeTimers();
+    focusDocument();
+    const { result } = cacheSnapshot("fresh");
+    const first = deferred<typeof result>();
+    let submissions = 0;
+    const request = vi.fn(
+      async (
+        method: string,
+        params?: Record<string, unknown>,
+        _options?: { signal?: AbortSignal },
+      ) => {
+        if (method !== "sessions.usage") {
+          return { updatedAt: Date.now(), providers: [] };
+        }
+        return params?.startDate === "2026-01-01" && ++submissions === 1 ? first.promise : result;
+      },
+    );
+    const { page } = await loadUsagePage(request);
+    request.mockClear();
+    page.read().callbacks.filters.onDatesChange({ startDate: "2026-01-01" });
+    await settleUsageTimers(page, 400);
+    expect(usageCalls(request)).toHaveLength(1);
+    const signal = usageCalls(request)[0]?.[2]?.signal;
+
+    await page.read().callbacks.filters.onRefresh();
+    expect(usageCalls(request)).toHaveLength(2);
+    expect(signal?.aborted).toBe(true);
+    first.resolve(result);
+    await settleUsageTimers(page);
+  });
+
+  it("sends one request per query change and allows an explicit refresh", async () => {
     vi.useFakeTimers();
     focusDocument();
     const { result } = cacheSnapshot("fresh");
@@ -30,18 +95,24 @@ describe("Usage query failure ownership", () => {
     const second = deferred<typeof result>();
     const refresh = deferred<typeof result>();
     let holdRefresh = false;
-    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method !== "sessions.usage") {
-        return { updatedAt: Date.now(), providers: [] };
-      }
-      return params?.query === "alpha"
-        ? first.promise
-        : params?.query === "beta"
-          ? holdRefresh
-            ? refresh.promise
-            : second.promise
-          : result;
-    });
+    const request = vi.fn(
+      async (
+        method: string,
+        params?: Record<string, unknown>,
+        _options?: { signal?: AbortSignal },
+      ) => {
+        if (method !== "sessions.usage") {
+          return { updatedAt: Date.now(), providers: [] };
+        }
+        return params?.query === "alpha"
+          ? first.promise
+          : params?.query === "beta"
+            ? holdRefresh
+              ? refresh.promise
+              : second.promise
+            : result;
+      },
+    );
     const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
     await preloadUsage(page);
     openUsageFilter(page);
@@ -59,10 +130,13 @@ describe("Usage query failure ownership", () => {
     enter();
     enter();
     expect(submitted()).toEqual(["alpha"]);
+    const alpha = usageCalls(request).find(([, params]) => params?.query === "alpha");
+    expect(alpha?.[2]?.signal?.aborted).toBe(false);
 
     type("beta");
     enter();
     expect(submitted()).toEqual(["alpha", "beta"]);
+    expect(alpha?.[2]?.signal?.aborted).toBe(true);
     first.resolve(result);
     await settleUsageTimers(page, 250);
     expect(submitted()).toEqual(["alpha", "beta"]);
@@ -73,7 +147,7 @@ describe("Usage query failure ownership", () => {
     await settleUsageTimers(page);
     expect(input.getAttribute("aria-busy")).toBeNull();
     enter();
-    expect(submitted()).toEqual(["alpha", "beta", "beta"]);
+    expect(submitted()).toEqual(["alpha", "beta"]);
     await settleUsageTimers(page);
 
     holdRefresh = true;
@@ -81,12 +155,12 @@ describe("Usage query failure ownership", () => {
     await page.updateComplete;
     expect(input.getAttribute("aria-busy")).toBe("true");
     enter();
-    expect(submitted()).toEqual(["alpha", "beta", "beta", "beta"]);
+    expect(submitted()).toEqual(["alpha", "beta", "beta"]);
     type("gamma");
     await page.updateComplete;
     expect(input.getAttribute("aria-busy")).toBeNull();
     enter();
-    expect(submitted()).toEqual(["alpha", "beta", "beta", "beta", "gamma"]);
+    expect(submitted()).toEqual(["alpha", "beta", "beta", "gamma"]);
     refresh.resolve(result);
     await settleUsageTimers(page);
   });
@@ -94,10 +168,7 @@ describe("Usage query failure ownership", () => {
   it.each(["sort", "page"] as const)(
     "retains the selected analytics without rebuilding while a %s request settles",
     async (change) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-      focusDocument();
-      const snapshot = cacheSnapshot("fresh");
+      const snapshot = setupTimedQuery("fresh");
       const date = "2026-08-07";
       const original = {
         ...snapshot.result,
@@ -114,15 +185,9 @@ describe("Usage query failure ownership", () => {
       };
       const reply = deferred<typeof original>();
       let pending = false;
-      const request = vi.fn(async (method: string) =>
-        method === "sessions.usage"
-          ? pending
-            ? reply.promise
-            : structuredClone(original)
-          : { updatedAt: Date.now(), providers: [] },
+      const page = await createDeferredOverviewPage(() =>
+        pending ? reply.promise : structuredClone(original),
       );
-      // SAFETY: The fixture exercises only the mocked request method.
-      const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
       await preloadUsage(page);
       page.read().callbacks.filters.onSelectDay(date, false, [date]);
       await vi.advanceTimersByTimeAsync(0);
@@ -165,10 +230,7 @@ describe("Usage query failure ownership", () => {
   );
 
   it("retains hidden analytics and model options while a text query settles", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-    focusDocument();
-    const snapshot = cacheSnapshot("fresh");
+    const snapshot = setupTimedQuery("fresh");
     const date = "2026-08-07";
     const daily = dailyEntry(date, 200, 2);
     const original = {
@@ -189,14 +251,7 @@ describe("Usage query failure ownership", () => {
     };
     let reply = deferred<typeof original>();
     let pending = false;
-    const request = vi.fn(async (method: string) => {
-      if (method === "sessions.usage") {
-        return pending ? reply.promise : original;
-      }
-      return { updatedAt: Date.now(), providers: [] };
-    });
-    // SAFETY: The fixture exercises only the mocked request method.
-    const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
+    const page = await createDeferredOverviewPage(() => (pending ? reply.promise : original));
     await preloadUsage(page);
     page.read().callbacks.filters.onDatesChange({ startDate: "2026-01-01" });
     await vi.advanceTimersByTimeAsync(400);
@@ -299,10 +354,7 @@ describe("Usage query failure ownership", () => {
   });
 
   it("does not mount hidden charts for an incomplete zero cache", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-    focusDocument();
-    const snapshot = cacheSnapshot("partial");
+    const snapshot = setupTimedQuery("partial");
     const zero = dailyEntry("2026-08-07", 0);
     const original = {
       ...snapshot.result,
@@ -311,15 +363,7 @@ describe("Usage query failure ownership", () => {
     };
     const reply = deferred<typeof original>();
     let pending = false;
-    const request = vi.fn(async (method: string) =>
-      method === "sessions.usage"
-        ? pending
-          ? reply.promise
-          : original
-        : { updatedAt: Date.now(), providers: [] },
-    );
-    // SAFETY: The fixture exercises only the mocked request method.
-    const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
+    const page = await createDeferredOverviewPage(() => (pending ? reply.promise : original));
     await preloadUsage(page);
     page.read().callbacks.filters.onDatesChange({ startDate: "2026-01-01" });
     await vi.advanceTimersByTimeAsync(400);
@@ -341,10 +385,7 @@ describe("Usage query failure ownership", () => {
   it.each(["start date", "end date", "scope", "time zone", "agent", "creator"] as const)(
     "does not attribute cached or late results to a changed %s",
     async (change) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-      focusDocument();
-      const snapshot = cacheSnapshot("fresh");
+      const snapshot = setupTimedQuery("fresh");
       const original = {
         ...snapshot.result,
         aggregates: {
@@ -528,10 +569,7 @@ describe("Usage query failure ownership", () => {
   it.each(["same query", "dates"] as const)(
     "keeps overview data owned by its query after a failed %s request",
     async (change) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
-      focusDocument();
-      const snapshot = cacheSnapshot("fresh");
+      const snapshot = setupTimedQuery("fresh");
       let phase: "initial" | "failure" | "recovered" = "initial";
       const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
         if (method === "usage.status") {
@@ -570,7 +608,6 @@ describe("Usage query failure ownership", () => {
       const page = await createPage({ request } as unknown as GatewayBrowserClient, true);
       await preloadUsage(page);
       expect(page.textContent).toContain("Original query row");
-      // Provider plans load on the page after the route data applies.
       await vi.waitFor(() => expect(page.textContent).toContain("QA Provider Plan"));
       const originalRange = page.querySelector(".daily-chart-range")?.textContent?.trim();
       const originalValue = page
@@ -611,7 +648,6 @@ describe("Usage query failure ownership", () => {
         expect(failedRange).toBe(originalRange);
         expect(failedValue).toBe(originalValue);
       } else if (failedValue && /\d/.test(failedValue)) {
-        // Hiding unavailable totals is valid; retained numeric totals still belong to A.
         expect.soft(failedRange).toBe(originalRange);
         expect.soft(failedValue).toBe(originalValue);
       }

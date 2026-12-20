@@ -76,7 +76,6 @@ export interface ShellComponentHost {
   shellComponentMounted(element: HTMLElement): void;
 }
 
-/** Embedded route panels never accept shell dock replay. */
 export function shellComponentElement(
   host: Pick<ShellComponentHost, "elements" | "terminalPanel">,
   component: ShellComponent,

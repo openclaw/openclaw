@@ -2,8 +2,6 @@ import { mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import { recordSummary } from "./record-summary.js";
 
-/** Merge context for one exact record read: where a merged page now lives, which pages were
- * merged into a survivor, and which authored references resolve to a survivor. */
 export function mergeDetail(
   records: readonly LoadedRecord[],
   current: LoadedRecord[],
@@ -14,7 +12,6 @@ export function mergeDetail(
   const survivor = redirects.get(record.id);
   const mergedInto =
     survivor && byId.get(survivor) ? recordSummary(byId.get(survivor)!) : undefined;
-  // Absorbed pages are history, so they are listed even though they are not current records.
   const mergedFrom = [...redirects]
     .filter(([, to]) => to === record.id)
     .flatMap(([from]) => (byId.get(from) ? [recordSummary(byId.get(from)!)] : []));

@@ -34,7 +34,6 @@ export const page = definePage({
     }
     return redirect({
       ...sessionNavigationTarget({ context, face: "chat", ...target, focusComposer: true }).options,
-      search: "",
       hash: "",
     });
   },

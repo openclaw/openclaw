@@ -11,9 +11,11 @@ import {
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
@@ -128,7 +130,12 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       workspaceDir: effectiveWorkspace,
       apiRegistry: getModelRegistryRuntime(modelRegistry).apiRegistry,
     });
-    const initialSystemPromptText = await buildSystemPromptText();
+    // Rebuilding a replaced prompt would reintroduce excluded workspace files.
+    const initialSystemPromptText =
+      accountingRecorder?.readOverflowSystemPrompt?.(
+        effectiveModel,
+        runtime.apiKeyInfo.profileId,
+      ) ?? (await buildSystemPromptText());
     const sessionManager = guardSessionManager(
       memoryTranscript?.sessionManager ??
         (await SessionManager.openAsync(
@@ -175,36 +182,35 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       extensionFactories,
     });
     await resourceLoader.reload();
-    // Summary requests carry no tools; this session's tools only estimate the request the
-    // conversation sends after compaction, so prefer its sent definitions to the registry.
-    const createCustomTools = () =>
-      toToolDefinitions(
-        readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch]()) ??
-          effectiveTools,
-        {
-          agentId: sessionAgentId,
-          config: params.config,
-          cwd: effectiveCwd,
-          sessionKey: sandboxSessionKey,
-          sessionId: params.sessionId,
-          runId: params.runId,
-          channelId: params.currentChannelId,
-        },
-        undefined,
-      );
-    // The session runtime treats `tools` as a name allowlist during session creation. Pass the
-    // exact OpenClaw-managed registrations so custom tools survive startup.
-    const customTools = createCustomTools();
+    // A failed primary can persist a prefix before the fallback records a model change.
+    const sentTools = supportsModelTools(effectiveModel)
+      ? readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch](), {
+          provider,
+          modelId,
+          model: effectiveModel,
+        })
+      : [];
+    const customTools = toToolDefinitions(
+      sentTools ?? effectiveTools,
+      {
+        agentId: sessionAgentId,
+        config: params.config,
+        cwd: effectiveCwd,
+        sessionKey: sandboxSessionKey,
+        sessionId: params.sessionId,
+        runId: params.runId,
+        channelId: params.currentChannelId,
+      },
+      undefined,
+    );
 
     while (true) {
-      // Rebuild on retry so provider wrappers and payload shaping use the fallback effort.
       attemptedThinking.add(thinkLevel);
       const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
       let session: AgentSession | undefined;
       let diagnosticOwner: DiagnosticEmbeddedRunOwner | undefined;
       let resetCompactionTimeout: (() => void) | undefined;
-      // Request/output progress and fallback preparation share the silence watchdog.
       const refreshCompactionWatchdogs = () => {
         diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
           Date.now() + compactionTimeoutMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS,
@@ -225,6 +231,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           settingsManager,
           resourceLoader,
           callableToolNames: capabilityToolNames,
+          preserveSignedThinkingBeforeCompaction:
+            transcriptPolicy.preserveSignedThinkingBeforeCompaction,
         }));
         session[agentSessionSetContextReplacementHook](
           (tokensAfter, tokensBefore, details) =>
@@ -235,8 +243,17 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             }),
           assertActive,
         );
+        // Keep registered tools available to recovery hooks. A cold summary with
+        // no matching prefix must not spend its history budget on the deferred registry.
+        if (sentTools === undefined) {
+          session.setActiveToolsByName([]);
+        }
         session.setBaseSystemPrompt(systemPromptText.trim());
-        const { session: streamSession, streamFn } = await prepareCompactionSessionStream(
+        const {
+          session: streamSession,
+          streamFn,
+          cyberAccessProgramFallback,
+        } = await prepareCompactionSessionStream(
           runtime,
           settingsManager,
           assertActive,
@@ -308,12 +325,10 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           return await completeSkippedCompaction("no real conversation messages");
         }
 
-        // Setup completed: give the first provider request a full safety window.
         refreshCompactionWatchdogs();
         const activeSession = session;
         let clientResult: Awaited<ReturnType<AgentSession["compact"]>>;
         try {
-          // The client watchdog starts here; refresh the delegated host watchdog with it.
           refreshCompactionWatchdogs();
           const outcome = await compactWithSafetyTimeout(
             async (_signal, resetTimeout) => {
@@ -329,7 +344,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                 accountingRecorder?.pendingRequestState ??
                   (trigger === "overflow" ? ("unresolved" as const) : undefined),
                 {
-                  // Recovery progress announces diagId; the persisted entry must match it.
                   itemId: diagId,
                   requestBudget: accountingRecorder?.requestBudget,
                   requestFromEntryId: accountingRecorder?.requestFromEntryId,
@@ -355,7 +369,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         } finally {
           resetCompactionTimeout = undefined;
         }
-        // Compaction succeeded: post-processing gets its own full watchdog window.
         refreshCompactionWatchdogs();
         const tokensBefore = clientResult.tokensBefore;
         const tokensAfter = estimateTokensAfterCompaction({
@@ -399,6 +412,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         if (params.sessionTarget?.threadId !== undefined) {
           resultSessionTarget.threadId = params.sessionTarget.threadId;
         }
+        const accessFallback = cyberAccessProgramFallback;
+        if (accessFallback) {
+          await persistAccessProgramFallbackNotice({
+            scope: sessionTarget,
+            fallback: accessFallback,
+            noticeKey: `runtime:${provider}/${modelId}`,
+            assertCurrent: assertActive,
+          });
+        }
         return {
           ok: true,
           compacted: true,
@@ -423,14 +445,11 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             `[compaction] request rejected for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
           );
           thinkLevel = fallbackThinking;
-          // The rejected request may have consumed nearly its full window. Rearm the
-          // delegated watchdog before rebuilding the session for the fallback attempt.
           refreshCompactionWatchdogs();
           continue;
         }
         throw err;
       } finally {
-        // Retire diagnostic ownership before asynchronous session cleanup can yield.
         if (diagnosticOwner) {
           closeDiagnosticEmbeddedRunOwner(diagnosticOwner);
         }
@@ -440,14 +459,10 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             sessionManager,
             abortSignal: params.abortSignal,
           });
-        } catch {
-          /* best-effort */
-        }
+        } catch {}
         try {
           session?.dispose();
-        } catch {
-          /* best-effort */
-        }
+        } catch {}
       }
     }
   } catch (err) {

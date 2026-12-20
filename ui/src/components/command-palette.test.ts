@@ -438,7 +438,7 @@ describe("CommandPalette search", () => {
       await searchPalette(palette, "agent");
       const session = findPaletteOption(palette, "Agent QA 9")!;
       const sessionText = session.textContent;
-      session.dispatchEvent(new MouseEvent("mouseenter"));
+      session.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse" }));
       await palette.updateComplete;
 
       setConnected(false);
@@ -635,7 +635,7 @@ describe("CommandPalette search", () => {
 
     pressKey(input, "Enter");
     await palette.updateComplete;
-    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("appearance");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
     expect(palette.isOpen).toBe(false);
   });
 

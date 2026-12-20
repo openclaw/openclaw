@@ -28,7 +28,6 @@ export function isBrowserPanelAvailable(snapshot: GatewaySnapshot): boolean {
   return panelUnavailableReason(snapshot, "browser.request") === null;
 }
 
-/** The session owner checks target membership, tool policy, and sandbox requirements. */
 export function isBrowserDashboardAvailable(
   snapshot: Pick<ApplicationContext["gateway"]["snapshot"], "client" | "phase" | "hello">,
 ): boolean {

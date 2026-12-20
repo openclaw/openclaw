@@ -32,7 +32,6 @@ internal enum class SettingsRoute(
   Skills(nativeText("Skills"), ClawIcons.Skills, SettingsCategory.Workspace),
   NodesDevices(nativeText("Nodes & Devices"), ClawIcons.Devices, SettingsCategory.Connection),
   Channels(nativeText("Channels"), ClawIcons.Channels, SettingsCategory.Connection),
-  Dreaming(nativeText("Dreaming"), ClawIcons.Memory, SettingsCategory.Workspace),
   Terminal(nativeText("Terminal"), ClawIcons.Terminal, SettingsCategory.Workspace),
   Desktop(nativeText("Desktop"), ClawIcons.Desktop, SettingsCategory.Workspace),
   Notifications(nativeText("Notifications"), ClawIcons.Notifications, SettingsCategory.Phone),

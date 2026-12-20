@@ -56,7 +56,7 @@ function createRegistry() {
     provider: {
       id: "cloud",
       requiresNodeEnrollment: true,
-      supportedExecutionModes: ["worker-turn"],
+      supportedExecutionModes: ["remote-exec"],
       resolveAllocation: async () => ({ leaseId: "unused", sharedHost: false }),
       provision: async () => {
         throw new Error("warmup must not allocate");
@@ -90,7 +90,6 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
     foregroundConstructions: number;
     totalConstructions: number;
   }> = [];
-  // Interleave five cold/prewarmed pairs with identical package bytes and fresh disk caches.
   for (let sample = 0; sample < 10; sample++) {
     await withGatewayWorkerEnvironmentStartupState(
       tempDirs.make("artifact-warmup-state-"),
@@ -99,16 +98,16 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
           cloudWorkers: { profiles: { project: { provider: "cloud" } } },
         });
         const clock = createGatewaySchedulerClock();
+        const registry = createRegistry();
         const runtime = await createWorkerStartupRuntime(
           await loadGatewayWorkerEnvironmentStartupState(),
-          createRegistry,
+          () => registry,
           { scheduler: createTestGatewayScheduler(clock.clock) },
         );
         try {
           const prepare = factory.mock.calls.at(-1)?.[0].prepareNodeArtifacts;
           assert(prepare);
           const initial = construction.kinds.length;
-          // The maintenance wake is outside startup's readiness promise.
           expect(initial).toBe(sample * 2);
           const mode = sample % 2 === 0 ? "cold" : "prewarmed";
           const cpu = process.cpuUsage();
@@ -118,7 +117,7 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
           }
           const beforeDispatch = construction.kinds.length;
           const started = performance.now();
-          const admitted = await prepare({ executionMode: "worker-turn", install: "bundle" });
+          const admitted = await prepare({ executionMode: "remote-exec", install: "bundle" });
           const usedCpu = process.cpuUsage(cpu);
           samples.push({
             mode,
@@ -129,7 +128,7 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
             totalConstructions: construction.kinds.length - initial,
           });
           expect(admitted.artifacts).toMatchObject({ enabledPluginIds: [] });
-          expect(await prepare({ executionMode: "worker-turn", install: "bundle" })).toEqual(
+          expect(await prepare({ executionMode: "remote-exec", install: "bundle" })).toEqual(
             admitted,
           );
         } finally {

@@ -91,6 +91,10 @@ async function main() {
       },
       tools: {
         profile: "coding",
+        // The mock calls this approved tool directly; discovery is not the cleanup probe.
+        toolSearch: {
+          exclude: [{ source: "mcp", name: "cronCleanupProbe__cleanup_probe" }],
+        },
         alsoAllow: ["bundle-mcp"],
         subagents: {
           tools: {
@@ -114,7 +118,6 @@ async function main() {
     "sk-docker-cron-mcp-cleanup-test",
   );
 
-  // Scheduled inference retains a stored account, not the provider-config key.
   await upsertAuthProfileAsync({
     profileId,
     credential: {

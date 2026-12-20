@@ -38,10 +38,10 @@ const expires = "2099-01-01T00:00:00Z";
 const artifactWorkflow = ".github/workflows/full-release-artifacts.yml";
 const childPublisher = "Seal full release child evidence / Seal child receipt";
 
-// Only external transport is replaced; validation runs through production owners.
 export function recoveryConsumptionFixture(
   admitted: boolean | ReturnType<typeof candidatePublicationFixture> = false,
   fixtureOptions: {
+    previewFailure?: boolean;
     waivedFailure?: boolean;
     normalCiReceiptAndroid?: "true" | "false";
     omittedPluginJob?: boolean;
@@ -231,6 +231,24 @@ export function recoveryConsumptionFixture(
     const workload = coverage.requiredJobs.map((name, offset) =>
       job(10000 + index * 100 + offset, name, id),
     );
+    if (fixtureOptions.previewFailure && role === "releaseChecksCandidate") {
+      for (const name of [
+        "Run Windows-node stable E2E / Setup, connect, and invoke candidate gateway",
+        "Verify release checks",
+      ]) {
+        if (!workload.some((entry) => entry.name === name)) {
+          workload.push(job(10000 + index * 100 + workload.length, name, id));
+        }
+      }
+      const preview = job(
+        10098 + index * 100,
+        "Run Windows-node prerelease E2E / Setup, connect, and invoke candidate gateway",
+        id,
+      );
+      preview.conclusion = "failure";
+      workload.push(preview);
+      current.conclusion = "failure";
+    }
     if (fixtureOptions.waivedFailure && role === "normalCi") {
       workload[0]!.conclusion = "failure";
       current.conclusion = "failure";
@@ -589,6 +607,7 @@ export function recoveryConsumptionFixture(
   );
   const {
     executionPlanSha256: _plan,
+    childEvidence: _childEvidence,
     qualificationCoverage: _coverage,
     candidateBinding: _candidate,
     ...original

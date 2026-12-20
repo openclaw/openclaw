@@ -22,6 +22,7 @@ it.each([
   const restored = path.join(root, "restored");
   const archive = path.join(source, ".artifacts/macos-native-runtime");
   const revision = "a".repeat(40);
+  const packer = new URL("../../scripts/macos-native-runtime-artifact.mjs", import.meta.url);
   const core = {
     "dist/build-info.json": JSON.stringify({ commit: revision }),
     "packages/ai/dist/index.js": "portable AI runtime",
@@ -38,17 +39,14 @@ it.each([
     "node_modules/linux-only.node": "host dependency",
     "dist/extensions/node_modules/linux-only.node": "host dependency",
     "scripts/macos-native-runtime-artifact.mjs": capable
-      ? "native-runtime-bundled-recovery-v1"
+      ? readFileSync(packer, "utf8")
       : "historical",
   })) {
     mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
     writeFileSync(path.join(source, file), content);
   }
   mkdirSync(path.join(source, ".ci-harness/scripts"), { recursive: true });
-  copyFileSync(
-    new URL("../../scripts/macos-native-runtime-artifact.mjs", import.meta.url),
-    path.join(source, ".ci-harness/scripts/macos-native-runtime-artifact.mjs"),
-  );
+  copyFileSync(packer, path.join(source, ".ci-harness/scripts/macos-native-runtime-artifact.mjs"));
   const output = path.join(root, "output");
   const producer = requiredWorkflowStep(
     readCiWorkflow().jobs["build-artifacts"].steps,

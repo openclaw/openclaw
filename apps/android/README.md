@@ -266,6 +266,8 @@ Other dialogs, sheets, and popup menus are not fold-adapted yet.
 
 The `wear` app is a paired-phone companion with the same application ID and signing identity as the phone app. The watch discovers the phone through Wear OS Data Layer, then uses the phone's existing authenticated operator session. It never receives or stores Gateway tokens, passwords, TLS pins, or device-signing identity.
 
+After a connection drops, **Send again** can retry a confirmed failed notification reply without opening the chat first. A reply that is still running or whose delivery is uncertain is not sent as a second copy. Retries keep the saved text and original conversation. Update the Gateway, phone, and watch together for this recovery; older versions keep their existing retry behavior.
+
 The watch supports agent and session selection, bounded text-only transcript history, streaming reply state, text and voice replies, abort, realtime Talk within the selected session, paired-phone Gateway controls, local reply notifications, theme and automatic-speech settings, and a launch Tile. Realtime Talk streams watch microphone and playback audio over a temporary Wear OS Data Layer channel; it still uses the phone's authenticated Gateway session and closes when the selected phone or Gateway connection changes. A missing Data Layer event sequence or changed phone-process epoch triggers a fresh history request instead of applying uncertain deltas. Agent and Gateway controls are capability-negotiated so an older paired phone remains usable during staggered updates.
 
 ```bash

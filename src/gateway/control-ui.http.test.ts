@@ -62,7 +62,6 @@ type FileHandleRead = (
 const resolvePlaybackTranscodeMock = vi.hoisted(() =>
   vi.fn(async (): Promise<PlaybackTranscodeResolution> => ({ kind: "passthrough" })),
 );
-// Keep bootstrap independent of this checkout's branch.
 vi.mock("../infra/dev-install-branch.js", () => ({
   resolveDevInstallGitBranch: async () => null,
 }));
@@ -405,6 +404,25 @@ it("uses effective terminal availability instead of raw restart-pending config",
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
 });
 
+it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
+  const tmp = await createControlUiRoot();
+  const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>
+    parseBootstrapPayload(
+      (
+        await runControlUiRequest(tmp, CONTROL_UI_BOOTSTRAP_CONFIG_PATH, {
+          config: { diagnostics: { otel } },
+        })
+      ).end,
+    ).browserTelemetry;
+
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25 })).toBeUndefined();
+  expect(await readTelemetry({ enabled: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, traces: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25, controlUi: true })).toEqual({
+    sampleRate: 0.25,
+  });
+});
+
 it.each([
   ["gif", ANIMATED_GIF_BYTES, "image/gif"],
   ["png", APNG_BYTES, "image/png"],
@@ -468,7 +486,6 @@ it("serves a bounded inbound photo preview without replacing its original", asyn
     expect(original.headers).toMatchObject({ "Content-Length": String(bytes.byteLength) });
     expect(await fs.readFile(photoPath)).toEqual(bytes);
     const solid = createSolidPngBuffer(600, 300, { r: 20, g: 40, b: 60 });
-    // PNG decoders ignore trailing bytes; pad this fixture to preserve the source size.
     const replacement = Buffer.concat([solid, Buffer.alloc(bytes.byteLength - solid.byteLength)]);
     await fs.writeFile(photoPath, replacement);
     await fs.utimes(photoPath, modified, modified);
@@ -1199,7 +1216,6 @@ it.each(["hardlink", "symlink", "outside"] as const)(
   },
 );
 
-// Session-scoped readers (guests) receive avatar URLs from agent.identity.get.
 it.each(["", "operator.sessions.write"])("gates avatar metadata on scopes %j", async (scopes) => {
   const reply = await runAvatarRequest({
     url: "/avatar/main?meta=1",
@@ -1274,8 +1290,6 @@ it("clamps future filesystem mtimes so validators cannot postdate the response",
   const lastModified = reply.headers["Last-Modified"];
   expect(typeof lastModified).toBe("string");
   const emitted = Date.parse(lastModified as string);
-  // A future validator would 304 later replacements; it must never
-  // postdate the response, only trail it by clock/floor slack.
   expect(emitted).toBeLessThanOrEqual(Date.now());
   expect(emitted).toBeLessThan(future.getTime());
 });
