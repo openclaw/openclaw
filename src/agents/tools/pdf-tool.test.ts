@@ -354,46 +354,41 @@ it.each([
   ["openai-completions", "unserializable replacement"],
   ["mistral-conversations", "denial"],
   ["mistral-conversations", "unserializable replacement"],
-] as const)(
-  "stops %s PDF fallback after a model-request policy %s",
-  async (api, failure) => {
-    let requests = 0;
-    await using server = await startCompletionServer((_request, response) => {
-      requests++;
-      response.writeHead(503).end();
-    });
-    const { pdf } = await extraction(
-      api,
-      { agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } } },
-      server.baseUrl,
-    );
-    const analyze = vi
-      .spyOn(pdfNative, "anthropicAnalyzePdf")
-      .mockResolvedValue("must not be sent");
-    const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
-      if (failure === "denial") {
-        throw new Error("Blocked by screening policy");
-      }
-      if (typeof event.payload !== "object" || event.payload === null) {
-        throw new Error("expected object request payload");
-      }
-      Reflect.set(event.payload, "metadata", { child: event.payload });
-      return { payload: event.payload };
-    });
-    usePdfScreeningPolicy(policy);
-    try {
-      await expect(
-        pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
-      ).rejects.toThrow(failure === "denial" ? "Blocked by screening policy" : /circular/i);
-      expect(policy).toHaveBeenCalledOnce();
-      expect(completeMock).toHaveBeenCalledOnce();
-      expect(analyze).not.toHaveBeenCalled();
-      expect(requests).toBe(0);
-    } finally {
-      resetGlobalHookRunner();
+] as const)("stops %s PDF fallback after a model-request policy %s", async (api, failure) => {
+  let requests = 0;
+  await using server = await startCompletionServer((_request, response) => {
+    requests++;
+    response.writeHead(503).end();
+  });
+  const { pdf } = await extraction(
+    api,
+    { agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } } },
+    server.baseUrl,
+  );
+  const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
+  const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
+    if (failure === "denial") {
+      throw new Error("Blocked by screening policy");
     }
-  },
-);
+    if (typeof event.payload !== "object" || event.payload === null) {
+      throw new Error("expected object request payload");
+    }
+    Reflect.set(event.payload, "metadata", { child: event.payload });
+    return { payload: event.payload };
+  });
+  usePdfScreeningPolicy(policy);
+  try {
+    await expect(
+      pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
+    ).rejects.toThrow(failure === "denial" ? "Blocked by screening policy" : /circular/i);
+    expect(policy).toHaveBeenCalledOnce();
+    expect(completeMock).toHaveBeenCalledOnce();
+    expect(analyze).not.toHaveBeenCalled();
+    expect(requests).toBe(0);
+  } finally {
+    resetGlobalHookRunner();
+  }
+});
 
 it("preserves SDK normalization and provider fallback while screening PDF requests", async () => {
   const requests: unknown[] = [];
@@ -411,15 +406,21 @@ it("preserves SDK normalization and provider fallback while screening PDF reques
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end(`data: ${JSON.stringify({
-        id: "sdk-response",
-        object: "chat.completion.chunk",
-        created: 1,
-        model: "fixture-model",
-        choices: [
-          { index: 0, delta: { role: "assistant", content: "SDK answer" }, finish_reason: "stop" },
-        ],
-      })}\n\ndata: [DONE]\n\n`);
+      response.end(
+        `data: ${JSON.stringify({
+          id: "sdk-response",
+          object: "chat.completion.chunk",
+          created: 1,
+          model: "fixture-model",
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: "SDK answer" },
+              finish_reason: "stop",
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n`,
+      );
     });
   });
   const { pdf, extract } = await extraction(
