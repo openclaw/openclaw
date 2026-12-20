@@ -24,7 +24,7 @@ import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
-import { resolveFailureAlert, retargetFailureThread } from "./failure-alerts.js";
+import { retargetFailureDelivery } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -413,43 +413,7 @@ async function updateLoadedJob(params: {
       ) {
         mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
       }
-      const failureDestination = nextJob.delivery?.failureDestination;
-      if (
-        failureDestination &&
-        patch.delivery?.failureDestination &&
-        clearRetargetedCronDeliveryAccount(
-          failureDestination,
-          patch.delivery.failureDestination,
-          resolveFailureAlert({ deps: state.deps }, { ...previousJob, failureAlert: {} }),
-          resolveFailureAlert({ deps: state.deps }, { ...nextJob, failureAlert: {} }),
-        )
-      ) {
-        failureDestination.accountId = undefined;
-        mutation.patch = {
-          ...mutation.patch,
-          delivery: {
-            ...mutation.patch.delivery,
-            failureDestination: { ...patch.delivery.failureDestination, accountId: null },
-          },
-        };
-      }
-      if (
-        patch.failureAlert &&
-        nextJob.failureAlert &&
-        nextJob.failureAlert.accountId &&
-        clearRetargetedCronDeliveryAccount(
-          nextJob.failureAlert,
-          patch.failureAlert,
-          resolveFailureAlert({ deps: state.deps }, previousJob),
-          resolveFailureAlert({ deps: state.deps }, nextJob),
-        )
-      ) {
-        mutation.patch = {
-          ...mutation.patch,
-          failureAlert: { ...patch.failureAlert, accountId: null },
-        };
-      }
-      mutation.patch = retargetFailureThread(state, previousJob, nextJob, mutation.patch);
+      mutation.patch = retargetFailureDelivery(state, previousJob, nextJob, mutation.patch);
     },
   );
   const nextJob = plan.job;
