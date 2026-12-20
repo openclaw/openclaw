@@ -530,7 +530,7 @@ describe("preparing the selected Git release", () => {
     expect(await readTrial()).toMatchObject({
       runId: run.runId,
       phase: "pending",
-      previous: path.relative(fixture.prefix, fixture.serving),
+      previous: fixture.serving,
     });
   });
 
