@@ -242,7 +242,32 @@ describe("qa-channel thread delivery contracts", () => {
     ).toBeNull();
   });
 
-  it("projects split QA replies without recasting direct sends or ambiguous channel IDs", () => {
+  it("skips stale QA binding addresses without guessing a parent", () => {
+    const resolve = qaChannelPlugin.conversationBindings?.resolveConversationRef;
+    for (const conversationId of ["thread:old-room", "thread:a/b/c", "thread:/v1/channel/a/%ZZ"]) {
+      expect(resolve?.({ conversationId })).toBeNull();
+      expect(() =>
+        qaChannelPlugin.threading?.operations?.reply?.resolveTarget({ target: conversationId }),
+      ).toThrow();
+    }
+  });
+
+  it("binds split QA channel addresses with embedded separators", () => {
+    const project = qaChannelPlugin.threading?.resolveCurrentChannelId;
+    for (const action of ["thread-reply", "send"] as const) {
+      const address = "thread:/v1/channel/a%2Fb/c%2Fd";
+      expect(project?.({ action, to: "channel:a/b", threadId: "c/d" })).toBe(address);
+      expect(
+        qaChannelPlugin.conversationBindings?.resolveConversationRef?.({ conversationId: address }),
+      ).toEqual({
+        conversationId: address,
+        parentConversationId: "channel:a/b",
+      });
+      expect(project?.({ action, to: "channel:a%2Fb", threadId: "one" })).toBe("thread:a%2Fb/one");
+    }
+  });
+
+  it("projects split QA replies without recasting direct sends", () => {
     const project = qaChannelPlugin.threading?.resolveCurrentChannelId;
     const args = { to: "room", threadId: "one" };
     for (const to of ["room", "channel:room", "thread:room/one"]) {
@@ -254,8 +279,6 @@ describe("qa-channel thread delivery contracts", () => {
     for (const address of [
       { to: "channel:room", threadId: null },
       { to: "channel:room", threadId: " " },
-      { to: "channel:a/b", threadId: "one" },
-      { to: "channel:room", threadId: "a/b" },
       { to: "dm:room", threadId: "one" },
       { to: "group:room", threadId: "one" },
     ]) {

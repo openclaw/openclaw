@@ -232,7 +232,12 @@ export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createCh
     },
     conversationBindings: {
       resolveConversationRef: ({ conversationId }) => {
-        const target = parseQaTarget(conversationId);
+        let target;
+        try {
+          target = parseQaTarget(conversationId);
+        } catch {
+          return null;
+        }
         if (target.chatType !== "channel" || !target.threadId) {
           return null;
         }
@@ -264,12 +269,7 @@ export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createCh
           threadId,
           defaultChatType: action === "thread-reply" ? "channel" : "direct",
         });
-        if (
-          target.chatType !== "channel" ||
-          !id ||
-          target.conversationId.includes("/") ||
-          id.includes("/")
-        ) {
+        if (target.chatType !== "channel" || !id) {
           return undefined;
         }
         return buildQaTarget({ ...target, threadId: id });

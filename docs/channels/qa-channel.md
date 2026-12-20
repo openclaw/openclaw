@@ -16,6 +16,8 @@ read_when:
   - `channel:<room>`
   - `group:<room>`
   - `thread:<room>/<thread>`
+  - `thread:/v1/channel/<encoded-room>/<encoded-thread>` when an ID contains `/`
+- Use `channel:a/b` with `threadId: "c/d"` or `thread:/v1/channel/a%2Fb/c%2Fd` for the same channel thread. The plain form keeps `%2F` literal. A matching thread binding takes precedence over its parent room.
 - Shared `channel:` and `group:` conversations are surfaced to agents as group/channel room turns, so they exercise the same visible-reply and message-tool routing policy used by Discord, Slack, Telegram, and similar transports.
 - Message sends that omit `target` and `to` preserve the inbound conversation kind: direct, group, or channel.
 - Sends in a threaded inbound conversation inherit its thread, including sends to the same explicit root target. `topLevel: true` or `threadId: null` suppresses implicit thread and reply inheritance. Explicit thread targets, thread IDs, and `replyTo` values are preserved.
