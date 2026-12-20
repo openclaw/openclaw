@@ -273,13 +273,13 @@ function mergeSqliteDatabaseMapFact(
       ? previous
       : undefined;
   if (update.mapUpdate.writeRevision !== undefined) {
-    if (update.mapUpdate.writeRevision !== readSqliteDatabaseGeneration(record, "writeRevision")) {
-      return retained ?? { value: new Map() };
-    }
     for (const references of record.references.values()) {
       if (Atomics.load(new Int32Array(references), 1) > 0) {
         return retained ?? { value: new Map() };
       }
+    }
+    if (update.mapUpdate.writeRevision !== readSqliteDatabaseGeneration(record, "writeRevision")) {
+      return retained ?? { value: new Map() };
     }
   }
   const rows = new Map<unknown, unknown>(
