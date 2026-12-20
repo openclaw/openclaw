@@ -78,11 +78,13 @@ export default defineSingleProviderPluginEntry({
     label: "NVIDIA",
     docsPath: "/providers/nvidia",
     preserveLiteralProviderPrefix: true,
-    classifyFailoverReason: ({ provider, status, errorMessage }) => {
+    classifyFailoverReason: ({ provider, status, errorMessage, originalErrorMessage }) => {
       if (provider !== PROVIDER_ID || status !== 400) {
         return undefined;
       }
-      const body = errorMessage.match(/^400(?::\s*|\s+)(\{[\s\S]*\})$/)?.[1];
+      const body = (originalErrorMessage ?? errorMessage).match(
+        /^400(?::\s*|\s+)(\{[\s\S]*\})$/,
+      )?.[1];
       if (!body) {
         return undefined;
       }

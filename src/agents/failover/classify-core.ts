@@ -333,7 +333,11 @@ export function classifyFailoverSignalCore(
     if (!providerPluginReason) {
       for (const detail of signal.details ?? []) {
         providerPluginReason =
-          classifyProviderError?.({ ...context, errorMessage: detail }) ?? null;
+          classifyProviderError?.({
+            ...context,
+            errorMessage: detail,
+            originalErrorMessage: context.errorMessage,
+          }) ?? null;
         if (providerPluginReason) {
           break;
         }

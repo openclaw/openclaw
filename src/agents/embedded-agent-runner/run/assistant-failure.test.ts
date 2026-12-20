@@ -1058,6 +1058,17 @@ describe("assistant failure fallback guards", () => {
       },
       false,
     ],
+    [
+      "nvidia",
+      {
+        error: {
+          code: "unknown_parameter",
+          message: "Unknown parameter",
+          param: `400 ${JSON.stringify({ detail: degradedMessage })}`,
+        },
+      },
+      false,
+    ],
     ["openai", { detail: degradedMessage }, false],
   ] as const)("handles %s HTTP 400: %j", async (provider, body, shouldFallback) => {
     const { default: plugin } = await loadBundledPluginFacade<{

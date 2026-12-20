@@ -248,6 +248,9 @@ Hook contracts:
   receives config, environment, and a cancellation signal. A cancelled preparation must reject, not report a missing login.
 - `classifyFailoverReason` returns a reason, or `{ reason, retryDelaysMs? }`. Each array entry is the exact wait in
   milliseconds before the next same-model retry; its length caps the retries. Do not add your own retry loop.
+- When a classification hook receives an extracted error detail, `errorMessage` contains that candidate and
+  `originalErrorMessage` preserves the original error message. Use `originalErrorMessage ?? errorMessage` when matching
+  response-wide structure rather than individual details.
 - `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery during an error.
 - `formatUserFacingError(ctx)` returns only safe user text, or `undefined` for the default copy. It does not affect retries.
 - Replay hooks receive writable copies. In-place edits apply even when a hook returns `null` or `undefined`; return an array
