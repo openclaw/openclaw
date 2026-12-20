@@ -143,8 +143,12 @@ that spelling as a resource alias. An explicit `messageId` returned by
 as `rootMessageId` in a reply preview. The preview runs automatic
 thread selection without calling the action handler.
 
-Without a reply declaration, the hook also selects the action. For
-creation, `operations.create` selects the advertised action after the hook
+Without a reply declaration, the hook also selects the action. For a
+native `thread-reply`, an unaliased `messageId` or `message_id` from the
+hook names the root. Keep leading zeros in IDs. OpenClaw trims whitespace
+around the root from `resolveTarget` for both preview and delivery.
+
+For creation, `operations.create` selects the advertised action after the hook
 has translated the options.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.

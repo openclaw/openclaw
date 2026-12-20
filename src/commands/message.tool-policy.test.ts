@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveCliThreadAction } from "../channels/plugins/thread-actions.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -106,11 +107,6 @@ it.each([
     expected: { threadId: "topic:007" },
   },
   {
-    action: "thread-reply",
-    args: { messageId: "007", cliThreadRootMessageId: "007" },
-    expected: { rootMessageId: "007" },
-  },
-  {
     action: "reply",
     args: { messageId: "007" },
     expected: { rootMessageId: "007" },
@@ -132,6 +128,43 @@ it.each([
     expect(report.dryRun).toBe(true);
     expect(report).not.toHaveProperty("messageId");
     expect(report.payload).not.toHaveProperty("threadPreview");
+    expect(dispatch).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["messageId", "message_id"] as const)(
+  "previews a hook-selected %s root unless the plugin declares a resource",
+  async (field) => {
+    pinConfig({ profile: "full" });
+    const dispatch = registerPreviewChannel();
+    for (const resource of [true, false]) {
+      const plugin = {
+        actions: {
+          describeMessageTool: () => ({ actions: [] }),
+          messageActionTargetAliases: resource
+            ? { "thread-reply": { aliases: [field] } }
+            : undefined,
+          resolveCliActionRequest: () => ({
+            action: "thread-reply" as const,
+            args: { target: opts.target, [field]: "007" },
+          }),
+        },
+      };
+      const live = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun: false });
+      expect(live.args).toStrictEqual({ target: opts.target, [field]: "007" });
+      const { action, args } = resolveCliThreadAction(plugin, "thread-reply", opts);
+      const output = createThrowingTestRuntime();
+      await messageCommand(
+        { ...opts, cliThreadAction: "thread-reply", action, ...args },
+        {},
+        output,
+      );
+      const report = JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
+      expect(report.threadPreview).toStrictEqual({
+        target: opts.target,
+        ...(resource ? {} : { rootMessageId: "007" }),
+      });
+    }
     expect(dispatch).not.toHaveBeenCalled();
   },
 );

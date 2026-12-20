@@ -1,3 +1,5 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveSnakeCaseParamKey } from "../../param-key.js";
 import {
   CHANNEL_THREAD_COMMANDS,
   type ChannelMessageActionName,
@@ -49,16 +51,17 @@ export function resolveCliThreadAction(
       ) {
         throw new Error("Provide a thread destination and a nonempty --thread-id when needed.");
       }
-      const resolved = operations.reply.resolveTarget({
+      const { messageId: rawMessageId, ...destination } = operations.reply.resolveTarget({
         target: target.trim(),
         threadId: threadId?.trim(),
         replyTo: typeof args.replyTo === "string" ? args.replyTo.trim() || undefined : undefined,
       });
+      const messageId = rawMessageId?.trim();
       if (
-        !resolved.target.trim() ||
-        resolved.threadId?.trim() === "" ||
-        resolved.messageId?.trim() === "" ||
-        (operations.reply.action === "reply" && !resolved.messageId)
+        !destination.target.trim() ||
+        destination.threadId?.trim() === "" ||
+        messageId === "" ||
+        (operations.reply.action === "reply" && !messageId)
       ) {
         throw new Error("The channel could not resolve a thread destination.");
       }
@@ -83,7 +86,6 @@ export function resolveCliThreadAction(
       }
       // A translated quote can be a resource. Only an explicit root from
       // resolveTarget owns both message ID spellings and the preview anchor.
-      const { messageId, ...destination } = resolved;
       for (const key of ["messageId", "message_id"]) {
         if (messageId || !aliases?.aliases.includes(key)) {
           delete options[key];
@@ -102,6 +104,23 @@ export function resolveCliThreadAction(
     }
   }
   const request = adapt();
+  if (
+    action === "thread-reply" &&
+    request.action === "thread-reply" &&
+    args.dryRun === true &&
+    plugin?.actions?.resolveCliActionRequest
+  ) {
+    // A native hook can select a root without a typed operation. A declared
+    // alias already has a role and may name the quoted message instead.
+    const field = resolveSnakeCaseParamKey(request.args, "messageId");
+    const aliases = plugin.actions.messageActionTargetAliases?.[request.action];
+    if (field && !aliases?.aliases.includes(field)) {
+      const root = normalizeOptionalString(request.args[field]);
+      if (root) {
+        return { ...request, args: { ...request.args, cliThreadRootMessageId: root } };
+      }
+    }
+  }
   return action === "thread-create" && operations?.create
     ? { action: operations.create, args: request.args }
     : request;
