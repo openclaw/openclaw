@@ -508,7 +508,10 @@ export function personalSidebarZone(
 ) {
   host.pinnedSessions.beginProjection(referenceMemos);
   let navigationState: SidebarSessionNavigationState | undefined;
-  const canonical = new Map(rows.map((row) => [row.key, row]));
+  const sessionRows = new Map<string, SidebarRecentSession>();
+  for (const row of rows) {
+    sessionRows.set(row.key, row);
+  }
   const pins = [...savedSessionReferences(host.sidebarEntries)].flatMap(([key]) => {
     if (host.sessionDataContext?.sessions.deletionState(key)) {
       return [];
@@ -517,17 +520,20 @@ export function personalSidebarZone(
     const projected =
       host.sessionInvolvingMeFilterActive || navigationState.routeOnlyRow?.key === key
         ? undefined
-        : canonical.get(key);
+        : sessionRows.get(key);
     const row =
       projected ?? resolvePinnedSession(host, key, navigationState, rosterResult, referenceMemos);
     return row ? [row] : [];
   });
   if (pins.length) {
     host.pinnedSessions.seed(pins);
+    for (const pin of pins) {
+      sessionRows.set(pin.key, pin);
+    }
   }
   const zone = buildReconciledSidebarZone({
     sidebarEntries: host.sidebarEntries,
-    rows: [...rows, ...pins],
+    sessionRows,
     pluginNavigation: host.pluginNavigation(),
     pluginTabs: host.sessionDataContext?.gateway.snapshot.hello?.controlUiTabs,
     pendingPlugins:

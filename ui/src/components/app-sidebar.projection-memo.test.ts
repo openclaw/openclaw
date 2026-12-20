@@ -399,6 +399,36 @@ describe("sidebar projection memo", () => {
     }
   });
 
+  it("indexes each visible row once before merging saved pins", async () => {
+    const pin = session("visible");
+    const other = session("ordinary");
+    const offPage = session("off-page");
+    const { sidebar } = await mount([pin, other, offPage]);
+    await update(sidebar, {
+      sidebarEntries: [`session:${pin.key}`, `session-rail:${pin.key}`, `session:${offPage.key}`],
+    });
+    const navigation = sidebar.getSessionNavigationState();
+    const first = navigation.toSidebarSession(pin);
+    const last = { ...first, label: "latest" };
+    const read = vi.fn(() => other.key);
+    const ordinary = {
+      ...navigation.toSidebarSession(other),
+      get key() {
+        return read();
+      },
+    };
+    const zone = sidebar.reconciledSidebarZone([first, ordinary, last]);
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect([...zone.sessionRows.keys()]).toEqual([pin.key, other.key, offPage.key]);
+    expect(zone.sessionRows.get(pin.key)).toBe(last);
+    expect(zone.entries).toEqual([
+      { type: "session", key: pin.key },
+      { type: "session", key: pin.key, rail: true },
+      { type: "session", key: offPage.key },
+    ]);
+  });
+
   it("shares roster visibility across repeated saved-pin consumers", async () => {
     const pins = [session("first-pin"), session("second-pin"), session("third-pin")];
     const other = session("not-pinned");
