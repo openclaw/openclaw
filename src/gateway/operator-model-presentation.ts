@@ -18,10 +18,7 @@ import {
   buildModelAliasIndex,
   resolveModelRefFromString,
 } from "../agents/model-selection-shared.js";
-import {
-  allowsStoredModelOverride,
-  createModelVisibilityPolicy,
-} from "../agents/model-visibility-policy.js";
+import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import {
   isOperatorAccessProgramAllowed,
   resolveAgentHarnessOperatorPolicyError,
@@ -47,6 +44,7 @@ import type {
   ChatMetadataReadParams,
 } from "./server-methods/chat-metadata-contract.js";
 import {
+  allowsSessionTurnModel,
   resolveSessionCatalogRuntime,
   retainSessionModelChoice,
 } from "./server-methods/chat-metadata-session-projection.js";
@@ -502,17 +500,19 @@ export function prepareOperatorModelPolicyPresentation(params: {
         if (probe?.unsupportedChat) {
           return undefined;
         }
+        const replacement = probe?.stickyRequested ?? probe?.probeFallback;
         const model =
-          probe?.probeFallback &&
+          replacement &&
+          probe &&
           requested?.provider === probe.provider &&
           requested.model === probe.model &&
           !policy.allows(probe)
-            ? probe.probeFallback
+            ? replacement
             : requested;
         const initial =
           model &&
           !sessionEntry?.modelSelectionLocked &&
-          !allowsStoredModelOverride(visibility(), model, sessionEntry)
+          !allowsSessionTurnModel(visibility(), model, session)
             ? automaticDefault
             : model;
         if (!initial && effectivePolicy) {
@@ -534,7 +534,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
         saved &&
         (!policy.allows(saved) ||
           (!sessionEntry?.modelSelectionLocked &&
-            !allowsStoredModelOverride(visibility(), saved, sessionEntry)));
+            !allowsSessionTurnModel(visibility(), saved, session)));
       const defaultModel =
         savedModelDenied && sessionEntry?.modelSelectionLocked
           ? undefined

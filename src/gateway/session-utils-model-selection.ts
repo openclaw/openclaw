@@ -156,6 +156,7 @@ export function resolveSessionSelectedModelRef(
     ...requested,
     provider: first.provider,
     model: first.model,
+    configuredFallbackProfileId: first.configuredFallbackProfileId,
     stickyRequested: { provider: requested.provider, model: requested.model },
   };
 }

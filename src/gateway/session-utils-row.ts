@@ -509,13 +509,15 @@ export function materializeSessionRow(
     ...definedSessionRowField("modelDisplayName", input.thinkingProjection.catalogEntry?.name),
     ...definedSessionRowField(
       "modelOverrideSource",
-      input.selectedModel?.storedOverrideSource === "parent"
-        ? "inherited"
-        : (input.selectedModel?.replacedOverride &&
-              input.selectedModel.storedOverrideSource === null) ||
-            (overrideSource === "auto" && !hasSessionAutoModelSelection(entry))
-          ? null
-          : overrideSource,
+      input.selectedModel?.stickyRequested
+        ? "auto"
+        : input.selectedModel?.storedOverrideSource === "parent"
+          ? "inherited"
+          : (input.selectedModel?.replacedOverride &&
+                input.selectedModel.storedOverrideSource === null) ||
+              (overrideSource === "auto" && !hasSessionAutoModelSelection(entry))
+            ? null
+            : overrideSource,
     ),
     ...definedSessionRowField("modelSelectionLocked", entry?.modelSelectionLocked),
     ...definedSessionRowField(

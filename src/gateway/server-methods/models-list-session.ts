@@ -3,10 +3,7 @@ import type { ModelsListResult } from "../../../packages/gateway-protocol/src/sc
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
-import {
-  allowsStoredModelOverride,
-  createModelVisibilityPolicy,
-} from "../../agents/model-visibility-policy.js";
+import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
@@ -16,6 +13,7 @@ import {
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import {
+  allowsSessionTurnModel,
   projectSessionModelCatalog,
   retainSessionModelChoice,
 } from "./chat-metadata-session-projection.js";
@@ -118,7 +116,7 @@ export async function prepareSessionModelsList({
           defaultProvider: primary?.provider ?? model.provider,
           defaultModel: primary,
         });
-        if (allowsStoredModelOverride(visibility, model, scope?.sessionEntry)) {
+        if (allowsSessionTurnModel(visibility, model, scope)) {
           return model;
         }
         return projected.modelSelectionPolicy

@@ -30,7 +30,9 @@ export function sessionModelRevision(
         runtimeOwnership?.modelRef?.model,
         ...(entry?.parentSessionKey ? [entry.parentSessionKey] : []),
         ...(turnModel?.inherited ? [turnModel.provider, turnModel.model] : []),
-        ...(turnModel?.stickyRequested ? ["fallback", turnModel.provider, turnModel.model] : []),
+        ...(turnModel?.stickyRequested
+          ? ["fallback", turnModel.provider, turnModel.model, turnModel.configuredFallbackProfileId]
+          : []),
         ...(turnModel?.probeFallback ? ["primary-retry", turnModel.provider, turnModel.model] : []),
       ]),
     )

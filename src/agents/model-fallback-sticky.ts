@@ -71,6 +71,10 @@ function stickyDeadline(entry: StickyEntry) {
   return Math.min(entry.lastUsedAtMs + IDLE_WINDOW_MS, entry.stuckAtMs + HARD_CAP_MS);
 }
 
+export function hasStickySessionFallback(sessionId: string) {
+  return stickyFallbacks.has(sessionId);
+}
+
 export function peekStickySessionFallback(
   sessionId: string,
   stickyRefusalFallback: boolean,

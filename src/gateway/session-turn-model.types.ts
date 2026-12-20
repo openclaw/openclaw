@@ -5,6 +5,7 @@ export type GatewayTurnModel = {
   retainedOverride?: { provider: string; model: string };
   unsupportedChat?: true;
   replacedOverride?: true;
+  configuredFallbackProfileId?: string;
   stickyRequested?: { provider: string; model: string };
   probeFallback?: { provider: string; model: string };
   channelSelection?: { provider: string; model: string };

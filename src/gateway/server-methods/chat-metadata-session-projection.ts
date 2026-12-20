@@ -9,6 +9,7 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import {
+  allowsStoredModelOverride,
   createModelVisibilityPolicy,
   needsSelectionCatalog,
 } from "../../agents/model-visibility-policy.js";
@@ -220,6 +221,20 @@ export function resolveSessionCatalogRuntime(
     : pinned;
 }
 
+export function allowsSessionTurnModel(
+  visibility: Parameters<typeof allowsStoredModelOverride>[0],
+  model: Parameters<typeof allowsStoredModelOverride>[1],
+  session?: Pick<ChatMetadataReadParams, "sessionEntry" | "turnModel">,
+) {
+  const turn = session?.turnModel;
+  return (
+    (turn?.stickyRequested !== undefined &&
+      turn.provider === model.provider &&
+      turn.model === model.model) ||
+    allowsStoredModelOverride(visibility, model, session?.sessionEntry)
+  );
+}
+
 export function previewSessionCatalogEntry(
   entry: ChatMetadataSessionEntry | undefined,
   cfg: OpenClawConfig,
@@ -227,6 +242,22 @@ export function previewSessionCatalogEntry(
   catalog: ModelCatalogSnapshot,
   scope?: Pick<ChatMetadataReadParams, "sessionKey" | "turnModel">,
 ) {
+  const turn = scope?.turnModel;
+  if (turn?.stickyRequested) {
+    const pinned =
+      entry?.authProfileOverride &&
+      resolveCollapsedSessionAuthPinSource(entry) === "user" &&
+      (entry.providerOverride ?? turn.stickyRequested.provider) === turn.provider;
+    return {
+      ...entry,
+      providerOverride: turn.provider,
+      modelOverride: turn.model,
+      modelOverrideSource: "auto" as const,
+      authProfileOverride: pinned ? entry.authProfileOverride : turn.configuredFallbackProfileId,
+      authProfileOverrideSource:
+        pinned || turn.configuredFallbackProfileId ? ("user" as const) : undefined,
+    };
+  }
   if (
     !entry?.authProfileOverride ||
     !entry.modelOverride ||
