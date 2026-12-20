@@ -18,20 +18,24 @@ describe("Gateway core reload policy", () => {
   beforeEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
   afterEach(() => resetPluginRuntimeStateForTest());
 
-  it("restarts for v2 authority changes but keeps existing v1 settings hot", () => {
+  it("restarts enabled OpenClaw ID services even when configured to offer v1", () => {
     const v2 = { gateway: { openclawId: { protocol: "v2" as const, enabled: true } } };
     const v1 = { gateway: { openclawId: { enabled: true } } };
     for (const [previousConfig, candidateConfig] of [
+      [v1, v1],
       [v1, v2],
       [v2, v1],
       [v2, v2],
     ]) {
       expect(
-        buildGatewayReloadPlan(["gateway.openclawId.discoveryUrl"], {
-          previousConfig,
-          candidateConfig,
-        }).restartGateway,
-      ).toBe(true);
+        buildGatewayReloadPlan(
+          ["gateway.openclawId.discoveryUrl", "gateway.openclawId.loaderDomain"],
+          {
+            previousConfig,
+            candidateConfig,
+          },
+        ).restartReasons,
+      ).toEqual(["gateway.openclawId.discoveryUrl", "gateway.openclawId.loaderDomain"]);
     }
     expect(buildGatewayReloadPlan(["gateway.openclawId.protocol"]).restartGateway).toBe(true);
     expect(buildGatewayReloadPlan(["gateway.openclawId.discoveryUrl"]).restartGateway).toBe(false);

@@ -646,12 +646,12 @@ export function buildGatewayReloadPlan(
       continue;
     }
     const rule = matchRule(path);
-    const v2Authority =
+    const restartOpenClawId =
       matchesReloadPrefix(path, "gateway.openclawId") &&
       (path === "gateway.openclawId.protocol" ||
-        options.previousConfig?.gateway?.openclawId?.protocol === "v2" ||
-        options.candidateConfig?.gateway?.openclawId?.protocol === "v2");
-    const kind = v2Authority ? "restart" : (rule?.kind ?? "restart");
+        options.previousConfig?.gateway?.openclawId?.enabled ||
+        options.candidateConfig?.gateway?.openclawId?.enabled);
+    const kind = restartOpenClawId ? "restart" : (rule?.kind ?? "restart");
     const isCredentialRotation =
       rule &&
       AUTH_CREDENTIAL_PATHS.includes(rule.prefix) &&
