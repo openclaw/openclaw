@@ -1,4 +1,5 @@
 import { isHostNoticePayload } from "../../auto-reply/reply-payload.js";
+import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -91,7 +92,8 @@ export function scheduleChatDashboardSessionTitle(
     return;
   }
   const openingReply =
-    inputAnchor?.activeMessagePosition === 0 && isThinTitleOpening(params.request.rawMessage)
+    inputAnchor?.activeMessagePosition === 0 &&
+    isThinTitleOpening(stripInboundMetadata(params.request.rawMessage))
       ? retryAfter?.then(
           (replies) =>
             replies

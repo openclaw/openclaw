@@ -9,6 +9,7 @@ import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
+import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -419,7 +420,7 @@ export async function generateWorktreeSessionTitle(
   const request =
     autoTitleSessionKind(scope.sessionKey) &&
     params.currentUserMessage !== undefined &&
-    isThinTitleOpening(params.currentUserMessage)
+    isThinTitleOpening(stripInboundMetadata(params.currentUserMessage))
       ? Promise.resolve(false)
       : maybeGenerateSessionTitle(titleParams);
   try {
