@@ -5,8 +5,12 @@ import hashlib
 import json
 import socket
 import struct
+import subprocess
 import threading
 import time
+from contextlib import closing
+
+from Xlib import Xutil, display
 
 from gateway_switch import start_private_vault, stop_private_vault
 from inline_browser import FixtureHandler, GatewayFixture
@@ -51,6 +55,7 @@ class QuickChatFixture(GatewayFixture):
         self.sends = []
         self.hold_next_ack = False
         self.quickchat_window = None
+        self.notes = None
         self.checks = []
         self.canvas_surface = f"http://127.0.0.1:{self.server_port}/__openclaw__/cap/quickchat-fixture"
         self.widget_loads = 0
@@ -196,6 +201,11 @@ class QuickChatFixture(GatewayFixture):
         self.chrome.command("xdotool", "key", "--clearmodifiers", "ctrl+shift+space")
 
     def exercise(self, app, _binary, wait, Atspi):
+        self.notes = subprocess.Popen([
+            "xmessage", "-title", "Notes", "-geometry", "180x100+20+615", "Another window",
+        ])
+        other = self.chrome.command("xdotool", "search", "--sync", "--onlyvisible", "--name", "^Notes$")
+        self.chrome.command("wmctrl", "-ir", hex(int(other)), "-b", "add,above")
         self.activate(app)
 
         def find_window():
@@ -393,6 +403,16 @@ class QuickChatFixture(GatewayFixture):
             (6, "/btw What is 17 * 19?", "323", False),
             (7, "/side Explain this error.", "The side question could not be answered.", True),
         ):
+            if is_error:
+                with closing(display.Display()) as connection:
+                    target = connection.create_resource_object("window", int(dashboard, 16))
+                    hints = target.get_wm_hints()
+                    hints.flags |= Xutil.InputHint
+                    hints.input = 0
+                    target.set_wm_hints(hints)
+                    take_focus = connection.intern_atom("WM_TAKE_FOCUS")
+                    target.set_wm_protocols([p for p in target.get_wm_protocols() if p != take_focus])
+                    connection.sync()
             fill(command)
             self.hold_next_ack = True
             self.chrome.command("xdotool", "key", "--clearmodifiers", "ctrl+Return")
@@ -425,11 +445,21 @@ class QuickChatFixture(GatewayFixture):
             wait("Send message", ("button", "push button"), predicate=lambda node:
                  node.get_state_set().contains(Atspi.StateType.SENSITIVE))
         self.record("Ctrl+Enter keeps side answers and errors visible after opening the dashboard")
+        self.chrome.command("xdotool", "mousemove", "--window", other, "50", "30", "click", "1")
+        self.chrome.until(
+            lambda: self.chrome.command("xdotool", "getactivewindow") == other
+            and "IsUnMapped" in self.chrome.command("xwininfo", "-id", self.quickchat_window),
+            "Quick Chat to dismiss when Notes takes focus instead of the dashboard",
+        )
+        self.record("a dashboard that declines focus does not block the next dismissal")
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True
 
     def close(self):
+        if self.notes:
+            self.notes.terminate()
+            self.notes.wait(timeout=5)
         with self.lock:
             clients = list(self.clients)
         for client in clients:

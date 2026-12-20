@@ -102,7 +102,7 @@ pub struct QuickChatState {
     active_shortcut: Arc<Mutex<ActiveShortcut>>,
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
-    refocus_after_dashboard: Arc<AtomicBool>,
+    dashboard_focus_requested: Arc<AtomicBool>,
     retry_identity: Arc<Mutex<Option<QuickChatRetryIdentity>>>,
     acknowledged_reply: Arc<Mutex<Option<ChatSendResult>>>,
     widget_state: QuickChatWidgetState,
@@ -121,7 +121,7 @@ impl QuickChatState {
             })),
             shortcuts_supported,
             hide_requested: Arc::new(AtomicBool::new(true)),
-            refocus_after_dashboard: Arc::new(AtomicBool::new(false)),
+            dashboard_focus_requested: Arc::new(AtomicBool::new(false)),
             retry_identity: Arc::new(Mutex::new(None)),
             acknowledged_reply: Arc::new(Mutex::new(None)),
             widget_state: QuickChatWidgetState::default(),
@@ -1320,14 +1320,30 @@ pub(crate) fn position_quickchat(app: &AppHandle, window: &Window) -> Result<(),
 
 pub fn handle_blur(window: &Window) {
     let app = window.app_handle();
-    let refocus = app
+    #[cfg(target_os = "linux")]
+    if app
         .state::<QuickChatState>()
-        .refocus_after_dashboard
-        .swap(false, Ordering::SeqCst);
-    if cfg!(target_os = "linux") && window.is_focused().unwrap_or(false) {
+        .dashboard_focus_requested
+        .swap(false, Ordering::SeqCst)
+    {
+        let window = window.clone();
+        gtk::glib::idle_add_once(move || {
+            let app = window.app_handle();
+            if window.is_focused().unwrap_or(false) {
+                return;
+            }
+            if app
+                .state::<crate::gateway_windows::GatewayWindows>()
+                .primary_has_focus(app)
+                && window.set_focus().is_ok()
+            {
+                return;
+            }
+            request_hide(app);
+        });
         return;
     }
-    if refocus && window.set_focus().is_ok() {
+    if cfg!(target_os = "linux") && window.is_focused().unwrap_or(false) {
         return;
     }
     request_hide(app);
@@ -1335,7 +1351,9 @@ pub fn handle_blur(window: &Window) {
 
 pub fn request_hide(app: &AppHandle) {
     let state = app.state::<QuickChatState>();
-    state.refocus_after_dashboard.store(false, Ordering::SeqCst);
+    state
+        .dashboard_focus_requested
+        .store(false, Ordering::SeqCst);
     state.hide_requested.store(true, Ordering::SeqCst);
     let _ = app.emit_to(QUICKCHAT_LABEL, "quickchat:hide-requested", ());
 }
@@ -1665,7 +1683,7 @@ pub async fn quickchat_show_dashboard(
         let opened = crate::gateway_windows::show_primary(&handle);
         handle
             .state::<QuickChatState>()
-            .refocus_after_dashboard
+            .dashboard_focus_requested
             .store(keep_reply && opened.is_ok(), Ordering::SeqCst);
         let _ = reply.send(opened);
     })

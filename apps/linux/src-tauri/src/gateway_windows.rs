@@ -1450,6 +1450,17 @@ impl GatewayWindows {
             .is_ok_and(|state| state.follows_primary())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn primary_has_focus(&self, app: &AppHandle) -> bool {
+        let Ok(state) = self.routing.lock() else {
+            return false;
+        };
+        let label = state.window_for_target(PRIMARY);
+        drop(state);
+        app.get_window(label.as_deref().unwrap_or("main"))
+            .is_some_and(|window| window.is_focused().unwrap_or(false))
+    }
+
     pub fn main_has_selected_gateway(&self) -> bool {
         self.routing.lock().is_ok_and(|state| {
             state
