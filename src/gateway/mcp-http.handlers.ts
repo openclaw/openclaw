@@ -215,6 +215,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       : toolArgs;
     executedToolArgs = preparedToolArgs as Record<string, unknown>;
     const hookResult = await runBeforeToolCallHook({
+      sourceTool: tool,
       toolName,
       params: preparedToolArgs,
       toolCallId,
