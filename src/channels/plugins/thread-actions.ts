@@ -52,13 +52,26 @@ export function resolveCliThreadAction(
     }
     const fields = messageIdKeys.filter((key) => Object.hasOwn(options, key));
     const [field, other] = fields;
+    const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];
+    // A hook can declare one spelling as a destination and the other as
+    // a resource. Dispatch validates the destination against target. Neither is a root.
+    const destinations = aliases?.deliveryTargetAliases;
+    if (
+      field &&
+      other &&
+      aliases &&
+      destinations &&
+      fields.every((key) => aliases.aliases.includes(key)) &&
+      destinations.includes(field) !== destinations.includes(other)
+    ) {
+      return { action: request.action, args: options };
+    }
     // Each key is present, so the SDK reads that exact spelling. Compare
     // its canonical ID without changing the plugin's original values.
     const id = field && readStringOrNumberParam(options, field);
     if (other && (!id || id !== readStringOrNumberParam(options, other))) {
       throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
     }
-    const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];
     const root =
       typedRoot ??
       (!operations?.reply && fields.some((key) => !aliases?.aliases.includes(key))

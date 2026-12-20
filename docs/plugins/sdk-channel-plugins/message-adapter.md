@@ -140,8 +140,11 @@ when the same action also accepts resource references.
 If the hook translates a quote to `messageId` or `message_id`, declare
 that spelling as a resource alias. An explicit `messageId` returned by
 `resolveTarget` replaces both spellings. OpenClaw drops `null` and
-`undefined` message IDs before preview or delivery. If both spellings
-remain, OpenClaw compares them as the SDK's `readStringOrNumberParam`
+`undefined` message IDs before preview or delivery. A native hook can
+declare both spellings in `aliases` and exactly one in `deliveryTargetAliases`.
+The destination must agree with `target`. The other field identifies a separate
+resource. Neither supplies the root. Otherwise, if both spellings remain,
+OpenClaw compares them as the SDK's `readStringOrNumberParam`
 does. It trims strings and converts finite numbers to strings for comparison.
 For example, `7` matches `" 7 "` but conflicts with `"007"`. Conflicts stop
 preview and delivery. Only the thread anchor appears
@@ -150,7 +153,7 @@ thread selection without calling the action handler.
 
 Without a reply declaration, the hook also selects the action. For a
 native `thread-reply`, an unaliased `messageId` or `message_id` from the
-hook names the root. The SDK reads both spellings as one ID. When both
+hook names the root. When both
 carry the same ID, preview shows it as the root if either spelling is
 unaliased. Use `replyTo` for a separate quote. Keep leading zeros in IDs.
 OpenClaw trims whitespace around the root from `resolveTarget` for both

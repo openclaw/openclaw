@@ -78,7 +78,12 @@ it("keeps unverifiable Template consent fail-closed", async () => {
   );
 });
 
-function registerPreviewChannel() {
+function registerPreviewChannel(
+  adapter: Pick<
+    NonNullable<ChannelPlugin["actions"]>,
+    "messageActionTargetAliases" | "resolveCliActionRequest"
+  > = {},
+) {
   const dispatch = vi.fn().mockRejectedValue(new Error("Unexpected preview delivery"));
   const plugin = {
     ...createChannelTestPluginBase({
@@ -88,6 +93,7 @@ function registerPreviewChannel() {
     outbound: { deliveryMode: "direct", sendText: dispatch },
     actions: {
       describeMessageTool: () => ({ actions: ["send", "thread-reply", "reply"] }),
+      ...adapter,
       handleAction: dispatch,
     },
     messaging: { targetResolver: { looksLikeId: () => true, hint: "channel ID" } },
@@ -168,6 +174,50 @@ it.each(["messageId", "message_id"] as const)(
       });
     }
     expect(dispatch).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["messageId", "message_id"] as const)(
+  "keeps a native delivery alias separate from the other resource when routing by %s",
+  async (destination) => {
+    pinConfig({ profile: "full" });
+    const resource = destination === "messageId" ? "message_id" : "messageId";
+    const adapter = {
+      messageActionTargetAliases: {
+        "thread-reply": { aliases: [destination, resource], deliveryTargetAliases: [destination] },
+      },
+      resolveCliActionRequest: () => ({
+        action: "thread-reply" as const,
+        args: { target: opts.target, [destination]: opts.target, [resource]: "005" },
+      }),
+    };
+    const dispatch = registerPreviewChannel(adapter);
+    const invoke = async (dryRun: boolean, target = opts.target) => {
+      const { action, args } = resolveCliThreadAction(
+        { actions: { describeMessageTool: () => ({ actions: [] }), ...adapter } },
+        "thread-reply",
+        { ...opts, dryRun },
+      );
+      const output = createThrowingTestRuntime();
+      await messageCommand(
+        { ...opts, ...args, target, action, dryRun, cliThreadAction: "thread-reply" },
+        {},
+        output,
+      );
+      return JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
+    };
+    expect((await invoke(true)).threadPreview).toStrictEqual({ target: opts.target });
+    for (const dryRun of [true, false]) {
+      await expect(invoke(dryRun, "C999")).rejects.toThrow(/conflicting target and delivery alias/);
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+    dispatch.mockImplementationOnce(async ({ params }) => {
+      expect(params).toMatchObject({ [destination]: opts.target, [resource]: "005" });
+      expect(params).not.toHaveProperty("cliThreadRootMessageId");
+      return { content: [], details: { ok: true } };
+    });
+    await invoke(false);
+    expect(dispatch).toHaveBeenCalledTimes(1);
   },
 );
 
