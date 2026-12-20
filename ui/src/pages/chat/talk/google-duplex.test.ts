@@ -47,7 +47,9 @@ function leg() {
       consuming.resolve();
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return;
+        if (done) {
+          return;
+        }
         yield value;
       }
     },
@@ -199,7 +201,9 @@ describe("Google Duplex WebRTC Talk", () => {
       const first = leg();
       const next = leg();
       sdk.connect.mockResolvedValueOnce(first);
-      if (phase === "fresh") sdk.connect.mockResolvedValueOnce(next);
+      if (phase === "fresh") {
+        sdk.connect.mockResolvedValueOnce(next);
+      }
       const starting = transport.start();
       await first.emit({ event_type: "interaction.connected" });
       await starting;

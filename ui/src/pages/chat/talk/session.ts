@@ -447,9 +447,7 @@ export class RealtimeTalkSession {
       const stopped = Promise.resolve(transport?.stop(stopOptions));
       // Keep only this retiring writer open until its last provider event, including failed stops.
       completions.push(
-        detached && drain
-          ? stopped.finally(() => this.closeLogicalVoiceSession(detached))
-          : stopped,
+        detached && drain ? this.closeDrainingVoiceSession(stopped, detached) : stopped,
       );
     } finally {
       if (detached && !drain) {
@@ -461,6 +459,17 @@ export class RealtimeTalkSession {
       void this.closeCompletion.catch(() => undefined);
     }
     return this.closeCompletion;
+  }
+
+  private async closeDrainingVoiceSession(
+    stopped: Promise<void>,
+    detached: DetachedVoiceSession,
+  ): Promise<void> {
+    try {
+      await stopped;
+    } finally {
+      await this.closeLogicalVoiceSession(detached);
+    }
   }
 
   private closeUnadoptedVoiceSession(

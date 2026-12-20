@@ -363,7 +363,9 @@ describe("Google Live Duplex relay", () => {
       expect.anything(),
     );
     expect(JSON.stringify(session)).not.toContain("test-key");
-    if (!session) throw new Error("expected a browser session");
+    if (!session) {
+      throw new Error("expected a browser session");
+    }
     await cancelGoogleDuplexBrowserSession(session);
     await cancelGoogleDuplexBrowserSession(session);
     expect(interactions.authTokens.delete).toHaveBeenCalledExactlyOnceWith(

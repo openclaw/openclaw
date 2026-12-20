@@ -259,7 +259,9 @@ it.each([false, true])(
     const ending = createDeferred();
     stopSpy.mockReturnValueOnce(ending.promise);
     await state.toggleRealtimeTalk();
-    if (replacement) await state.toggleRealtimeTalk();
+    if (replacement) {
+      await state.toggleRealtimeTalk();
+    }
     ending.reject(new Error("Provider did not acknowledge completion"));
     await Promise.resolve();
     expect(read().realtimeTalkDetail).toBe(

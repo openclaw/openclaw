@@ -63,7 +63,9 @@ function applyRealtimeTalkTranscript(
     if (update.final && update.itemId !== undefined && update.textMode === "snapshot") {
       const id = `item-${update.itemId}`;
       const entries = state.entries.filter((entry) => entry.id !== id || !entry.isStreaming);
-      if (entries.length !== state.entries.length) return { ...state, entries };
+      if (entries.length !== state.entries.length) {
+        return { ...state, entries };
+      }
     }
     return state;
   }

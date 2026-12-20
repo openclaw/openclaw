@@ -92,7 +92,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       isClosed: () => this.closing,
       onStream: (stream) => ctx.callbacks.onVideoStream?.(stream),
       onAcquired: () => {
-        if (this.connection && !this.nextConnection) this.frames.start();
+        if (this.connection && !this.nextConnection) {
+          this.frames.start();
+        }
       },
       onReleased: () => this.frames.stop(),
     });
@@ -111,7 +113,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
 
   private async sendToolResult(callId: string, name: string, result: unknown): Promise<void> {
     const connection = this.nextConnection ? await this.nextConnection.promise : this.connection;
-    if (!connection || this.closing) return;
+    if (!connection || this.closing) {
+      return;
+    }
     await connection.send({
       event_type: "function_result",
       call_id: callId,
@@ -155,7 +159,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
   }
 
   activate(): void {
-    if (this.active || this.closing) return;
+    if (this.active || this.closing) {
+      return;
+    }
     this.active = true;
     this.ctx.callbacks.onTalkEvent?.({ type: "session.ready" });
     this.ctx.callbacks.onStatus?.("listening");
@@ -176,7 +182,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
         try {
           connection = await this.attach();
         } catch (cause) {
-          if (this.closing) return;
+          if (this.closing) {
+            return;
+          }
           throw admissionError(cause);
         }
         if (this.closing) {
@@ -193,7 +201,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
         try {
           for await (const frame of connection.receive()) {
             const event = asOptionalRecord(frame);
-            if (!event) continue;
+            if (!event) {
+              continue;
+            }
             switch (event.event_type) {
               case "interaction.connected":
                 globalThis.clearTimeout(this.ackTimer);
@@ -201,14 +211,17 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
                   this.firstReady.resolve("ready");
                   this.nextConnection?.resolve(connection);
                   this.nextConnection = undefined;
-                  if (this.camera.hasLiveTrack()) this.frames.start();
+                  if (this.camera.hasLiveTrack()) {
+                    this.frames.start();
+                  }
                 }
                 break;
               case "interaction.requires_reconnection":
-                if (this.closing)
+                if (this.closing) {
                   throw new DuplexBrowserError(
                     "Gemini Live Duplex disconnected before acknowledging completion",
                   );
+                }
                 // Drain the current peer. Reattach the same interaction and local tracks using a fresh SDP offer.
                 this.nextConnection ??= Promise.withResolvers<
                   InteractionWebRTCConnection | undefined
@@ -219,8 +232,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
                 break;
               case "interaction.completed": {
                 const code = asOptionalRecord(event.status)?.code;
-                if (typeof code === "number" && code !== 0)
+                if (typeof code === "number" && code !== 0) {
                   throw new DuplexBrowserError(`Gemini Live Duplex ended with status ${code}`);
+                }
                 this.completed = true;
                 this.terminal.resolve();
                 if (!this.closing) {
@@ -231,7 +245,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
               }
               case "error":
               case "interaction.cancelled":
-                if (this.aborting && event.event_type === "interaction.cancelled") return;
+                if (this.aborting && event.event_type === "interaction.cancelled") {
+                  return;
+                }
                 throw new DuplexBrowserError("Gemini Live Duplex disconnected. Start Talk again.");
               case "function_call":
                 if (
@@ -251,10 +267,14 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
         } finally {
           globalThis.clearTimeout(this.ackTimer);
           globalThis.clearTimeout(drainTimeout);
-          if (reconnect && !this.closing) connection.detach();
+          if (reconnect && !this.closing) {
+            connection.detach();
+          }
         }
         this.connection = undefined;
-        if (this.aborting) return;
+        if (this.aborting) {
+          return;
+        }
         if (!reconnect || this.closing) {
           throw new DuplexBrowserError(
             "Gemini Live Duplex disconnected before acknowledging completion",
@@ -282,7 +302,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       if (this.transcripts.size >= 16) {
         throw new Error("Too many open Gemini Live Duplex transcripts");
       }
-      if (this.transcripts.has(id)) return;
+      if (this.transcripts.has(id)) {
+        return;
+      }
       const role = event.source === "user" ? "user" : "assistant";
       this.transcripts.set(id, { role, text: "" });
       this.ctx.callbacks.onTranscriptItem?.({
@@ -392,7 +414,9 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       connection?.detach();
       this.rtc?.close();
       this.transcripts.clear();
-      if (this.failure) this.ctx.callbacks.onStatus?.("error", this.failure.message);
+      if (this.failure) {
+        this.ctx.callbacks.onStatus?.("error", this.failure.message);
+      }
       if (options?.emitClosed !== false) {
         this.ctx.callbacks.onTalkEvent?.({
           type: "session.closed",
@@ -400,6 +424,8 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
         });
       }
     }
-    if (this.failure) throw this.failure;
+    if (this.failure) {
+      throw this.failure;
+    }
   }
 }

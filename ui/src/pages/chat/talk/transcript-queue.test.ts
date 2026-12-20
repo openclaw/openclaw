@@ -130,7 +130,9 @@ it("settles a rejected provider stop only after the logical session is closed", 
   transportMock.drainsOnStop = true;
   const closing = createDeferred();
   const request = queueRequest("voice-failed-drain", async (method) => {
-    if (method === "talk.client.close") await closing.promise;
+    if (method === "talk.client.close") {
+      await closing.promise;
+    }
   });
   const { session } = await start(request, {});
   transportMock.stop.mockRejectedValueOnce(new Error("missing provider acknowledgement"));
