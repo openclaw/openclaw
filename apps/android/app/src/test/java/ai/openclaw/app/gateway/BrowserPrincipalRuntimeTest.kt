@@ -29,6 +29,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,11 +40,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
+import java.security.KeyStore
 import java.util.UUID
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
 class BrowserPrincipalRuntimeTest {
+  @After
+  fun releaseFixtureTrust() {
+    FixtureGatewayTls.defaultTrust = null
+  }
+
   @Test
   fun browserReturnWithoutAnEndpointConnectsToTheOriginalHttpsMount() {
     val app = RuntimeEnvironment.getApplication() as NodeApp
@@ -211,6 +220,17 @@ class BrowserPrincipalRuntimeTest {
     val nodeAClosed = CompletableDeferred<Unit>()
     private val tls = gatewayTlsTestFixture()
     val fingerprint = tls.fingerprint
+
+    init {
+      val roots =
+        KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+          load(null, null)
+          setCertificateEntry("localhost", tls.leaf)
+        }
+      val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(roots) }
+      FixtureGatewayTls.defaultTrust = trust.trustManagers.filterIsInstance<X509TrustManager>().single()
+    }
+
     val server =
       MockWebServer().apply {
         useHttps(tls.socketFactory, false)

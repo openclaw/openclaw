@@ -5302,6 +5302,8 @@ class NodeRuntime internal constructor(
   internal suspend fun retireBrowserConnections(
     host: String,
     port: Int,
+    operation: GatewayConnectionOperation? = null,
+    clearComposer: suspend (String) -> Unit = {},
   ) {
     fun matches(endpoint: GatewayEndpoint?): Boolean =
       endpoint != null && endpoint.host.equals(host, ignoreCase = true) && endpoint.port == port &&
@@ -5313,11 +5315,12 @@ class NodeRuntime internal constructor(
         }.map { it.stableId }
     val retiring =
       synchronized(gatewayLifecycleIntentLock) {
+        if (operation != null && !operation()) return
         val secondary = secondaryOperatorSessions.values.filter { matches(it.endpoint) }.map { it.session }
         val primary = matches(connectedEndpoint) || matches(connectingEndpoint)
         if (primary) {
           preferredGatewayReconnectSuppressed = true
-          advanceGatewayLifecycleIntent()
+          if (operation == null) advanceGatewayLifecycleIntent()
           disconnect(retireRunState = true)
         }
         secondaryOperatorSessions.entries
@@ -5328,6 +5331,7 @@ class NodeRuntime internal constructor(
       }
     retiring.forEach { it.disconnectAndJoin() }
     for (stableId in credentialTargets) {
+      clearComposer(stableId)
       chat.clearGatewayCache(stableId) {
         clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
         externalTranscriptCache?.clearGateway(stableId)

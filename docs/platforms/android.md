@@ -135,7 +135,7 @@ Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect 
 See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` and Tailscale. Creating a code does not test reachability.
 
 - Choose **Scan QR or setup code** or **Set up manually**. In **Settings → Gateway → Manual Gateway**, enter the full URL (including custom port and path), then **Save & Connect**. Use HTTPS for Tailscale and public hosts.
-- Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in with browser**. This requires Android System WebView profile support. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
+- Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in with browser**. Browser sign-in requires WebView profiles and a certificate Android trusts, even with a pin. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
 - After pairing, choose phone permissions. Tap **Approve access and continue**, or run the displayed commands and tap **I have approved**. **Continue to chat** leaves optional node access pending.
 
 `wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
@@ -166,8 +166,8 @@ openclaw gateway call node.list --params "{}"
 **Settings → Gateway** lists paired Gateways with a checkmark beside the focused one. Each switch keeps a non-focused Gateway's operator session connected while the app is in the foreground. The focused Gateway alone owns the node session and device capabilities.
 
 - Credentials, device tokens, TLS trust, chat history, and queued messages are stored per Gateway. Queued messages go only to the Gateway they were written for.
-- **Forget** removes credentials, device tokens, the TLS pin, and cached chats. Gateways on the same HTTPS host and port share a browser profile. Forgetting the last one removes that profile.
-- **Sign out of saved browser session** or a new sign-in clears local chats and grants for that origin. Canceling does not restore the previous login.
+- **Forget** removes credentials, device tokens, the TLS pin, and cached chats. Gateways on the same HTTPS host and port share a browser profile unless bound to HTTP Basic. Forgetting the last Gateway that uses the profile removes it.
+- Signing out or replacing a browser account clears its local chats, drafts, and grants. Canceling a first sign-in restores direct access, but canceling a replacement never restores the previous account.
 - **Add Gateway** opens the QR scanner, setup-code entry, or manual URL without disconnecting the current Gateway. **Manage Gateways** lets you **Rename** a Gateway on this phone or replace its setup.
 - If a previously trusted Gateway presents an untrusted certificate, Android warns that the connection may be intercepted. Verify the fingerprint on the Gateway host before accepting.
 - Drafts stay with their Gateway and session when you switch away and back.

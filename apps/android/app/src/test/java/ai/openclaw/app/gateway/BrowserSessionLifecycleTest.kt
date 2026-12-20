@@ -26,6 +26,78 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class BrowserSessionLifecycleTest {
+  @Test fun onlyTheReviewedMountMayAdmitAPendingBrowserSession() =
+    runBlocking {
+      val (prefs, backend) = fixture()
+      val owner = ReverseProxyBrowserSessions(prefs, backend)
+      val sibling = GatewayEndpoint.manual(target.host, target.port, true, "/sibling")
+      val otherRequest = Request.Builder().url(target.resolve("/sibling")!!).build()
+      val login = owner.begin(target)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val pending = checkNotNull(owner.authorization(endpoint))
+      pending.authorizeUpgrade(request)
+      val other = checkNotNull(owner.authorization(sibling))
+      assertTrue(runCatching { other.authorizeUpgrade(otherRequest) }.exceptionOrNull() is GatewayExternalAuthorizationException)
+      assertFalse(other.admitGatewayRole("operator") { true })
+      assertFalse(login.admission.isCompleted)
+      assertTrue(pending.admitGatewayRole("operator") { true })
+      assertEquals("session=synthetic", checkNotNull(owner.authorization(sibling)).authorizeUpgrade(otherRequest).header("Cookie"))
+    }
+
+  @Test
+  fun cancellingFirstSignInRestoresDirectAccessButNeverRestoresAReplacedAccount() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    owner.cancel(owner.begin(target))
+    assertEquals(null, owner.authorization(endpoint))
+    assertEquals(null, ReverseProxyBrowserSessions(prefs, backend).authorization(endpoint))
+    owner.signOut(target)
+    owner.cancel(owner.begin(target))
+    assertEquals("", prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()])
+    assertTrue(runCatching { owner.authorization(endpoint)?.authorizeHttp(request) }.exceptionOrNull() is GatewayExternalAuthorizationException)
+  }
+
+  @Test fun basicOnlySiblingCannotKeepTheLastBrowserProfile() =
+    runBlocking {
+      val (prefs, backend) = fixture()
+      val owner = ReverseProxyBrowserSessions(prefs, backend)
+      val basic = GatewayEndpoint.manual(target.host, target.port, true, "/basic")
+      val credentials = GatewayProxyCredentials("synthetic", "synthetic")
+      assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(basic, credentials))
+      val login = owner.begin(target)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(endpoint))
+      grant.authorizeUpgrade(request)
+      assertTrue(grant.admitGatewayRole("operator") { true })
+      owner.cancel(login)
+      owner.forgetGateway(endpoint.stableId, listOf(endpoint, basic).map { gatewayRegistryEntry(it, null) })
+      assertFalse(owner.hasSession(target))
+      assertFalse(login.profileName in backend.names())
+      assertTrue(prefs.hasGatewayProxyCredentials(basic.stableId))
+    }
+
+  @Test fun loadedProfileLosesCookiesBeforeDeletionCanBeRetriedOnColdStart() =
+    runBlocking {
+      val (prefs, backend) = fixture()
+      val loaded =
+        object : BrowserProfileAccess by backend {
+          override fun delete(name: String) = error("profile is still loaded")
+        }
+      val owner = ReverseProxyBrowserSessions(prefs, loaded)
+      val login = owner.begin(target)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(endpoint))
+      grant.authorizeUpgrade(request)
+      assertTrue(grant.admitGatewayRole("operator") { true })
+      owner.cancel(login)
+      owner.forgetGateway(endpoint.stableId, listOf(gatewayRegistryEntry(endpoint, null)))
+      assertFalse(login.cookies.hasCookies())
+      assertTrue(login.profileName in backend.names())
+      assertTrue(prefs.loadBrowserSessionProfiles().isEmpty())
+      ReverseProxyBrowserSessions(prefs, backend)
+      assertFalse(login.profileName in backend.names())
+    }
+
   @Test
   fun forgettingOneMountKeepsTheRoleGrantsOfItsDottedSibling() {
     val (prefs, _) = fixture()

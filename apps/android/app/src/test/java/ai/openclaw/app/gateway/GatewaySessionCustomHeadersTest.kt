@@ -126,6 +126,51 @@ private class NoopDeviceAuthStore : DeviceAuthTokenStore {
 class GatewaySessionCustomHeadersTest {
   @Test
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
+  fun browserLoginRequiresPlatformTrustAndHostnameEvenWhenThePinMatches() =
+    runBlocking {
+      val trusted = sourceFaviconTls()
+      for (scenario in listOf("untrusted", "wrong-host", "wrong-pin", "trusted")) {
+        val served =
+          when (scenario) {
+            "untrusted" -> sourceFaviconTls()
+            "wrong-host" -> sourceFaviconTls("127.0.0.2")
+            else -> trusted
+          }
+        FixtureGatewayTls.defaultTrust = if (scenario == "wrong-host") served.third else trusted.third
+        val server = startCapturingGatewayServer(tls = served.first) {}
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val outcome = CompletableDeferred<Boolean>()
+        val endpoint = GatewayEndpoint.manual("127.0.0.1", server.port, true)
+        val grant = BrowserSessionAuthorization(gatewayProxyDestination(endpoint), { "session=synthetic" }, { true })
+        val session =
+          ingressSession(
+            scope,
+            grant,
+            onFailure = { _, _ -> outcome.complete(false) },
+            onConnected = { outcome.complete(true) },
+            onDisconnected = { if (it.startsWith("Gateway error:")) outcome.complete(false) },
+            socketFactory = { client, request, listener -> client.newWebSocket(request, listener) },
+          )
+        try {
+          val pin = if (scenario == "wrong-pin") "00".repeat(32) else served.second
+          connectIngressSession(session, endpoint = endpoint, tls = GatewayTlsParams(pin))
+          assertEquals(scenario, scenario == "trusted", withTimeout(TEST_TIMEOUT_MS) { outcome.await() })
+          if (scenario == "trusted") {
+            assertEquals("session=synthetic", server.takeRequest().getHeader("Cookie"))
+          } else {
+            assertEquals(scenario, 0, server.requestCount)
+          }
+        } finally {
+          session.disconnectAndJoin()
+          scope.cancel()
+          server.shutdown()
+          FixtureGatewayTls.defaultTrust = null
+        }
+      }
+    }
+
+  @Test
+  @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun basicProxyKeepsGatewayAuthSeparateAndEnforcesTlsAndRedirectBoundaries() =
     runBlocking {
       val trusted = sourceFaviconTls()

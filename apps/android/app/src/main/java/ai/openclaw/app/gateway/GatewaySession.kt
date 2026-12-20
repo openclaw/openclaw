@@ -1094,7 +1094,7 @@ class GatewaySession(
 
     @Volatile
     private var connectRequestId: String? = null
-    val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(target.tls)
+    val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(if (ingressAuthorization == null) target.tls else target.tls?.copy(requireSystemTrust = true))
     private val client: OkHttpClient = buildClient()
     private val imageLoader by lazy { GatewayImageLoader(client) }
     private var controlUiReadCredentials: List<String> = emptyList()
@@ -1943,7 +1943,7 @@ class GatewaySession(
         } else {
           scopes
         }
-      if (!isAdmissionCurrent()) return false
+      if (!canSettleConnectSuccess(authSource)) return false
       admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
       return deviceAuthStore.saveToken(deviceCredentialScope, deviceId, role, token, persistedScopes, replacesStoredToken)
     }
@@ -1953,6 +1953,12 @@ class GatewaySession(
         desired === target && currentConnection === this && job?.isActive == true
       }
 
+    private fun canSettleConnectSuccess(authSource: GatewayConnectAuthSource): Boolean {
+      if (isAdmissionCurrent()) return true
+      if (!shouldPersistBootstrapHandoffTokens(authSource) || (ingressAuthorization != null && !hasBasicProxyAuthorization)) return false
+      return synchronized(lifecycleLock) { desired == null && currentConnection === this }
+    }
+
     private suspend fun parseConnectSuccess(
       res: RpcResult,
       deviceId: String,
@@ -1960,7 +1966,7 @@ class GatewaySession(
     ): ConnectedGateway {
       val payloadJson = res.payloadJson ?: throw IllegalStateException("connect failed: missing payload")
       val obj = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: throw IllegalStateException("connect failed")
-      if (ingressAuthorization?.admitGatewayRole(target.options.role, ::isAdmissionCurrent) == false) {
+      if (ingressAuthorization?.admitGatewayRole(target.options.role) { canSettleConnectSuccess(selectedAuth.authSource) } == false) {
         throw GatewayExternalAuthorizationException()
       }
       target.pendingDeviceTokenRetry = false

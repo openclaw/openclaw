@@ -155,6 +155,28 @@ class BrowserSignInLifecycleTest {
     }
 
   @Test
+  fun gatewayCallbackQueryLoadsBeforeNativeVerification() {
+    val login = launch()
+    val activity = checkNotNull(controller).get()
+    val view = checkNotNull(ReflectionHelpers.getField<WebView?>(activity, "webView"))
+    val client = view.webViewClient
+    val callback =
+      target
+        .newBuilder()
+        .addQueryParameter("code", "synthetic")
+        .build()
+        .toString()
+    client.onPageStarted(view, "https://identity.example.test/login", null)
+    assertFalse(client.shouldOverrideUrlLoading(view, request(callback)))
+    assertNull(ReflectionHelpers.getField<Any?>(activity, "admissionWait"))
+    login.cookies.setCookie(target.toString(), "session=synthetic")
+    client.onPageFinished(view, callback)
+    assertTrue(ReflectionHelpers.getField<Any?>(activity, "admissionWait") != null)
+    assertFalse(login.admission.isCompleted)
+    assertFalse(activity.isFinishing)
+  }
+
+  @Test
   fun validHttpsRedirectReturnsOnlyAfterNativeAdmission() =
     runBlocking {
       val login = launch()

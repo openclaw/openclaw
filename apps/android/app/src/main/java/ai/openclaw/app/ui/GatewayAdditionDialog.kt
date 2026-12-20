@@ -304,11 +304,14 @@ internal fun GatewayAdditionDialog(
               )
             }
 
-            fun connect(action: GatewayProxyAuthAction) {
-              if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP, action), request)
+            fun connect(
+              action: GatewayProxyAuthAction,
+              browser: LaunchBrowserSignIn? = null,
+            ) {
+              if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP, action), request, browser)
             }
             if (proxyAction == GatewayProxyAuthAction.Browser) {
-              BrowserSignInButton(endpoint, enabled = !handoff.pending) { connect(GatewayProxyAuthAction.Keep) }
+              BrowserSignInButton(viewModel, endpoint, enabled = !handoff.pending) { connect(GatewayProxyAuthAction.Keep, it) }
             } else {
               ClawPrimaryButton(
                 text = if (proxySaveFailure == null) nativeString("Connect") else nativeString("Retry connection"),

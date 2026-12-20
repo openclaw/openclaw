@@ -1,11 +1,13 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.ChatShareDraft
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.BrowserProfileAccess
@@ -14,6 +16,7 @@ import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.browserSessionOrigin
+import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import android.graphics.Bitmap
@@ -174,6 +177,14 @@ class GatewaySettingsScreenTest {
         }
       }
       val entries = prefs.gatewayRegistry.entries.value
+      val currentOwner = ChatComposerOwner(entries.single().stableId, "main", "main")
+      val otherOwner = ChatComposerOwner(GatewayEndpoint.manual(other.host, other.port, true).stableId, "main", "main")
+      composeRule.runOnIdle {
+        model.chatComposerState.textDrafts[currentOwner] = "Unsent in the previous account"
+        model.chatComposerState.textDrafts[otherOwner] = "Unrelated"
+        model.chatComposerState.addAttachments(currentOwner, listOf(PendingAttachment("a", "a.txt", "text/plain", "YQ==")))
+        assertTrue(app.chatShareDraftQueue.enqueue(ChatShareDraft(104L, "shared", emptyList(), 0), currentOwner))
+      }
       val otherProfile = app.prefs.loadBrowserSessionProfiles()[other.browserSessionOrigin()]
       composeRule.onNodeWithText("Sign in with browser").performScrollTo()
       capture("saved-browser-signout")
@@ -190,6 +201,10 @@ class GatewaySettingsScreenTest {
       assertTrue(owner.hasSession(other))
       assertEquals(otherProfile, app.prefs.loadBrowserSessionProfiles()[other.browserSessionOrigin()])
       assertEquals(entries, prefs.gatewayRegistry.entries.value)
+      assertEquals("", model.chatComposerState.textDrafts[currentOwner])
+      assertNull(model.chatComposerState.attachments.value[currentOwner])
+      assertNull(app.chatShareDraftQueue.ownerOf(104L))
+      assertEquals("Unrelated", model.chatComposerState.textDrafts[otherOwner])
       composeRule.onNodeWithText("Sign in with browser").performScrollTo().assertIsDisplayed()
     } finally {
       composeRule.runOnIdle {

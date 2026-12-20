@@ -322,6 +322,54 @@ class SetupQrSelectionTest {
   }
 
   @Test
+  fun browserAdditionWaitsForSwitchAdmissionAndKeepsSubmittedSetup() {
+    val current = GatewayEndpoint.manual("original.example.test", 443, true)
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(current.stableId, GatewayRegistryEntryKind.MANUAL, "Original", current.host, current.port, true))
+    prefs.gatewayRegistry.setActive(current.stableId)
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val profiles = BrowserSessionLifecycleTest.Profiles()
+    try {
+      ReflectionHelpers.setField(owner, "profiles", profiles)
+      model.openGatewayAddition()
+      composeRule.setContent {
+        activity = requireNotNull(LocalActivity.current) as ComponentActivity
+        if (mounted.value) {
+          val request by model.gatewayAdditionRequest.collectAsState()
+          request?.let { GatewayAdditionDialog(model, it) }
+        }
+      }
+      val setup = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"url":"wss://gateway.example.test/team","bootstrapToken":"synthetic-setup"}""".toByteArray())
+      composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
+      composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(setup)
+      composeRule.onNodeWithText("Continue").performScrollTo().performClick()
+      composeRule.onNodeWithText("Browser sign-in").performScrollTo().performClick()
+      val draftOwner = model.captureChatShareOwner()
+      val acquisition = requireNotNull(model.chatComposerState.beginMediaAcquisition(draftOwner))
+      val importing = requireNotNull(model.chatComposerState.beginMediaImport(draftOwner, acquisition, model.mainSessionKey.value))
+      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      composeRule.runOnIdle {
+        assertTrue(profiles.names().isEmpty())
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        assertFalse(tlsAttempt.isCompleted)
+        assertEquals(current.stableId, prefs.gatewayRegistry.activeStableId.value)
+        assertTrue(model.chatComposerState.hasPendingGatewaySwitchWork(draftOwner))
+        model.chatComposerState.cancelMediaImport(importing)
+      }
+      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      drainWithMainLooper { withTimeout(5_000) { assertEquals("gateway.example.test" to 443, tlsAttempt.await()) } }
+      val intent = checkNotNull(shadowOf(activity).nextStartedActivity)
+      val login = checkNotNull(owner.attempt(intent.getStringExtra(BrowserSignInActivity.ATTEMPT_ID)))
+      assertEquals("https://gateway.example.test/team", login.target.toString())
+      val entry = checkNotNull(prefs.gatewayRegistry.activeEntry())
+      assertEquals("synthetic-setup", prefs.loadGatewayCredentials(entry.stableId).bootstrapToken)
+      owner.cancel(login)
+    } finally {
+      ReflectionHelpers.setField(owner, "profiles", platform)
+    }
+  }
+
+  @Test
   fun browserSignInWaitsForConfirmationAndUsesTheReviewedHttpsTarget() {
     runtime.prepareForGatewaySetup()
     val owner = app.browserSessions

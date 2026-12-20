@@ -590,14 +590,14 @@ fun OnboardingFlow(
         viewModel = viewModel,
         plan = plan,
         onCancel = { pendingProxyReview = null },
-        onConnect = { confirmed ->
+        onConnect = { confirmed, browser ->
           pendingProxyReview = null
           setupErrorCode = OnboardingErrorCode.None
           setupScanErrorCode = OnboardingErrorCode.None
           attemptedGatewayName = pendingProxyName
           lastGatewayInputSource = pendingProxyInputSource
           onboardingTarget = null
-          viewModel.saveGatewayConfigAndConnect(confirmed, onTargetAdmitted = { onboardingTarget = it })
+          viewModel.saveGatewayConfigAndConnect(confirmed, launchBrowser = browser, onTargetAdmitted = { onboardingTarget = it })
           step = OnboardingStep.Recovery
         },
       )

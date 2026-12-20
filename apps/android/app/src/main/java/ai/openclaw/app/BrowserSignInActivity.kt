@@ -112,7 +112,7 @@ class BrowserSignInActivity : ComponentActivity() {
               if (!isCurrentBrowser(view, login)) return true
               val url = request.url.toString().toHttpUrlOrNull()
               if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) return true
-              if (request.isForMainFrame && isBrowserGatewayReturn(login.target, url.toString()) && visitedAuthenticationRoute) {
+              if (request.isForMainFrame && url.encodedQuery == null && isBrowserGatewayReturn(login.target, url.toString()) && visitedAuthenticationRoute) {
                 loading = false
                 view.stopLoading()
                 complete(login.target)
@@ -195,7 +195,7 @@ class BrowserSignInActivity : ComponentActivity() {
               loading = false
               pageFailed = true
               destroyBrowser(rendererGone = true)
-              if (retireAttempt()) {
+              if (retireAttempt(restoreDirect = false)) {
                 accepted = true
                 setResult(Activity.RESULT_OK)
                 finish()
@@ -243,11 +243,11 @@ class BrowserSignInActivity : ComponentActivity() {
     browser.destroy()
   }
 
-  private fun retireAttempt(): Boolean {
+  private fun retireAttempt(restoreDirect: Boolean = true): Boolean {
     val login = attempt ?: return false
     attempt = null
     val wasAdmitted = app.browserSessions.isAdmitted(login)
-    app.browserSessions.cancel(login)
+    app.browserSessions.cancel(login, restoreDirect)
     if (!wasAdmitted) app.ensureRuntime().cancelBrowserCredentialEpoch(login.profileName)
     return wasAdmitted
   }

@@ -5,6 +5,7 @@ import android.os.Looper
 import android.util.Log
 import android.webkit.CookieManager
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +55,17 @@ private object AndroidBrowserProfileAccess : BrowserProfileAccess {
 
   override fun delete(name: String) {
     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-      ProfileStore.getInstance().deleteProfile(name)
+      val store = ProfileStore.getInstance()
+      try {
+        store.deleteProfile(name)
+      } catch (_: IllegalStateException) {
+        val profile = store.getProfile(name) ?: return
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+          WebStorageCompat.deleteBrowsingData(profile.webStorage) {}
+        } else {
+          profile.webStorage.deleteAllData()
+        }
+      }
     } else {
       error("Update Android System WebView to use browser sign-in.")
     }
@@ -74,6 +85,7 @@ internal class ReverseProxyBrowserSessions(
     val target: HttpUrl,
     val profileName: String,
     val cookies: CookieManager,
+    val previouslyConfigured: Boolean,
   ) {
     val admission = CompletableDeferred<Boolean>()
 
@@ -109,7 +121,6 @@ internal class ReverseProxyBrowserSessions(
   }
 
   private val configuredOrigins = ConcurrentHashMap.newKeySet<String>()
-  private val pendingProfiles = mutableSetOf<String>()
   private val attempts = ConcurrentHashMap<String, Attempt>()
   private val pendingByOrigin = ConcurrentHashMap<String, Attempt>()
 
@@ -117,11 +128,10 @@ internal class ReverseProxyBrowserSessions(
     checkMainThread()
     val saved = prefs.loadBrowserSessionProfiles()
     configuredOrigins.addAll(saved.keys)
-    if (saved.values.any { it.isNotEmpty() } && isSupported()) {
-      val store = profiles
+    if (isSupported()) {
       for ((origin, profileName) in saved) {
         if (profileName.isNotEmpty()) {
-          store.cookies(profileName, false)?.let { sessions[origin] = Session(profileName, it, prefs.loadBrowserCredentialEpoch(profileName)) }
+          profiles.cookies(profileName, false)?.let { sessions[origin] = Session(profileName, it, prefs.loadBrowserCredentialEpoch(profileName)) }
         }
       }
       removeAbandonedProfiles()
@@ -138,15 +148,14 @@ internal class ReverseProxyBrowserSessions(
     require(target.scheme == "https" && target.username.isEmpty() && target.password.isEmpty())
     check(isSupported()) { "Update Android System WebView to use browser sign-in." }
     val origin = target.browserSessionOrigin()
-    pendingByOrigin[origin]?.let(::cancel)
+    pendingByOrigin[origin]?.let { cancel(it) }
+    val previouslyConfigured = origin in configuredOrigins
     check(prefs.saveBrowserSessionProfile(origin, "")) { "Could not start browser sign-in securely." }
     sessions.remove(origin)?.let(::retire)
     publishSessions()
     configuredOrigins.add(origin)
-    removeAbandonedProfiles()
     val name = "openclaw-proxy-" + UUID.randomUUID().toString()
-    val attempt = Attempt(target, name, checkNotNull(profiles.cookies(name, true)))
-    pendingProfiles.add(name)
+    val attempt = Attempt(target, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured)
     attempts[name] = attempt
     pendingByOrigin[origin] = attempt
     return attempt
@@ -176,7 +185,6 @@ internal class ReverseProxyBrowserSessions(
     if (pendingByOrigin[origin] !== attempt || attempt.credentialEpoch !== epoch || !proofIsCurrent()) return false
     attempt.cookies.flush()
     check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id)) { "Could not save the browser session securely." }
-    pendingProfiles.remove(attempt.profileName)
     pendingByOrigin.remove(origin, attempt)
     sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
     synchronized(epoch.responseCookies) {
@@ -189,14 +197,19 @@ internal class ReverseProxyBrowserSessions(
     return true
   }
 
-  fun cancel(attempt: Attempt) {
+  fun cancel(
+    attempt: Attempt,
+    restoreDirect: Boolean = true,
+  ) {
     checkMainThread()
     attempts.remove(attempt.profileName, attempt)
-    pendingByOrigin.remove(attempt.target.browserSessionOrigin(), attempt)
-    pendingProfiles.remove(attempt.profileName)
+    val origin = attempt.target.browserSessionOrigin()
+    if (pendingByOrigin.remove(origin, attempt) && restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) {
+      configuredOrigins.remove(origin)
+    }
     if (!attempt.admission.isCompleted) {
       attempt.admission.complete(false)
-      deleteProfile(attempt.profileName)
+      deleteProfile(attempt.profileName, attempt.cookies)
     }
   }
 
@@ -208,7 +221,7 @@ internal class ReverseProxyBrowserSessions(
   ) {
     if (configuredOrigins.isEmpty()) return
     val origin = entries.firstOrNull { it.stableId == stableId }?.browserOrigin() ?: return
-    if (origin !in configuredOrigins || entries.any { it.stableId != stableId && it.browserOrigin() == origin }) return
+    if (origin !in configuredOrigins || entries.any { it.stableId != stableId && it.browserOrigin() == origin && prefs.gatewayProxyPrincipal(it.stableId) == null }) return
     withContext(Dispatchers.Main.immediate) { retireOrigin(origin, forget = true) }
   }
 
@@ -217,7 +230,7 @@ internal class ReverseProxyBrowserSessions(
     forget: Boolean,
   ) {
     checkMainThread()
-    pendingByOrigin[origin]?.let(::cancel)
+    pendingByOrigin[origin]?.let { cancel(it, restoreDirect = false) }
     sessions[origin]?.live?.set(false)
     check(prefs.saveBrowserSessionProfile(origin, if (forget) null else "")) { "Could not remove the saved browser session. Try again." }
     sessions.remove(origin)?.let(::retire)
@@ -234,8 +247,8 @@ internal class ReverseProxyBrowserSessions(
         .build()
         .url
     val origin = url.browserSessionOrigin()
-    if (!configuredOrigins.contains(origin)) return null
-    pendingByOrigin[origin]?.let { attempt ->
+    if (origin !in configuredOrigins) return null
+    pendingByOrigin[origin]?.takeIf { isBrowserGatewayReturn(it.target, url.toString()) }?.let { attempt ->
       val epoch = attempt.epochFor(attempt.cookies.getCookie(url.toString()))
       return PendingBrowserAuthorization(
         target = url,
@@ -271,20 +284,29 @@ internal class ReverseProxyBrowserSessions(
 
   private fun retire(session: Session) {
     session.live.set(false)
-    deleteProfile(session.profileName)
+    deleteProfile(session.profileName, session.cookies)
   }
 
   private fun removeAbandonedProfiles() {
-    val retained = sessions.values.map { it.profileName }.toSet() + pendingProfiles
-    profiles
-      .names()
+    val retained = sessions.values.map { it.profileName }.toSet()
+    val names =
+      try {
+        profiles.names()
+      } catch (_: UnsupportedOperationException) {
+        return
+      }
+    names
       .filter { it.startsWith("openclaw-proxy-") && it !in retained }
-      .forEach(::deleteProfile)
+      .forEach { deleteProfile(it) }
   }
 
-  private fun deleteProfile(name: String) {
+  private fun deleteProfile(
+    name: String,
+    cookies: CookieManager? = null,
+  ) {
+    cookies?.removeAllCookies { cookies.flush() }
     runCatching { profiles.delete(name) }
-      .onFailure { Log.w("ReverseProxyBrowser", "Browser profile cleanup failed; it will be retried.", it) }
+      .onFailure { Log.w("ReverseProxyBrowser", "Browser profile cleanup failed; it will be retried.") }
   }
 
   private fun checkMainThread() {

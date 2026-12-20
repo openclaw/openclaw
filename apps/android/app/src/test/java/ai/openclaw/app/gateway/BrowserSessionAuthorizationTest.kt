@@ -40,6 +40,23 @@ class BrowserSessionAuthorizationTest {
     }
 
   @Test
+  fun mediaOutsideTheCookiePathKeepsGatewayAuthorizationButNotAnUnrelatedCookie() {
+    val mount = origin.resolve("/team")!!
+    val grant = BrowserSessionAuthorization(mount, { if (it == mount) "session=synthetic" else null }, { true })
+    val request =
+      Request
+        .Builder()
+        .url(origin.resolve("/media/item")!!)
+        .header("Authorization", "Bearer synthetic")
+        .header("Cookie", "session=unrelated")
+        .build()
+    val media = grant.authorizeHttp(request)
+    assertNull(media.header("Cookie"))
+    assertEquals("Bearer synthetic", media.header("Authorization"))
+    assertThrows(GatewayExternalAuthorizationException::class.java) { runBlocking { grant.authorizeUpgrade(request) } }
+  }
+
+  @Test
   fun foreignOriginsExpiredCookiesAndRetiredAccountsFailBeforeCookieAccess() {
     var current = true
     var reads = 0

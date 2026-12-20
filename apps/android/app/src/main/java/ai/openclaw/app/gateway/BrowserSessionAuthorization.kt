@@ -18,18 +18,22 @@ internal class BrowserSessionAuthorization(
     isCurrentNative: () -> Boolean,
   ): Boolean = isCurrent() && isCurrentNative()
 
-  override suspend fun authorizeUpgrade(request: Request): Request = authorizeHttp(request)
+  override suspend fun authorizeUpgrade(request: Request): Request = authorize(request, requireCookie = true)
 
-  override fun authorizeHttp(request: Request): Request {
+  override fun authorizeHttp(request: Request): Request = authorize(request, requireCookie = false)
+
+  private fun authorize(
+    request: Request,
+    requireCookie: Boolean,
+  ): Request {
     requireCurrent(request)
-    val cookie =
-      cookies(request.url)?.takeIf { it.isNotBlank() }
-        ?: throw GatewayExternalAuthorizationException()
-    return request
-      .newBuilder()
-      .removeHeader("Cookie")
-      .header("Cookie", cookie)
-      .build()
+    val builder = request.newBuilder().removeHeader("Cookie")
+    val cookie = cookies(request.url)
+    if (!cookie.isNullOrBlank()) return builder.header("Cookie", cookie).build()
+    if (requireCookie || request.url.encodedPath == origin.encodedPath || cookies(origin).isNullOrBlank()) {
+      throw GatewayExternalAuthorizationException()
+    }
+    return builder.build()
   }
 
   override fun receiveResponse(response: Response) {

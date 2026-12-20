@@ -43,7 +43,7 @@ internal fun GatewayProxyConnectionReview(
   viewModel: MainViewModel,
   plan: GatewayConnectPlan,
   onCancel: () -> Unit,
-  onConnect: (GatewayConnectPlan) -> Unit,
+  onConnect: (GatewayConnectPlan, LaunchBrowserSignIn?) -> Unit,
 ) {
   var action by remember(plan) { mutableStateOf<GatewayProxyAuthAction>(GatewayProxyAuthAction.Keep) }
   val config = plan.config
@@ -60,9 +60,9 @@ internal fun GatewayProxyConnectionReview(
     actions = {
       TextButton(onClick = onCancel) { Text(nativeString("Cancel")) }
       if (action == GatewayProxyAuthAction.Browser) {
-        BrowserSignInButton(endpoint) { onConnect(plan) }
+        BrowserSignInButton(viewModel, endpoint) { onConnect(plan, it) }
       } else {
-        TextButton(onClick = { onConnect(plan.copy(proxyAuthAction = action)) }) { Text(nativeString("Connect")) }
+        TextButton(onClick = { onConnect(plan.copy(proxyAuthAction = action), null) }) { Text(nativeString("Connect")) }
       }
     },
   )

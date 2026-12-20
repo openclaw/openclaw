@@ -170,7 +170,6 @@ class GatewayBrowserAdmissionTest {
     @Volatile var accepted = initiallyAccepted
 
     @Volatile private var live = true
-    private val operatorAccepted = CompletableDeferred<Boolean>().also { if (initiallyAccepted) it.complete(true) }
     private val authorization =
       PendingBrowserAuthorization(
         target = "https://gateway.example.test/".toHttpUrl(),
@@ -186,7 +185,6 @@ class GatewayBrowserAdmissionTest {
           } else {
             if (!accepted) accepts.incrementAndGet()
             accepted = true
-            operatorAccepted.complete(true)
             true
           }
         },

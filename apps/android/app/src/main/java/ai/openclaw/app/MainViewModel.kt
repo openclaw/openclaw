@@ -37,12 +37,14 @@ import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
+import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.systemagent.SystemAgentChatState
 import ai.openclaw.app.ui.GatewayConnectPlan
 import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
+import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
@@ -86,6 +88,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
@@ -786,7 +789,7 @@ class MainViewModel internal constructor(
   internal suspend fun clearChatComposerGateway(stableId: String) {
     val gateway = stableId.trim()
     if (gateway.isEmpty()) return
-    clearChatComposerOwners { it.gatewayStableId == gateway }
+    shareLaunchMutex.withLock { clearChatComposerOwners { it.gatewayStableId == gateway } }
   }
 
   internal suspend fun clearChatComposerSession(
@@ -848,17 +851,87 @@ class MainViewModel internal constructor(
       }
     }
 
+  internal suspend fun signOutBrowserSession(target: HttpUrl) {
+    gatewayConfigOperationMutex.withLock {
+      withContext(Dispatchers.Main.immediate) { nodeApp.browserSessions.revoke(target) }
+      ensureRuntime().retireBrowserConnections(target.host, target.port, clearComposer = ::clearChatComposerGateway)
+      withContext(Dispatchers.Main.immediate) { nodeApp.browserSessions.signOut(target) }
+    }
+  }
+
+  internal fun signInToGateway(
+    endpoint: GatewayEndpoint,
+    launchBrowser: LaunchBrowserSignIn,
+  ) {
+    if (!canBeginQuickGatewayConnection(ensureRuntime())) return
+    launchGatewayConnectionOperation(quickSwitch = true) { runtime, operation ->
+      val saved = prefs.gatewayRegistry.entries.value
+      if (saved.none { it.stableId == endpoint.stableId && it.tls }) return@launchGatewayConnectionOperation
+      withBrowserSignIn(runtime, operation, endpoint, launchBrowser) { selectGateway(endpoint.stableId, runtime, operation) }
+    }
+  }
+
+  private suspend fun selectGateway(
+    stableId: String,
+    runtime: NodeRuntime,
+    operation: NodeRuntime.GatewayConnectionOperation,
+  ): Boolean {
+    val selected = runtime.switchToGateway(stableId, operation)
+    if (selected == GatewayTargetSelection.Unavailable) showUnavailableGateway(operation)
+    return selected is GatewayTargetSelection.Selected
+  }
+
+  private suspend fun withBrowserSignIn(
+    runtime: NodeRuntime,
+    operation: NodeRuntime.GatewayConnectionOperation,
+    endpoint: GatewayEndpoint,
+    launchBrowser: LaunchBrowserSignIn?,
+    connect: suspend () -> Boolean,
+  ) {
+    if (launchBrowser == null) {
+      connect()
+      return
+    }
+    withContext(Dispatchers.Main.immediate) {
+      if (!operation()) return@withContext
+      val sessions = nodeApp.browserSessions
+      try {
+        check(prefs.gatewayProxyPrincipal(endpoint.stableId) == null)
+        val target = gatewayProxyDestination(endpoint)
+        val login = sessions.begin(target)
+        var launched = false
+        try {
+          val admitted =
+            withContext(Dispatchers.Default) {
+              runtime.retireBrowserConnections(target.host, target.port, operation, ::clearChatComposerGateway)
+              operation() && connect()
+            }
+          if (admitted && operation() && sessions.isCurrent(login)) {
+            launchBrowser(login.profileName)
+            launched = true
+          }
+        } finally {
+          if (!launched) sessions.cancel(login)
+        }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        Toast.makeText(nodeApp, nativeString("Could not open browser sign-in."), Toast.LENGTH_LONG).show()
+      }
+    }
+  }
+
   internal fun saveGatewayConfigAndConnect(
     plan: GatewayConnectPlan,
     addition: GatewayAdditionRequest? = null,
+    launchBrowser: LaunchBrowserSignIn? = null,
     onTargetAdmitted: (String) -> Unit = {},
   ) {
     if (addition != null && (gatewayAdditionRequestState.value !== addition || !canBeginQuickGatewayConnection(ensureRuntime()))) return
     // Only an explicitly confirmed, still-current addition enters connection admission.
     // Opening, editing, scanning, and dismissing the dialog never reach this boundary.
-    launchGatewayConnectionOperation(
-      quickSwitch = addition != null,
-    ) { runtime, operation ->
+    launchGatewayConnectionOperation(quickSwitch = addition != null) { runtime, operation ->
+      if (addition != null && gatewayAdditionRequestState.value !== addition) return@launchGatewayConnectionOperation
       addition?.proxySaveFailure?.value = null
       val config = plan.config
       val endpoint =
@@ -876,80 +949,79 @@ class MainViewModel internal constructor(
         }
         return@launchGatewayConnectionOperation
       }
-      val targetAlreadyPaired =
-        prefs.gatewayRegistry.entries.value
-          .any { it.stableId == endpoint.stableId }
-      if (addition != null && targetAlreadyPaired) {
-        // Keep the confirmed form and its staged login until persistence succeeds.
-        if (plan.proxyAuthAction != GatewayProxyAuthAction.Keep) {
-          val result = runtime.updateGatewayProxyCredentials(endpoint, proxyCredentials, operation)
-          if (result != GatewayProxySaveResult.SAVED) {
-            if (operation() && gatewayAdditionRequestState.value === addition) addition.proxySaveFailure.value = result
-            return@launchGatewayConnectionOperation
+      withBrowserSignIn(runtime, operation, endpoint, launchBrowser) connect@{
+        val targetAlreadyPaired =
+          prefs.gatewayRegistry.entries.value
+            .any { it.stableId == endpoint.stableId }
+        if (addition != null && targetAlreadyPaired) {
+          // Keep the confirmed form and its staged login until persistence succeeds.
+          if (plan.proxyAuthAction != GatewayProxyAuthAction.Keep) {
+            val result = runtime.updateGatewayProxyCredentials(endpoint, proxyCredentials, operation)
+            if (result != GatewayProxySaveResult.SAVED) {
+              if (operation() && gatewayAdditionRequestState.value === addition) addition.proxySaveFailure.value = result
+              return@connect false
+            }
           }
+          dismissGatewayAddition(addition)
+          // Adding an existing target selects it; Gateway credential replacement belongs to Manage Gateways.
+          return@connect selectGateway(endpoint.stableId, runtime, operation)
         }
-        dismissGatewayAddition(addition)
-        // Adding an existing target selects it; Gateway credential replacement belongs to Manage Gateways.
-        if (runtime.switchToGateway(endpoint.stableId, operation) == GatewayTargetSelection.Unavailable) {
-          showUnavailableGateway(operation)
-        }
-        return@launchGatewayConnectionOperation
-      }
-      addition?.let(::dismissGatewayAddition)
-      val blankCredentials = config.token.isEmpty() && config.bootstrapToken.isEmpty() && config.password.isEmpty()
-      withContext(Dispatchers.Main) { if (operation()) onTargetAdmitted(endpoint.stableId) }
-      val preservesPairedTarget =
-        targetAlreadyPaired && blankCredentials && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT
-      val replacesSavedAuth = plan.savedAuthAction != GatewaySavedAuthAction.PRESERVE && !preservesPairedTarget
-      runtime.configureGatewayAndConnect(
-        endpoint = endpoint,
-        explicitAuth =
-          if (replacesSavedAuth) {
-            NodeRuntime.GatewayConnectAuth(
-              token = config.token.ifEmpty { null },
-              bootstrapToken = config.bootstrapToken.ifEmpty { null },
-              password = config.password.ifEmpty { null },
-            )
-          } else {
-            null
-          },
-        operation = operation,
-        replaceAuth = replacesSavedAuth,
-        persistProxyAuth =
-          if (plan.proxyAuthAction == GatewayProxyAuthAction.Keep) {
-            null
-          } else {
-            { check(prefs.saveGatewayProxyCredentials(endpoint, proxyCredentials) == GatewayProxySaveResult.SAVED) }
-          },
-        clearComposer = { clearChatComposerGateway(endpoint.stableId) },
-      ) {
-        prefs.setManualEnabled(true)
-        prefs.setManualHost(config.host)
-        prefs.setManualPort(config.port)
-        prefs.setManualTls(config.tls)
+        addition?.let(::dismissGatewayAddition)
+        val blankCredentials = config.token.isEmpty() && config.bootstrapToken.isEmpty() && config.password.isEmpty()
+        withContext(Dispatchers.Main) { if (operation()) onTargetAdmitted(endpoint.stableId) }
+        val preservesPairedTarget =
+          targetAlreadyPaired && blankCredentials && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT
+        val replacesSavedAuth = plan.savedAuthAction != GatewaySavedAuthAction.PRESERVE && !preservesPairedTarget
+        runtime.configureGatewayAndConnect(
+          endpoint = endpoint,
+          explicitAuth =
+            if (replacesSavedAuth) {
+              NodeRuntime.GatewayConnectAuth(
+                token = config.token.ifEmpty { null },
+                bootstrapToken = config.bootstrapToken.ifEmpty { null },
+                password = config.password.ifEmpty { null },
+              )
+            } else {
+              null
+            },
+          operation = operation,
+          replaceAuth = replacesSavedAuth,
+          persistProxyAuth =
+            if (plan.proxyAuthAction == GatewayProxyAuthAction.Keep) {
+              null
+            } else {
+              { check(prefs.saveGatewayProxyCredentials(endpoint, proxyCredentials) == GatewayProxySaveResult.SAVED) }
+            },
+          clearComposer = { clearChatComposerGateway(endpoint.stableId) },
+        ) {
+          prefs.setManualEnabled(true)
+          prefs.setManualHost(config.host)
+          prefs.setManualPort(config.port)
+          prefs.setManualTls(config.tls)
 
-        // A blank same-endpoint save means "keep access". Secrets remain runtime-owned,
-        // including password-only setups that Compose deliberately cannot read back.
-        if (replacesSavedAuth) {
-          prefs.saveGatewayCredentials(
-            stableId = endpoint.stableId,
-            token = config.token,
-            bootstrapToken = config.bootstrapToken,
-            password = config.password,
-            setupTlsFingerprint = config.tlsFingerprintSha256,
+          // A blank same-endpoint save means "keep access". Secrets remain runtime-owned,
+          // including password-only setups that Compose deliberately cannot read back.
+          if (replacesSavedAuth) {
+            prefs.saveGatewayCredentials(
+              stableId = endpoint.stableId,
+              token = config.token,
+              bootstrapToken = config.bootstrapToken,
+              password = config.password,
+              setupTlsFingerprint = config.tlsFingerprintSha256,
+            )
+          }
+          prefs.gatewayRegistry.upsert(
+            GatewayRegistryEntry(
+              stableId = endpoint.stableId,
+              kind = GatewayRegistryEntryKind.MANUAL,
+              name = endpoint.name,
+              host = config.host,
+              port = config.port,
+              tls = config.tls,
+              contextPath = config.contextPath,
+            ),
           )
         }
-        prefs.gatewayRegistry.upsert(
-          GatewayRegistryEntry(
-            stableId = endpoint.stableId,
-            kind = GatewayRegistryEntryKind.MANUAL,
-            name = endpoint.name,
-            host = config.host,
-            port = config.port,
-            tls = config.tls,
-            contextPath = config.contextPath,
-          ),
-        )
       }
     }
   }
@@ -1399,11 +1471,7 @@ class MainViewModel internal constructor(
   }
 
   fun switchToGateway(stableId: String) {
-    launchGatewayConnectionOperation { runtime, isCurrent ->
-      if (runtime.switchToGateway(stableId, isCurrent) == GatewayTargetSelection.Unavailable) {
-        showUnavailableGateway(isCurrent)
-      }
-    }
+    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation) }
   }
 
   private suspend fun showUnavailableGateway(isCurrent: () -> Boolean) =

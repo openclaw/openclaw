@@ -1713,9 +1713,9 @@ private fun GatewaySettingsScreen(
       viewModel = viewModel,
       plan = plan,
       onCancel = { pendingGatewayReview = null },
-      onConnect = { confirmed ->
+      onConnect = { confirmed, browser ->
         pendingGatewayReview = null
-        viewModel.saveGatewayConfigAndConnect(confirmed)
+        viewModel.saveGatewayConfigAndConnect(confirmed, launchBrowser = browser)
       },
     )
   }
@@ -1966,7 +1966,7 @@ private fun GatewaySettingsScreen(
           }
           if (browserAvailable && entry.host != null && entry.port != null) {
             val endpoint = GatewayEndpoint(entry.stableId, entry.name, entry.host, entry.port, tlsEnabled = true, contextPath = entry.contextPath)
-            BrowserSignInButton(endpoint, signedIn = browserSignedIn) { viewModel.switchToGateway(entry.stableId) }
+            BrowserSignInButton(viewModel, endpoint, signedIn = browserSignedIn) { viewModel.signInToGateway(endpoint, it) }
           }
         }
       }
