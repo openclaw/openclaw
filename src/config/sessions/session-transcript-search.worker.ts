@@ -272,10 +272,11 @@ function* readSessionTranscriptSearch(
     const order = recent
       ? sql`${orderedTimestamp} desc, fts_rowid desc`
       : sql`rank ${/* kysely-allow-raw: Capability order is the closed asc/desc union. */ sql.raw(ranking.order)}, ${orderedTimestamp} desc, session_transcript_fts.message_id asc`;
-    const eligibilitySessionId =
-      useFts && !postgres && params.sessionKeys?.length && params.sessionId === undefined
-        ? "window.session_id"
-        : "mapped.session_id";
+    // Join only after the key filter. Materializing eligible windows up front would
+    // scan every generation of a selected chat even when the FTS query has one hit.
+    const checkSelectedWindows = Boolean(
+      useFts && !postgres && params.sessionKeys?.length && params.sessionId === undefined,
+    );
     const candidates = (
       useFts
         ? db
@@ -289,13 +290,30 @@ function* readSessionTranscriptSearch(
     )
       .where("mapped.id", "=", fullText.identity(textIndex))
       .whereRef("window.session_id", "=", "mapped.session_id")
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("session_transcript_cold_archives as cold")
-              .select("cold.session_id")
-              .whereRef("cold.session_id", "=", eligibilitySessionId),
+      .$if(checkSelectedWindows, (builder) =>
+        builder
+          .leftJoin(
+            "session_transcript_cold_archives as cold",
+            "cold.session_id",
+            "window.session_id",
+          )
+          .leftJoin("session_transcript_index_state", (join) =>
+            join
+              .onRef("session_transcript_index_state.session_id", "=", "window.session_id")
+              .on("session_transcript_index_state.needs_rebuild", "!=", 0),
+          )
+          .where("cold.session_id", "is", null)
+          .where("session_transcript_index_state.session_id", "is", null),
+      )
+      .$if(!checkSelectedWindows, (builder) =>
+        builder.where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archives as cold")
+                .select("cold.session_id")
+                .whereRef("cold.session_id", "=", "mapped.session_id"),
+            ),
           ),
         ),
       )
@@ -312,14 +330,16 @@ function* readSessionTranscriptSearch(
                 .end(),
             ),
       )
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("session_transcript_index_state")
-              .select("session_id")
-              .whereRef("session_id", "=", eligibilitySessionId)
-              .where("needs_rebuild", "!=", 0),
+      .$if(!checkSelectedWindows, (builder) =>
+        builder.where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_index_state")
+                .select("session_id")
+                .whereRef("session_id", "=", "mapped.session_id")
+                .where("needs_rebuild", "!=", 0),
+            ),
           ),
         ),
       )

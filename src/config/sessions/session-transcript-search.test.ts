@@ -570,6 +570,7 @@ describe("searchSessionTranscripts", () => {
         if (options.sessionId === undefined) {
           const keyFilter = plan.findIndex((line) => line.includes("SCAN json_each"));
           expect(keyFilter).toBeGreaterThanOrEqual(0);
+          expect(plan).not.toContainEqual(expect.stringContaining("CORRELATED SCALAR SUBQUERY"));
           expect(plan.slice(keyFilter + 1)).toEqual(
             expect.arrayContaining([
               expect.stringContaining("SEARCH cold "),
