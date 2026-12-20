@@ -20,6 +20,7 @@ import type {
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
@@ -84,17 +85,11 @@ vi.mock("../../commands/daemon-install-runtime-warning.js", async (importOrigina
   ...(await importOriginal<typeof import("../../commands/daemon-install-runtime-warning.js")>()),
   emitNodeRuntimeWarning: mocks.emitNodeRuntimeWarning,
 }));
-const containerFiles = vi.hoisted(() => new Set<string>());
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...actual,
-    existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
-      typeof file === "string" && file.startsWith("/run/.")
-        ? containerFiles.has(file)
-        : actual.existsSync(file),
-  };
-});
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -202,16 +197,17 @@ describe("runNodeDaemonInstall", () => {
   describe("inside a distrobox container", () => {
     beforeEach(() => {
       useLinuxPlatform();
-      containerFiles.add("/run/.containerenv");
-      vi.stubEnv("DISTROBOX_ENTER_PATH", "/usr/bin/distrobox-enter");
-      vi.stubEnv("CONTAINER_ID", "dev-box");
+      setHostUserRuntime("shared");
+      for (const [key, value] of Object.entries(distroboxTestEnv)) {
+        vi.stubEnv(key, value);
+      }
     });
 
     afterEach(() => {
-      containerFiles.clear();
+      setHostUserRuntime("absent");
     });
 
-    it("refuses a new node service before any install work", async () => {
+    it("refuses a new node service before writing it", async () => {
       await runNodeDaemonInstall({});
 
       expect(mocks.runtime.error).toHaveBeenCalledWith(

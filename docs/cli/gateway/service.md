@@ -348,6 +348,26 @@ OPENCLAW_WRAPPER= openclaw gateway install --force
 openclaw gateway restart
 ```
 
+### Install inside distrobox or Toolbx
+
+distrobox boxes created without `--init`, and Toolbx containers, share the host's systemd user manager. Services installed inside one run on the host, so installs there need a wrapper that enters the container and runs the CLI's absolute path:
+
+```bash
+#!/bin/sh
+exec /usr/bin/distrobox-enter -n mybox -- /usr/bin/openclaw "$@"
+```
+
+`toolbox run` drops the service's environment, so a Toolbx wrapper passes on each `OPENCLAW_*` variable:
+
+```bash
+#!/bin/sh
+set -- /usr/bin/openclaw "$@"
+for name in $(env | sed -n 's/^\(OPENCLAW_[A-Z0-9_]*\)=.*/\1/p'); do
+  set -- "$name=$(printenv "$name")" "$@"
+done
+exec /usr/bin/toolbox run --container mybox env "$@"
+```
+
 <AccordionGroup>
   <Accordion title="Command options">
     - `gateway status`: `--url`, `--port`, `--token`, `--password`, `--timeout`, `--no-probe`, `--require-rpc`, `--deep`, `--json`

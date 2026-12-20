@@ -8,6 +8,7 @@ import { resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import type { GatewayService, GatewayServiceInstallArgs } from "../daemon/service-types.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
 import { prepareGatewayServiceInstall } from "./gateway-service-setup.js";
@@ -15,19 +16,13 @@ import { prepareGatewayServiceInstall } from "./gateway-service-setup.js";
 const mocks = vi.hoisted(() => ({
   resolvePreferredBunPath: vi.fn(),
   runGlobalPackageUpdateSteps: vi.fn(),
-  containerFiles: new Set<string>(),
 }));
 
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...actual,
-    existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
-      typeof file === "string" && file.startsWith("/run/.")
-        ? mocks.containerFiles.has(file)
-        : actual.existsSync(file),
-  };
-});
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
 
 // mock-isolation: npm staging is the package updater's own contract and must not run here.
 vi.mock("../infra/package-update-steps.js", () => ({
@@ -197,20 +192,19 @@ describe("Gateway service planned from a disposable npx CLI", () => {
     });
 
   describe("inside a distrobox container", () => {
-    const distrobox = { DISTROBOX_ENTER_PATH: "/usr/bin/distrobox-enter", CONTAINER_ID: "dev-box" };
     let platform: ReturnType<typeof mockProcessPlatform>;
     beforeEach(() => {
       platform = mockProcessPlatform("linux");
-      mocks.containerFiles.add("/run/.containerenv");
+      setHostUserRuntime("shared");
     });
     afterEach(() => {
       platform.mockRestore();
-      mocks.containerFiles.clear();
+      setHostUserRuntime("absent");
     });
 
     it("refuses a new service through install, before staging the copy or calling the service", async () => {
       const gateway = service();
-      const installation = await prepare(gateway, "node", { env: distrobox });
+      const installation = await prepare(gateway, "node", { env: distroboxTestEnv });
 
       await expect(installation.install()).rejects.toThrow(
         'Gateway install blocked: OpenClaw is running inside the distrobox container "dev-box"',
@@ -222,7 +216,7 @@ describe("Gateway service planned from a disposable npx CLI", () => {
     it("reinstalls a service that already exists", async () => {
       const gateway = service();
       const installation = await prepare(gateway, "node", {
-        env: distrobox,
+        env: distroboxTestEnv,
         existingCommand: {
           programArguments: ["/opt/node/bin/node", "/old/openclaw.mjs", "gateway"],
         },

@@ -7,26 +7,21 @@ import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
 
-const { runGlobalPackageUpdateSteps, containerFiles } = vi.hoisted(() => ({
+const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
   runGlobalPackageUpdateSteps: vi.fn(),
-  containerFiles: new Set<string>(),
 }));
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...actual,
-    existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
-      typeof file === "string" && file.startsWith("/run/.")
-        ? containerFiles.has(file)
-        : actual.existsSync(file),
-  };
-});
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
 // mock-isolation: records any durable-copy replacement instead of running npm on the test host.
 vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: no npm prefix probe may spawn on the test host.
@@ -689,16 +684,17 @@ describe("runDaemonInstall inside a distrobox container", () => {
 
   beforeEach(() => {
     mockProcessPlatform("linux");
-    containerFiles.add("/run/.containerenv");
-    vi.stubEnv("DISTROBOX_ENTER_PATH", "/usr/bin/distrobox-enter");
-    vi.stubEnv("CONTAINER_ID", "dev-box");
+    setHostUserRuntime("shared");
+    for (const [key, value] of Object.entries(distroboxTestEnv)) {
+      vi.stubEnv(key, value);
+    }
   });
 
   afterEach(() => {
-    containerFiles.clear();
+    setHostUserRuntime("absent");
   });
 
-  it("refuses a new service before any install work and names the wrapper route", async () => {
+  it("refuses a new service before writing it and names the wrapper route", async () => {
     await runDaemonInstall({ json: true });
 
     expectFailure('OpenClaw is running inside the distrobox container "dev-box"');

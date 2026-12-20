@@ -31,6 +31,8 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveContainerHostServiceBlock } from "../daemon/container-host.js";
+import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
   describeGatewayServiceRestart,
@@ -116,7 +118,10 @@ export type GatewayServiceSetupOutcome =
       status: "ready";
       action: "installed" | "started" | "reused" | "restarted" | "restart-scheduled";
     }
-  | { status: "skipped"; reason: "explicit" | "systemd-unavailable" | "external" }
+  | {
+      status: "skipped";
+      reason: "explicit" | "systemd-unavailable" | "external" | "container-host";
+    }
   | { status: "failed"; error: string };
 
 function buildGatewayRecoveryProjection(params: {
@@ -216,6 +221,30 @@ export async function ensureGatewayServiceForOnboarding(params: {
       ),
       containerWithoutUserSystemd ? t("wizard.finalize.containerRuntimeTitle") : "Systemd",
     );
+  }
+
+  const containerBlock =
+    linuxWithoutUserSystemd || opts.installDaemon === false
+      ? undefined
+      : resolveContainerHostServiceBlock({
+          service: "gateway",
+          wrapperPath: process.env[OPENCLAW_WRAPPER_ENV_KEY],
+        });
+  if (
+    containerBlock &&
+    !(await isGatewayServiceInstalled(resolveGatewayService(), { env: process.env }))
+  ) {
+    await prompter.note(
+      [containerBlock.message, ...containerBlock.hints].join("\n"),
+      t("wizard.finalize.gatewayService"),
+    );
+    return {
+      gateway:
+        opts.installDaemon === true
+          ? { status: "failed", error: containerBlock.message }
+          : { status: "skipped", reason: "container-host" },
+      containerWithoutUserSystemd,
+    };
   }
 
   if (process.platform === "linux" && systemdAvailable && opts.installDaemon !== false) {

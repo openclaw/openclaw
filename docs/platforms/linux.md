@@ -463,12 +463,9 @@ Use `330` to allow the full drain at the cost of slower shutdowns. Run
 
 ### distrobox and Toolbx
 
-These containers share the host's systemd user manager, so their services run on
-the host. `openclaw gateway install` refuses there unless a
-[wrapper](/cli/gateway/service#install-with-a-wrapper) enters the container with
-`distrobox-enter -n <box> -- <openclaw> "$@"` or
-`toolbox run --container <box> <openclaw> "$@"`. `<openclaw>` is the CLI's
-absolute path inside the container.
+distrobox boxes created without `--init`, and Toolbx containers, share the host's
+systemd user manager, so their services run on the host. Install the service
+through a [wrapper that enters the container](/cli/gateway/service#install-inside-distrobox-or-toolbx).
 
 ## Memory pressure and OOM kills
 
