@@ -7,6 +7,7 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
   captureChatHistoryRun,
@@ -43,7 +44,9 @@ import {
   applyChatPendingInputs,
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
+  readChatInputRunIds,
 } from "./chat-pending-inputs.ts";
+import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import {
@@ -86,10 +89,11 @@ export async function hydrateChatHistory(
   sessionKey: string,
   requestAgentId: string | undefined,
   method: "chat.history" | "chat.startup",
-  inputRunIds: string[],
+  requestedRunIds: string[],
   historyKey: (
     cursor: string | undefined,
     history: ReturnType<typeof readChatHistoryState>,
+    runIds: string[],
   ) => string,
   fresh = false,
 ): Promise<ObservedChatHistoryResult | undefined> {
@@ -98,8 +102,14 @@ export async function hydrateChatHistory(
   const read = new AbortController();
   requests.historyRead = read;
   const ownership = beginHistoryRequest(state, client, connectionEpoch, sessionKey, requestAgentId);
+  const recoveryScope = client.recoveryScope;
+  let inputRunIds = requestedRunIds;
   const isCurrent = () =>
-    !read.signal.aborted && state.sessions === sessions && acceptsHistoryResult(state, ownership);
+    !read.signal.aborted &&
+    state.sessions === sessions &&
+    (!recoveryScope ||
+      (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
+    acceptsHistoryResult(state, ownership);
   const captureRun = () => captureChatHistoryRun(state, isCurrent);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
@@ -135,7 +145,7 @@ export async function hydrateChatHistory(
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
     const historyState = readChatHistoryState(state, requestedCursor);
-    const key = historyKey(requestedCursor, historyState);
+    const key = historyKey(requestedCursor, historyState, inputRunIds);
     const load = requests.historyLoad;
     if (load.phase === "in-flight") {
       load.key = key;
@@ -203,6 +213,9 @@ export async function hydrateChatHistory(
     }
     if (!isCurrent()) {
       return undefined;
+    }
+    if (method === "chat.startup" && !inputRunIds.length && requests.initialHistory?.isCurrent()) {
+      inputRunIds = readChatInputRunIds(state);
     }
     const cursor = readChatHistoryCursor(state);
     const receipt = state.chatHistoryCursor;
@@ -338,6 +351,33 @@ export async function hydrateChatHistory(
         response.sessionInfo,
         historyState,
       );
+    const applySessionIdentity = (
+      sessionId: string | null,
+      projection: ReturnType<typeof getChatSessionProjection>,
+    ) => {
+      if (sessionId) {
+        const row = response.sessionInfo;
+        observeReconnectHistoryIdentity(
+          state,
+          sessionId,
+          response.inFlightRun?.runId ?? row?.activeRunIds?.[0] ?? row?.lastRunId,
+          (runId) =>
+            row?.activeRunIds?.includes(runId) ||
+            response.inputReceipts?.some((inputReceipt) => inputReceipt.runId === runId) ||
+            response.pendingInputs?.items.some((input) => input.runId === runId) ||
+            projection.entries.some(
+              ({ identity, pending, message }) =>
+                !pending &&
+                identity?.role === "assistant" &&
+                identity.runId === runId &&
+                !identity.isImported &&
+                (identity.id !== null || identity.sequence !== null) &&
+                hasTerminalRunOutcome(message, runId),
+            ),
+        );
+      }
+      state.currentSessionId = sessionId;
+    };
     const applyInputs = () => {
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
@@ -361,7 +401,10 @@ export async function hydrateChatHistory(
       if (Object.hasOwn(response.sessionInfo, "activeLeafEntryId")) {
         state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;
       }
-      state.currentSessionId = response.sessionInfo.sessionId?.trim() || previousSessionId;
+      applySessionIdentity(
+        response.sessionInfo.sessionId?.trim() || previousSessionId,
+        historyProjection,
+      );
       publishChatSessionProjection(state, {
         ...historyProjection,
         scope: { ...historyProjection.scope, ...readChatSessionProjectionScope(state) },
@@ -454,7 +497,7 @@ export async function hydrateChatHistory(
     }
     state.chatHistoryPagination = reconciledHistory?.pagination ?? nextPagination;
     delete requests.windowReset;
-    state.currentSessionId = nextSessionId;
+    applySessionIdentity(nextSessionId, historyProjection);
     applyInputs();
     commitSnapshot();
     if (

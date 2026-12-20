@@ -611,7 +611,7 @@ it("releases missing-store registrations across distinct stores", async () => {
   expect(observed.rotate).not.toHaveBeenCalled();
 });
 
-it("joins unfinished reads before accepting a sibling eviction", async () => {
+it.each([historyLane, sessionStoreLane])("joins pending $name reads on eviction", async (lane) => {
   const request = input();
   const preparing = createDeferredCore();
   const read = createDeferredCore<unknown>();
@@ -627,11 +627,11 @@ it("joins unfinished reads before accepting a sibling eviction", async () => {
     rotating.resolve();
     return retired.promise;
   });
-  const sibling = request.read();
+  const sibling = request.read(lane);
   let evicting: Promise<boolean> | undefined;
   try {
     await preparing.promise;
-    evicting = request.read();
+    evicting = request.read(lane);
     await Promise.race([
       rotating.promise,
       evicting.then(() => {
