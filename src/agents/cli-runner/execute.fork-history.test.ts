@@ -283,12 +283,13 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   };
   context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
   const load = (
-    rawTranscriptReseedReason: "session-expired" | "auth-unknown",
+    rawTranscriptReseedReason: "session-expired" | "auth-unknown" | "missing-transcript",
     resumeCheckpointId = binding.resumeCheckpointId,
   ) =>
     loadCliSessionPromptContext({
       ...context.params,
-      nativeSessionId: binding.sessionId,
+      nativeSessionId:
+        rawTranscriptReseedReason === "missing-transcript" ? undefined : binding.sessionId,
       cliSessionBinding: { ...binding, resumeCheckpointId },
       rawTranscriptReseedReason,
       allowRawTranscriptReseed: true,
@@ -407,6 +408,26 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       }),
     );
     await retry();
+    expect(execute.mock.lastCall?.[0].args).not.toContain("--resume");
+    expectStoppedImages(execute.mock.lastCall?.[0]);
+    const fresh = await load("missing-transcript");
+    context.reusableCliSession = { mode: "invalidate", invalidatedReason: "missing-transcript" };
+    Object.assign(
+      context,
+      fresh,
+      await prepareCliSessionHistoryInput({
+        messages: fresh.reseedMessages,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
+    context.promptContext = {
+      prependContext: buildCliCurrentPrompt(context.params, context.reusableCliSession, {
+        ...fresh,
+        privateContext: true,
+      }).prependContext,
+    };
+    await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
     expect(execute.mock.lastCall?.[0].args).not.toContain("--resume");
     expectStoppedImages(execute.mock.lastCall?.[0]);
     return;
