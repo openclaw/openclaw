@@ -1182,7 +1182,16 @@ async function processQueuedRecovery(
     }
   }
   if (admission.status !== "allowed") {
-    const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
+    // Claiming a blind retry clears the previous send marker. Only an
+    // untouched delivery can be rejected here without reconciliation.
+    const settled = await settleQueuedFailure(
+      {
+        ...opts,
+        error: admission.reason,
+        ...(!needsReconciliation && attemptCount === 0 ? { rejectionError: admission.reason } : {}),
+      },
+      stateContext,
+    );
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;
     if (settled === "already-gone") {
       log.info(

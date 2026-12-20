@@ -19,6 +19,7 @@ import {
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import { computeBackoffMs } from "../delivery-recovery.shared.js";
+import { drainSystemEvents } from "../system-events.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
@@ -353,7 +354,18 @@ describe("delivery-queue recovery", () => {
     await enqueueOnce(operationId, delivery);
     return scope;
   }
-  async function pendingFinal(deliveryId: string, withWriterAuthority = false) {
+  async function pendingFinal(
+    deliveryId: string,
+    {
+      withWriterAuthority,
+      ...queue
+    }: {
+      withWriterAuthority?: boolean;
+      threadId?: string;
+      maxRetries?: number;
+      retryAmbiguousFinalText?: true;
+    } = {},
+  ) {
     const sessionKey = "agent:main:demo-channel-a:direct:pending-final";
     const storePath = path.join(tmpDir(), "pending-final-sessions.json");
     const lifecycleRevision = "pending-final-recovery-revision";
@@ -364,7 +376,7 @@ describe("delivery-queue recovery", () => {
       deliveryId,
       sessionKey,
       {
-        context: { channel: "demo-channel-a", to: "+1" },
+        context: { channel: "demo-channel-a", to: "+1", threadId: queue.threadId },
         text,
         now: Date.now(),
       },
@@ -393,6 +405,7 @@ describe("delivery-queue recovery", () => {
     );
     await enqueueOnce(deliveryId, {
       maxRetries: 1,
+      ...queue,
       payloads: [{ text }],
       deliveryCompletion: completion,
     });
@@ -506,7 +519,7 @@ describe("delivery-queue recovery", () => {
     "rejects a recovered pending final with a stale writer at %s",
     async (transportBoundary) => {
       const deliveryId = `pending-final-stale-recovery-${transportBoundary}`;
-      const { completion } = await pendingFinal(deliveryId, true);
+      const { completion } = await pendingFinal(deliveryId, { withWriterAuthority: true });
       const platformSend = vi.fn();
       deliver = vi.fn(async (params: SendParams) => {
         if (transportBoundary === "afterHandoff") {
@@ -553,7 +566,7 @@ describe("delivery-queue recovery", () => {
   }
   it("leaves a prepared pending final untouched until replay", async () => {
     const id = "pending-final-prepared";
-    const { completion } = await pendingFinal(id, true);
+    const { completion } = await pendingFinal(id, { withWriterAuthority: true });
     const scope = finalSessionScope(completion);
     const saved = loadSessionEntry(scope);
     const deadline = Date.now() + computeBackoffMs(1);
@@ -585,7 +598,7 @@ describe("delivery-queue recovery", () => {
     "acks a %s pending final during backoff without replay",
     async (state) => {
       const id = `pending-final-${state}`;
-      const { completion } = await pendingFinal(id, true);
+      const { completion } = await pendingFinal(id, { withWriterAuthority: true });
       await expect(
         deliveryCompletion.settlePendingFinalDelivery(completion, state, ["prepared"], {
           stateDir: tmpDir(),
@@ -741,6 +754,81 @@ describe("delivery-queue recovery", () => {
       await closeStateDatabaseForTest();
       expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
       expect(auditEvents).toHaveLength(1);
+    },
+  );
+  it.each(["queued", "first claim", "blind retry"])(
+    "reports a blocked thread final only when no send could have started (%s)",
+    async (phase) => {
+      const id = "pending-final-thread";
+      const { completion } = await pendingFinal(id, {
+        threadId: "007",
+        maxRetries: 2,
+        retryAmbiguousFinalText: true,
+      });
+      if (phase !== "queued") {
+        const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+        assert(claim);
+        if (phase === "blind retry") {
+          await reserveDeliveryAttempt(id, 2, tmpDir(), claim);
+          await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claim);
+          const started = readQueuedEntry(tmpDir(), id);
+          assert(typeof started.platformSendStartedAt === "number");
+          const replay = await claimDeliveryPlatformSendAttempt(
+            id,
+            tmpDir(),
+            started.platformSendStartedAt,
+            claim,
+            undefined,
+            true,
+          );
+          assert(replay);
+        }
+        setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: Date.now() - 1 });
+        await expectPending({
+          recoveryState: "producer_claimed",
+          attemptCount: phase === "blind retry" ? 1 : 0,
+        });
+      }
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads: true },
+        threading: { acceptsThreadId: false },
+      });
+      await closeStateDatabaseForTest();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+      await closeConversationAgentDatabases();
+      await closeStateDatabaseForTest();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      expect(deliver).not.toHaveBeenCalled();
+      const ambiguous = phase === "blind retry";
+      expect(
+        loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
+      ).toEqual([{ id, state: ambiguous ? "unknown" : "suppressed" }]);
+      expect(drainSystemEvents(completion.sessionKey)).toEqual(
+        ambiguous
+          ? []
+          : [expect.stringContaining("Channel demo-channel-a does not support thread delivery")],
+      );
+    },
+  );
+  it.each([false, true])(
+    "settles a blocked conversation operation using its send evidence (started=%s)",
+    async (started) => {
+      const id = "operation-admission-refused";
+      const scope = await conversation(id);
+      if (started) {
+        await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
+      }
+      const reason = "route no longer available";
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: { admitDeferredDelivery: () => ({ status: "permanent_rejection", reason }) },
+      });
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+      await closeConversationAgentDatabases();
+      expect(await getConversationDeliveryOperation(scope, id)).toMatchObject(
+        started ? { status: "unknown" } : { status: "rejected", rejectionError: reason },
+      );
+      expect(deliver).not.toHaveBeenCalled();
     },
   );
   it.each([true, false])(

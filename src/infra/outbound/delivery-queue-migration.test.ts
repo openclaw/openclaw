@@ -467,16 +467,17 @@ describe("outbound prepared queue migration", () => {
 
   it("settles a reconciled-sent legacy row without rerunning modifiers or provider I/O", async () => {
     const id = "legacy-already-sent";
+    const source = {
+      ...legacyEntry(id, "pre-policy"),
+      accountId: "work",
+      threadId: "007",
+      recoveryState: "unknown_after_send",
+      platformSendAttemptId: "attempt-sent",
+      platformSendStartedAt: 200,
+    } satisfies LegacyQueuedDelivery;
     seedDeliveryQueueEntry({
       queueName: LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
-      entry: {
-        ...legacyEntry(id, "pre-policy"),
-        accountId: "work",
-        threadId: "007",
-        recoveryState: "unknown_after_send",
-        platformSendAttemptId: "attempt-sent",
-        platformSendStartedAt: 200,
-      },
+      entry: source,
       stateDir: tmpDir(),
     });
     const receipt = createMessageReceiptFromOutboundResults({
