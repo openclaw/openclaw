@@ -45,6 +45,11 @@ function send(state, message) {
   }
 }
 
+function flushBatch(state) {
+  process.stdout.write(state.batch.join(""));
+  state.batch = undefined;
+}
+
 function notify(state, method, params) {
   const eventId = ++state.events;
   const frame = { jsonrpc: "2.0", method, params: { eventId, ...params } };
@@ -360,17 +365,19 @@ async function handle(state, message) {
       reply({ turn: { id: turnId, status: "in_progress" } });
       void runTurn(state, params.sessionId, turnId, text);
       if (state.batch) {
-        process.stdout.write(state.batch.join(""));
-        state.batch = undefined;
+        flushBatch(state);
       }
       return;
     }
     case "turn/steer":
       state.turn?.steers.push(params.message.map((part) => part.text).join(""));
+      state.batch = [];
       reply({ accepted: true });
       if (state.turn.steers.length >= (state.requiredSteers ?? 1)) {
         state.release?.();
       }
+      await Promise.resolve();
+      flushBatch(state);
       return;
     case "session/stop": {
       if (state.ignoreStop) {

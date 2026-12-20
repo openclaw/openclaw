@@ -243,17 +243,6 @@ type VibeServerOptions = {
   env: NodeJS.ProcessEnv;
 };
 
-function lines(receive: (line: string) => void) {
-  let tail = "";
-  return (chunk: string) => {
-    const parts = (tail + chunk).split("\n");
-    tail = parts.pop() ?? "";
-    for (const part of parts) {
-      receive(part);
-    }
-  };
-}
-
 type RecoverStop = (channel: Channel) => Promise<void>;
 
 export type VibeConnection = {
@@ -320,7 +309,16 @@ class VibeProcess {
     private readonly retire: () => void,
     private readonly warn?: (message: string) => void,
   ) {
-    child.onStdout(lines((line) => this.receive(line)));
+    let tail = "";
+    let delivery = Promise.resolve();
+    child.onStdout((chunk) => {
+      const lines = (tail + chunk).split("\n");
+      tail = lines.pop() ?? "";
+      for (const line of lines) {
+        delivery = delivery.then(() => this.receive(line));
+      }
+      delivery = delivery.catch((error) => this.stop(error));
+    });
     child.onStderr(() => {});
     child.onError((error) => this.stop(error));
     child.onExit((code, signal) =>
