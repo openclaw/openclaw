@@ -4,7 +4,7 @@ import type { ChatAccountSelection } from "../../../packages/gateway-protocol/sr
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
-import type { GatewayTurnModel } from "../session-utils-model-selection.js";
+import type { GatewayTurnModel } from "../session-turn-model.types.js";
 
 export const chatMetadataSessionFields = [
   "sessionId",

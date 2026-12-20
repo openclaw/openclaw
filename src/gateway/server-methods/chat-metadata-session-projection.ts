@@ -11,6 +11,7 @@ import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model
 import {
   allowsStoredModelOverride,
   createModelVisibilityPolicy,
+  needsSelectionCatalog,
 } from "../../agents/model-visibility-policy.js";
 import { createModelCatalogIdentityKeyResolver } from "../../agents/openai-model-routes.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
@@ -212,6 +213,7 @@ export function previewSessionCatalogEntry(
   entry: ChatMetadataSessionEntry | undefined,
   cfg: OpenClawConfig,
   agentId: string,
+  catalog: ModelCatalogSnapshot,
 ) {
   if (
     !entry?.authProfileOverride ||
@@ -238,7 +240,11 @@ export function previewSessionCatalogEntry(
     allowManifestNormalization: true,
     allowPluginNormalization: false,
   });
-  if (allowsStoredModelOverride(visibility, stored, entry)) {
+  if (
+    !primary ||
+    (catalog.authoritative === false && needsSelectionCatalog(visibility, primary)) ||
+    allowsStoredModelOverride(visibility, stored, entry)
+  ) {
     return entry;
   }
   const preview = { ...entry };

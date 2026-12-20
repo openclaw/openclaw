@@ -349,7 +349,12 @@ export function materializeSessionRow(
 
   const row: GatewaySessionRow = {
     key,
-    sessionModelRevision: sessionModelRevision(entry, undefined, input.preparedRuntimeOwnership),
+    sessionModelRevision: sessionModelRevision(
+      entry,
+      undefined,
+      input.preparedRuntimeOwnership,
+      input.selectedModel,
+    ),
     ...definedSessionRowField("swarm", input.includeSwarmSummary ? input.swarm : undefined),
     ...definedSessionRowField("visibility", entry ? (entry.visibility ?? "shared") : undefined),
     ...definedSessionRowField("incognito", entry?.incognito),

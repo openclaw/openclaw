@@ -510,6 +510,62 @@ it.each([false, true])(
   },
 );
 
+it.each(["denied", "inherited", "default"] as const)(
+  "refreshes an inherited catalog after a parent switch (%s child)",
+  async (kind, f) => {
+    const cfg: OpenClawConfig = f.config;
+    cfg.agents = {
+      ...cfg.agents,
+      defaults: {
+        ...cfg.agents?.defaults,
+        model: "openai/voice",
+        modelPolicy: { allow: ["openai/voice", "openai/plain"] },
+      },
+    };
+    await f.state.writeConfig(cfg);
+    const parentSessionKey = "agent:main:parent";
+    const sessionKey = "agent:main:repository-child";
+    const setParent = (modelOverride: string) =>
+      f.saveSession(parentSessionKey, {
+        modelOverride,
+        providerOverride: "openai",
+        modelOverrideSource: "user",
+      });
+    await setParent("plain");
+    const child = await f.saveSession(sessionKey, {
+      parentSessionKey,
+      ...(kind === "denied"
+        ? { providerOverride: "openai", modelOverride: "old", modelOverrideSource: "user" }
+        : kind === "default"
+          ? { modelOverrideSource: "default" }
+          : {}),
+    });
+    const original = loadSessionEntry(child);
+    const turns: string[] = [];
+    f.context.readPreparedModelsList = async ({ readScope }) => {
+      turns.push(readScope?.turnModel?.model ?? "none");
+      return {
+        models: [
+          { id: "plain", name: "Plain", provider: "openai" },
+          { id: "voice", name: "Voice", provider: "openai", input: ["text", "audio"] },
+        ],
+      };
+    };
+    const read = async () => {
+      const reply = await f.request({ sessionKey, view: "configured" });
+      const result = asNullableRecord(reply.mock.calls[0]?.[1]);
+      expect(result?.sessionModelRevision).toEqual(expect.any(String));
+      return result?.sessionModelRevision;
+    };
+    const before = await read();
+    await setParent("voice");
+    const after = await read();
+    expect.soft(turns).toEqual([kind === "default" ? "voice" : "plain", "voice"]);
+    expect(before === after).toBe(kind === "default");
+    expect(loadSessionEntry(child)).toEqual(original);
+  },
+);
+
 it("shares native selection revisions with rows without borrowing host auth", async (f) => {
   clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
   const sessionKey = "agent:main:harness:catalog-native:saved";

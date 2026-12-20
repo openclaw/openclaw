@@ -129,10 +129,6 @@ export async function prepareModelsListResult({
   const initialConfig =
     source.kind === "published" ? source.owner.config : source.context.getRuntimeConfig();
   const initialAgentId = resolveAmbientOwnerAgentId(initialConfig, params.agentId);
-  const sessionEntry: ChatMetadataSessionEntry | undefined = draft
-    ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
-    : previewSessionCatalogEntry(scope?.sessionEntry, initialConfig, initialAgentId);
-  const profiles = resolveSessionCatalogProfiles(sessionEntry, initialConfig, initialAgentId);
   const view = params.params.view ?? "default";
   const refresh = params.params.refresh === true;
   const preloadedCatalog =
@@ -176,6 +172,10 @@ export async function prepareModelsListResult({
   const sourceOwner = publishedOwner ?? ownerSnapshot;
   const cfg = captureRuntimeConfig(sourceOwner?.config ?? initialConfig);
   const agentId = sourceOwner?.agentId ?? initialAgentId;
+  const sessionEntry: ChatMetadataSessionEntry | undefined = draft
+    ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
+    : previewSessionCatalogEntry(scope?.sessionEntry, initialConfig, initialAgentId, snapshot);
+  const profiles = resolveSessionCatalogProfiles(sessionEntry, initialConfig, initialAgentId);
   const workspaceDir =
     sourceOwner?.workspaceDir ??
     resolveAgentWorkspaceDir(cfg, agentId) ??
@@ -333,7 +333,7 @@ export async function prepareModelsListResult({
         : await withCurrentReadAuthority(authority, () =>
             prepareChatAccountSelection({
               authStore: projector.authStore,
-              sessionEntry,
+              sessionEntry: draft ? sessionEntry : scope?.sessionEntry,
               requesterProfileId:
                 draft?.owner ?? scope?.requesterProfileId ?? params.requesterProfileId,
             }),

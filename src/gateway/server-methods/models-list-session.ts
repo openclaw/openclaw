@@ -65,6 +65,7 @@ export async function prepareSessionModelsList({
                     scope.sessionEntry,
                     scope.workerInference,
                     runtimeOwnership ?? null,
+                    scope.turnModel,
                   ),
                 }
               : {}),

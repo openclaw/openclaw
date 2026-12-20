@@ -5,11 +5,13 @@ import {
   chatMetadataSessionFields,
   type ChatMetadataSessionEntry,
 } from "./server-methods/chat-metadata-contract.js";
+import type { GatewayTurnModel } from "./session-turn-model.types.js";
 
 export function sessionModelRevision(
   entry: ChatMetadataSessionEntry | undefined,
   workerInference?: "worker",
   runtimeOwnership?: AgentHarnessSessionRuntimeOwnership | null,
+  turnModel?: GatewayTurnModel,
 ): string | undefined {
   // Native bindings live outside the row; only their owner can certify an unchanged selection.
   if (resolveSessionPinnedHarnessId(entry) && runtimeOwnership === undefined) {
@@ -23,6 +25,7 @@ export function sessionModelRevision(
         runtimeOwnership?.auth,
         runtimeOwnership?.modelRef?.provider,
         runtimeOwnership?.modelRef?.model,
+        ...(turnModel?.inherited ? [turnModel.provider, turnModel.model] : []),
       ]),
     )
     .digest("base64url");

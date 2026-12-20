@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -413,12 +414,30 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       () => binding.observation,
       true,
     );
+    let previousParent: GatewaySessionRow | null | undefined;
     this.parentSessionObservation = binding;
     binding.observation = sessions.observeRow(
       { key, agentId },
-      (_row, notification) => {
+      (row, notification) => {
         if (!current()) {
           return;
+        }
+        const prior = previousParent;
+        previousParent = row;
+        if (
+          prior &&
+          selected.row?.modelOverrideSource === "inherited" &&
+          (prior.modelProvider !== row?.modelProvider ||
+            prior.model !== row?.model ||
+            prior.sessionModelRevision !== row?.sessionModelRevision)
+        ) {
+          invalidateChatMetadataStore(
+            client,
+            { sessionKey: state.sessionKey, agentId: resolveChatAgentId(state) ?? undefined },
+            undefined,
+            "refresh",
+            { commandsChanged: false, refreshSessionFacts: true },
+          );
         }
         this.cacheSessionState();
         this.publishParentRow?.();
@@ -439,6 +458,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         },
       },
     );
+    previousParent = binding.observation.row;
     if (!current()) {
       binding.observation.dispose();
     } else {

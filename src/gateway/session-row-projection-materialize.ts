@@ -421,6 +421,9 @@ export function readResidentSessionRow(
     target: row,
     entry: row.entry,
     preparedRuntimeOwnership: databaseFacts.runtimeOwnership,
+    inheritedModel: materialized.source.selectedModel?.inherited
+      ? materialized.source.selectedModel
+      : undefined,
     context: params.gatewayContext,
     physicalPaths: params.physicalPaths,
     placementFactsReader: params.placementFactsReader,

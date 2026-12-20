@@ -33,6 +33,7 @@ import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-de
 import {
   allowsStoredModelOverride,
   createModelVisibilityPolicy,
+  needsSelectionCatalog,
   type ModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
 import { OPENAI_PROVIDER_ID } from "../../agents/openai-routing.js";
@@ -229,16 +230,16 @@ export async function createModelSelectionState(params: {
   const hasConfiguredModels =
     Object.keys(agentCfg?.models ?? {}).length > 0 ||
     Object.keys(agentEntry?.models ?? {}).length > 0;
-  const defaultModelVisibleByWildcard =
-    defaultModel !== undefined &&
-    visibilityPolicy.allowsByWildcard({ provider: defaultProvider, model: defaultModel });
   const configuredModelCatalog = mergePreparedConfiguredCatalog({
     configured: [...visibilityPolicy.configuredCatalog],
     prepared: params.preparedModelCatalog?.entries,
   });
   const needsModelCatalog =
     params.hasModelDirective ||
-    (hasAllowlist && visibilityPolicy.hasProviderWildcards && !defaultModelVisibleByWildcard);
+    needsSelectionCatalog(
+      visibilityPolicy,
+      defaultModel === undefined ? undefined : { provider: defaultProvider, model: defaultModel },
+    );
 
   let allowedModelKeys = new Set<string>();
   let allowedModelCatalog: ModelCatalog = configuredModelCatalog;

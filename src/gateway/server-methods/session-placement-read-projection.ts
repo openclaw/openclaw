@@ -34,6 +34,7 @@ export function readSessionRowFacts(params: {
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
   entry: SessionEntry;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
+  inheritedModel?: Parameters<typeof sessionModelRevision>[3];
   physicalPaths?: SessionRuntimeScope["physicalPaths"];
   context?: {
     resolveGatewayContext?: GatewayContextResolver;
@@ -115,6 +116,7 @@ export function readSessionRowFacts(params: {
         entry,
         identity?.inference,
         preparedRuntimeOwnership,
+        params.inheritedModel,
       ),
       failedRecoveryAction,
       retryOnSend,
@@ -157,6 +159,8 @@ export function readSessionRowFacts(params: {
     matches(next: Omit<Parameters<typeof readSessionRowFacts>[0], "cfg">) {
       return (
         entry === next.entry &&
+        params.inheritedModel?.provider === next.inheritedModel?.provider &&
+        params.inheritedModel?.model === next.inheritedModel?.model &&
         key === next.target.key &&
         agentId === next.target.agentId &&
         storeTarget.storePath === next.target.storeTarget.storePath &&

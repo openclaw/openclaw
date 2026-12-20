@@ -54,6 +54,17 @@ export function createModelVisibilityPolicy(
   });
 }
 
+export function needsSelectionCatalog(
+  visibility: ModelVisibilityPolicy,
+  primary: ModelRef | undefined,
+) {
+  return (
+    !visibility.allowAny &&
+    visibility.hasProviderWildcards &&
+    (!primary || !visibility.allowsByWildcard(primary))
+  );
+}
+
 export function allowsStoredModelOverride(
   visibility: ModelVisibilityPolicy,
   model: ModelRef,

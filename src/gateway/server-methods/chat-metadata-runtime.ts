@@ -534,9 +534,6 @@ export function createGatewayChatMetadataRuntime(params: {
         assertCurrent?.();
       },
     };
-    const sessionEntry: ChatMetadataSessionEntry | undefined = draft
-      ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
-      : previewSessionCatalogEntry(readParams.sessionEntry, params.getConfig(), readParams.agentId);
     return await readCurrent<ChatMetadataResult>(readParams.agentId, async (generation) => {
       const agentId = normalizeAgentId(readParams.agentId);
       const agent = await prepareAgent(generation, agentId);
@@ -562,6 +559,14 @@ export function createGatewayChatMetadataRuntime(params: {
           },
         };
       }
+      const sessionEntry: ChatMetadataSessionEntry | undefined = draft
+        ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
+        : previewSessionCatalogEntry(
+            readParams.sessionEntry,
+            agent.owner.config,
+            agentId,
+            agent.modelCatalog,
+          );
       const projection = await withCurrentReadAuthority(authority, () =>
         projectAgent(
           generation,
@@ -576,7 +581,7 @@ export function createGatewayChatMetadataRuntime(params: {
       const readAccountSelection = await withCurrentReadAuthority(authority, () =>
         prepareChatAccountSelection({
           authStore: agent.authStore,
-          sessionEntry,
+          sessionEntry: draft ? sessionEntry : readParams.sessionEntry,
           requesterProfileId: draft?.owner ?? readParams.requesterProfileId,
         }),
       );
@@ -614,13 +619,6 @@ export function createGatewayChatMetadataRuntime(params: {
     readParams: ChatStartupProjectionReadParams,
   ): Promise<ChatStartupProjectionResult | undefined> => {
     assertAgentDatabaseReadAdmitted(readParams.agentId);
-    const config = params.getConfig();
-    const profiles = resolveSessionCatalogProfiles(
-      previewSessionCatalogEntry(readParams.sessionEntry, config, readParams.agentId),
-      config,
-      readParams.agentId,
-    );
-    const hasSessionContext = hasSessionCatalogContext(profiles);
     const assemble = (
       agent: PreparedAgentMetadata,
       catalogs?: Pick<ChatStartupProjectionResult, "sessionModelCatalog" | "defaultModelCatalog">,
@@ -645,6 +643,17 @@ export function createGatewayChatMetadataRuntime(params: {
       return undefined;
     }
     const agentId = normalizeAgentId(readParams.agentId);
+    const catalog = generation.facts.agents.find((fact) => fact.agentId === agentId)?.modelCatalog;
+    if (!catalog) {
+      return undefined;
+    }
+    const config = params.getConfig();
+    const profiles = resolveSessionCatalogProfiles(
+      previewSessionCatalogEntry(readParams.sessionEntry, config, agentId, catalog),
+      config,
+      readParams.agentId,
+    );
+    const hasSessionContext = hasSessionCatalogContext(profiles);
     let agent = generation.agentsById.get(agentId)?.ready;
     if (readParams.readPolicy !== "ready" && hasSessionContext) {
       agent = await prepareAgent(generation, agentId);

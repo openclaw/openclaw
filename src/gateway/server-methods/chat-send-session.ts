@@ -42,7 +42,7 @@ import {
   resolveRequestedSessionAgentId,
 } from "../session-request-agent.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
-import type { GatewayTurnModel } from "../session-utils-model-selection.js";
+import type { GatewayTurnModel } from "../session-turn-model.types.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import {
   withGatewaySessionEntry,

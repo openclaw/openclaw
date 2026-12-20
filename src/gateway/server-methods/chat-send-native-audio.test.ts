@@ -444,6 +444,8 @@ it.each([
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "denied" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "stale" },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "degraded" },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "restored" },
 ])(
   "checks the selected Gemini account for a retained recording on $id (plan: $plan, pin key: $pinKey, reset: $reset)",
   async ({ id, plan, pinKey, accepted, reset }) => {
@@ -465,7 +467,9 @@ it.each([
           providers: { google: { api: model.api, baseUrl: model.baseUrl, models: [] } },
         };
       }
+      const wildcard = reset === "degraded" || reset === "restored";
       const context = createModelsListTestContext({
+        catalogDiagnostics: { authoritative: reset !== "degraded" },
         cfg,
         catalog: [model],
         catalogComplete: true,
@@ -490,7 +494,7 @@ it.each([
           defaults: {
             ...cfg.agents?.defaults,
             model: `google/${id}`,
-            modelPolicy: { allow: [`google/${id}`] },
+            modelPolicy: { allow: wildcard ? [`google/${id}`, "other/*"] : [`google/${id}`] },
           },
         };
       }
@@ -508,16 +512,21 @@ it.each([
         agentId: "main",
         entry,
       });
-      if (reset === "denied") {
+      if (reset === "denied" || wildcard) {
         const copy = { ...entry };
         const reply = await createInitialState(cfg, "google", id, {
           model: entry.modelOverride,
+          preparedModelCatalog: {
+            entries: [model],
+            routeVariants: [model],
+            authoritative: reset !== "degraded",
+          },
           sessionEntry: copy,
           sessionStore: { [params.sessionKey]: copy },
           sessionKey: params.sessionKey,
         });
         expect(reply.model).toBe(id);
-        expect(copy.authProfileOverride).toBeUndefined();
+        expect(copy.authProfileOverride).toBe(reset === "degraded" ? "google:key" : undefined);
       }
       const { result, respond } = await prepareAttachmentFixture({
         params,

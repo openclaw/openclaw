@@ -15,9 +15,10 @@ import {
   resolveStoredSessionKeyForAgentStore,
   selectStoredSessionLineage,
 } from "./session-store-key.js";
+import type { GatewayTurnModel } from "./session-turn-model.types.js";
 import {
   resolveSessionSelectedModelRef,
-  type GatewayTurnModel,
+  previewParentPolicy,
 } from "./session-utils-model-selection.js";
 import type { GatewaySessionStoreDiscoveryCache } from "./session-utils-store-candidates.js";
 import { resolveGatewaySessionStoreTargetWithStoreAsync } from "./session-utils-store-lookup.js";
@@ -52,14 +53,7 @@ export async function prepareGatewaySessionEntryReader(params: {
   store: Record<string, SessionEntry>;
   readSource?: SessionEntryReadSource;
 }): Promise<(key: string) => SessionEntry | undefined> {
-  if (
-    params.entry?.modelOverrideSource === "default" ||
-    resolveDirectStoredModelOverride({
-      sessionEntry: params.entry,
-      defaultProvider:
-        resolveSessionConfiguredDefault(params.cfg, params.agentId)?.provider ?? DEFAULT_PROVIDER,
-    })
-  ) {
+  if (params.entry?.modelOverrideSource === "default" || params.entry?.modelSelectionLocked) {
     return (key) => params.store[key];
   }
   const explicitParent = params.entry?.parentSessionKey?.trim();
@@ -67,6 +61,19 @@ export async function prepareGatewaySessionEntryReader(params: {
     explicitParent && explicitParent !== params.sessionKey
       ? explicitParent
       : resolveSessionParentSessionKey(params.sessionKey);
+  if (parentKey && params.entry && !params.store[parentKey]) {
+    const configured = resolveSessionConfiguredDefault(params.cfg, params.agentId);
+    const direct = resolveDirectStoredModelOverride({
+      sessionEntry: params.entry,
+      defaultProvider: configured?.provider ?? DEFAULT_PROVIDER,
+    });
+    if (
+      direct &&
+      !previewParentPolicy(params.cfg, params.agentId, params.entry, configured, direct)
+    ) {
+      return (key) => params.store[key];
+    }
+  }
   const prepared = new Map<string, SessionEntry | undefined>();
   if (parentKey && parentKey !== params.sessionKey && !params.store[parentKey]) {
     if (parentKey === "global" || parentKey === "unknown") {
@@ -140,6 +147,7 @@ export async function resolveGatewaySessionTurnModelRef(params: {
     selected && {
       provider: selected.provider,
       model: selected.model,
+      ...(selected.inherited ? { inherited: true as const } : {}),
       ...(selected.channelSelection ? { channelSelection: selected.channelSelection } : {}),
     }
   );

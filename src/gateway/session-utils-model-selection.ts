@@ -12,6 +12,7 @@ import {
 } from "../agents/model-visibility-policy.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { hasLegacyAutoFallbackWithoutOrigin } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -21,16 +22,11 @@ import {
   type StoredModelOverride,
 } from "../sessions/stored-model-overrides.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
+import type { GatewayTurnModel } from "./session-turn-model.types.js";
 import type {
   GatewaySessionModelSource,
   SessionListRowContext,
 } from "./session-utils-contracts.js";
-
-export type GatewayTurnModel = {
-  provider: string;
-  model: string;
-  channelSelection?: "primary" | "replacement";
-};
 
 function resolveSessionChannelModelRef(
   params: {
@@ -68,6 +64,38 @@ function resolveSessionChannelModelRef(
     : undefined;
 }
 
+export function previewParentPolicy(
+  cfg: OpenClawConfig,
+  agentId: string,
+  entry: SessionEntry,
+  primary: ReturnType<typeof resolveSessionConfiguredDefault>,
+  stored: StoredModelOverride,
+) {
+  if (!primary || entry.modelSelectionLocked || entry.modelOverrideSource === "default") {
+    return undefined;
+  }
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    catalog: [],
+    defaultProvider: primary.provider,
+    defaultModel: primary,
+    allowPluginNormalization: false,
+    allowManifestNormalization: true,
+  });
+  if (
+    !hasLegacyAutoFallbackWithoutOrigin(entry) &&
+    allowsStoredModelOverride(
+      visibility,
+      { provider: stored.provider ?? primary.provider, model: stored.model },
+      entry,
+    )
+  ) {
+    return undefined;
+  }
+  return visibility;
+}
+
 export function resolveSessionSelectedModelRef(
   params: {
     cfg: OpenClawConfig;
@@ -100,7 +128,7 @@ export function resolveSessionSelectedModelRef(
     manifestPlugins: params.manifestPlugins,
     configuredDefaultModelByAgent: params.rowContext?.configuredDefaultModelByAgent,
   });
-  const storedOverride = resolveStoredModelOverrideCore({
+  const lookup = {
     loadSessionEntry: params.source.readSourceEntry,
     sessionEntry: params.source.entry,
     sessionKey: params.sessionKey,
@@ -108,7 +136,32 @@ export function resolveSessionSelectedModelRef(
     defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,
-  });
+  };
+  const storedOverride = resolveStoredModelOverrideCore(lookup);
+  const entry = params.source.entry;
+  if (
+    storedOverride?.source === "session" &&
+    entry &&
+    (entry.parentSessionKey || resolveSessionParentSessionKey(params.sessionKey))
+  ) {
+    const policy = previewParentPolicy(
+      params.cfg,
+      params.agentId,
+      entry,
+      configuredDefault,
+      storedOverride,
+    );
+    const parent = policy && resolveStoredModelOverrideCore({ ...lookup, sessionEntry: undefined });
+    if (parent && policy) {
+      const inherited = {
+        provider: parent.provider ?? lookup.defaultProvider,
+        model: parent.model,
+      };
+      if (policy.allows(inherited)) {
+        return { ...inherited, storedOverrideSource: "parent", inherited: true };
+      }
+    }
+  }
   const staleAutomatic =
     storedOverride?.source === "session" &&
     !isModelSelectionLocked(params.source.entry) &&
@@ -132,6 +185,7 @@ export function resolveSessionSelectedModelRef(
     provider: storedOverride.provider ?? defaultProvider,
     model: storedOverride.model,
     storedOverrideSource: storedOverride.source,
+    ...(storedOverride.source === "parent" ? { inherited: true as const } : {}),
   };
   if (channelModel) {
     const visibility = createModelVisibilityPolicy({
