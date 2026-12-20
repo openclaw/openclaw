@@ -1,7 +1,6 @@
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { extractThinkingCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
@@ -16,6 +15,7 @@ import {
 } from "../chat-assistant-reply.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
 import { hasForwardedSource } from "../chat-turn-boundary.ts";
+import { steerTargetRunId } from "../stream-causal-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import {
   resolveFileLinkOwnerOptions,
@@ -46,9 +46,9 @@ export function userMessageDelivery(
   const pendingSteer = lookup?.(message);
   const pendingSend = readPendingSendStatus(message);
   const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
-  const sendId =
-    sending && activeRunId ? readChatThreadMessageIdentity(message)?.sendId : undefined;
-  const pendingDelivery = Boolean(pendingSteer || (sendId && sendId !== activeRunId));
+  const pendingDelivery = Boolean(
+    pendingSteer || (sending && activeRunId && steerTargetRunId(message) === activeRunId),
+  );
   return { pendingSteer, pendingSend, pendingDelivery };
 }
 

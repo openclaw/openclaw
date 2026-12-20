@@ -8,6 +8,7 @@ import {
 } from "./chat-pending-input-display.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
+import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import {
   buildMessageItems,
   hasRenderableNormalizedMessage,
@@ -33,11 +34,12 @@ type InputBlock = {
 
 export type ChatInputOrderState = { keys: string[]; targets?: Map<string, string> };
 
-export type ChatInputPlacementProps = PendingInputDisplayOptions & {
-  queue?: ChatQueueItem[];
-  initialTurnId?: string;
-  pendingInputs?: ChatPendingInputsPage["items"];
-};
+export type ChatInputPlacementProps = PendingInputDisplayOptions &
+  Pick<ChatThreadDisplayProps, "runId" | "soleActiveRunId"> & {
+    queue?: ChatQueueItem[];
+    initialTurnId?: string;
+    pendingInputs?: ChatPendingInputsPage["items"];
+  };
 
 export function placeChatInputs(
   items: ChatItem[],
@@ -173,15 +175,20 @@ export function placeChatInputs(
     );
     block.beforeKey = followingChatInput(key, block.targetRunId);
   }
+  const activeRunId = props.runId ?? props.soleActiveRunId;
   for (const queued of queue) {
     if (!shouldRenderQueuedSendInThread(queued)) {
       continue;
     }
+    const canSteer =
+      queued.queueMode === "steer" ||
+      (!queued.queueMode &&
+        !queued.intent &&
+        !queued.offlineTarget &&
+        (queued.sendAttempts ?? 0) <= 1);
     const message = queuedSendThreadMessage(
       queued,
-      queued.queueMode === "steer" && currentRunId && currentRunId !== queued.sendRunId
-        ? currentRunId
-        : undefined,
+      canSteer && activeRunId && activeRunId !== queued.sendRunId ? activeRunId : undefined,
     );
     if (!message) {
       continue;

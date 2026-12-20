@@ -161,6 +161,28 @@ describe("chat transcript entry lifecycle", () => {
     expect(live.childElementCount).toBe(0);
   });
 
+  it("keeps an unacknowledged opener bright when it replays during a later run", async () => {
+    const view = await setupEntryTranscript();
+    const opener = { ...pendingSend("Original turn"), sendAttempts: 1 };
+    view.set({ queue: [opener] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    view.set({ queue: [{ ...opener, sendState: "waiting-reconnect" }] });
+    view.startReply("another-client", "A later turn.");
+    view.set({ queue: [{ ...opener, sendAttempts: 2 }] });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
+  });
+
+  it("keeps a retried explicit correction dimmed while the original run is active", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "Waiting for a tool.");
+    view.set({ queue: [{ ...pendingSend("Correction"), queueMode: "steer", sendAttempts: 2 }] });
+    expect(
+      required(view.container, ".chat-group.user .chat-bubble").getAttribute("aria-busy"),
+    ).toBe("true");
+  });
+
   it("dims an inherited steer only while a different run is active", async () => {
     const view = await setupEntryTranscript();
     const correction = pendingSend("Correction");
