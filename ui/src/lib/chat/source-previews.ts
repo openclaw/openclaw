@@ -148,11 +148,7 @@ function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
   return undefined;
 }
 
-function readSourceCandidates(
-  card: ToolCard,
-  name: WebToolName,
-  cited: ReadonlySet<string>,
-): Array<{ candidate: SourceCandidate; keys: string[] }> {
+function webPayload(card: ToolCard, name: WebToolName) {
   const payload =
     card.details !== undefined
       ? asNullableRecord(card.details)
@@ -168,6 +164,76 @@ function readSourceCandidates(
     external.untrusted !== true ||
     external.wrapped !== true
   ) {
+    return null;
+  }
+  return payload;
+}
+
+function searchRows(payload: Record<string, unknown>) {
+  const rows =
+    payload.kind === "results"
+      ? payload.results
+      : payload.kind === "answer"
+        ? payload.citations
+        : undefined;
+  if (!Array.isArray(rows)) {
+    return [];
+  }
+  return rows.slice(0, 20).flatMap((value) => {
+    const row = asNullableRecord(value);
+    const url = sourceUrl(row?.url);
+    return row && url ? [{ row, url }] : [];
+  });
+}
+
+function vibeSearchPayload(text: string) {
+  const frame =
+    /^<untrusted_web_content source="web_search">([\s\S]+)<\/untrusted_web_content>$/u.exec(
+      text.trim(),
+    );
+  const data = frame?.[1] && safeParseJsonRecord(frame[1]);
+  return data
+    ? { kind: "answer", content: data.answer, citations: data.sources, provider: "Mistral Vibe" }
+    : undefined;
+}
+
+export function webSearchPreview(card: ToolCard) {
+  if (!card.outputText || card.outputText.length > MAX_SOURCE_FIELD_CHARS) {
+    return;
+  }
+  const payload =
+    card.name === "vibe.web_search"
+      ? vibeSearchPayload(card.outputText)
+      : webPayload(card, "web_search");
+  if (!payload || ("spill" in payload && payload.spill !== undefined)) {
+    return;
+  }
+  const answer = payload.kind === "answer" ? sourceProse(payload.content, "web_search") : undefined;
+  const sources = new Map<string, ChatSourcePreview>();
+  for (const { row, url } of searchRows(payload)) {
+    if (sources.has(url.href)) {
+      continue;
+    }
+    const excerpt = sourceExcerpt(row.snippet, "web_search");
+    sources.set(url.href, {
+      url: url.href,
+      domain: url.hostname,
+      title: sourceTitle(row.title, "web_search") ?? url.hostname,
+      ...(excerpt ? { excerpt, excerptKind: "search" as const } : {}),
+    });
+  }
+  return answer || sources.size
+    ? { answer, sources: [...sources.values()], provider: readNonBlankString(payload.provider) }
+    : undefined;
+}
+
+function readSourceCandidates(
+  card: ToolCard,
+  name: WebToolName,
+  cited: ReadonlySet<string>,
+): Array<{ candidate: SourceCandidate; keys: string[] }> {
+  const payload = webPayload(card, name);
+  if (!payload) {
     return [];
   }
   const candidate = (
@@ -196,22 +262,9 @@ function readSourceCandidates(
     ];
   };
   if (name === "web_search") {
-    const rows =
-      payload.kind === "results"
-        ? payload.results
-        : payload.kind === "answer"
-          ? payload.citations
-          : undefined;
-    if (!Array.isArray(rows)) {
-      return [];
-    }
-    return rows.slice(0, 20).flatMap((value) => {
-      const row = asNullableRecord(value);
-      const url = sourceUrl(row?.url);
-      return row && url
-        ? candidate(url, row, payload.kind === "results" ? "snippet" : undefined)
-        : [];
-    });
+    return searchRows(payload).flatMap(({ url, row }) =>
+      candidate(url, row, payload.kind === "results" ? "snippet" : undefined),
+    );
   }
   if (typeof payload.status !== "number" || payload.status < 200 || payload.status >= 300) {
     return [];
