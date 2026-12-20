@@ -9,6 +9,10 @@ import { Picker, type PickerParams } from "../select-picker.ts";
 
 export type { ModelPickerOption, ModelPickerParams } from "../model-picker-options.ts";
 
+// Loading the windowing code on first open costs more scripting than rendering
+// 200 simple rows in Search. Count models before adding fallback choices.
+export const MIN_WINDOWED_MODELS = 500;
+
 type ModelSelectOption = ReturnType<typeof modelPickerOptions>["options"][number];
 
 export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
