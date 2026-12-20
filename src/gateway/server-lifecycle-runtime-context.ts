@@ -1,4 +1,8 @@
-import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../packages/gateway-client/src/request-error.js";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "../../packages/retry/src/index.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { callGateway } from "./call.js";
 import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
@@ -50,12 +54,36 @@ export function bindGatewayLifecycleRequest(
     if (!runtime) {
       throw lifecycleUnavailable(request.method);
     }
+    let timeoutMs = request.timeoutMs === null ? undefined : (request.timeoutMs ?? 10_000);
     if (request.prepareDispatchCurrent) {
-      await request.prepareDispatchCurrent();
+      const startedAt = performance.now();
+      const preparation = request.prepareDispatchCurrent();
+      if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
+        const budgetMs = timeoutMs;
+        const timedOut = () =>
+          new GatewayClientRequestTimeoutError({
+            method: request.method,
+            timeoutMs: budgetMs,
+            requestSent: false,
+          });
+        await raceWithTimeout(
+          preparation,
+          budgetMs,
+          () => {
+            throw timedOut();
+          },
+          { signal: request.signal, onAbort: (signal) => signal.throwIfAborted() },
+        );
+        timeoutMs = budgetMs - (performance.now() - startedAt);
+        if (timeoutMs <= 0) {
+          throw timedOut();
+        }
+      } else {
+        await racePromiseWithAbortSignal(preparation, request.signal, (signal) => signal.reason);
+      }
       assertCurrent();
     }
     request.signal?.throwIfAborted();
-    const timeoutMs = request.timeoutMs === null ? undefined : (request.timeoutMs ?? 10_000);
     let result: T;
     if (request.method === "agent.wait") {
       request.onDispatch?.();

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
 import { bindGatewayLifecycleRequest } from "./server-lifecycle-runtime-context.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -33,6 +33,56 @@ it.each(["before", "during"] as const)(
       wait.resolve();
     }
     await rejected;
+  },
+);
+
+it.each(["timeout", "abort", "abort without deadline"] as const)(
+  "ends hosted preparation on request %s without dispatching later",
+  async (reason) => {
+    const prepared = createDeferred();
+    const controller = new AbortController();
+    const failure = new Error("caller cancelled preparation");
+    const runtime: GatewayLifecycleRuntime = {
+      dispatchSessionMethod: vi.fn().mockResolvedValue({}),
+      dispatchAgent: vi.fn(),
+      waitForAgent: vi.fn(),
+      sendNotice: vi.fn(),
+    };
+    const onDispatch = vi.fn();
+    const context = { lifecycleRuntime: runtime } as GatewayRequestContext;
+    const call = bindGatewayLifecycleRequest(() => context);
+    const running = call({
+      method: "sessions.delete",
+      params: {},
+      timeoutMs: reason === "abort without deadline" ? null : reason === "timeout" ? 30 : 10_000,
+      signal: controller.signal,
+      prepareDispatchCurrent: () => prepared.promise,
+      onDispatch,
+    });
+    const outcome = running.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    if (reason !== "timeout") {
+      controller.abort(failure);
+    }
+    try {
+      const error = await withTestTimeout(
+        outcome,
+        1_000,
+        "preparation ignored the request boundary",
+      );
+      if (reason !== "timeout") {
+        expect(error).toBe(failure);
+      } else {
+        expect(error).toMatchObject({ timeoutMs: 30, requestSent: false });
+      }
+    } finally {
+      prepared.resolve();
+      await outcome;
+    }
+    expect(runtime.dispatchSessionMethod).not.toHaveBeenCalled();
+    expect(onDispatch).not.toHaveBeenCalled();
   },
 );
 
