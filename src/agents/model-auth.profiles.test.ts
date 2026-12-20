@@ -51,7 +51,7 @@ import {
   resolveApiKeyForProviderCore as resolveAuth,
   resolveEnvApiKey,
 } from "./model-auth.js";
-import { scopeModelCatalogConfig } from "./model-catalog-auth-scope.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 
 function withAuthState(
   run: Parameters<typeof withOpenClawTestState>[1],
@@ -866,7 +866,8 @@ describe("resolveApiKeyForProviderCore — per-entry apiKey as profile ID refere
       await expect(
         resolveAuth({
           ...input,
-          cfg: scopeModelCatalogConfig({ config, store: input.store }),
+          cfg: config,
+          store: scopeModelCatalogAuth({ config, store: input.store }),
         }),
       ).rejects.toThrow(error);
     },

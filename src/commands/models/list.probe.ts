@@ -261,6 +261,9 @@ export async function buildProbeTargets(params: {
       if (candidates.has(normalizeProviderId(provider))) {
         return false;
       }
+      if (chatStore === store) {
+        return true;
+      }
       const profiles = Object.entries(store.profiles).filter(
         ([id, profile]) =>
           (!profileFilter.size || profileFilter.has(id)) &&

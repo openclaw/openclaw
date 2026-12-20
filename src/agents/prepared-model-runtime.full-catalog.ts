@@ -54,7 +54,7 @@ import type {
   PreparedModelRuntimePluginGeneration,
   PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.types.js";
-import { AuthStorage } from "./sessions/auth-storage.core.js";
+import { AuthStorage, type AuthStorageData } from "./sessions/auth-storage.core.js";
 
 const fullModelCatalogSnapshots = new WeakSet<ModelCatalogSnapshot>();
 
@@ -111,9 +111,11 @@ export async function prepareFullCatalogFacts(
     }
     const catalogModels = templateModelRegistry.getAll();
     const catalogStore = scopeModelCatalogAuth({ ...input, store: agentFacts.authStore });
-    const authCredentials = { ...agentFacts.credentials };
-    const selectedProfileIds = new Map(agentFacts.selectedProfileIds);
-    if (catalogStore !== agentFacts.authStore) {
+    let authCredentials: AuthStorageData | undefined;
+    let selectedProfileIds: Map<string, string> | undefined;
+    if (catalogStore !== agentFacts.authStore && agentFacts.selectedProfileIds?.size) {
+      authCredentials = { ...agentFacts.credentials };
+      selectedProfileIds = new Map(agentFacts.selectedProfileIds);
       const allowedProfileIds = new Map<string, string>();
       const allowed = resolveAgentCredentialMapFromStore(catalogStore, {
         config: input.config,
@@ -134,8 +136,8 @@ export async function prepareFullCatalogFacts(
     }
     const snapshot = await buildPreparedModelCatalogSnapshot({
       agentDir: input.agentDir,
-      authCredentials,
-      selectedProfileIds,
+      authCredentials: authCredentials ?? agentFacts.credentials,
+      selectedProfileIds: selectedProfileIds ?? agentFacts.selectedProfileIds,
       config: input.config,
       models: catalogModels,
       metadataSnapshot: pluginMetadataSnapshot,

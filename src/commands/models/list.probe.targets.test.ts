@@ -301,34 +301,22 @@ describe("buildProbeTargets", () => {
       providers: ["byteplus-plan"],
       modelCandidates: ["byteplus-plan/ark-code-latest"],
     };
-    const skipped = {
-      targets: [],
-      results: [
-        {
-          provider: "byteplus-plan",
-          profileId: "audio",
-          label: "audio",
-          source: "profile",
-          mode: "api_key",
-          status: "skipped",
-        },
-      ],
-    };
+    const skipped = { targets: [], results: [{ profileId: "audio", status: "skipped" }] };
     const shared = target("byteplus-plan", "ark-code-latest", "profile", {
       profileId: "audio",
       label: "audio",
     });
-    expect(await plan(probe)).toStrictEqual(skipped);
+    expect(await plan(probe)).toMatchObject(skipped);
     mockStore.order = { "byteplus-plan": ["audio"] };
     cfg.auth = { order: { byteplus: [] } };
     expectTargets(await plan(probe), shared);
     mockStore.order.byteplus = [];
-    expect(await plan(probe)).toStrictEqual(skipped);
+    expect(await plan(probe)).toMatchObject(skipped);
     mockStore.order = {};
     cfg.auth = { order: { "byteplus-plan": ["audio"] } };
     expectTargets(await plan(probe), shared);
     cfg.auth = { order: { byteplus: [], "byteplus-plan": ["audio"] } };
-    expect(await plan(probe)).toStrictEqual(skipped);
+    expect(await plan(probe)).toMatchObject(skipped);
     cfg.auth = {};
     expectTargets(await plan({ ...probe, agentId: "other" }), shared);
   });
@@ -362,9 +350,7 @@ describe("buildProbeTargets", () => {
     ]);
     const result = await ollamaPlan();
     expect(result.results).toEqual([]);
-    expect(loadModelCatalogMock).toHaveBeenCalledWith(
-      expect.objectContaining({ readOnly: true, scopedLiveProviderDiscovery: true }),
-    );
+    expect(loadModelCatalogMock).toHaveBeenCalledWith(expect.objectContaining({ readOnly: true }));
     expect(result.targets).toEqual([
       target("ollama", "first-live", "models.json", { useRuntimeAuth: true }),
     ]);

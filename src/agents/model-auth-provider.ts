@@ -31,7 +31,7 @@ import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.
 import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
-import { scopeCatalogAuthProfileStore } from "./auth-profiles/runtime-scope.js";
+import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
@@ -306,18 +306,21 @@ async function resolveApiKeyForProviderCoreInner(input: {
   const agentDir = params.agentDir?.trim() || (cfg ? resolveDefaultAgentDir(cfg) : undefined);
   await assertProviderAuthReady({ cfg, provider, agentDir });
   let scopedStore: AuthProfileStore | undefined;
-  const getScopedStore = async (requestedProfileId?: string) =>
-    (scopedStore ??= scopeCatalogAuthProfileStore(
-      input.cfg,
-      params.store ??
+  const getScopedStore = async (requestedProfileId?: string) => {
+    if (!scopedStore) {
+      const store =
+        params.store ??
         (await resolveScopedAuthProfileStoreAsync({
           agentDir,
           cfg,
           provider,
           profileId: requestedProfileId,
           preferredProfile,
-        })),
-    ));
+        }));
+      scopedStore = catalogAuthProfileScope.getStore()?.(store) ?? store;
+    }
+    return scopedStore;
+  };
   const projectProfileAuth = (
     resolved: NonNullable<Awaited<ReturnType<typeof resolveApiKeyForProfile>>>,
     resolvedProfileId: string,

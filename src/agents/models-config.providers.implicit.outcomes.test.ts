@@ -10,10 +10,7 @@ import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expi
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import {
-  createApiKeyCredential,
-  createOAuthRefreshCredential,
-} from "./auth-profiles/credential-fixtures.test-support.js";
+import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import {
   prepareImplicitProviderStaticCatalog,
@@ -60,11 +57,7 @@ it("does not offer audio-only credentials to chat catalog hooks", async () => {
       const authStore = {
         version: 1 as const,
         profiles: {
-          audio: createOAuthRefreshCredential({
-            access: "synthetic-audio",
-            accountId: "audio",
-            expires: Date.now() + 30 * 60 * 1000,
-          }),
+          audio: createApiKeyCredential("openai", "synthetic-audio"),
           chat: createApiKeyCredential("openai", "synthetic-chat"),
           "byteplus:audio": createApiKeyCredential("byteplus", "synthetic-audio"),
           "byteplus:chat": createApiKeyCredential("byteplus", "synthetic-chat"),
@@ -105,8 +98,7 @@ it("does not offer audio-only credentials to chat catalog hooks", async () => {
           store: stored,
           agentDir: state.agentDir(),
         }),
-      ).resolves.toMatchObject({ profileId: "audio", mode: "oauth" });
-      expect(authStore.profiles.audio.access).toBe("synthetic-audio");
+      ).resolves.toMatchObject({ profileId: "audio", mode: "api-key" });
     },
   );
 });

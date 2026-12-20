@@ -80,7 +80,6 @@ export function createModelProviderConfigActions(deps: {
     action: "edit" | "add";
     profileId: string;
     activate: boolean;
-    outsideOrderMessage?: ModelProviderRowMessage;
     ownsProbe: () => boolean;
   }): Promise<ModelProviderRowMessage | null> {
     if (params.activate) {
@@ -130,9 +129,6 @@ export function createModelProviderConfigActions(deps: {
     }
     if (!params.ownsProbe()) {
       return null;
-    }
-    if (params.outsideOrderMessage && result.status === "unknown") {
-      return params.outsideOrderMessage;
     }
     setProbeResult(params.provider, result);
     if (result.status === "skipped") {
@@ -204,7 +200,6 @@ export function createModelProviderConfigActions(deps: {
               const profile = refreshedProvider?.profiles.find(
                 (p) => p.profileId === receipt.profileId,
               );
-              let outsideOrderMessage: ModelProviderRowMessage | undefined;
               if (
                 !activate &&
                 profile?.type === "api_key" &&
@@ -213,7 +208,7 @@ export function createModelProviderConfigActions(deps: {
                 refreshedProvider.effectiveProfileOrder?.includes(receipt.profileId) === false
               ) {
                 const name = profileIdentity(profile, refreshedProvider.profiles);
-                outsideOrderMessage = {
+                return {
                   kind: "info",
                   text: t("modelProviders.apiKey.outsideOrder", {
                     name:
@@ -235,7 +230,6 @@ export function createModelProviderConfigActions(deps: {
                   action: adding ? "add" : "edit",
                   profileId: receipt.profileId,
                   activate,
-                  outsideOrderMessage,
                   ownsProbe: () => isCurrent() && isLatestProbe(),
                 });
               } finally {

@@ -102,40 +102,49 @@ it("reports failover reasons through probe results", async () => {
   }
 });
 
-it("keeps a chat failure when the provider also has an audio-only key", async () => {
+it("skips a private transcription profile with inferred audio capabilities", async () => {
+  const profile = "groq:transcription";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "token", provider: "groq", token: "synthetic-audio" } },
+  });
+  const entry = { provider: "groq", profile, baseUrl: "https://transcription.example.test/v1" };
+  const input = probeInput(
+    { tools: { media: { models: [entry] } } },
+    { provider: "groq", profileIds: [profile] },
+  );
+  const report = await probe.runAuthProbes({
+    ...input,
+    providers: ["groq"],
+    modelCandidates: ["groq/public-chat"],
+  });
+  expect(report.results).toMatchObject([{ profileId: profile, status: "skipped" }]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+});
+
+it("checks a native subscription alongside a dedicated transcription key", async () => {
   await state.writeAuthProfiles({
     version: 1,
     profiles: {
-      "openai:profile": { type: "api_key", provider: "openai", key: "synthetic-chat" },
-      "openai:audio": { type: "api_key", provider: "openai", key: "synthetic-audio" },
+      plan: { type: "token", provider: "openai", token: "synthetic-plan" },
+      audio: { type: "api_key", provider: "openai", key: "synthetic-audio" },
     },
   });
+  const models = ["plan", "audio"].map((profile) => ({
+    provider: "openai",
+    profile,
+    capabilities: ["audio" as const],
+  }));
   mocks.runner.mockRejectedValueOnce({
     name: "FailoverError",
-    reason: "overloaded",
-    status: 503,
-    message: "503 Service unavailable",
+    reason: "billing",
+    message: "billing",
   });
-  const report = await probe.runAuthProbes(
-    probeInput(
-      {
-        tools: {
-          media: {
-            models: [{ provider: "openai", profile: "openai:audio", capabilities: ["audio"] }],
-          },
-        },
-      },
-      {},
-    ),
-  );
+  const report = await probe.runAuthProbes(probeInput({ tools: { media: { models } } }, {}));
   expect(report.results).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ profileId: "openai:audio", status: "skipped" }),
-      expect.objectContaining({
-        profileId: "openai:profile",
-        status: "rate_limit",
-        error: "503 Service unavailable",
-      }),
+      expect.objectContaining({ profileId: "audio", status: "skipped" }),
+      expect.objectContaining({ profileId: "plan", status: "billing" }),
     ]),
   );
   expect(mocks.runner).toHaveBeenCalledOnce();

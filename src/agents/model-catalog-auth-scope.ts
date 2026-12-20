@@ -4,12 +4,16 @@ import {
   resolveAgentModelPrimaryValue,
   resolveSelectedModelFallbacksOverride,
 } from "../config/model-input.js";
-import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  resolveConfiguredMediaEntryCapabilities,
+  resolveEffectiveMediaEntryCapabilities,
+} from "../media-understanding/entry-capabilities.js";
+import { buildMediaUnderstandingCapabilityRegistry } from "../media-understanding/provider-capability-registry.js";
+import { resolveProviderModelPolicySurface } from "../plugins/provider-model-routes.js";
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { resolveAgentEntry, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
-import { bindCatalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
@@ -28,7 +32,7 @@ export function scopeModelCatalogAuth(params: {
 }): AuthProfileStore {
   const { config = {}, store } = params;
   const bindings = config.tools?.media?.models ?? [];
-  if (!bindings.length) {
+  if (!bindings.some((entry) => entry.profile || entry.preferredProfile)) {
     return store;
   }
   const providerForAuth = (provider: string) =>
@@ -84,24 +88,47 @@ export function scopeModelCatalogAuth(params: {
       }
     }
   }
+  let providerRegistry: ReturnType<typeof buildMediaUnderstandingCapabilityRegistry> | undefined;
   const profiles = Object.fromEntries(
     Object.entries(store.profiles).filter(([id, credential]) => {
+      if (
+        credential.type === "oauth" ||
+        sharedProfileIds.has(id) ||
+        params.selectedProfileIds?.includes(id)
+      ) {
+        return true;
+      }
       const provider = providerForAuth(credential.provider);
       const uses = bindings.filter(
         (entry) =>
-          entry?.type !== "cli" &&
-          (entry?.profile?.trim() || entry?.preferredProfile?.trim()) === id &&
-          entry?.provider &&
+          (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
+          (entry.profile?.trim() || entry.preferredProfile?.trim()) === id &&
+          entry.provider &&
           providerForAuth(entry.provider) === provider,
       );
       if (
         !uses.length ||
-        uses.some((entry) => entry?.capabilities?.length !== 1 || entry.capabilities[0] !== "audio")
+        uses.some((entry) => {
+          const capabilities =
+            resolveConfiguredMediaEntryCapabilities(entry) ??
+            resolveEffectiveMediaEntryCapabilities({
+              entry,
+              providerRegistry: (providerRegistry ??=
+                buildMediaUnderstandingCapabilityRegistry(config)),
+            });
+          return capabilities?.length !== 1 || capabilities[0] !== "audio";
+        })
       ) {
         return true;
       }
-      if (sharedProfileIds.has(id) || params.selectedProfileIds?.includes(id)) {
-        return true;
+      if (credential.type === "token") {
+        const policy = resolveProviderModelPolicySurface(provider)?.resolveModelAuthPolicy?.({
+          provider,
+          mode: credential.type,
+        });
+        if (policy?.authRequirement === "subscription") {
+          return true;
+        }
       }
       if (
         Object.keys(config.models?.providers ?? {}).some((providerId) => {
@@ -141,20 +168,4 @@ export function scopeModelCatalogAuth(params: {
   return Object.keys(profiles).length === Object.keys(store.profiles).length
     ? store
     : { ...store, profiles };
-}
-
-export function scopeModelCatalogConfig(
-  params: Parameters<typeof scopeModelCatalogAuth>[0] & { config: OpenClawConfig },
-): OpenClawConfig {
-  if (
-    !params.config.tools?.media?.models?.some((entry) => entry?.profile || entry?.preferredProfile)
-  ) {
-    return params.config;
-  }
-  const config = { ...params.config };
-  copyConfigResolutionFacts(params.config, config);
-  bindCatalogAuthProfileScope(config, (currentStore) =>
-    scopeModelCatalogAuth({ ...params, store: currentStore }),
-  );
-  return config;
 }

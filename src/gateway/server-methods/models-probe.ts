@@ -34,7 +34,7 @@ const MIN_TIMEOUT_MS = 5_000;
 const MAX_TIMEOUT_MS = 60_000;
 const PROBE_CONCURRENCY = 2;
 
-const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
+const STATUS_PRIORITY: readonly AuthProbeStatus[] = [
   "auth",
   "billing",
   "rate_limit",
@@ -42,6 +42,7 @@ const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
   "format",
   "no_model",
   "unknown",
+  "skipped",
 ];
 
 const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok" | "skipped">, string> = {
@@ -123,10 +124,8 @@ function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
     return "ok";
   }
   return (
-    FAILURE_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
-    (results.length > 0 && results.every((result) => result.status === "skipped")
-      ? "skipped"
-      : "unknown")
+    STATUS_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
+    "unknown"
   );
 }
 

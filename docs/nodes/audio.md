@@ -113,9 +113,9 @@ To bill audio to an API key while keeping OAuth first for text, create a
 dedicated API-key profile and select it only on the audio model entry. This is
 optional.
 
-Settings → Models shows **Not checked** for a profile bound only to audio.
-Saving that profile still works. Chat model discovery and connection checks skip
-it, but audio transcription uses it normally.
+Chat model discovery and connection checks skip API keys used only for audio.
+In **Settings → Models**, select **Test access** to see **Not checked** next
+to the audio profile. You can still save the key and use it for transcription.
 
 Repeat these steps for every agent that can receive audio. For a single-agent
 installation, run them once for that agent.
@@ -180,10 +180,9 @@ installation, run them once for that agent.
    If you chose a different custom profile name, use that exact profile ID in
    `profile`. You can also substitute `gpt-4o-mini-transcribe` for the model.
 
-`profile` is optional when OpenClaw can select a single compatible API-key
-profile, but recommended: it keeps audio routing fixed if another OpenAI API-key
-profile is added later. A rate-limited pinned key reports the rate limit instead
-of retrying with an environment key.
+Keep `profile` in this setup so transcription uses the dedicated key even
+though it is outside the chat order. If the key reaches its rate limit,
+OpenClaw reports the limit without retrying with an environment key.
 
 <Warning>
 Do not set `models.providers.openai.apiKey` merely to enable transcription on an
