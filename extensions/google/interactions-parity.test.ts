@@ -40,6 +40,40 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it.each([
+    ["gemini-3.5-flash-lite", "adaptive", false],
+    ["gemini-4-hydrogen", "adaptive", true],
+    ["gemini-4-hydrogen", "high", false],
+  ] as const)("serializes %s with %s thinking", async (id, thinkingLevel, plan) => {
+    const requestModel = { ...model, id };
+    const streamFn = select(requestModel);
+    assert(streamFn);
+    const wrapped = buildGoogleProvider().wrapStreamFn?.({
+      provider: "google",
+      modelId: id,
+      thinkingLevel,
+      streamFn,
+    });
+    assert(wrapped);
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
+    vi.stubGlobal("fetch", fetch);
+    await (
+      await wrapped(requestModel, context, {
+        apiKey: plan ? JSON.stringify({ token: "synthetic-plan-token" }) : "synthetic-key",
+        reasoning: "high",
+      })
+    ).result();
+    const body = fetch.mock.calls[0]?.[1]?.body;
+    assert(typeof body === "string");
+    const config = JSON.parse(body).generation_config;
+    expect(config.thinking_summaries).toBe("auto");
+    if (thinkingLevel === "adaptive") {
+      expect(config).not.toHaveProperty("thinking_level");
+    } else {
+      expect(config.thinking_level).toBe("high");
+    }
+  });
+
   it("keeps runtime context append-only through a tool loop", async () => {
     const id = "gemini-4-neon";
     const requestModel = { ...model, id };
