@@ -49,10 +49,8 @@ export type LogRecord = {
   marker?: "session.started" | "session.ended";
   completedAtMs?: number;
   cursor?: number;
-  compressed?: true | "br";
   escaped?: boolean;
-  payload: string;
-};
+} & ({ compressed?: true | "br"; payload: string } | { compressed: "br"; payload: Buffer });
 
 export type TrajectoryLog = {
   sessionId: string;
@@ -107,30 +105,50 @@ export function decodeLogBrotli(record: LogRecord) {
   if (record.compressed === true) {
     return Buffer.from(record.payload, "base64");
   }
-  const bytes = Buffer.from(record.payload, "latin1");
+  const { payload } = record;
+  const encoded = typeof payload === "string" ? Buffer.from(payload, "latin1") : payload;
   const escape = 0x7e;
+  const firstEscape = encoded.indexOf(escape);
+  if (firstEscape < 0) {
+    return encoded;
+  }
+  const bytes = typeof payload === "string" ? encoded : Buffer.from(encoded);
   let start = 0;
   let written = 0;
-  for (let at = bytes.indexOf(escape); at >= 0; at = bytes.indexOf(escape, start)) {
+  for (let at = firstEscape; at >= 0; at = bytes.indexOf(escape, start)) {
     bytes.copyWithin(written, start, at);
     written += at - start;
-    const code = record.payload[at + 1];
-    if (code !== "~" && code !== "n" && code !== "r") {
+    const code = typeof payload === "string" ? payload.charCodeAt(at + 1) : payload[at + 1];
+    if (code !== escape && code !== 0x6e && code !== 0x72) {
       throw new Error("Invalid compressed trajectory escape");
     }
-    bytes[written++] = code === "~" ? escape : code === "n" ? 10 : 30;
+    bytes[written++] = code === escape ? escape : code === 0x6e ? 10 : 30;
     start = at + 2;
   }
   bytes.copyWithin(written, start);
   return bytes.subarray(0, written + bytes.length - start);
 }
 
-function decodeRecord(line: string): LogRecord {
-  const separator = line.indexOf("\t");
+function decodeRecord(line: string | Buffer, start = 0, end = line.length): LogRecord {
+  const tab = line.indexOf("\t", start);
+  const hasSeparator = tab >= start && tab < end;
+  const metaEnd = hasSeparator ? tab : end - 1;
+  const payloadStart = hasSeparator ? tab + 1 : start;
   const meta: Omit<LogRecord, "payload"> = JSON.parse(
-    Buffer.from(line.slice(0, separator), "latin1").toString(),
+    typeof line === "string"
+      ? Buffer.from(line.slice(start, metaEnd), "latin1").toString()
+      : line.toString("utf8", start, metaEnd),
   );
-  const payload = line.slice(separator + 1);
+  if (typeof line !== "string") {
+    if (meta.compressed === "br") {
+      return { ...meta, compressed: "br", payload: line.subarray(payloadStart, end) };
+    }
+    return {
+      ...meta,
+      payload: line.toString(meta.compressed ? "latin1" : "utf8", payloadStart, end),
+    };
+  }
+  const payload = line.slice(payloadStart, end);
   return {
     ...meta,
     payload: meta.compressed ? payload : Buffer.from(payload, "latin1").toString(),
@@ -183,30 +201,50 @@ export async function visitTrajectoryLog(
     let header: Omit<TrajectoryLog, "records"> | undefined = range && {
       sessionId: range.sessionId,
     };
-    let carry = "";
-    for await (const chunk of handle.createReadStream({
-      start: position,
-      end: end - 1,
-      encoding: "latin1",
-    })) {
-      const lines = (carry + String(chunk)).replaceAll("\n", "\x1e").split("\x1e");
-      carry = lines.pop()!;
-      for (const line of lines) {
-        const start = position;
-        position += line.length + 1;
-        if (!header) {
-          header = decodeHeader(file, Buffer.from(line, "latin1").toString());
+    const carry: Buffer[] = [];
+    for await (const data of handle.createReadStream({ start: position, end: end - 1 })) {
+      const chunk: Buffer = data;
+      let offset = 0;
+      let newline = chunk.indexOf(10);
+      let separator = chunk.indexOf(30);
+      while (newline >= 0 || separator >= 0) {
+        const newlineFirst = separator < 0 || (newline >= 0 && newline < separator);
+        const boundary = newlineFirst ? newline : separator;
+        if (newlineFirst) {
+          newline = chunk.indexOf(10, boundary + 1);
         } else {
-          visit(header.sessionId, decodeRecord(line), {
+          separator = chunk.indexOf(30, boundary + 1);
+        }
+
+        let line = chunk;
+        let lineStart = offset;
+        let lineEnd = boundary;
+        if (carry.length) {
+          carry.push(chunk.subarray(offset, boundary));
+          line = Buffer.concat(carry);
+          carry.length = 0;
+          lineStart = 0;
+          lineEnd = line.length;
+        }
+        const start = position;
+        position += lineEnd - lineStart + 1;
+        if (!header) {
+          header = decodeHeader(file, line.toString("utf8", lineStart, lineEnd));
+        } else {
+          visit(header.sessionId, decodeRecord(line, lineStart, lineEnd), {
             sessionId: header.sessionId,
             revision,
             start,
             end: position,
           });
         }
+        offset = boundary + 1;
+      }
+      if (offset < chunk.length) {
+        carry.push(chunk.subarray(offset));
       }
     }
-    if (!header || carry || position !== end) {
+    if (!header || carry.length || position !== end) {
       throw new Error("Incomplete trajectory log");
     }
     return header;
@@ -279,7 +317,11 @@ function encodeRecords(records: LogRecord[], prefix: string, suffix: string) {
   for (const { payload, ...meta } of records) {
     const separator = chunks.length ? "\x1e" : prefix;
     chunks.push(Buffer.from(separator + JSON.stringify(meta) + "\t"));
-    chunks.push(Buffer.from(payload, meta.compressed ? "latin1" : "utf8"));
+    chunks.push(
+      typeof payload === "string"
+        ? Buffer.from(payload, meta.compressed ? "latin1" : "utf8")
+        : payload,
+    );
   }
   chunks.push(Buffer.from(suffix));
   return Buffer.concat(chunks);

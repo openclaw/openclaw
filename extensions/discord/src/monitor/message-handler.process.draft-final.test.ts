@@ -6,6 +6,9 @@ import {
   notifyDiscordActiveTurnThreadCreated,
   notifyDiscordActiveTurnThreadReplyDelivered,
 } from "../active-turn-thread-route.js";
+import { MessageType } from "../internal/discord.js";
+import { applyDiscordHistoryEdit } from "./history-edits.js";
+import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
 import {
   BASE_CHANNEL_ROUTE,
   createDirectMessageContextOverrides,
@@ -130,6 +133,55 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       replyToId: "1001",
       mode: "first",
     });
+  });
+
+  it("refreshes a queued DM native quote after Discord processing has returned", async () => {
+    const ctx = await createAutomaticDraftContext({
+      ...createDirectMessageContextOverrides(),
+      inboundEventKind: "user_request",
+      historyLimit: 20,
+      messageText: "Which day?",
+    });
+    const original = createDiscordMessage(
+      {
+        id: "900",
+        channelId: ctx.messageChannelId,
+        content: "Thursday",
+        author: { id: "U1", username: "alice", bot: false },
+        timestamp: "2026-01-01T00:00:00.000Z",
+      },
+      ctx.client,
+    );
+    ctx.message = createDiscordMessage(
+      {
+        id: "1001",
+        channelId: ctx.messageChannelId,
+        content: "Which day?",
+        author: { id: "U1", username: "alice", bot: false },
+        type: MessageType.Reply,
+        messageReference: { message_id: original.id, channel_id: ctx.messageChannelId },
+        referencedMessage: original,
+      },
+      ctx.client,
+    );
+    const retention = new AbortController();
+    mockDispatch(async (params) => {
+      params?.replyOptions?.pendingGroupHistory?.retainQueuedRows?.(() => [], retention.signal);
+      return createNoQueuedDispatchResult();
+    });
+    try {
+      await runProcessDiscordMessage(ctx);
+      applyDiscordHistoryEdit(ctx.client, {
+        ...original.rawData,
+        content: "Friday",
+        edited_timestamp: "2026-01-01T00:00:01.000Z",
+      });
+      expect(
+        getLastDispatchReplyOptions()?.pendingGroupHistory?.replyTarget?.readNewerCaption()?.body,
+      ).toBe("Friday");
+    } finally {
+      retention.abort();
+    }
   });
 
   it("preserves compaction notices alongside the progress draft and final answer", async () => {

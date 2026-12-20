@@ -277,6 +277,7 @@ export type SessionTranscriptWriteLockAccessorContext = {
   }>;
   readMessageFacts: (params: {
     idempotencyKeys: readonly string[];
+    maxMessageBytes?: number;
     activeBranchOnly?: boolean;
     sourceRunId?: string;
   }) => Promise<{

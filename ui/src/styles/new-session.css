@@ -1414,6 +1414,10 @@ span.new-session-page__select {
   margin: var(--oc-overlay-distance, 4px) 0 0;
 }
 
+:root[data-shell-keyboard] .agent-arc[data-touch] .agent-arc__face:not([data-off="0"]) {
+  display: none;
+}
+
 :root[data-shell-keyboard] .new-session-page__scroll {
   --new-session-draft-height-limit: 25cqh;
 
@@ -1459,6 +1463,17 @@ span.new-session-page__select {
   .new-session-page .agent-chat__welcome-identity {
     flex-direction: row;
     justify-content: center;
+  }
+
+  :root[data-shell-keyboard] .agent-chat__welcome-identity {
+    gap: 0;
+  }
+
+  :root[data-shell-keyboard]
+    .agent-chat__welcome-name
+    .agent-select--compact
+    .agent-select__trigger {
+    display: flex;
   }
 
   .new-session-page .agent-chat__welcome-avatar {

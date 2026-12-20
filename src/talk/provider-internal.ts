@@ -25,6 +25,8 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   modelFamilySettings?: TalkCatalogResult["realtime"]["providers"][number]["modelFamilySettings"];
   supportsAgentConsult?: false;
   supportsPromptedSpeech?: false;
+  /** Operator guidance when the model cannot guarantee a configured call opening. */
+  initialGreetingUnavailableReason?: string;
   handlesAgentConsult?: boolean;
   supportsGatewayControl?: boolean;
 };

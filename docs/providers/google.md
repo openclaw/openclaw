@@ -247,6 +247,12 @@ API, not Vertex AI.
 | Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                              |
 | Price         | $0.10 per million input tokens; no output charge                                                             |
 
+Decision 2 also accepts one inline audio clip, video clip, or PDF up to 4 MiB decoded.
+Pass `contractVersion: 2` with state type `audio`, `video`, or `document`.
+Use a matching base64 data URI, such as `data:audio/wav;base64,...`,
+`data:video/mp4;base64,...`, or `data:application/pdf;base64,...`.
+[Supported audio and video formats](https://aistudio.google.com/docs/decisions-api#input)
+
 ## Web search
 
 The bundled `gemini` web-search provider uses Google Search grounding:
@@ -485,6 +491,7 @@ keeps Google's default.
 | `gemini-3.8-live`                   | Rejects thinking config, so none is sent                                                                                                         |
 | `gemini-3.8-live-extended-thinking` | `thinkingLevel` `low`, `medium`, or `high` (`minimal` → `low`). Stop or barge-in interrupts the current reply, but the model may resume speaking |
 | `gemini-live-1`, `gemini-4-live`    | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. Both ignore `thinkingBudget`                                |
+| `gemini-live-duplex-1`              | [Continuous audio calls](/nodes/talk#gemini-live-duplex-1)                                                                                       |
 | `gemini-4-live-translate`           | Audio interpreter                                                                                                                                |
 
 In Control UI Video Talk, the browser sends up to one JPEG frame per second

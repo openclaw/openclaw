@@ -53,6 +53,7 @@ import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
 import { GOOGLE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
+import { GoogleLiveDuplexBridge } from "./realtime-voice-duplex.js";
 import {
   GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
   GoogleLiveInputAudio,
@@ -61,6 +62,7 @@ import { buildGoogleRealtimeSystemInstruction } from "./realtime-voice-language.
 import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
+  isGoogleLiveDuplexModel,
   isGoogleLiveThinkingModel,
   isGoogleLiveTranslateModel,
   withGoogleLiveCapabilities,
@@ -1176,6 +1178,9 @@ async function createGoogleRealtimeBrowserSession(
     throw new Error("Google Gemini API key missing");
   }
   const model = req.model ?? config.model ?? GOOGLE_REALTIME_DEFAULT_MODEL;
+  if (isGoogleLiveDuplexModel(model)) {
+    throw new Error("Gemini Live Duplex 1 requires the gateway relay for Talk audio.");
+  }
   const voice =
     req.voice ??
     config.voice ??
@@ -1262,6 +1267,9 @@ export function buildGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin 
       const apiKey = config.apiKey || resolveGoogleEnvApiKey();
       if (!apiKey) {
         throw new Error("Google Gemini API key missing");
+      }
+      if (isGoogleLiveDuplexModel(config.model ?? "")) {
+        return new GoogleLiveDuplexBridge({ ...req, ...config, apiKey });
       }
       return new GoogleRealtimeVoiceBridge({
         ...req,

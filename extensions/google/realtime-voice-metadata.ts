@@ -10,6 +10,11 @@ import {
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 export const GOOGLE_REALTIME_DEFAULT_MODEL = "gemini-3.1-flash-live-preview";
+export const GOOGLE_LIVE_DUPLEX_MODEL = "gemini-live-duplex-1";
+export function isGoogleLiveDuplexModel(model: string): boolean {
+  return model.replace(/^models\//, "") === GOOGLE_LIVE_DUPLEX_MODEL;
+}
+
 const LIVE_1 = "gemini-live-1";
 const LIVE_4 = "gemini-4-live";
 const LIVE_TRANSLATE = "gemini-4-live-translate";
@@ -48,6 +53,7 @@ export const GOOGLE_REALTIME_VOICE_METADATA = {
     "gemini-3.8-live",
     "gemini-3.8-live-extended-thinking",
     LIVE_1,
+    GOOGLE_LIVE_DUPLEX_MODEL,
     LIVE_4,
     LIVE_TRANSLATE,
   ],
@@ -63,6 +69,19 @@ export function withGoogleLiveCapabilities(
     InternalRealtimeVoiceProviderApi["resolveBrowserSessionCapabilities"]
   > = ({ model, providerConfig }) => {
     const effectiveModel = model ?? providerConfig.model;
+    if (typeof effectiveModel === "string" && isGoogleLiveDuplexModel(effectiveModel)) {
+      return {
+        ...capabilities,
+        transports: ["gateway-relay"],
+        supportsBrowserSession: false,
+        supportsBargeIn: false,
+        initialGreetingUnavailableReason:
+          "Gemini Live Duplex 1 requires caller-first audio. Use gemini-live-1 for a configured Voice Call opening.",
+        supportsPromptedSpeech: false,
+        supportsVideoFrames: false,
+        supportsSessionResumption: false,
+      };
+    }
     if (typeof effectiveModel !== "string" || !isGoogleLiveTranslateModel(effectiveModel)) {
       return capabilities;
     }
