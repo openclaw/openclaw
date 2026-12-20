@@ -324,104 +324,124 @@ function queuedSendFixture() {
   };
 }
 
-it.each(["publication", "event", "late update", "segmented update", "withdrawal"] as const)(
-  "recovers the saved first reply after a terminal row %s",
-  async (delivery) => {
-    const runId = "run-missed-terminal";
-    const active: GatewaySessionRow = {
-      key: "agent:main:first-reply",
-      sessionId: "first-session",
-      kind: "direct",
-      updatedAt: 10,
-      activeRunIds: [runId],
-      hasActiveRun: true,
-      status: "running",
-    };
-    const idle: GatewaySessionRow = {
-      ...active,
-      updatedAt: 20,
-      activeRunIds: [],
-      hasActiveRun: false,
-      lastRunId: runId,
-      status: "done",
-    };
-    const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
-    const segmented = delivery === "segmented update";
-    const partial = segmented ? "Hello world" : "Hello";
-    const complete = `${partial}!`;
-    const reply = untimedMessage("assistant", complete, { id: "reply", seq: 2, runId });
-    const host = makeChatHost({
-      sessionKey: active.key,
-      currentSessionId: active.sessionId,
-      chatRunId: runId,
-      chatStream: delivery === "event" ? null : delivery === "publication" ? complete : partial,
-      chatStreamSegments: segmented ? [{ text: "Hello", ts: 1, runId }] : [],
-      chatMessages: [prompt],
-      sessionsResult: sessionsResult(active),
-      requestHandlers: {
-        "chat.history": { messages: [prompt, reply], sessionId: idle.sessionId, sessionInfo: idle },
-        "sessions.list": sessionsResult(active),
+it.each([
+  "publication",
+  "event",
+  "late update",
+  "segmented update",
+  "withdrawal",
+  "segmented withdrawal",
+  "commentary",
+] as const)("recovers the saved first reply after a terminal row %s", async (delivery) => {
+  const runId = "run-missed-terminal";
+  const active: GatewaySessionRow = {
+    key: "agent:main:first-reply",
+    sessionId: "first-session",
+    kind: "direct",
+    updatedAt: 10,
+    activeRunIds: [runId],
+    hasActiveRun: true,
+    status: "running",
+  };
+  const idle: GatewaySessionRow = {
+    ...active,
+    updatedAt: 20,
+    activeRunIds: [],
+    hasActiveRun: false,
+    lastRunId: runId,
+    status: "done",
+  };
+  const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
+  const segmented = delivery.startsWith("segmented");
+  const withdraw = delivery.endsWith("withdrawal") || delivery === "commentary";
+  const commentary =
+    delivery === "commentary"
+      ? [
+          {
+            ...untimedMessage("assistant", "Checking", { id: "note", seq: 2, runId }),
+            stopReason: "toolUse",
+          },
+        ]
+      : [];
+  const initial = [prompt, ...commentary];
+  const partial = segmented ? "Hello world" : "Hello";
+  const complete = `${partial}!`;
+  const reply = untimedMessage("assistant", complete, {
+    id: "reply",
+    seq: 2 + commentary.length,
+    runId,
+  });
+  const host = makeChatHost({
+    sessionKey: active.key,
+    currentSessionId: active.sessionId,
+    chatRunId: runId,
+    chatStream: delivery === "event" ? null : delivery === "publication" ? complete : partial,
+    chatStreamSegments: segmented ? [{ text: "Hello", ts: 1, runId }] : [],
+    chatMessages: initial,
+    sessionsResult: sessionsResult(active),
+    requestHandlers: {
+      "chat.history": {
+        messages: [...initial, reply],
+        sessionId: idle.sessionId,
+        sessionInfo: idle,
       },
+      "sessions.list": sessionsResult(active),
+    },
+  });
+  const { pane } = createTestChatPane({ client: host.client!, sessions: host.sessions });
+  pane.state = host as unknown as ChatPageHost;
+  pane.applySessionsState(host.sessions.state);
+  const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
+  cleanups.push(unsubscribe);
+
+  if (delivery !== "event") {
+    host.sessions.reconcile(idle);
+  } else {
+    host.sessionsResult = sessionsResult(idle);
+    handlePageGatewayEvent(
+      pane.state,
+      gatewayEventFrame("sessions.changed", { ...idle, reason: "agent.run.ended" }),
+      () => true,
+      { applied: true, row: idle },
+    );
+  }
+
+  expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+  const visible = () => renderedTranscript(pane.state).map(({ text }) => text);
+  const prior = [
+    "Say hello",
+    ...(commentary.length ? ["Checking"] : []),
+    ...(segmented ? ["Hello"] : []),
+  ];
+  const update = (content: string, replace = false) =>
+    emitGatewayEvent(pane.state, "chat", {
+      runId,
+      sessionKey: active.key,
+      state: "delta",
+      replace,
+      message: { role: "assistant", content },
     });
-    const { pane } = createTestChatPane({ client: host.client!, sessions: host.sessions });
-    pane.state = host as unknown as ChatPageHost;
-    pane.applySessionsState(host.sessions.state);
-    const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
-    cleanups.push(unsubscribe);
-
-    if (delivery !== "event") {
-      host.sessions.reconcile(idle);
-    } else {
-      host.sessionsResult = sessionsResult(idle);
-      handlePageGatewayEvent(
-        pane.state,
-        gatewayEventFrame("sessions.changed", { ...idle, reason: "agent.run.ended" }),
-        () => true,
-        { applied: true, row: idle },
-      );
+  if (delivery !== "event" && delivery !== "publication") {
+    expect(visible()).toEqual([...prior, segmented ? "world" : "Hello"]);
+    if (withdraw) {
+      update("", true);
+      expect(visible()).toEqual(prior);
     }
-
-    expect(host).toMatchObject({ chatRunId: null, chatStream: null });
-    const visibleReply = (text: string) => [
-      { role: "user", text: "Say hello" },
-      ...(segmented ? [{ role: "assistant", text: "Hello" }] : []),
-      { role: "assistant", text: segmented ? text.slice("Hello ".length) : text },
-    ];
-    if (delivery === "withdrawal") {
-      emitGatewayEvent(pane.state, "chat", {
-        runId,
-        sessionKey: active.key,
-        state: "delta",
-        replace: true,
-        message: { role: "assistant", content: "" },
-      });
-      expect(renderedTranscript(pane.state)).toEqual([{ role: "user", text: "Say hello" }]);
-    }
-    if (delivery === "late update" || segmented || delivery === "withdrawal") {
-      if (delivery !== "withdrawal") {
-        expect(renderedTranscript(pane.state)).toEqual(visibleReply(partial));
-      }
-      emitGatewayEvent(pane.state, "chat", {
-        runId,
-        sessionKey: active.key,
-        state: "delta",
-        message: { role: "assistant", content: complete },
-      });
-    }
-    if (delivery !== "event") {
-      expect(host.chatRunId).toBeNull();
-      expect(renderedTranscript(pane.state)).toEqual(visibleReply(complete));
-    }
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
-    const history = getChatHistoryLoadState(host);
-    if (history.phase === "in-flight") {
-      await history.promise;
-    }
-    expect(host.chatMessages).toEqual([prompt, reply]);
-    pane.applySessionsState(host.sessions.state);
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
-  },
-);
+    update(complete);
+  }
+  if (delivery !== "event") {
+    expect(host.chatRunId).toBeNull();
+    expect(visible()).toEqual([...prior, segmented ? "world!" : "Hello!"]);
+  }
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+  const history = getChatHistoryLoadState(host);
+  if (history.phase === "in-flight") {
+    await history.promise;
+  }
+  expect(host.chatMessages).toEqual([...initial, reply]);
+  pane.applySessionsState(host.sessions.state);
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+});
 
 it("releases a restored queued send when the canonical session state records idle", async () => {
   const { pane, host, listRefresh, idle, calls } = queuedSendFixture();

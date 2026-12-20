@@ -18,6 +18,7 @@ import {
   resolveUiDefaultAgentId,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -374,31 +375,32 @@ export function handleChatGatewayEvent(
     state.lastLocalTerminalReconcile?.phase === "done" &&
     state.lastLocalTerminalReconcile.runId === payload.runId
   ) {
-    const index = state.chatMessages.findLastIndex((message) => {
+    const runId = payload.runId;
+    const provisional = (message: unknown) => {
       const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
-      return fallback?.source === "current" && fallback.runId === payload.runId;
-    });
+      return fallback?.runId === runId ? fallback : null;
+    };
+    const index = state.chatMessages.findLastIndex(
+      (message) => provisional(message)?.source === "current",
+    );
     const current = asRecord(state.chatMessages[index]);
-    const fallback = asRecord(current?.openclawStreamFallback);
-    const previous = fallback?.replacementText;
-    const tail = extractText(current);
-    const prefix =
-      typeof previous === "string" && tail && previous.endsWith(tail)
-        ? previous.slice(0, -tail.length).trimEnd()
-        : null;
+    const fallback = provisional(current);
+    const previous = state.chatMessages.findLast((message) => {
+      const part = provisional(message);
+      return part?.source === "segment" && !part.itemId;
+    });
+    const prefix = provisional(previous)?.replacementText;
     const replacementText = extractText(payload.message) ?? "";
-    const text = trimAccumulatedStreamPrefix(replacementText, prefix);
+    const text = trimAccumulatedStreamPrefix(
+      replacementText,
+      typeof prefix === "string" ? prefix : null,
+    );
     if (text.trim() && !isHiddenAssistantStreamText(text)) {
       if (
         index < 0 &&
-        state.chatMessages.some((message) => {
-          const identity = readSessionMessageIdentity(message);
-          return (
-            identity?.role === "assistant" &&
-            identity.runId === payload.runId &&
-            (identity.id || identity.sequence !== null)
-          );
-        })
+        state.chatMessages.some(
+          (message) => transcriptRunId(message) === runId && hasTerminalRunOutcome(message, runId),
+        )
       ) {
         return null;
       }
