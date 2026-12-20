@@ -80,4 +80,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     { ...CONTROL_PLANE_WRITE, ...PROFILE_DEPENDENT },
   ],
+  ["memory.knowledgeImport.state", "memory-search", "operator.admin", "2026.12", PROFILE_DEPENDENT],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

@@ -3602,10 +3602,14 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         });
         expect(replayRespond).toHaveBeenCalledExactlyOnceWith(
           false,
-          dedupe?.payload,
+          { ...asOptionalRecord(dedupe?.payload), inputCompletion: "failure" },
           {
             ...dedupe?.error,
-            details: { ...asOptionalRecord(dedupe?.error?.details), reason: "chat-input-failed" },
+            details: {
+              ...asOptionalRecord(dedupe?.error?.details),
+              reason: "chat-input-failed",
+              inputCompletion: "failure",
+            },
           },
           { cached: true },
         );

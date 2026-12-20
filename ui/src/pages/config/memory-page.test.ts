@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import { settingsViews as memorySettingsViews } from "../../../../extensions/memory-core/browser/index.tsx";
+import type { ControlUiSettingsView } from "../../../../src/plugin-sdk/control-ui-settings.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
@@ -302,6 +302,26 @@ it.each(["completed", "failed"] as const)(
       }
       throw new Error(method);
     };
+    const overview: ControlUiSettingsView = {
+      placement: { section: "memory", panel: "overview" },
+      mount(container, context) {
+        let epoch = context.props.connectionEpoch;
+        const load = () =>
+          void context
+            .request<{ health: { message: string } }>("doctor.memory.status")
+            .then(({ health }) => (container.textContent = health.message));
+        load();
+        return {
+          update(next) {
+            if (next.connectionEpoch !== epoch) {
+              epoch = next.connectionEpoch;
+              load();
+            }
+          },
+          dispose() {},
+        };
+      },
+    };
     const open = () => {
       const config = switched ? { plugins: { slots: { memory: "knowledge" } } } : {};
       const page = buildPage({
@@ -331,10 +351,10 @@ it.each(["completed", "failed"] as const)(
             value: { placement: "memory", run },
           },
         ],
-        async loadSettingsView(placement: { panel: string }, viewSignal: AbortSignal) {
+        async loadSettingsView(_placement: unknown, viewSignal: AbortSignal) {
           return {
             signal: viewSignal,
-            view: memorySettingsViews.find((view) => view.placement.panel === placement.panel)!,
+            view: overview,
             dispose() {},
           };
         },
