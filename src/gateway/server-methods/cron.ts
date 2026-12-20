@@ -43,7 +43,11 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
-import { AutomationEditError, operatorRefusalText } from "../operator-refusal.js";
+import {
+  AutomationEditError,
+  CronPermissionRefusal,
+  operatorRefusalText,
+} from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -70,6 +74,7 @@ import {
   canHumanManageCronJob,
   isHumanCronJobOwner,
   cronTransferRecipient,
+  humanCronUpdatePatch,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
@@ -132,6 +137,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       readGatewayRequestMutationAuthority(request);
     sessionMutationCommitGuard();
     const respondUpdateError = (error: unknown) => {
+      if (error instanceof CronJobConfigRevisionConflictError) {
+        respondCronJobConfigRevisionConflict(respond, error);
+        return;
+      }
+      if (error instanceof CronPermissionRefusal) {
+        respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
+        return;
+      }
       if (error instanceof AutomationEditError) {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
         return;
@@ -159,7 +172,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondMissingCronJobId(respond, "cron.update");
       return;
     }
-    const patch: CronJobPatch = normalizedPatch;
     const cfg = context.getRuntimeConfig();
     const currentJob = await context.cron.readJob(jobId);
     const personalEdit =
@@ -177,7 +189,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    const singleField = Object.keys(patch).length === 1;
+    const { patch, passiveHost } = humanCronUpdatePatch(client, currentJob, normalizedPatch);
+    const singleField = Object.keys(normalizedPatch).length === 1;
     const acceptingOwner =
       candidate.expectedConfigRevision &&
       singleField &&
@@ -212,7 +225,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = false;
+    let keepExecutionSource = passiveHost;
     let editorProfileId =
       callerScope?.personalProfileId ??
       client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ??
@@ -337,7 +350,12 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
-      assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
+      assertHumanCronExecutionAccess(
+        client,
+        jobToUpdate,
+        takingOwnership ? undefined : normalizedPatch,
+        definitionPatch,
+      );
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
       const nextJob = await assertValidCronUpdatePatch({
@@ -476,6 +494,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sealed = currentJob.operatorSource;
+      if (passiveHost && sealed) {
+        if (sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
+          throw new AutomationEditError("changed");
+        }
+        const revision = resolveCronJobConfigRevision(currentJob);
+        if (expectedRevision !== undefined && expectedRevision !== revision) {
+          throw new CronJobConfigRevisionConflictError(expectedRevision, revision);
+        }
+        expectedRevision = revision;
+      }
       const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
       if (ownerDevice && !agentTurnRenamed && !scriptExecutionChanged()) {
         ownerDeviceAction = "control";
@@ -634,7 +662,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
-        modelJobPolicy: { config: cfg, jobId, patch },
+        modelJobPolicy: { config: cfg, jobId, patch: normalizedPatch, applied: definitionPatch },
       },
     );
     const operatorSource = keepExecutionSource
@@ -788,6 +816,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       if (
         !(err instanceof TypeError) &&
+        !(err instanceof CronPermissionRefusal) &&
         !(err instanceof RangeError) &&
         !isCronInvalidRequestError(err)
       ) {

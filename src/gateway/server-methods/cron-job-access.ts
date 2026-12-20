@@ -5,7 +5,7 @@ import {
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
-import type { CronJob, CronJobPatch } from "../../cron/types.js";
+import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
@@ -195,7 +195,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     options: Omit<GatewayRequestHandlerOptions, "params"> & {
       params: P;
     },
-    loaded: { jobId: string; callerScope: CronCallerScope | undefined; job: CronJob },
+    loaded: { jobId: string; callerScope: CronCallerScope | undefined; job: CronStoredJob },
   ) => ReturnType<GatewayRequestHandler>,
   scope: {
     allowCurrentJob?: boolean;

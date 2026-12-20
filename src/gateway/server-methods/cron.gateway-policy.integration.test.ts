@@ -41,10 +41,12 @@ import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { readOperatorRefusalCause } from "../operator-refusal.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { cronHandlers } from "./cron.js";
@@ -230,6 +232,71 @@ async function withCron(run: (fixture: ReturnType<typeof createPolicyFixture>) =
 }
 
 describe("Gateway automation policy", () => {
+  it("requires administrator access for host execution but allows owners to pause and remove", async () => {
+    await withOpenClawTestState(
+      { scenario: "minimal", prepareProfileCatalog: true },
+      async (state) => {
+        setRuntimeConfigSnapshot({});
+        const owner = createOperatorClient({ profileName: "owner", scopes: ["operator.write"] });
+        const personalId = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
+        const { cron, invoke, scheduler, readJobs, commandRunner } = createPolicyFixture(
+          state.path("cron", "jobs.json"),
+        );
+        const enqueue = vi
+          .spyOn(cron, "enqueueRun")
+          .mockImplementation(async (_id, _mode, options) => {
+            options?.commitGuard?.();
+            return { ok: true, enqueued: true, runId: "fixture" };
+          });
+        const add = (id: string, input = jobInput) =>
+          cron.add(input, { createdActor: { type: "human", source: "profile", id } });
+        const call = (client: GatewayClient, method: string, id: string, extra = {}) =>
+          invoke(method, { id, ...extra }, undefined, undefined, client);
+        try {
+          const ordinary = await add(personalId);
+          const command = await add(personalId, commandJob);
+          const before = await readJobs();
+          const expectHostRefusal = (response: Parameters<RespondFn>) => {
+            expectDenied(response, "Ask an administrator with operator.admin");
+            expect(response[2]?.code).toBe("FORBIDDEN");
+            expect(readOperatorRefusalCause(response[2]?.message)).toBe(
+              "automation-host-command-admin-only",
+            );
+          };
+          expectHostRefusal(await call(owner, "cron.run", command.id));
+          for (const patch of [
+            { payload: commandJob.payload },
+            { schedule: { kind: "on-exit", command: "fixture" } },
+            { schedule: { kind: "stream", command: ["fixture"] } },
+          ]) {
+            expectHostRefusal(await call(owner, "cron.update", ordinary.id, { patch }));
+          }
+          for (const patch of [
+            { enabled: true },
+            { payload: { kind: "command", argv: ["changed"] } },
+            { payload: jobInput.payload },
+          ]) {
+            expectHostRefusal(await call(owner, "cron.update", command.id, { patch }));
+          }
+          expect(enqueue).not.toHaveBeenCalled();
+          expect(await readJobs()).toEqual(before);
+          expect((await call(owner, "cron.run", ordinary.id))[0]).toBe(true);
+          expect((await invoke("cron.run", { id: command.id }))[0]).toBe(true);
+          expect(enqueue).toHaveBeenCalledTimes(2);
+          const paused = await call(owner, "cron.update", command.id, {
+            patch: { enabled: false, name: "Paused" },
+          });
+          expect(paused[0], paused[2]?.message).toBe(true);
+          expect((await call(owner, "cron.remove", command.id))[0]).toBe(true);
+          expect(commandRunner).not.toHaveBeenCalled();
+        } finally {
+          cron.stop();
+          await scheduler.stop();
+        }
+      },
+    );
+  });
+
   it("requires write scope for authenticated owners to mutate their jobs", async () => {
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true },
