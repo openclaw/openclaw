@@ -4539,10 +4539,18 @@ class NodeRuntime internal constructor(
       }
     }
 
-  internal fun cancelBrowserCredentialEpoch(profileName: String) {
-    operatorSession.retireBrowserCredentialEpoch(profileName)
-    nodeSession.retireBrowserCredentialEpoch(profileName)
-    secondaryOperatorSessions.values.forEach { it.session.retireBrowserCredentialEpoch(profileName) }
+  internal fun browserCancellation(endpoint: GatewayEndpoint): (String, Boolean) -> Unit {
+    val wasConnected = synchronized(gatewayStatusLock) { operatorConnected && connectedEndpoint?.stableId == endpoint.stableId }
+    return { profileName, restored ->
+      operatorSession.retireBrowserCredentialEpoch(profileName)
+      nodeSession.retireBrowserCredentialEpoch(profileName)
+      secondaryOperatorSessions.values.forEach { it.session.retireBrowserCredentialEpoch(profileName) }
+      if (restored && wasConnected) {
+        synchronized(gatewayLifecycleIntentLock) {
+          if (gatewayConnectionOperation == null && !preferredGatewayReconnectSuppressed && connectedEndpoint?.stableId == endpoint.stableId) refreshGatewayConnection()
+        }
+      }
+    }
   }
 
   internal fun resumeBrowserConnection(

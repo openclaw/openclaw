@@ -516,6 +516,35 @@ class BrowserSessionLifecycleTest {
       assertTrue(runCatching { signedOut.authorizeUpgrade(request) }.exceptionOrNull() is GatewayExternalAuthorizationException)
     }
 
+  private fun rotation(status: Int) =
+    okhttp3.Response
+      .Builder()
+      .request(request)
+      .protocol(okhttp3.Protocol.HTTP_1_1)
+      .code(status)
+      .message("OK")
+      .addHeader("Set-Cookie", "session=rotated; Secure")
+      .build()
+
+  @Test fun nodeCookieRotationStaysProvisionalUntilTheOperatorUsesIt() =
+    runBlocking {
+      val login = owner.begin(target)
+      login.cookies.setCookie(target.toString(), "session=initial")
+      val node = checkNotNull(owner.authorization(endpoint))
+      val stale = checkNotNull(owner.authorization(endpoint))
+      assertEquals("session=initial", node.authorizeUpgrade(request).header("Cookie"))
+      node.receiveResponse(rotation(101))
+      assertTrue(node.admitGatewayRole("node") { true })
+      node.onBootstrapPairing { true }
+      assertFalse(owner.hasSession(target))
+      val operator = checkNotNull(owner.authorization(endpoint))
+      assertEquals("session=rotated", operator.authorizeUpgrade(request).header("Cookie"))
+      assertEquals(node.deviceCredentialScope(endpoint.stableId), operator.deviceCredentialScope(endpoint.stableId))
+      assertFalse(stale.admitGatewayRole("operator") { true })
+      assertTrue(operator.admitGatewayRole("operator") { true })
+      assertTrue(owner.isAdmitted(login))
+    }
+
   @Test fun legacyAcceptedProfileKeepsRoleScopeAcrossCookieRotationAndRestart() {
     val name = "openclaw-proxy-legacy-accepted"
     checkNotNull(backend.cookies(name, true)).setCookie(target.toString(), "session=accepted")
@@ -524,16 +553,7 @@ class BrowserSessionLifecycleTest {
     val grant = checkNotNull(openSessions().authorization(endpoint))
     val legacyScope = endpoint.stableId + ".browser." + name
     assertEquals(legacyScope, grant.deviceCredentialScope(endpoint.stableId))
-    grant.receiveResponse(
-      okhttp3.Response
-        .Builder()
-        .request(request)
-        .protocol(okhttp3.Protocol.HTTP_1_1)
-        .code(200)
-        .message("OK")
-        .addHeader("Set-Cookie", "session=rotated; Secure")
-        .build(),
-    )
+    grant.receiveResponse(rotation(200))
     val restored = openSessions()
     val afterRestart = checkNotNull(restored.authorization(endpoint))
     assertEquals(legacyScope, afterRestart.deviceCredentialScope(endpoint.stableId))

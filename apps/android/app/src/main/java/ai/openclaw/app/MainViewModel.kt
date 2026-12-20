@@ -892,7 +892,7 @@ class MainViewModel internal constructor(
     if (!canBeginQuickGatewayConnection(ensureRuntime())) return
     launchGatewayConnectionOperation(quickSwitch = true) { runtime, operation ->
       if (!endpoint.tlsEnabled || !runtime.matchesGatewayProxyEditDestination(endpoint)) return@launchGatewayConnectionOperation showUnavailableGateway(operation)
-      withBrowserSignIn(runtime, operation, endpoint, launchBrowser) { selectGateway(endpoint.stableId, runtime, operation) }
+      withBrowserSignIn(runtime, operation, endpoint, launchBrowser) { runtime.connectSwitchingGateway(endpoint, isCurrent = operation) }
     }
   }
 
@@ -928,7 +928,7 @@ class MainViewModel internal constructor(
         check(prefs.gatewayProxyPrincipal(endpoint.stableId) == null)
         val target = gatewayProxyDestination(endpoint)
         val login =
-          sessions.begin(target, endpoint, replacement, prefs.gatewayRegistry.entries.value, runtime::cancelBrowserCredentialEpoch) { keepScope ->
+          sessions.begin(target, endpoint, replacement, prefs.gatewayRegistry.entries.value, runtime.browserCancellation(endpoint)) { keepScope ->
             runtime.browserAccountCleanup(target, endpoint.stableId, keepScope, ::clearChatComposerGateway)
           }
         operation.browserTarget = target

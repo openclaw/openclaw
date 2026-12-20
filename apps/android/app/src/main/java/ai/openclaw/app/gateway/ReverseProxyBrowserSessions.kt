@@ -90,7 +90,7 @@ internal class ReverseProxyBrowserSessions(
     val cookies: CookieManager,
     val previouslyConfigured: Boolean,
     @Volatile internal var replacement: GatewayCredentials?,
-    internal var onCancelled: ((String) -> Unit)?,
+    internal var onCancelled: ((String, Boolean) -> Unit)?,
     internal var prepareCleanup: (suspend (String) -> suspend () -> Unit)?,
   ) {
     val origin = target.browserSessionOrigin()
@@ -111,10 +111,8 @@ internal class ReverseProxyBrowserSessions(
 
   internal class CookieEpoch(
     val cookie: String?,
-  ) {
-    val id: String = UUID.randomUUID().toString()
-    val responseCookies = mutableListOf<Pair<HttpUrl, List<String>>>()
-  }
+    val id: String = UUID.randomUUID().toString(),
+  )
 
   private class Session(
     val profileName: String,
@@ -193,7 +191,7 @@ internal class ReverseProxyBrowserSessions(
     endpoint: GatewayEndpoint = GatewayEndpoint.manual(target.host, target.port, true, target.encodedPath),
     replacement: GatewayCredentials? = null,
     existingGateways: List<GatewayRegistryEntry> = emptyList(),
-    onCancelled: ((String) -> Unit)? = null,
+    onCancelled: ((String, Boolean) -> Unit)? = null,
     prepareCleanup: (suspend (String) -> suspend () -> Unit)? = null,
   ): Attempt {
     checkMainThread()
@@ -263,11 +261,6 @@ internal class ReverseProxyBrowserSessions(
     pendingByOrigin.remove(origin, attempt)
     attempt.onCancelled = null
     sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
-    synchronized(epoch.responseCookies) {
-      for ((url, headers) in epoch.responseCookies) for (header in headers) attempt.cookies.setCookie(url.toString(), header)
-      epoch.responseCookies.clear()
-      attempt.cookies.flush()
-    }
     publishSessions()
     attempt.admission.complete(true)
     return true
@@ -283,13 +276,17 @@ internal class ReverseProxyBrowserSessions(
     attempt.replacement = null
     val origin = attempt.origin
     if (pendingByOrigin.remove(origin, attempt)) {
-      attempt.onCancelled?.invoke(attempt.profileName)
-      attempt.onCancelled = null
-      if (prefs.pendingBrowserCleanup(attempt.profileName) != null) {
-        check(prefs.saveBrowserSessionProfile(origin, "", pendingSignOut = true))
-        publishSessions()
-      } else if (restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) {
-        configuredOrigins.remove(origin)
+      var restored = false
+      try {
+        if (prefs.pendingBrowserCleanup(attempt.profileName) != null) {
+          check(prefs.saveBrowserSessionProfile(origin, "", pendingSignOut = true))
+          publishSessions()
+        } else if (restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) {
+          restored = configuredOrigins.remove(origin)
+        }
+      } finally {
+        attempt.onCancelled?.invoke(attempt.profileName, restored)
+        attempt.onCancelled = null
       }
     }
     if (attempt.admission.complete(false)) deleteProfile(attempt.profileName, attempt.cookies)
@@ -365,7 +362,8 @@ internal class ReverseProxyBrowserSessions(
     attempt: Attempt,
   ): GatewayIngressAuthorization {
     val cookies = attempt.cookies
-    val epoch = attempt.epochFor(cookies.getCookie(target.toString()))
+    var epoch = attempt.epochFor(cookies.getCookie(target.toString()))
+    val responseCookies = mutableListOf<String>()
 
     fun current() =
       attempt.credentialEpoch === epoch &&
@@ -377,9 +375,7 @@ internal class ReverseProxyBrowserSessions(
         isCurrent = ::current,
         cookies = { if (attempt.admitted(epoch)) cookies.getCookie(it.toString()) else epoch.cookie },
         receiveCookies = { url, headers ->
-          synchronized(epoch.responseCookies) {
-            if (attempt.admitted(epoch)) cookies.storeResponse(url, headers) else epoch.responseCookies.add(url to headers)
-          }
+          if (attempt.admitted(epoch)) cookies.storeResponse(url, headers) else synchronized(attempt) { responseCookies.addAll(headers) }
         },
       )
     return object : GatewayIngressAuthorization by browser {
@@ -394,7 +390,19 @@ internal class ReverseProxyBrowserSessions(
         role: String,
         isCurrentNative: () -> Boolean,
       ): Boolean {
-        if (!current() || !isCurrentNative()) return false
+        if (!isCurrentNative()) return false
+        synchronized(attempt) {
+          if (!current()) return false
+          if (responseCookies.isNotEmpty()) {
+            cookies.storeResponse(target, responseCookies)
+            responseCookies.clear()
+            val updated = cookies.getCookie(target.toString())
+            if (updated != epoch.cookie) {
+              epoch = CookieEpoch(updated, epoch.id)
+              attempt.credentialEpoch = epoch
+            }
+          }
+        }
         if (role != "operator") return true
         return withContext(Dispatchers.Main.immediate) { acceptVerified(attempt, epoch) { current() && isCurrentNative() } }
       }

@@ -540,6 +540,35 @@ class SetupQrSelectionTest {
     }
   }
 
+  @Test fun connectedGatewaySurvivesLostDiscoveryDuringSignIn() = checkDirectReturn(team.copy(stableId = "discovered-team"))
+
+  @Test fun cancellingFirstSignInReconnectsTheSelectedDirectGateway() = checkDirectReturn(team)
+
+  private fun checkDirectReturn(endpoint: GatewayEndpoint) {
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    prefs.gatewayRegistry.setActive(endpoint.stableId)
+    prefs.saveGatewayCredentials(endpoint.stableId, token = "synthetic-direct")
+    prefs.saveGatewayTlsFingerprint(endpoint.stableId, "aa".repeat(32))
+    ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
+    assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+    assertTrue(runtime.gateways.value.isEmpty())
+    val direct = CompletableDeferred<Request>()
+    holdSockets { direct.complete(it) }
+    tlsResult.complete(GatewayTlsProbeResult(fingerprintSha256 = "aa".repeat(32), systemTrusted = true))
+    withBrowserProfiles {
+      val login = awaitBrowserLogin { model.signInToGateway(endpoint, it) }
+      assertEquals(endpoint, login.endpoint)
+      drainWithMainLooper { withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.problem?.code == "EXTERNAL_AUTH_REQUIRED" } } }
+      assertFalse(direct.isCompleted)
+      owner.cancel(login)
+      drainWithMainLooper {
+        val request = withTimeout(5_000) { direct.await() }
+        assertEquals(canonicalDestination(endpoint), request.url)
+        assertEquals(null, request.header("Cookie"))
+      }
+    }
+  }
+
   @Test
   fun browserWaitsForStoredPinReplacementAndCancelsOnDecline() {
     checkBrowserPin(GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32), systemTrusted = true)) {
@@ -579,6 +608,16 @@ class SetupQrSelectionTest {
     }
   }
 
+  private fun holdSockets(onRequest: (Request) -> Unit = {}) {
+    val noSocket: (OkHttpClient, Request, WebSocketListener) -> WebSocket = { _, request, _ ->
+      onRequest(request)
+      throw IOException("Offline fixture")
+    }
+    for (role in listOf("operatorSession", "nodeSession")) {
+      ReflectionHelpers.setField(ReflectionHelpers.getField<GatewaySession>(runtime, role), "webSocketFactory", noSocket)
+    }
+  }
+
   private fun checkBrowserPin(
     result: GatewayTlsProbeResult,
     setup: Boolean = false,
@@ -586,10 +625,7 @@ class SetupQrSelectionTest {
     checkDecision: () -> Unit = {},
   ) {
     val launched = CompletableDeferred<String>()
-    val noSocket: (OkHttpClient, Request, WebSocketListener) -> WebSocket = { _, _, _ -> throw IOException("Offline fixture") }
-    for (role in listOf("operatorSession", "nodeSession")) {
-      ReflectionHelpers.setField(ReflectionHelpers.getField<GatewaySession>(runtime, role), "webSocketFactory", noSocket)
-    }
+    holdSockets()
     withBrowserProfiles {
       if (setup) {
         val config = teamConfig.copy(bootstrapToken = "synthetic-setup", tlsFingerprintSha256 = "aa".repeat(32))

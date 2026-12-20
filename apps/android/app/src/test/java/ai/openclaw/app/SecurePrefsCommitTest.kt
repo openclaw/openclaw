@@ -109,11 +109,11 @@ class SecurePrefsCommitTest {
   private val original = GatewayCredentials(token = "synthetic-original")
   private val replacement = GatewayCredentials(token = "synthetic-replacement")
 
-  private fun plainFixture() = fixture().also { (prefs, backing) -> ReflectionHelpers.setField(prefs, "plainPrefs", backing) }
+  private fun controlledProfileStore(prefs: SecurePrefs) = CommitControlledPreferences(ReflectionHelpers.getField(prefs, "plainPrefs")).also { ReflectionHelpers.setField(prefs, "plainPrefs", it) }
 
   @Test
   fun failedDirectSelectionDoesNotOverrideBrowserLoginInMemory() {
-    val (prefs, backing) = plainFixture()
+    val (prefs, backing) = fixture()
     backing.failNextCommit = true
     assertEquals(GatewayProxySaveResult.FAILED, prefs.saveGatewayProxyCredentials(endpoint, null))
     assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
@@ -121,18 +121,21 @@ class SecurePrefsCommitTest {
 
   @Test
   fun browserProfileWritePreservesTheSynchronousCommitResult() {
-    val (prefs, backing) = plainFixture()
+    val (prefs, secure) = fixture()
+    val backing = controlledProfileStore(prefs)
     assertTrue(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "synthetic-profile"))
     assertTrue(prefs.commitBrowserSession(endpoint.stableId, "synthetic-profile", "synthetic-epoch"))
     backing.failNextCommit = true
     assertFalse(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "replacement-profile"))
     assertEquals("synthetic-profile", prefs.loadBrowserSessionProfiles()["https://gateway.example.test:443"])
     assertEquals("synthetic-epoch", prefs.loadBrowserCredentialEpoch("synthetic-profile"))
+    assertEquals("synthetic-epoch", SecurePrefs(RuntimeEnvironment.getApplication(), secure).loadBrowserCredentialEpoch("synthetic-profile"))
   }
 
   @Test
   fun failedBrowserCommitDoesNotRetireThePreviousAccountBeforeRetry() {
-    val (prefs, backing) = plainFixture()
+    val (prefs, _) = fixture()
+    val backing = controlledProfileStore(prefs)
     prefs.saveGatewayCredentials(endpoint.stableId, original)
     val owner = ReverseProxyBrowserSessions(prefs, backend)
     var retirements = 0
@@ -156,8 +159,7 @@ class SecurePrefsCommitTest {
   @Test
   fun failedFinalProfileWritePreservesPairedCredentialsOnRestart() {
     val (prefs, secure) = fixture()
-    val plain = CommitControlledPreferences(ReflectionHelpers.getField(prefs, "plainPrefs"))
-    ReflectionHelpers.setField(prefs, "plainPrefs", plain)
+    val plain = controlledProfileStore(prefs)
     val id = endpoint.stableId
     prefs.saveGatewayCredentials(id, original)
     prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
@@ -196,7 +198,7 @@ class SecurePrefsCommitTest {
   @Test fun failedDirectStorageKeepsTheBrowserDraft() = verifyRejectedBrowserExit(null)
 
   private fun verifyRejectedBrowserExit(credentials: GatewayProxyCredentials?) {
-    val (prefs, backing) = if (credentials == null) plainFixture() else fixture()
+    val (prefs, backing) = fixture()
     val owner = ReverseProxyBrowserSessions(prefs, backend)
     withBrowserRuntime(prefs, owner) { runtime ->
       prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))

@@ -535,16 +535,12 @@ class SecurePrefs(
   ): Boolean {
     val key = "gateway.browserProfile.$origin"
     val previous = plainPrefs.getString(key, null)
-    val bindings = mutableMapOf<String, String?>()
-    for (id in directGateways) bindings[directGatewayKey(id)] = "direct"
-    if (!previous.isNullOrEmpty() && previous != profileName) {
-      bindings[browserEpochKey(previous)] = null
-      bindings[browserCleanupKey(previous)] = null
-    }
-    if (bindings.isNotEmpty() && !commitSecureStrings(bindings)) return false
+    if (directGateways.isNotEmpty() && !commitSecureStrings(directGateways.associate { directGatewayKey(it) to "direct" })) return false
     val updates = mutableMapOf(key to profileName)
     if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
-    return commitStrings(plainPrefs, updates)
+    if (!commitStrings(plainPrefs, updates)) return false
+    if (!previous.isNullOrEmpty() && previous != profileName) removeSecureKeys(listOf(browserEpochKey(previous), browserCleanupKey(previous)))
+    return true
   }
 
   internal fun hasPendingBrowserSignOut(origin: String): Boolean = plainPrefs.contains("gateway.browserSignOut.$origin")
