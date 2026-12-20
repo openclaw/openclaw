@@ -926,9 +926,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
         for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
           for (const id of [
-            "7.7e1",
-            "77.0",
             "77.000000000000001",
+            "77000000000000001e-15",
+            "77e-99999",
             Number.MAX_SAFE_INTEGER + 1,
             "9007199254740992",
             0,
@@ -943,6 +943,30 @@ describe("Telegram registered adapter conformance over HTTP", () => {
             const selected = parse({ to: "-100123", [key]: id });
             expect(typeof selected === "function" ? selected("-100123") : selected).toBe(77);
           }
+          if (method === "thread-close") {
+            for (const id of ["77.0", "7.7e1"]) {
+              expect(() => parse({ to: "-100123", [key]: id })).toThrow(/positive integer/);
+            }
+          }
+        }
+        expectMethods();
+      },
+    );
+
+    it.each(["send", "poll", "sticker", "topic-edit"] as const)(
+      "keeps exact integer spellings for native Telegram %s actions",
+      (method) => {
+        const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
+        for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
+          for (const id of ["77.0", "  +0077.000 ", "77.", "7.7e1", ".77E+2", "770e-1"]) {
+            const selected = parse({ to: "-100123", [key]: id });
+            expect(typeof selected === "function" ? selected("-100123") : selected).toBe(77);
+            if (method === "send" || method === "poll") {
+              expect(() => parse({ to: "-100123", [key]: id }, "transport")).toThrow(
+                /positive integer/,
+              );
+            }
+          }
         }
         expectMethods();
       },
@@ -953,6 +977,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       (method) => {
         const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
         expect(() => parse({ threadId: "-100123:topic:+77" })).toThrow(
+          /scoped to the selected chat/,
+        );
+        expect(() => parse({ threadId: "-100123:topic:77.0" })).toThrow(
           /scoped to the selected chat/,
         );
         for (const args of [

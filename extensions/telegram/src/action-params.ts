@@ -75,10 +75,26 @@ function readTelegramThreadNumber(params: Record<string, unknown>, key: string) 
   return id;
 }
 
+function readTelegramNativeThreadId(params: Record<string, unknown>, key: string) {
+  const id = readTelegramPositiveIntegerParam(params, key);
+  const raw = readStringParam(params, key);
+  if (id !== undefined && raw && /[.eE]/.test(raw)) {
+    // Native actions accept integral decimal and exponent strings. Check the
+    // original digits because Number can round a fraction into another topic.
+    const [mantissa = "", exponent] = raw.split(/[eE]/);
+    const point = mantissa.indexOf(".");
+    const scale = (point < 0 ? 0 : mantissa.length - point - 1) - Number(exponent ?? 0);
+    if (scale > 0 && /[1-9]/.test(mantissa.replace(".", "").slice(-scale))) {
+      throw new Error(`${key} must be a positive integer.`);
+    }
+  }
+  return id;
+}
+
 export function readTelegramThreadId(params: Record<string, unknown>) {
   return (
-    readTelegramThreadNumber(params, "messageThreadId") ??
-    readTelegramThreadNumber(params, "threadId")
+    readTelegramNativeThreadId(params, "messageThreadId") ??
+    readTelegramNativeThreadId(params, "threadId")
   );
 }
 
@@ -94,11 +110,14 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
   return readTelegramThreadId(params);
 }
 
-export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
+export function readTelegramDeliveryThreadId(
+  params: Record<string, unknown>,
+  source: "action" | "transport" = "action",
+) {
   const raw = readStringOrNumberParam(params, "threadId");
+  const readId = source === "transport" ? readTelegramThreadNumber : readTelegramNativeThreadId;
   const selected =
-    readTelegramThreadNumber(params, "messageThreadId") ??
-    (raw?.includes(":") ? raw : readTelegramThreadNumber(params, "threadId"));
+    readId(params, "messageThreadId") ?? (raw?.includes(":") ? raw : readId(params, "threadId"));
   if (selected === undefined) {
     return undefined;
   }

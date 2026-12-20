@@ -325,6 +325,7 @@ export type ChannelThreadingAdapter = {
       ChannelMessageActionName,
       (
         args: Readonly<Record<string, unknown>>,
+        source?: "action" | "transport",
       ) => string | number | undefined | ChannelThreadIdResolver
     >
   >;

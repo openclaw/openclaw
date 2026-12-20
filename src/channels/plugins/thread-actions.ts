@@ -80,8 +80,9 @@ export function prepareActionThreadId(
   args: Record<string, unknown>,
   plugin: DeliveryChannel | undefined,
   delivery: boolean,
+  source: "action" | "transport" = "action",
 ) {
-  const selected = plugin?.threading?.deliveryThreadIds?.[action]?.(args);
+  const selected = plugin?.threading?.deliveryThreadIds?.[action]?.(args, source);
   if (typeof selected === "function") {
     if (
       !plugin?.threading?.resolveCurrentChannelId ||
@@ -142,7 +143,7 @@ export function resolveTransportThreadId<T extends string | number>(
     return threadId;
   }
   const args: Record<string, unknown> = { to, threadId };
-  const select = prepareActionThreadId(action, args, plugin, true);
+  const select = prepareActionThreadId(action, args, plugin, true, "transport");
   if (select) {
     applyMessageThreadId(args, select(to), true, plugin);
   }

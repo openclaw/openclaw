@@ -159,9 +159,16 @@ blank ID fails.
 
 Return the effective ID or `undefined`. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
-control IDs. Telegram requires positive safe integers. Use digits in
-chat-qualified IDs. Standalone strings allow a leading plus (`+77`).
-Decimal and exponent strings are invalid.
+control IDs. A parser's second argument identifies a native action
+(`"action"`, the default) or a standalone send or poll (`"transport"`).
+Return a canonical ID that the transport accepts.
+
+Telegram requires positive safe integers. Standalone sends, polls and thread
+controls accept digits with an optional leading plus. Chat-qualified topic
+IDs require digits. Native send, poll, sticker and topic edit actions also
+accept exact integers written as decimals or in scientific notation, such
+as `77.0` and `7.7e1`. Fractional values fail even if rounding would hide
+the fraction.
 
 With `threading.resolveCurrentChannelId` and one `to` target, return a
 callback to validate the resolved recipient. Return a nonempty string

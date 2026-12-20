@@ -1066,6 +1066,7 @@ describe("gateway send conversation ownership", () => {
         key: string,
         accountId?: string,
         address: Record<string, unknown> = destination,
+        messageThreadId: string | number = 77,
       ) =>
         runMessageActionRequest(
           {
@@ -1075,14 +1076,14 @@ describe("gateway send conversation ownership", () => {
             idempotencyKey: key,
             conversationReadOrigin: "direct-operator",
             ...(accountId ? { accountId } : {}),
-            params: { ...address, messageThreadId: 77, threadId: "78", name: "Deploys" },
+            params: { ...address, messageThreadId, threadId: "78", name: "Deploys" },
           },
           directCliClient(),
           context,
         );
 
       expect(firstRespondCall((await edit("edit")).respond)[0]).toBe(true);
-      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }));
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }), "action");
       expect(lastDispatchChannelMessageActionCall()).toMatchObject({
         accountId: "builds",
         params: { to, threadId: "77" },
@@ -1091,13 +1092,23 @@ describe("gateway send conversation ownership", () => {
       expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
       select.mockClear();
       expect(firstRespondCall((await edit("explicit", "default")).respond)[0]).toBe(true);
-      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }));
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }), "action");
       expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
       expectFailure((await edit("inbox", "default", { target: "-1001:direct-topic:77" })).respond, {
         code: ErrorCodes.INVALID_REQUEST,
         message: expect.stringContaining("channel inbox"),
       });
       expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
+      select.mockClear();
+      expect(
+        firstRespondCall((await edit("decimal", undefined, destination, "77.0")).respond)[0],
+      ).toBe(true);
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }), "action");
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to, threadId: "77" },
+      });
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(3);
     },
   );
 

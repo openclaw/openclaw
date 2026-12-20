@@ -56,6 +56,30 @@ test("a Telegram topic keeps its address through operator actions and a General 
     if (method !== "getUpdates") {
       methods.push(method);
     }
+    if (req.url === "/bot" + token + "/sendPoll") {
+      const body = JSON.parse((await readRequest(req)).toString("utf8")) as Record<string, unknown>;
+      api.calls.push({ method, body });
+      succeedTelegram(res, {
+        message_id: 21_000,
+        date: 1_754_000_000,
+        chat: archive,
+        message_thread_id: body.message_thread_id,
+        is_topic_message: true,
+        poll: {
+          id: "archive-poll",
+          question: "Ship?",
+          type: "regular",
+          options: ["Yes", "No"].map((text) => ({ text, voter_count: 0 })),
+          total_voter_count: 0,
+          is_closed: false,
+          is_anonymous: true,
+          allows_multiple_answers: false,
+          allows_revoting: true,
+          members_only: false,
+        },
+      });
+      return;
+    }
     if (req.url !== "/bot" + token + "/sendDocument") {
       return api.handle(req, res);
     }
@@ -67,14 +91,18 @@ test("a Telegram topic keeps its address through operator actions and a General 
       typeof reference === "string" && reference.startsWith("attach://")
         ? form.get(reference.slice("attach://".length))
         : undefined;
-    if (!(file instanceof File)) {
-      throw new Error("Expected a multipart document");
+    const [chatId, ...otherChats] = form.getAll("chat_id");
+    const [threadId, ...otherThreads] = form.getAll("message_thread_id");
+    if (
+      !(file instanceof File) ||
+      typeof chatId !== "string" ||
+      typeof threadId !== "string" ||
+      otherChats.length ||
+      otherThreads.length
+    ) {
+      throw new Error("Expected one multipart document with a single chat and thread");
     }
-    documents.push({
-      chatId: String(form.get("chat_id")),
-      threadId: String(form.get("message_thread_id")),
-      content: await file.text(),
-    });
+    documents.push({ chatId, threadId, content: await file.text() });
     succeedTelegram(res, {
       message_id: 20_000 + documents.length,
       date: 1_754_000_000,
@@ -466,6 +494,39 @@ test("a Telegram topic keeps its address through operator actions and a General 
         }
         const delivered = { chatId: archiveParent, threadId: "77", content: "Build report" };
         expect(documents).toEqual([delivered, delivered]);
+
+        const pollStart = api.calls.length;
+        const poll = { to: archiveParent, question: "Ship?", answers: ["Yes", "No"] };
+        const invalid = { cause: { gatewayCode: "INVALID_REQUEST" } };
+        await expect(send(archiveParent, "7.7e1", "Invalid transport")).rejects.toMatchObject(
+          invalid,
+        );
+        await expect(
+          gateway.call("poll", {
+            channel: "telegram",
+            accountId: "proof",
+            to: archiveParent,
+            threadId: "77.0",
+            question: poll.question,
+            options: poll.answers,
+            idempotencyKey: "invalid-poll",
+          }),
+        ).rejects.toMatchObject(invalid);
+        await expect(
+          act("poll", { ...poll, messageThreadId: "77.000000000000001", threadId: "78" }),
+        ).rejects.toThrow(/positive integer/);
+        const writes = () =>
+          api.calls.slice(pollStart).filter(({ method }) => method.startsWith("send"));
+        expect(writes()).toEqual([]);
+        await act("poll", { ...poll, messageThreadId: "77.0", threadId: "78" });
+        expect(
+          writes().map(({ method, body }) => [
+            method,
+            String(body.chat_id),
+            body.message_thread_id,
+            body.question,
+          ]),
+        ).toEqual([["sendPoll", archiveParent, 77, poll.question]]);
       } finally {
         await settleTelegramCleanup(
           () => stopQaGatewayFixture(owner),
