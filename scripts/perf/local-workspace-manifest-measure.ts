@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { serialize } from "node:v8";
 import type { LocalWorkspaceStore } from "../../src/gateway/worker-environments/local-workspace-store.js";
 import type { LocalWorkspaceManifestAction } from "../../src/gateway/worker-environments/local-workspace-store.types.js";
@@ -16,6 +17,7 @@ assert.ok(
   [
     "prepare",
     "prepare-edited",
+    "archive-inputs",
     "seed-baseline",
     "seed-candidate",
     "run",
@@ -281,6 +283,64 @@ if (mode === "seed-candidate") {
       editedFiles,
     }),
   );
+} else if (mode === "archive-inputs") {
+  const baseline = process.env.OPENCLAW_BENCH_BASELINE_DIR;
+  if (baseline) {
+    await import("./worker-retained-heap-preload.js");
+    assert.equal(
+      import.meta.resolve("../../src/gateway/worker-environments/local-workspace-inventory.js"),
+      pathToFileURL(
+        path.join(baseline, "src/gateway/worker-environments/local-workspace-inventory.ts"),
+      ).href,
+      "archive benchmark requires the baseline inventory module",
+    );
+  }
+  const { prepareLocalWorkspaceBuildInputs } =
+    await import("../../src/gateway/worker-environments/local-workspace-inventory.js");
+  const fixture = JSON.parse(await fs.readFile(path.join(scratch, "fixture.json"), "utf8"));
+  const count = Number(label ?? 12);
+  assert.ok(Number.isSafeInteger(count) && count > 0);
+  assert.ok(Array.isArray(fixture.buildCacheInputs) && fixture.files === fixture.paths.length);
+  assert.ok((await fs.lstat(root)).isDirectory());
+  assert.ok((await fs.lstat(path.join(root, ".git"))).isDirectory());
+  const snapshotRef = execFileSync("git", ["-C", root, "--git-dir=.git", "write-tree"], {
+    encoding: "utf8",
+  }).trim();
+  const archived = execFileSync(
+    "git",
+    ["-C", root, "--git-dir=.git", "ls-tree", "-r", "-z", "--name-only", snapshotRef],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  ).split("\0");
+  assert.equal(archived.pop(), "");
+  const expected = new Set<string>(fixture.paths);
+  assert.ok(
+    archived.length === fixture.files && archived.every((name) => expected.delete(name)),
+    "snapshot paths do not match the prepared fixture",
+  );
+  for (let iteration = 0; iteration < count; iteration++) {
+    const start = performance.now();
+    const cpu = process.cpuUsage();
+    const { retained } = await prepareLocalWorkspaceBuildInputs({
+      worktree: { repoRoot: root, path: root, removedAt: 1, snapshotRef },
+      projection: { source_paths_json: "[]", baseline_ref: fixture.resultingRoot },
+      assertCurrent: () => {},
+      retainSourcePaths: async () => {},
+    });
+    const elapsedMs = performance.now() - start;
+    const { user, system } = process.cpuUsage(cpu);
+    assert.deepEqual(new Set(retained), new Set(fixture.buildCacheInputs));
+    console.log(
+      JSON.stringify({
+        iteration,
+        elapsedMs,
+        cpuUs: user + system,
+        processLifetimePeakRssKiB: process.resourceUsage().maxRSS,
+        files: fixture.files,
+        retained: retained.length,
+        load: os.loadavg(),
+      }),
+    );
+  }
 } else if (mode === "batch") {
   assert.ok(label && /^[a-zA-Z0-9_-]+$/.test(label));
   const baseline = process.env.OPENCLAW_BENCH_BASELINE_DIR;

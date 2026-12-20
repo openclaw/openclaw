@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as gitOwner from "../../agents/worktrees/git.js";
 import { localWorkspaceDigestBytes } from "./local-workspace-cas.js";
 import { checkLocalWorkspaceExpiry } from "./local-workspace-expiry.js";
-import { localWorkspaceManifestDocument } from "./local-workspace-inventory.js";
+import {
+  localWorkspaceManifestDocument,
+  prepareLocalWorkspaceBuildInputs,
+} from "./local-workspace-inventory.js";
 import {
   createLocalWorkspaceManifestTree,
   localWorkspaceManifestRootReference,
@@ -123,3 +127,37 @@ it.each([
     }
   },
 );
+
+it("validates archived names without decoding a tree that has no build inputs", async () => {
+  const ordinary = Buffer.from("README.md\0src/article-ä.txt\0");
+  using decode = vi.spyOn(ordinary, "toString");
+  using inventory = vi.spyOn(gitOwner, "requireGitBuffer");
+  const read = () =>
+    prepareLocalWorkspaceBuildInputs({
+      worktree: {
+        path: "retired",
+        repoRoot: "repo",
+        removedAt: 1,
+        snapshotRef: "refs/heads/saved",
+      },
+      projection: { source_paths_json: "[]", baseline_ref: "base" },
+      assertCurrent: () => {},
+      retainSourcePaths: async () => {},
+    });
+
+  inventory.mockResolvedValueOnce(ordinary);
+  expect((await read()).retained).toEqual([]);
+  expect(decode).not.toHaveBeenCalled();
+
+  inventory.mockResolvedValueOnce(Buffer.from([0xff, 0]));
+  await expect(read()).rejects.toThrow("UTF-8");
+
+  inventory.mockResolvedValueOnce(
+    Buffer.from("fixtures/.artifacts/build-cache-inputs/copy\0.artifacts/build-all-cache/source\0"),
+  );
+  expect((await read()).retained).toEqual([
+    ".artifacts",
+    ".artifacts/build-all-cache",
+    ".artifacts/build-all-cache/source",
+  ]);
+});

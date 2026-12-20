@@ -33,7 +33,7 @@ const DERIVED_WORKSPACE_DIRECTORY_NAMES = [
   ...DOTNET_BUILD_OUTPUT_SEGMENTS,
 ] as const;
 
-const BUILD_CACHE_ROOT_PATHS = [
+export const BUILD_CACHE_ROOT_PATHS = [
   ".artifacts/build-all-cache",
   ".artifacts/build-cache-inputs",
 ] as const;

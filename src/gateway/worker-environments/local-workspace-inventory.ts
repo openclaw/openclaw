@@ -25,6 +25,7 @@ import {
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
+  BUILD_CACHE_ROOT_PATHS,
   buildCacheInputPaths,
   IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
 } from "./workspace-path-exclusions.js";
@@ -115,11 +116,18 @@ export function createLocalWorkspaceManifestReader(params: {
   };
 }
 
-function decodeLocalWorkspaceGitPaths(listed: Buffer): string[] {
+function decodeLocalWorkspaceGitPaths(
+  listed: Buffer,
+  requiredMarkers?: readonly string[],
+): string[] {
   if (!isUtf8(listed)) {
     throw new Error(
       "Local sandbox source paths must be UTF-8; rename the invalid Git path before retrying",
     );
+  }
+  // A substring match still needs the caller's whole-path check.
+  if (requiredMarkers && !requiredMarkers.some((marker) => listed.includes(marker))) {
+    return [];
   }
   return listed.toString("utf8").split("\0").filter(Boolean);
 }
@@ -231,7 +239,8 @@ export async function prepareLocalWorkspaceBuildInputs(params: {
       { signal, beforeRun: assertCurrent },
     );
     assertCurrent();
-    for (const entryPath of buildCacheInputPaths(decodeLocalWorkspaceGitPaths(archived))) {
+    const candidates = decodeLocalWorkspaceGitPaths(archived, BUILD_CACHE_ROOT_PATHS);
+    for (const entryPath of buildCacheInputPaths(candidates)) {
       retained.add(entryPath);
       paths.add(entryPath);
     }
