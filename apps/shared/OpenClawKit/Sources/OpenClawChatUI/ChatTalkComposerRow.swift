@@ -21,6 +21,7 @@ struct ChatTalkPresentation: Equatable {
     let text: String
     /// The state alone. VoiceOver announces it when it changes and reads it as the End Talk button's value.
     let status: String
+    let modeLabel: String?
     let mark: Mark
     /// The shown text is what the recognizer heard, so a long phrase keeps its end in view.
     let showsHeardWords: Bool
@@ -50,13 +51,21 @@ struct ChatTalkPresentation: Equatable {
         case .speaking:
             status = String(localized: "Speaking")
             mark = .meter(listening: false)
+        case .issue(.startFailed) where control.retryLive != nil:
+            status = String(localized: "Live audio unavailable")
+            mark = .issue
         case let .issue(issue):
             status = Self.text(for: issue)
             mark = .issue
             offersSettings = (issue == .microphoneAccess || issue == .speechRecognitionAccess) &&
                 control.openSettings != nil
         }
-        self.status = status
+        self.modeLabel = switch control.audioMode {
+        case .live: String(localized: "Live audio")
+        case .speechFallback: String(localized: "Using iOS Speech")
+        case nil: nil
+        }
+        self.status = [self.modeLabel, status].compactMap(\.self).joined(separator: ". ")
         self.text = showsHeardWords ? heard : status
         self.mark = mark
         self.showsHeardWords = showsHeardWords
@@ -165,13 +174,22 @@ struct ChatTalkComposerRow<Trailing: View>: View {
             self.mark(presentation.mark)
                 .frame(width: 28, height: 20)
                 .accessibilityHidden(true)
-            Text(presentation.text)
-                .font(OpenClawChatTypography.body)
-                .foregroundStyle(presentation.showsHeardWords ? .primary : CleanChatComposerMetrics.footerStrongInk)
-                .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                .truncationMode(presentation.showsHeardWords ? .head : .tail)
-                .accessibilityLabel(Text(presentation.status))
-                .accessibilityIdentifier("chat-talk-status")
+            VStack(alignment: .leading, spacing: 0) {
+                if let modeLabel = presentation.modeLabel {
+                    Text(modeLabel)
+                        .font(OpenClawChatTypography.captionSemiBold)
+                        .foregroundStyle(CleanChatComposerMetrics.footerStrongInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
+                }
+                Text(presentation.text)
+                    .font(OpenClawChatTypography.body)
+                    .foregroundStyle(presentation.showsHeardWords ? .primary : CleanChatComposerMetrics.footerStrongInk)
+                    .lineLimit(self.dynamicTypeSize.isAccessibilitySize || presentation.mark == .issue ? 2 : 1)
+                    .truncationMode(presentation.showsHeardWords ? .head : .tail)
+                    .accessibilityLabel(Text(presentation.status))
+                    .accessibilityIdentifier("chat-talk-status")
+            }
             if presentation.offersSettings, let openSettings = self.control.openSettings {
                 Button(action: openSettings) {
                     Text("Settings")
@@ -184,6 +202,27 @@ struct ChatTalkComposerRow<Trailing: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Open Settings"))
                 .accessibilityIdentifier("chat-talk-open-settings")
+            }
+            if let retryLive = self.control.retryLive {
+                Spacer(minLength: 0)
+                Button(action: retryLive) {
+                    ViewThatFits(in: .horizontal) {
+                        if !presentation.offersSettings {
+                            Text("Retry Live")
+                                .font(OpenClawChatTypography.callout)
+                                .fontWeight(.semibold)
+                                .fixedSize()
+                        }
+                        Image(systemName: "arrow.clockwise")
+                            .font(OpenClawChatTypography.composerGlyph)
+                    }
+                    .frame(minWidth: self.controlHeight, minHeight: self.controlHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, CleanChatComposerMetrics.collapsedControlInset)
+                .accessibilityLabel(Text("Retry live audio"))
+                .accessibilityIdentifier("chat-talk-retry-live")
             }
         }
     }

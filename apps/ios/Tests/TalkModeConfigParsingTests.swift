@@ -708,6 +708,21 @@ struct TalkModeManagerTests {
 
         #expect(issue.code == .realtimeUnavailable)
         #expect(issue.displayMessage == "OpenAI API key rejected with 401")
+        #expect(!issue.retryable)
+    }
+
+    @Test func `only transient startup failures qualify for an immediate reconnect`() {
+        #expect(TalkModeManager.runtimeIssue(from: URLError(.timedOut)).retryable)
+        #expect(!TalkModeManager.runtimeIssue(from: URLError(.cancelled)).retryable)
+        #expect(TalkModeManager.runtimeIssue(from: NSError(domain: "TalkRealtimeWebRTC", code: 503)).retryable)
+        #expect(!TalkModeManager.runtimeIssue(from: NSError(domain: "TalkRealtimeWebRTC", code: 429)).retryable)
+        let delayed = GatewayResponseError(
+            method: "talk.session.create",
+            code: "UNAVAILABLE",
+            message: "Retry later",
+            details: ["retryAfterMs": AnyCodable(5000)],
+            retryable: true)
+        #expect(!TalkModeManager.runtimeIssue(from: delayed).retryable)
     }
 
     @Test func `relay startup issue survives until ready status`() {
@@ -1263,6 +1278,103 @@ struct TalkModeManagerTests {
 
 @MainActor
 struct TalkConfigRefreshTests {
+    @Test(.testWaitLimit)
+    func `disabling fallback blocks unknown startup config but permits configured native Talk on retry`() async throws {
+        let served = ServedTalkConfig(Self.json(["talk": ["resolved": ["provider": "system"]]]))
+        await served.setFailing(true)
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            guard GatewayWebSocketTestSupport.requestMethod(from: message) == "talk.config",
+                  let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            if await served.isFailing {
+                try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                    id: id, code: "UNAVAILABLE", message: "Configuration unavailable", details: [:])))
+            } else {
+                try await socket.emitReceiveSuccess(.data(served.response(id: id)))
+            }
+        })
+        let gateway = GatewayNodeSession()
+        _ = try await connectTalkCleanupTestGateway(gateway, socket: socket)
+        let manager = TalkModeManager(allowSimulatorCapture: true, speechFallbackAllowed: { false })
+        manager.attachGateway(gateway)
+        manager.updateGatewayConnected(true)
+        manager.isEnabled = true
+        await manager.start()
+        #expect(!manager.gatewayTalkConfigLoaded)
+        #expect(manager.canRetryRealtime)
+        #expect(manager.chatPhase == .issue(.startFailed))
+        #expect(!manager._test_audioSessionIsActive())
+        #expect(!manager._test_hasRecognitionRequest())
+
+        await served.setFailing(false)
+        await manager.retryRealtime()
+        #expect(manager.gatewayTalkConfigLoaded)
+        #expect(manager.isListening)
+        #expect(!manager.isUsingSpeechFallback)
+        #expect(!manager.canRetryRealtime)
+        manager.stop()
+        await gateway.disconnect()
+    }
+
+    @Test(.serialized, .testWaitLimit, arguments: [false, true])
+    func `retryable starts retry once and manual retry works with or without speech fallback`(
+        allowFallback: Bool) async throws
+    {
+        let served = ServedTalkConfig(Self.relayTalkConfig(provider: "openai", voice: "marin"))
+        let creates = OSAllocatedUnfairLock(initialState: 0)
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            guard let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            switch GatewayWebSocketTestSupport.requestMethod(from: message) {
+            case "talk.config":
+                try await socket.emitReceiveSuccess(.data(served.response(id: id)))
+            case "talk.session.create":
+                let count = creates.withLock {
+                    $0 += 1
+                    return $0
+                }
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": id, "ok": false,
+                    "error": ["code": "UNAVAILABLE", "message": "Test refusal", "retryable": count <= 2],
+                ])))
+            default:
+                return
+            }
+        })
+        let gateway = GatewayNodeSession()
+        _ = try await connectTalkCleanupTestGateway(gateway, socket: socket)
+        let manager = TalkModeManager(allowSimulatorCapture: true, speechFallbackAllowed: { allowFallback })
+        manager.attachGateway(gateway)
+        manager.updateGatewayConnected(true)
+        manager.isEnabled = true
+        await manager.start()
+        #expect(creates.withLock { $0 } == 2)
+        #expect(manager.canRetryRealtime)
+        #expect(!manager.isRealtimeActive)
+        #expect(manager.isUsingSpeechFallback == allowFallback)
+        #expect(manager.isListening == allowFallback)
+        #expect(manager.chatPhase == (allowFallback ? .listening : .issue(.startFailed)))
+        if !allowFallback {
+            #expect(!manager._test_audioSessionIsActive())
+            #expect(!manager._test_hasRecognitionRequest())
+        }
+        await manager.retryRealtime()
+        #expect(creates.withLock { $0 } == 3)
+        #expect(manager.isUsingSpeechFallback == allowFallback)
+        if allowFallback {
+            await manager._test_handleTranscript(
+                "Unfinished words",
+                isFinal: false,
+                pttCaptureId: nil,
+                recognitionGeneration: manager._test_recognitionGeneration())
+            #expect(!manager.canRetryRealtime)
+            await manager.retryRealtime()
+            #expect(creates.withLock { $0 } == 3)
+            #expect(manager.lastTranscript == "Unfinished words")
+        }
+        manager.stop()
+        #expect(!manager.canRetryRealtime)
+        await gateway.disconnect()
+    }
+
     @Test func `talk start uses the provider and voice changed on the gateway since the last start`() async throws {
         let served = ServedTalkConfig(Self.relayTalkConfig(provider: "xai", voice: "ara"))
         let creates = AsyncStream<Data>.makeStream()

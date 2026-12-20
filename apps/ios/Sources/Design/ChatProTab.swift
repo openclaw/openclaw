@@ -849,6 +849,16 @@ struct ChatProTab: View {
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
+        if appModel.talkMode.isRealtimeActive {
+            control.audioMode = .live
+        } else if appModel.talkMode.isUsingSpeechFallback {
+            control.audioMode = .speechFallback
+        }
+        if appModel.talkMode.canRetryRealtime {
+            control.retryLive = {
+                Task { await appModel.talkMode.retryRealtime() }
+            }
+        }
         if UIDevice.current.userInterfaceIdiom != .phone {
             control.cameraFacing = appModel.preferredCameraFacing == .front ? .front : .back
             control.flipCamera = { appModel.flipPreferredCameraFacing() }

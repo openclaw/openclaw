@@ -28,6 +28,7 @@ struct LocalDeviceSettingsScreen: View {
     @State private var permissions = IOSDeviceSettingsPermissions()
     /// Empty is Automatic. Talk reads it each time it starts listening (TalkSpeechLocale).
     @AppStorage(TalkSpeechLocale.phoneSelectionKey) private var talkLanguage = ""
+    @AppStorage(TalkModeManager.allowSpeechFallbackKey) private var allowSpeechFallback = true
 
     private var snapshot: DeviceSettingsSnapshot {
         IOSDeviceSettingsSnapshotProducer(appModel: self.appModel, appearanceModel: self.appearanceModel)
@@ -158,6 +159,13 @@ struct LocalDeviceSettingsScreen: View {
                 key: .speakerphoneEnabled,
                 value: snapshot.voice.speakerphoneEnabled,
                 onlyOff: onlyOff)
+            Toggle(isOn: self.$allowSpeechFallback) {
+                Text("Use iOS Speech if Live fails").font(SettingsType.label)
+                Text("Turn speech into text and read replies aloud when live audio can’t connect.")
+                    .font(SettingsType.footnote)
+            }
+            .tint(OpenClawBrand.switchOn)
+            .accessibilityIdentifier("LocalDeviceSettings.allowSpeechFallback")
             self.talkLanguagePicker
         } header: {
             SettingsSectionTitle("Voice")

@@ -127,6 +127,7 @@ final class TalkModeManager {
     private static let redactedConfigSentinel = "__OPENCLAW_REDACTED__"
     private static let realtimePrefetchExpiryLeewaySeconds: TimeInterval = 30
     private static let preferredInputDeviceIDKey = "talk.preferredInputDeviceID"
+    static let allowSpeechFallbackKey = "talk.allowSpeechFallback"
     var isEnabled: Bool = false
     private(set) var isMicrophoneMuted: Bool = false
     var isListening: Bool = false
@@ -163,6 +164,39 @@ final class TalkModeManager {
     /// True while native speech recognition (not a realtime session) owns the call, including
     /// native fallback after the configured realtime route failed to start.
     private(set) var nativeSpeechActive = false
+
+    var isRealtimeActive: Bool {
+        self.isEnabled && self.realtimeSessionReadyAt != nil && !self.nativeSpeechActive
+    }
+
+    var isUsingSpeechFallback: Bool {
+        self.isEnabled && self.nativeSpeechActive && self.pendingRealtimeIssue != nil &&
+            self.captureMode != .pushToTalk && self.phase != .idle
+    }
+
+    var canRetryRealtime: Bool {
+        guard self.isEnabled, self.gatewayConnected, self.foregroundAudioCaptureAllowed,
+              !self.isStarting, !self.hasRealtimeOwnerOrStart, !self.hasActivePushToTalkSession,
+              self.finishingMutedRecognition == nil, self.pendingRealtimeIssue != nil,
+              self.continuousTranscriptProcessingGeneration != self.transcriptProcessingGeneration
+        else { return false }
+        if self.issue == .startFailed || self.issue == .speechRecognitionAccess { return true }
+        return self.isUsingSpeechFallback && self.phase == .listening && !self.isUserSpeechDetected &&
+            self.lastTranscript.isEmpty
+    }
+
+    func retryRealtime() async {
+        guard self.canRetryRealtime else { return }
+        #if DEBUG
+        if self.chatFixtureState != nil {
+            self.applyChatFixture(.live)
+            return
+        }
+        #endif
+        self.resetRealtimeRestartState()
+        self.stopNativeCaptureAndDiscardTranscript()
+        await self.start()
+    }
 
     private var activeRouteIsRealtime: Bool {
         self.runtimeRoute.usesRealtime && !self.nativeSpeechActive
@@ -238,6 +272,7 @@ final class TalkModeManager {
     private var pttTimeoutTask: Task<Void, Never>?
 
     private let allowSimulatorCapture: Bool
+    private let speechFallbackAllowed: @MainActor () -> Bool
     private let gatewaySpeechSynthesizerOverride: (any TalkGatewaySpeechSynthesizing)?
     private let audioSessionDeactivationAction: (@MainActor () throws -> Void)?
     private var audioSessionIsActive = false
@@ -400,6 +435,8 @@ final class TalkModeManager {
         self.realtimeSessionReadyAt = nil
         self.rapidRealtimeRestartCount = 0
         self.bypassRealtimeOnNextStart = false
+        self.nativeSpeechActive = false
+        self.pendingRealtimeIssue = nil
     }
 
     private func markRealtimeSessionReady() {
@@ -487,6 +524,9 @@ final class TalkModeManager {
 
     init(
         allowSimulatorCapture: Bool = false,
+        speechFallbackAllowed: @escaping @MainActor () -> Bool = {
+            UserDefaults.standard.object(forKey: TalkModeManager.allowSpeechFallbackKey) as? Bool ?? true
+        },
         gatewaySpeechSynthesizer: (any TalkGatewaySpeechSynthesizing)? = nil,
         audioSessionDeactivationAction: (@MainActor () throws -> Void)? = nil,
         chimePlaybackOverride: (@MainActor (TalkChimeLifecycle.Cue) async -> Void)? = nil,
@@ -497,6 +537,7 @@ final class TalkModeManager {
         // The Gateway owns speech language; discard the retired app preference.
         UserDefaults.standard.removeObject(forKey: "talk.speechLocale")
         self.allowSimulatorCapture = allowSimulatorCapture
+        self.speechFallbackAllowed = speechFallbackAllowed
         self.chimePlaybackOverride = chimePlaybackOverride
         self.gatewaySpeechSynthesizerOverride = gatewaySpeechSynthesizer
         self.audioSessionDeactivationAction = audioSessionDeactivationAction
@@ -570,7 +611,8 @@ final class TalkModeManager {
         if trimmed == self.mainSessionKey {
             return false
         }
-        let hasTalkOwner = self.hasRealtimeOwnerOrStart || self.hasContinuousTalkOwner
+        let hasTalkOwner = self.hasRealtimeOwnerOrStart || self.hasContinuousTalkOwner ||
+            (self.isStarting && self.runtimeRoute.usesRealtime)
         let shouldRestartTalk = self.isEnabled && hasTalkOwner
         if let captureId = activePTTCaptureId {
             _ = self.cancelPushToTalk(captureId: captureId)
@@ -627,6 +669,9 @@ final class TalkModeManager {
     enum ChatFixtureState: String, CaseIterable {
         case connecting
         case listening
+        case live
+        case fallback
+        case liveFailed = "live-failed"
         case hearing
         case thinking
         case speaking
@@ -653,6 +698,19 @@ final class TalkModeManager {
         switch state {
         case .connecting:
             self.setStatus(String(localized: "Requesting permissions…"), phase: .connecting)
+        case .live:
+            self.nativeSpeechActive = false
+            self.markRealtimeSessionReady()
+        case .fallback, .liveFailed:
+            let issue = TalkRuntimeIssue(message: "Realtime unavailable")
+            self.pendingRealtimeIssue = issue
+            if state == .fallback {
+                self.nativeSpeechActive = true
+                self.isListening = true
+                self.markNativeFallbackActive(after: issue)
+            } else {
+                self.setStatus(String(localized: "Realtime unavailable"), phase: .idle, issue: .startFailed)
+            }
         case .listening, .muted:
             self.isMicrophoneMuted = state == .muted
             self.isListening = state == .listening
@@ -854,20 +912,8 @@ final class TalkModeManager {
             GatewayDiagnostics.log("talk.timeline manager start blocked gateway permission")
             return
         }
-        let bypassRealtime = self.bypassRealtimeOnNextStart
-        self.bypassRealtimeOnNextStart = false
-        if self.runtimeRoute.usesRealtime, !bypassRealtime {
-            let realtimeStart = self.runtimeRoute == .realtimeRelay
-                ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
-                : await self.startRealtimeIfAvailable(attemptID: attemptID)
-            switch realtimeStart {
-            case .started, .ignored:
-                self.nativeSpeechActive = false
-                return
-            case let .unavailable(issue):
-                self.pendingRealtimeIssue = issue
-            }
-        }
+        guard await self.shouldStartNativeSpeech(attemptID: attemptID), self.isCurrentStartAttempt(attemptID)
+        else { return }
 
         let speechOk = if self.allowSimulatorCapture {
             true
@@ -919,6 +965,39 @@ final class TalkModeManager {
                 issue: .startFailed)
             self.logger.error("start failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func shouldStartNativeSpeech(attemptID: Int) async -> Bool {
+        let bypassRealtime = self.bypassRealtimeOnNextStart ||
+            (self.nativeSpeechActive && self.pendingRealtimeIssue != nil && self.speechFallbackAllowed())
+        self.bypassRealtimeOnNextStart = false
+        if self.runtimeRoute.usesRealtime, !bypassRealtime {
+            self.nativeSpeechActive = false
+            switch await self.startRealtimeWithRecovery(attemptID: attemptID) {
+            case .started, .ignored:
+                return false
+            case let .unavailable(issue):
+                guard self.isCurrentStartAttempt(attemptID) else { return false }
+                self.pendingRealtimeIssue = issue
+            }
+        }
+        if !self.gatewayTalkConfigLoaded {
+            self.pendingRealtimeIssue = TalkRuntimeIssue(message: String(localized: "Realtime unavailable"))
+        } else if !self.runtimeRoute.usesRealtime {
+            self.pendingRealtimeIssue = nil
+        }
+        if self.pendingRealtimeIssue != nil, !self.speechFallbackAllowed() {
+            self.failRealtimeStart()
+            return false
+        }
+        return true
+    }
+
+    private func failRealtimeStart() {
+        self.stopNativeCaptureAndDiscardTranscript()
+        self.nativeSpeechActive = false
+        self.deactivateAudioSession()
+        self.setStatus(String(localized: "Realtime unavailable"), phase: .idle, issue: .startFailed)
     }
 
     private func markNativeRecognitionReady() {
@@ -1055,7 +1134,6 @@ final class TalkModeManager {
         let cue = self.chimeLifecycle.end(
             clean: self.captureMode != .pushToTalk,
             enabled: self.chimeEnabled(TalkChimePlayer.endPreferenceKey))
-        self.nativeSpeechActive = false
         self.isEnabled = false
         self.invalidateRealtimeVoiceSelection()
         self.cancelPendingStart()
@@ -1065,7 +1143,6 @@ final class TalkModeManager {
         self.isPushToTalkActive = false
         self.captureMode = .idle
         self.setStatus(String(localized: "Off"), phase: .idle)
-        self.pendingRealtimeIssue = nil
         self.lastTranscript = ""
         self.lastHeard = nil
         self.silenceTask?.cancel()
@@ -2398,6 +2475,35 @@ final class TalkModeManager {
         }
     }
 
+    private func startRealtimeWithRecovery(attemptID: Int) async -> RealtimeStartResult {
+        func connect() async -> RealtimeStartResult {
+            self.runtimeRoute == .realtimeRelay
+                ? await self.startRealtimeRelayIfAvailable(attemptID: attemptID)
+                : await self.startRealtimeIfAvailable(attemptID: attemptID)
+        }
+
+        let gateway = self.gateway
+        let sessionKey = self.mainSessionKey
+        let identity = self.realtimeSessionIdentity
+        let result = await connect()
+        guard case let .unavailable(issue) = result, issue.retryable,
+              self.rapidRealtimeRestartCount == 0,
+              self.isCurrentStartAttempt(attemptID),
+              let delay = RealtimeTalkRecovery.restartDelayNanoseconds(attempt: 1)
+        else { return result }
+        self.setStatus(String(localized: "Reconnecting"), phase: .connecting)
+        try? await Task.sleep(nanoseconds: delay)
+        guard self.isCurrentStartAttempt(attemptID) else { return .ignored }
+        guard !Task.isCancelled, self.gateway === gateway,
+              self.mainSessionKey == sessionKey, self.realtimeSessionIdentity == identity
+        else {
+            self.pendingRealtimeIssue = issue
+            self.failRealtimeStart()
+            return .ignored
+        }
+        return await connect()
+    }
+
     private func startRealtimeIfAvailable(
         attemptID: Int,
         voiceChange: TalkVoiceChangeEvent? = nil) async -> RealtimeStartResult
@@ -2481,8 +2587,7 @@ final class TalkModeManager {
             }
             self.stopRealtimeSession()
             let issue = Self.runtimeIssue(from: error)
-            GatewayDiagnostics
-                .log("talk realtime: unavailable; falling back to speech pipeline error=\(error.localizedDescription)")
+            GatewayDiagnostics.log("talk realtime: unavailable retryable=\(issue.retryable)")
             return .unavailable(issue)
         }
     }
@@ -3022,6 +3127,7 @@ final class TalkModeManager {
         realtimeRelaySession?.stop()
         self.stopObservingRealtimeInputMute()
         if hadRealtimeOwner {
+            self.realtimeSessionReadyAt = nil
             self.isListening = false
             self.isSpeaking = false
             self.isUserSpeechDetected = false
@@ -4185,18 +4291,27 @@ extension TalkModeManager {
     static func runtimeIssue(from issue: RealtimeTalkRelayIssue) -> TalkRuntimeIssue {
         TalkRuntimeIssue(
             code: TalkRuntimeIssue.Code(rawValue: issue.code) ?? .realtimeUnavailable,
-            message: issue.message)
+            message: issue.message,
+            retryable: issue.retryable)
     }
 
     static func runtimeIssue(from error: Error) -> TalkRuntimeIssue {
-        let message: String = if let gatewayError = error as? GatewayResponseError,
-                                 let rawIssue = gatewayError.details["talkIssue"]?.dictionaryValue
-        {
-            rawIssue["message"]?.stringValue ?? gatewayError.message
-        } else {
-            error.localizedDescription
+        if let gatewayError = error as? GatewayResponseError {
+            let rawIssue = gatewayError.details["talkIssue"]?.dictionaryValue
+            return TalkRuntimeIssue(
+                message: rawIssue?["message"]?.stringValue ?? gatewayError.message,
+                retryable: gatewayError.code == "UNAVAILABLE" && gatewayError.retryable == true &&
+                    gatewayError.details["retryAfterMs"] == nil)
         }
-        return TalkRuntimeIssue(message: message)
+        let retryable: Bool
+        if let urlError = error as? URLError {
+            retryable = [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed]
+                .contains(urlError.code)
+        } else {
+            let failure = error as NSError
+            retryable = failure.domain == "TalkRealtimeWebRTC" && [21, 408, 500, 502, 503, 504].contains(failure.code)
+        }
+        return TalkRuntimeIssue(message: error.localizedDescription, retryable: retryable)
     }
 
     private func ensureTalkConfigLoadedForStart() async {

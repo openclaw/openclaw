@@ -104,6 +104,7 @@ public struct RealtimeTalkRelayIssue: Equatable, Sendable {
     public let model: String?
     public let transport: String?
     public let phase: String?
+    public let retryable: Bool
 
     public init(
         code: String = "realtime_unavailable",
@@ -111,7 +112,8 @@ public struct RealtimeTalkRelayIssue: Equatable, Sendable {
         provider: String? = nil,
         model: String? = nil,
         transport: String? = nil,
-        phase: String? = nil)
+        phase: String? = nil,
+        retryable: Bool = false)
     {
         self.code = code
         self.message = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,6 +121,7 @@ public struct RealtimeTalkRelayIssue: Equatable, Sendable {
         self.model = model
         self.transport = transport
         self.phase = phase
+        self.retryable = retryable
     }
 }
 
@@ -737,7 +740,8 @@ extension RealtimeTalkRelaySession {
             guard !self.hasReceivedFailure else { return }
             let issue = self.issue(
                 message: String(localized: "Realtime connection ended before it became ready."),
-                phase: "connect")
+                phase: "connect",
+                retryable: true)
             self.hasReceivedFailure = true
             self.startupIssue = issue
             self.onIssue(issue)
@@ -811,7 +815,8 @@ extension RealtimeTalkRelaySession {
             } else if !self.hasReceivedFailure {
                 let issue = self.issue(
                     message: String(localized: "Realtime closed before it became ready."),
-                    phase: "connect")
+                    phase: "connect",
+                    retryable: true)
                 self.onIssue(issue)
                 self.startupIssue = issue
                 self.finishStartupWait(.failed(issue))
@@ -864,7 +869,8 @@ extension RealtimeTalkRelaySession {
         }
         let issue = self.issue(
             message: String(localized: "Realtime did not become ready in time."),
-            phase: "connect")
+            phase: "connect",
+            retryable: true)
         self.hasReceivedFailure = true
         self.startupIssue = issue
         self.onIssue(issue)
@@ -876,6 +882,7 @@ extension RealtimeTalkRelaySession {
         code: String = "realtime_unavailable",
         message: String,
         phase: String? = nil,
+        retryable: Bool = false,
         payload: [String: AnyCodable] = [:]) -> RealtimeTalkRelayIssue
     {
         RealtimeTalkRelayIssue(
@@ -884,7 +891,8 @@ extension RealtimeTalkRelaySession {
             provider: payload["provider"]?.stringValue ?? self.options.provider,
             model: payload["model"]?.stringValue ?? self.options.model,
             transport: payload["transport"]?.stringValue ?? "gateway-relay",
-            phase: payload["phase"]?.stringValue ?? phase)
+            phase: payload["phase"]?.stringValue ?? phase,
+            retryable: retryable)
     }
 
     private func handleInputLevelDuringOutput(_ rms: Float, timestampMs: Double) {
