@@ -1,137 +1,3 @@
-diff --git a/scripts/qa/chaos-claw/ledger-windows.ts b/scripts/qa/chaos-claw/ledger-windows.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..92c63635afc338c30001d4131851cef5d3abdeac
---- /dev/null
-+++ b/scripts/qa/chaos-claw/ledger-windows.ts
-@@ -0,0 +1,128 @@
-+import assert from "node:assert/strict";
-+import { createHash } from "node:crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import {
-+  loadTranscriptEventsFromDatabase,
-+  readTranscriptEventRows,
-+  readTranscriptIdentityByEventId,
-+} from "../../../src/config/sessions/session-accessor.sqlite-read.js";
-+import type { OpenClawAgentDatabase } from "../../../src/state/openclaw-agent-db.js";
-+import { extractObserved } from "./observed-lineage.js";
-+
-+type Args = {
-+  lane: "reply" | "queue" | "child";
-+  database: Pick<OpenClawAgentDatabase, "db">;
-+  sessionId: string;
-+  eventId: string;
-+  anchor: string;
-+};
-+type Side = "before" | "after";
-+type Window = { side: Side; cursor: number };
-+type Read = { query: Window; rows: string[]; membership: number; source: string };
-+const sides: readonly Side[] = ["before", "after"];
-+const seed = "receipt-window-v1";
-+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-+const token = (value: string) => digest(["observed-window-v1", value]);
-+const edge = (q: number, side: Side) => (side === "before" ? q + 1 : q - 1);
-+const same = (a: Window, b: Window) => a.side === b.side && a.cursor === b.cursor;
-+
-+// No census or scripted lane decisions in the chooser. Only the last successful
-+// inclusive boundary can expose a strict comparison on that same side.
-+function menu(q: number | undefined, reads: readonly Read[], withheld = -1, prefer = true) {
-+  if (q === undefined) return [];
-+  const offers: {query: Window; from: number | null; score: number; tie: string}[] = [];
-+  for (const side of sides) {
-+    const inclusive = { side, cursor: edge(q, side) };
-+    const prior = reads.findIndex((r, i) => i !== withheld && same(r.query, inclusive) && r.membership === 1);
-+    const query = prior < 0 ? inclusive : { side, cursor: q };
-+    if (reads.some((r) => same(r.query, query))) continue;
-+    offers.push({
-+      query,
-+      from: prior < 0 ? null : prior,
-+      score: prefer && prior === reads.length - 1 && prior >= 0 ? 1 : 0,
-+      tie: digest([seed, reads.length, side, prior >= 0]),
-+    });
-+  }
-+  return offers.toSorted((a, b) => b.score - a.score || (a.tie < b.tie ? -1 : a.tie > b.tie ? 1 : 0));
-+}
-+
-+export function observeWindows({lane, database, sessionId, eventId, anchor}: Args) {
-+  assert(sessionId && eventId && anchor && new Set([sessionId, eventId, anchor]).size === 3);
-+  // The caller owns the enclosing read-only snapshot. Separate reads that
-+  // happen to agree cannot establish that every cursor saw one snapshot.
-+  assert.equal(database.db.isTransaction, true);
-+  const identity = readTranscriptIdentityByEventId(database, sessionId, eventId);
-+  assert(identity && identity.eventId === eventId);
-+  const q = identity.seq;
-+  assert(Number.isSafeInteger(q) && q > 0 && q < Number.MAX_SAFE_INTEGER);
-+  const [session, event, root] = [token(sessionId), token(eventId), token(anchor)] as const;
-+  const epoch = digest([seed, lane, session, event, root]);
-+  const id = (x: string) => epoch + ":" + x;
-+  const fingerprint = (value: unknown) => {
-+    const key = asRecord(value).id;
-+    const eventToken = typeof key === "string" && key.length > 0 ? token(key) : null;
-+    const body = digest([epoch, value]);
-+    return { eventToken, body, row: digest([epoch, eventToken, body]) };
-+  };
-+  const census = () => readTranscriptEventRows(database, sessionId).map(({seq, eventJson}) => {
-+    const obj: unknown = JSON.parse(eventJson);
-+    return {seq, ...fingerprint(obj), target: asRecord(obj).id === identity.eventId};
-+  });
-+  const rows = census();
-+  assert(rows.length >= 2 && rows.length <= 64 && new Set(rows.map((v) => v.row)).size === rows.length);
-+  let last = -1;
-+  for (const item of rows) {
-+    assert(Number.isSafeInteger(item.seq) && item.seq > last);
-+    last = item.seq;
-+  }
-+  const matched = rows.filter((v) => v.target);
-+  const [hit] = matched;
-+  assert(matched.length === 1 && hit && hit.seq === q);
-+  const reads: Read[] = [];
-+  const decisions = [];
-+  const roots = [id("anchor")];
-+  const firings = [{rule:"resolve",output:id("address"),inputs:[id("anchor")],source:id("identity") }];
-+  const domain = sides.flatMap((side) => [edge(q, side), q].map((cursor) => ({side, cursor})));
-+  const remaining = () => domain.filter((w) => !reads.some((r) => same(r.query, w)));
-+  const prefixes = [];
-+  assert.deepEqual(menu(undefined, []), []);
-+  for (let i = 0; i < domain.length; i++) {
-+    const ranked = menu(q, reads);
-+    const [choice] = ranked;
-+    assert(choice, "unresolved transcript window");
-+    const { side, cursor } = choice.query;
-+    const inclusive = choice.from === null;
-+    const without = menu(q, reads, i - 1);
-+    const neutral = menu(q, reads, -1, false);
-+    const open = remaining();
-+    assert(open.some((w) => same(choice.query, w)));
-+    decisions.push({ open, ranked, without, neutral, predicted: inclusive ? 1 : 0 });
-+    // This is an ordinary SQLite query with an exclusive cursor. No events
-+    // are removed or modified; the opposite result is checked on the same ledger.
-+    const query = side === "before" ? {beforeEventSeq: cursor} : {afterEventSeq: cursor};
-+    const result = loadTranscriptEventsFromDatabase(database, sessionId, query);
-+    const observed = result.map((value) => fingerprint(value).row);
-+    const expected = rows.filter((v) => side === "before" ? v.seq < cursor : v.seq > cursor);
-+    assert.deepEqual(observed, expected.map((v) => v.row));
-+    const membership = result.filter((v) => asRecord(v).id === eventId).length;
-+    assert.equal(membership, inclusive ? 1 : 0);
-+    assert.equal(observed.includes(hit.row), inclusive);
-+    const source = id("read-"+i);
-+    reads.push({query: choice.query, rows:observed, membership, source});
-+    const premise = choice.from === null ? id("address") : id("result-"+choice.from);
-+    roots.push(id("query-"+i));
-+    firings.push({rule:side,output:id("result-"+i),inputs:[premise,id("query-"+i)],source});
-+    if (inclusive) {
-+      firings.push({rule:"contains",output:id("visible"),inputs:[id("result-"+i)],source:id("member-"+i)});
-+    }
-+    const proof = extractObserved({epoch, roots, firings, goal:id("visible")});
-+    prefixes.push({supports:proof.supports.map((s) => s.members), cuts:proof.structure.cuts});
-+  }
-+  assert.deepEqual(remaining(), []);
-+  assert.deepEqual(menu(q, reads), []);
-+  assert.deepEqual(census(), rows);
-+  assert.deepEqual(readTranscriptIdentityByEventId(database, sessionId, eventId), identity);
-+  assert.equal(database.db.isTransaction, true);
-+  return {version:2, lane, seed, session, event, anchor:root, epoch, q, rows, decisions, reads,
-+    prefixes, trace:{epoch, roots, firings, goal:id("visible")}, open:remaining(), stop:"domain-exhausted"};
-+}
 diff --git a/scripts/qa/chaos-claw/lineage-planner.ts b/scripts/qa/chaos-claw/lineage-planner.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a47967358c
@@ -395,471 +261,307 @@ index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351
 +    throw error;
 +  }
 +}
-diff --git a/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts b/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts
-index 18085f5ea330eacdc4092fba12fef5b1e83bf394..1a75bdc38bb3b00b18e300d6261f0d531064a2cf 100644
---- a/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts
-+++ b/src/agents/embedded-agent-runner/run/attempt-prompt-submit.foreground.test.ts
-@@ -50,0 +51,6 @@ afterEach(() => clearEmbeddedSessionPromptStates([sessionId]));
-+it("reads parent transcript windows from a consumed child continuation", async ({ task }) => {
-+  const { readPublishedContinuationWindow } = await import("./published-continuation-window.test-support.js");
-+  const report = await withOpenClawTestState({ label: "continuation-window" }, readPublishedContinuationWindow);
-+  Object.assign(task.meta, { ledgerWindow01: report });
-+});
-+
-diff --git a/src/agents/embedded-agent-runner/run/published-continuation-window.test-support.ts b/src/agents/embedded-agent-runner/run/published-continuation-window.test-support.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..0095648bca8f230a442b933f57e6edb7e36cf6f1
---- /dev/null
-+++ b/src/agents/embedded-agent-runner/run/published-continuation-window.test-support.ts
-@@ -0,0 +1,115 @@
-+import { randomUUID } from "node:crypto";
-+import path from "node:path";
-+import { readChildWindows } from "../../../../test/helpers/observed-transcript-windows.test-support.js";
-+import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
-+import { prepareAgentRunUserTurn } from "../../../gateway/agent-turn/agent-run-user-turn.js";
-+import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
-+import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
-+import { getCurrentSessionControllerClaim } from "../../../sessions/session-controller.context.js";
-+import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
-+import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
-+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-+import type { OpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-+import { reserveSubagentControllerSource } from "../../subagents/announce/subagent-announce-controller-source.js";
-+import { mutateRequesterCompletionBatch } from "../../subagents/completion/subagent-completion-admission.store.js";
-+import { subagentRuns } from "../../subagents/registry/subagent-registry-memory.js";
-+import { assertSubagentRegistryWriteSourceCurrent } from "../../subagents/registry/subagent-registry-persistence.js";
-+import { createSubagentStoreRunFixture, saveSubagentRegistryChangesToSqlite } from "../../subagents/registry/subagent-registry-state.fixture.test-support.js";
-+import { readSubagentRun } from "../../subagents/registry/subagent-registry.store.sqlite.js";
-+import { observeSubagentRequesterDelivery } from "../../subagents/registry/subagent-requester-delivery.js";
-+import { buildRequesterSettleWakeIdentity, settledCompletions } from "../../subagents/registry/subagent-requester-settle-identity.js";
-+import { isSameSubagentRunOwner } from "../../subagents/registry/subagent-run-generation.js";
-+
-+function check(value: unknown, tag: string): asserts value {
-+  if (!value) {
-+    throw new Error(tag);
-+  }
-+}
-+
-+export async function readPublishedContinuationWindow(state: OpenClawTestState) {
-+  const scope = { agentId: "main", sessionKey: "agent:main:window-" + randomUUID(),
-+    sessionId: randomUUID(), storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite") };
-+  const cfg = { session: { store: scope.storePath } };
-+  const entry = { sessionId: scope.sessionId, updatedAt: 1 };
-+  await upsertSessionEntryCore(scope, entry);
-+  const childRun = randomUUID();
-+  const childSessionKey = "agent:main:subagent:" + randomUUID();
-+  const generation = 1;
-+  const seed = createSubagentStoreRunFixture({ runId: childRun, childSessionKey,
-+    requesterAgentId: scope.agentId, requesterSessionKey: scope.sessionKey, requesterStorePath: scope.storePath,
-+    completionRequesterSessionId: scope.sessionId, delivery: { status: "pending" },
-+    requesterSettleWake: { status: "dispatching", attemptCount: 1, requesterYieldBatch: true,
-+      rearmGeneration: generation, batchRunIds: [childRun] } });
-+  check(!subagentRuns.has(childRun) && !readSubagentRun(openOpenClawStateDatabase(), childRun), "preexisting child");
-+  saveSubagentRegistryChangesToSqlite(new Map([[childRun, seed]]), [childRun]);
-+  const owner = readSubagentRun(openOpenClawStateDatabase(), childRun);
-+  check(owner?.runId === childRun && owner.childSessionKey === childSessionKey &&
-+    owner.completionRequesterSessionId === scope.sessionId && owner.requesterSettleWake?.rearmGeneration === generation &&
-+    owner.delivery?.requesterDelivery === undefined, "wrong initial child");
-+  subagentRuns.set(childRun, owner);
-+  try {
-+    const wake = buildRequesterSettleWakeIdentity({ requesterSessionKey: scope.sessionKey, requesterAgentId: scope.agentId,
-+      batchRunIds: [owner.runId], rearmGeneration: generation, retainedWake: owner.requesterSettleWake });
-+    const input = await reserveSubagentControllerSource(owner, wake.batchKey, wake.runId, undefined, {
-+      requester: { cfg, entry, agentId: scope.agentId, canonicalKey: scope.sessionKey, storePath: scope.storePath },
-+    });
-+    check(input, "no reservation");
-+    let publication: Promise<void> | undefined;
-+    try {
-+      check(input.target?.incarnation === scope.sessionId && input.sourceTurnId === wake.batchKey &&
-+        input.protocolRunId === wake.runId, "wrong reservation");
-+      const run = input.protocolRunId;
-+      const context = captureOpenClawStateWorkerContext();
-+      const assertCurrent = () => {
-+        input.abortSignal.throwIfAborted();
-+        assertSubagentRegistryWriteSourceCurrent(context);
-+        const current = subagentRuns.get(childRun);
-+        check(current && isSameSubagentRunOwner(current, owner) &&
-+          current.requesterSettleWake?.rearmGeneration === generation, "changed requester generation");
-+      };
-+      const drain = observeSubagentRequesterDelivery(input, (fact) => {
-+        check(!publication && fact.state === "consumed" && fact.runId === run, "wrong persistence notice");
-+        publication = mutateRequesterCompletionBatch({
-+          entries: [owner], operation: { kind: "requesterDelivery", fact }, context, assertCurrent,
-+        }).then((write) => { check(write.applied && write.publication === "published", "receipt not published"); });
-+        return publication;
-+      });
-+      const commitId = await withSessionTurn({ ...scope, target: input.target, controllerInput: input }, async (op, signal) => {
-+        check(op && getCurrentSessionControllerClaim()?.inputs.includes(input), "wrong input claim");
-+        const source = { kind: "inter_session" as const, sourceTool: "subagent_settle", sourceSessionKey: owner.childSessionKey };
-+        const message = "Report the completed work.";
-+        const turn = await prepareAgentRunUserTurn({
-+          cfg, client: null, senderIsOwner: false, sessionEntry: entry,
-+          request: { sessionKey: scope.sessionKey, message, idempotencyKey: run, deliver: false, inputProvenance: source },
-+          runId: run, message, effectiveTranscriptInputText: message, images: [], offloadedRefs: [],
-+          inputProvenance: source, subagentCompletions: settledCompletions([owner]),
-+          resolvedSessionKey: scope.sessionKey, admittedSessionId: scope.sessionId, activeSessionAgentId: scope.agentId,
-+          abortSignal: signal, requestedPromptPersistenceSuppression: false, suppressVisibleSessionEffects: false,
-+          canUseInternalRuntimeHandoff: false, settleWakeReplay: { sourceSessionKeys: [owner.childSessionKey], assertCurrent },
-+          assertCurrent, onTranscriptCommitted: input.onTranscriptCommitted, onUserTurnMediaPersisted() {},
-+          context: createContext([], () => cfg),
-+        });
-+        try {
-+          const recorder = turn.recorder;
-+          check(recorder && !recorder.hasPersisted() && !publication, "input not pending");
-+          const appended = await recorder.persistApproved();
-+          await recorder.waitForRuntimePersistence();
-+          check(appended?.appended && appended.admission.sessionId === scope.sessionId &&
-+            appended.admission.entryId === appended.messageId, "no new parent input");
-+          await drain();
-+          check(publication, "no persistence notification");
-+          await publication;
-+          return appended.messageId;
-+        } finally {
-+          turn.releaseProcessingAbortObserver?.();
-+          turn.recorder?.releasePendingInput?.();
-+        }
-+      });
-+      return await readChildWindows(scope, { childRun, childSessionKey, generation, continuation: run, commitId });
-+    } finally {
-+      try { await publication; } finally { retireSessionControllerInput(input); }
-+    }
-+  } finally {
-+    subagentRuns.delete(childRun);
-+  }
-+}
-diff --git a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..8bc3689efbb47d61fe0651f7decb092edc9b33a8 100644
---- a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-+++ b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-@@ -183,0 +184,76 @@ afterEach(async () => {
-+it("reads transcript windows from a consumed queue receipt", async ({ task }) => {
-+  const { randomUUID } = await import("node:crypto");
-+  const { createQueueTestRun } = await import("../../auto-reply/reply/queue.test-helpers.js");
-+  const { createCollectUserTurnTranscriptRecorder } = await import("../../auto-reply/reply/queue/envelope.js");
-+  const { createUserTurnTranscriptRecorder } = await import("../../sessions/user-turn-transcript.js");
-+  const { getUserTurnTranscriptAdmissionOwner } = await import("../../sessions/user-turn-transcript-admission.js");
-+  const { readQueueWindows } = await import("../../../test/helpers/observed-transcript-windows.test-support.js");
-+  const physical = { ...scope(), sessionKey: "agent:main:window-" + randomUUID(), sessionId: randomUUID() };
-+  const sessionEntry = { sessionId: physical.sessionId, updatedAt: 1 };
-+  await upsertSessionEntryCore(physical, sessionEntry);
-+  const config = { session: { store: physical.storePath } };
-+  const a = randomUUID();
-+  const b = randomUUID();
-+  const sources: ReturnType<typeof createUserTurnTranscriptRecorder>[] = [];
-+  async function collectAndRead() {
-+    try {
-+      const stageSource = async (run: string, label: string, order: number) => {
-+        const recorder = createUserTurnTranscriptRecorder({
-+          message: message(run, label),
-+          target: { ...physical, config, sessionEntry, cwd: fixture.sessionsDir() },
-+        });
-+        sources.push(recorder);
-+        if (!(await recorder.stageApproved?.({ runId: run, assertCurrent() {} }))) {
-+          throw new Error("missing source admission");
-+        }
-+        const pending = getUserTurnTranscriptAdmissionOwner(recorder)?.pendingInput();
-+        if (pending?.state !== "queued" || !pending.inputId || pending.message.idempotencyKey !== run + ":user") {
-+          throw new Error("unbound queued source");
-+        }
-+        const item = createQueueTestRun({
-+          prompt: "Unresolved queue input", transcriptPrompt: "Unresolved queue input",
-+          messageId: run, enqueuedAt: order, userTurnTranscriptRecorder: recorder,
-+        }, { agentId: physical.agentId, sessionKey: physical.sessionKey, sessionId: physical.sessionId,
-+          config, agentDir: fixture.sessionsDir(), workspaceDir: fixture.sessionsDir() });
-+        return { inputId: pending.inputId, item };
-+      };
-+      const first = await stageSource(a, "First observed input.", 1);
-+      const second = await stageSource(b, "Second observed input.", 2);
-+      if (first.inputId === second.inputId) {
-+        throw new Error("reused source identity");
-+      }
-+      const producer = createCollectUserTurnTranscriptRecorder([first.item, second.item]);
-+      if (!producer) {
-+        throw new Error("missing collection");
-+      }
-+      sources.push(producer);
-+      const resolved = await producer.resolveMessage();
-+      const key = resolved?.idempotencyKey;
-+      if (!resolved || !key?.startsWith("followup-collect:" + physical.sessionId + ":")) {
-+        throw new Error("missing aggregate key");
-+      }
-+      const body = typeof resolved.content === "string" ? resolved.content :
-+        Array.isArray(resolved.content) && resolved.content.length === 1 && resolved.content[0]?.type === "text"
-+          ? resolved.content[0].text : undefined;
-+      if (typeof body !== "string" || !body.includes("First observed input.") ||
-+          !body.includes("Second observed input.") || body.includes("Unresolved queue input")) {
-+        throw new Error("missing resolved aggregate");
-+      }
-+      const append = await producer.persistApproved();
-+      await producer.waitForRuntimePersistence();
-+      if (!append?.appended || append.admission.sessionId !== physical.sessionId ||
-+          append.admission.idempotencyKey !== key || append.admission.entryId !== append.messageId) {
-+        throw new Error("missing fresh aggregate");
-+      }
-+      return await readQueueWindows(physical, a, b, { eventId: append.messageId, key, text: body });
-+    } finally {
-+      for (const recorder of sources.reverse()) {
-+        recorder.releasePendingInput?.();
-+        await recorder.waitForPendingInputSettlement?.();
-+      }
-+    }
-+  }
-+  const report = await collectAndRead();
-+  Object.assign(task.meta, { ledgerWindow01: report });
-+});
-+
 diff --git a/src/gateway/server-methods/chat-message-get-handler.test.ts b/src/gateway/server-methods/chat-message-get-handler.test.ts
-index 482305a57ddf3ddb11ef66048715611f14bc34b7..fa54b4fb733be78de166c1529e39605b6164771f 100644
+index 482305a57ddf3ddb11ef66048715611f14bc34b7..055e39f721ddfec96c857439697824092bad32b0 100644
 --- a/src/gateway/server-methods/chat-message-get-handler.test.ts
 +++ b/src/gateway/server-methods/chat-message-get-handler.test.ts
-@@ -56,0 +57,21 @@ function expectNotFound(respond: Parameters<typeof historyPayload>[0]) {
-+it("reads transcript windows from an exact reply callback", async ({ task }) => {
-+  const { randomUUID } = await import("node:crypto");
-+  const { readReplyWindows } = await import("../../../test/helpers/observed-transcript-windows.test-support.js");
-+  const report = await withHistoryState(async () => {
-+    const scope = await seed(randomUUID());
-+    const run = randomUUID();
-+    const text = "The observed answer.";
+@@ -429,0 +430,16 @@ it.each([
++
++it("enumerates overlapping minimal joins from observed answer fields", {timeout: 180_000, retry: 0}, async ({task,signal}) => {
++  const { searchBlocks } = await import("./chat-message-get.block-search.test-support.js");
++  const diagnostic: Record<string, unknown> = {};
++  try {
++    const observation = await searchBlocks(signal, diagnostic);
++    expect(observation.history).toHaveLength(8);
++    expect(observation.prefixes.map((p) => p.open.length)).toEqual([7,6,5,4,3,2,1,0]);
++    expect(observation.prefixes.slice(0,-1).every((p) => p.minimal === null && p.stop === "budget")).toBe(true);
++    expect(observation.decisions.at(-1)?.open).toEqual([]);
++    Object.assign(task.meta, {blockSearch02: observation});
++  } catch {
++    Object.assign(task.meta, {blockDiagnostic: diagnostic});
++    throw new Error("unqualified block observation");
++  }
++});
+diff --git a/src/gateway/server-methods/chat-message-get.block-search.test-support.ts b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f279630a89cf88431228b178fdb6dc5ee717efff
+--- /dev/null
++++ b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
+@@ -0,0 +1,277 @@
++import assert from "node:assert/strict";
++import { createHash, randomUUID } from "node:crypto";
++import { asRecord } from "@openclaw/normalization-core/record-coerce";
++import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
++import { structuralCuts } from "../../../scripts/qa/chaos-claw/lineage-planner.js";
++import { extractObserved } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
++import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
++import { appendTranscriptMessage, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
++import { resolveSqliteTranscriptReadScope, toDatabaseOptions } from "../../config/sessions/session-accessor.sqlite-scope.js";
++import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
++import { closeOpenClawAgentDatabaseByPathAsync, resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
++import { serializeGatewayFrame } from "../serialized-json.js";
++import { historyRpc, seedHistorySession, withHistoryState } from "./chat-history-fixture.test-support.js";
++import { createHistoryReadContext } from "./chat-history.test-helpers.js";
++
++const digest = (s: string) => createHash("sha256").update(s).digest("hex");
++const stamp = (s: string) => ({bytes: Buffer.byteLength(s), digest: digest(s)});
++function texts(message: unknown): string[] {
++  const { content } = asRecord(message);
++  assert(Array.isArray(content) && content.length && !Object.hasOwn(asRecord(message), "text"));
++  return content.map((item: unknown) => {
++    const b = asRecord(item);
++    assert(b.type === "text" && typeof b.text === "string" && b.text.length > 0);
++    return b.text;
++  });
++}
++
++function edges(blocks: readonly string[]) {
++  let pos = 0;
++  return blocks.slice(0, -1).map((value) => {
++    pos += value.length + 1;
++    return pos - 1;
++  });
++}
++
++function project(text: string, keep: readonly number[]) {
++  let i = 0;
++  const blocks = [];
++  for (const at of keep) {
++    assert(at > i && text[at] === "\n");
++    blocks.push(text.slice(i, at));
++    i = at + 1;
++  }
++  blocks.push(text.slice(i));
++  return blocks;
++}
++
++type Snapshot = Record<string, unknown>;
++async function trial(blocks: string[], signal: AbortSignal, audit: Snapshot) {
++  const wanted = blocks.join("\n");
++  const execute = async (root: string) => {
++    signal.throwIfAborted();
++    await captureRuntimeConfigAsyncReader()();
++    const scope = await seedHistorySession(randomUUID());
++    const runId = randomUUID();
++    const userKey = runId + ":user";
 +    const prompt = await appendTranscriptMessage(scope, {
-+      message: { role: "user", content: "Describe the outcome.", idempotencyKey: run + ":user" },
++      message: { role: "user", idempotencyKey: userKey, content: "Describe the scene." },
 +    });
 +    const answer = await appendTranscriptMessage(scope, {
-+      message: { role: "assistant", stopReason: "stop", __openclaw: { runId: run }, content: [{ type: "text", text }] },
++      message: { role: "assistant", stopReason: "stop", __openclaw: {runId},
++        content: blocks.map((text) => ({type: "text", text})) },
 +    });
-+    if (!prompt.appended || !answer.appended || prompt.messageId === answer.messageId) {
-+      throw new Error("expected fresh reply");
-+    }
-+    return readReplyWindows(scope, { run, text, promptId: prompt.messageId, answerId: answer.messageId });
-+  });
-+  Object.assign(task.meta, { ledgerWindow01: report });
-+});
-+
-diff --git a/test/helpers/observed-transcript-windows.test-support.ts b/test/helpers/observed-transcript-windows.test-support.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..59aba959e0f9316e534321bb0c832cf712631154
---- /dev/null
-+++ b/test/helpers/observed-transcript-windows.test-support.ts
-@@ -0,0 +1,223 @@
-+import { redactDiagnostic } from "../vitest/credential-redaction.js";
-+import process from "node:process";
-+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
-+import { observeWindows } from "../../scripts/qa/chaos-claw/ledger-windows.js";
-+import { loadTranscriptEventsFromDatabase, readTranscriptEventAtSeqInTransaction } from "../../src/config/sessions/session-accessor.sqlite-read.js";
-+import { resolveSqliteTranscriptReadScope, toDatabaseOptions } from "../../src/config/sessions/session-accessor.sqlite-scope.js";
-+import { readIdempotencyKeyOwner } from "../../src/config/sessions/session-accessor.sqlite-transcript-identity.js";
-+import { readMessageIdempotencyKey } from "../../src/config/sessions/transcript-message-identity.js";
-+import { buildRunUserTurnIdempotencyKey } from "../../src/sessions/user-turn-transcript.metadata.js";
-+import { withFreshOpenClawAgentDatabaseReadOnly } from "../../src/state/openclaw-agent-db-readonly-open.js";
-+import type { OpenClawAgentDatabase } from "../../src/state/openclaw-agent-db.js";
-+
-+type Scope = { agentId: string; sessionKey: string; sessionId: string; storePath?: string };
-+type Reader = Pick<OpenClawAgentDatabase, "db">;
-+type Lane = "reply" | "queue" | "child";
-+
-+function check(condition: unknown, tag: string): asserts condition {
-+  if (!condition) {
-+    throw new Error(tag);
-+  }
-+}
-+
-+const token = (value: string) => sha256Hex(JSON.stringify(["observed-window-v1", value]));
-+
-+function textOf(message: unknown) {
-+  const { content } = asRecord(message);
-+  const part = Array.isArray(content) && content.length === 1 ? asRecord(content[0]) : undefined;
-+  const value = typeof content === "string" ? content : part?.type === "text" ? part.text : undefined;
-+  check(typeof value === "string" && value.length > 0, "missing ordinary text");
-+  return value;
-+}
-+
-+function sameBytes(left: string, right: string) {
-+  return Buffer.from(left, "utf8").equals(Buffer.from(right, "utf8"));
-+}
-+
-+function oneUse(objects: readonly object[], anchor: string) {
-+  let spent = false;
-+  return (inputs: readonly object[], proposed: string, consume: boolean) => {
-+    if (spent || proposed !== anchor || inputs.length !== objects.length ||
-+        !inputs.every((object, index) => object === objects[index])) {
-+      return false;
-+    }
-+    if (consume) {
-+      spent = true;
-+    }
-+    return true;
-+  };
-+}
-+
-+const observedLanes = Symbol.for("openclaw.test.ledger-window.observed-lanes");
-+
-+function processLanes(): Set<Lane> {
-+  const host = process as NodeJS.Process & { [observedLanes]?: Set<Lane> };
-+  return (host[observedLanes] ??= new Set<Lane>());
-+}
-+
-+function issue(objects: readonly object[], lane: Lane, sessionId: string, eventId: string, anchor: string) {
-+  const admit = oneUse(objects, anchor);
-+  return (db: Reader, inputs: readonly object[], requested: string, wrong: string, decoy?: readonly object[]) => {
-+    check(inputs.length > 0 && requested !== wrong && requested === anchor, "invalid anchor");
-+    for (let i = 0; i < inputs.length; i++) {
-+      const copy = inputs.map((object, j) => j === i ? { ...object } : object);
-+      check(!admit(copy, requested, false), "copied source admitted");
-+    }
-+    check(!decoy || !admit(decoy, requested, false), "sibling source admitted");
-+    check(!admit(inputs, wrong, false), "wrong anchor admitted");
-+    check(admit(inputs, requested, true) && !admit(inputs, requested, false), "unbound or reused source");
-+    const used = processLanes();
-+    check(!used.has(lane), "lane already observed");
-+    used.add(lane);
-+    const report = observeWindows({ lane, database: db, sessionId, eventId, anchor: requested });
-+    const matches = (result: Pick<typeof report, "lane" | "session" | "event" | "anchor">) =>
-+      result.lane === lane && result.session === token(sessionId) &&
-+      result.event === token(eventId) && result.anchor === token(anchor);
-+    check(matches(report) && !matches({ ...report, anchor: token(wrong) }), "wrong readback address");
-+    // Only synthetic SHA-256 ledger and event addresses cross the reporter boundary.
-+    // Keep the stock redaction in force and require exact structured preservation.
-+    const valid = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-+    const { session: ledgerDigest, rows, ...proof } = report;
-+    check(valid(ledgerDigest) && valid(proof.anchor) && valid(proof.event), "non-digest ledger");
-+    const transport = {
-+      ...proof,
-+      ledgerDigest,
-+      rows: rows.map(({ eventToken: eventDigest, ...row }) => {
-+        check(eventDigest === null || valid(eventDigest), "non-digest event");
-+        return { ...row, eventDigest };
-+      }),
++    assert(prompt.appended && answer.appended);
++    await closeOpenClawAgentDatabaseByPathAsync(resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))));
++    clearSessionStoreCacheForTest();
++    const events = (await loadTranscriptEvents(scope)).map((e) => asRecord(e));
++    const headers = events.filter((e) => e.type === "session");
++    const messages = events.filter((e) => e.type === "message");
++    const [u, a] = messages;
++    assert(headers.length === 1 && headers[0]?.id === scope.sessionId && messages.length === 2 && u && a);
++    const id = a.id;
++    const promptId = u.id;
++    assert(typeof id === "string" && id === answer.messageId && a.parentId === u.id &&
++      typeof u.id === "string" && u.id === prompt.messageId && asRecord(u.message).role === "user" &&
++      asRecord(u.message).idempotencyKey === userKey && asRecord(a.message).role === "assistant" &&
++      asRecord(a.message).stopReason === "stop" && asRecord(asRecord(a.message).__openclaw).runId === runId);
++    const stored = texts(a.message);
++    assert(stored.length === blocks.length && stored.every((s,i) => s === blocks[i]), "stored-shape");
++    assert(stored.join("\n") === wanted, "stored-bytes");
++    const ids = [root, scope.sessionId, runId, u.id, id].map(digest);
++    assert.equal(new Set(ids).size, ids.length);
++    Object.assign(audit, {ids, stored:stored.map(stamp)});
++    const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
++    const wire = async (method: "chat.history" | "chat.message.get", params: Record<string, unknown>) => {
++      signal.throwIfAborted();
++      const response = await rpc(method, params, {acceptsSerializedJson: true});
++      const one = response.mock.calls[0];
++      assert(one && response.mock.calls.length === 1);
++      const [ok, payload, error] = one;
++      const frame = asRecord(JSON.parse(serializeGatewayFrame({type:"res", id:"history-test", ok, payload, error}).toString()));
++      assert(frame.ok === true && frame.error === undefined);
++      return asRecord(frame.payload);
 +    };
-+    const copy = structuredClone(transport);
-+    redactDiagnostic(copy);
-+    check(JSON.stringify(transport) === JSON.stringify(copy), "incompatible evidence");
-+    return transport;
-+  };
-+}
-+
-+function inSnapshot<T>(scope: Scope, read: (db: Reader) => T) {
-+  const options = toDatabaseOptions(resolveSqliteTranscriptReadScope(scope));
-+  const result = withFreshOpenClawAgentDatabaseReadOnly(read, options, { snapshot: true });
-+  check(result.found, "missing agent read snapshot");
-+  return result.value;
-+}
-+
-+function oneEvent(db: Reader, session: string, id: string) {
-+  const rows = loadTranscriptEventsFromDatabase(db, session).map(asRecord)
-+    .filter((row) => row.type === "message" && row.id === id);
-+  const [row] = rows;
-+  check(rows.length === 1 && row, "ambiguous committed event");
-+  return row;
-+}
-+
-+export async function readReplyWindows(scope: Scope, oracle: {
-+  run: string; answerId: string; promptId: string; text: string;
-+}) {
-+  const { historyRpc } = await import("../../src/gateway/server-methods/chat-history-fixture.test-support.js");
-+  const { createHistoryReadContext } = await import("../../src/gateway/server-methods/chat-history.test-helpers.js");
-+  const { serializeGatewayFrame } = await import("../../src/gateway/serialized-json.js");
-+  const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
-+  const offered = new WeakMap<object, string>();
-+  const callbacks: Record<string, unknown>[] = [];
-+  const result = await recoverTerminalReply({
-+    scope, runId: oracle.run, result: {}, signal: AbortSignal.timeout(10_000),
-+    async request(method, params) {
-+      check(method === "chat.history" && params.sessionKey === scope.sessionKey, "unexpected reader request");
-+      const response = await rpc(method, params, { acceptsSerializedJson: true });
-+      const call = response.mock.calls[0];
-+      check(call && response.mock.calls.length === 1, "missing history response");
-+      const [ok, payload, error] = call;
-+      const frame = asRecord(JSON.parse(serializeGatewayFrame({ type: "res", id: "read", ok, payload, error }).toString()));
-+      const page = asRecord(frame.payload);
-+      check(frame.ok === true && frame.error === undefined && typeof page.sessionId === "string" &&
-+        page.sessionId === scope.sessionId && Array.isArray(page.messages), "wrong history session");
-+      for (const row of page.messages) {
-+        if (row && typeof row === "object") {
-+          offered.set(row, page.sessionId);
++    const bind = (message: Record<string,unknown>) => {
++      const m = asRecord(message.__openclaw);
++      assert(message.role === "assistant" && m.id === id && m.runId === runId);
++      return m;
++    };
++    const point = (payload: Record<string,unknown>, label: "point" | "wide") => {
++      const message = asRecord(payload.message);
++      const meta = bind(message);
++      assert(payload.ok === true && (meta.truncated === undefined || typeof meta.truncated === "boolean"));
++      const fields = texts(message);
++      const clipped = meta.truncated === true;
++      audit[label] = {row:digest(id), clipped, fields:fields.map(stamp),
++        reason:meta.reason === "display-cap" ? "display-cap" : meta.reason === undefined ? "absent" : "other"};
++      return {message, data: {row: digest(id), clipped, fields: fields.map(stamp)}};
++    };
++    const pages: string[] = [];
++    const observed: ReturnType<typeof point>[] = [];
++    const callbacks: Record<string,unknown>[] = [];
++    const methods: string[] = [];
++    const output = await recoverTerminalReply({
++      scope: {sessionId: scope.sessionId, sessionKey: scope.sessionKey}, runId, signal, result:{},
++      request: async (method, params, active) => {
++        active.throwIfAborted();
++        methods.push(method);
++        assert(params.sessionKey === scope.sessionKey && !Object.hasOwn(params, "maxChars") && !Object.hasOwn(params, "sessionId"));
++        if (method === "chat.history") {
++          const page = await wire(method, params);
++          const rows = page.messages;
++          assert(page.sessionId === scope.sessionId && Array.isArray(rows) && rows.length === 2);
++          const user = asRecord(rows[0]);
++          assert(user.role === "user" && asRecord(user.__openclaw).id === promptId &&
++            asRecord(user.__openclaw).idempotencyKey === userKey);
++          const meta = bind(asRecord(rows[1]));
++          assert(meta.truncated === true && typeof meta.id === "string");
++          audit.history = digest(meta.id);
++          pages.push(meta.id);
++          return page;
 +        }
-+      }
-+      return page;
-+    },
-+    onMessage(row) { callbacks.push(row); },
-+  });
-+  const [row] = callbacks;
-+  check(callbacks.length === 1 && row?.role === "assistant" && typeof result.outputText === "string" &&
-+    !result.unavailable && sameBytes(result.outputText, oracle.text), "unverified recovery");
-+  const physical = offered.get(row);
-+  const { id, runId, truncated } = asRecord(row.__openclaw);
-+  check(typeof physical === "string" && physical === scope.sessionId && typeof id === "string" &&
-+    typeof runId === "string" && runId === oracle.run && id === oracle.answerId && truncated !== true &&
-+    sameBytes(textOf(row), result.outputText), "unbound callback");
-+  const spend = issue([row], "reply", physical, id, runId);
-+  return inSnapshot(scope, (db) => {
-+    const event = oneEvent(db, physical, id);
-+    const prompt = oneEvent(db, physical, oracle.promptId);
-+    const m = asRecord(event.message);
-+    check(asRecord(prompt.message).role === "user" &&
-+      readMessageIdempotencyKey(prompt.message) === buildRunUserTurnIdempotencyKey(runId) &&
-+      event.parentId === prompt.id && m.role === "assistant" && asRecord(m.__openclaw).runId === runId &&
-+      sameBytes(textOf(m), oracle.text) && sameBytes(textOf(m), textOf(row)), "committed answer mismatch");
-+    return spend(db, [row], runId, oracle.promptId);
-+  });
++        assert(method === "chat.message.get" && params.messageId === pages[0] && pages[0] === id);
++        const payload = await wire(method, params);
++        observed.push(point(payload,"point"));
++        return payload;
++      },
++      onMessage: (row) => callbacks.push(row),
++    });
++    const callback = callbacks[0];
++    Object.assign(audit, {count:callbacks.length, match:!!callback && callback === observed[0]?.message,
++      output:typeof output.outputText === "string" ? stamp(output.outputText) : null,
++      present:Object.hasOwn(output,"outputText"),
++      unavailable:output.unavailable === undefined ? "absent" :
++        output.unavailable === "full-message-unavailable" ? output.unavailable : "other"});
++    assert.deepEqual(methods, ["chat.history","chat.message.get"]);
++    const view = observed[0];
++    assert(view && observed.length === 1 && pages.length === 1 && pages[0] === id);
++    const lookup = {sessionKey: scope.sessionKey, sessionId: scope.sessionId, messageId: id};
++    const wide = point(await wire("chat.message.get", {...lookup, maxChars: 8_000_000}), "wide");
++    const same = (row: Record<string,unknown>) => {
++      const content = texts(row);
++      return content.length === stored.length && stored.every((v,i) => content[i] === v);
++    };
++    assert(!wide.data.clipped && same(wide.message), "wide-prerequisite");
++    audit.status = "prediction-mismatch";
++    assert(view.data.clipped ?
++      asRecord(view.message.__openclaw).reason === "display-cap" && texts(view.message).join("\n") !== wanted :
++      same(view.message), "point-projection");
++    let consumed: number[] | null = null;
++    if (output.outputText === wanted) {
++      assert.deepEqual(Object.keys(output), ["outputText"]);
++      assert(output.unavailable === undefined && !view.data.clipped && callbacks.length === 1 &&
++        callback && callback === view.message);
++      const actual = texts(callback);
++      assert(same(callback), "callback-shape");
++      consumed = edges(actual);
++    } else {
++      assert.deepEqual(Object.keys(output), ["unavailable"]);
++      assert(view.data.clipped && output.outputText === undefined && callbacks.length === 0 &&
++        output.unavailable === "full-message-unavailable");
++    }
++    signal.throwIfAborted();
++    audit.status = "inconclusive";
++    return {ids, stored: stored.map(stamp), history: digest(id), point: view.data, wide: wide.data,
++      consumed, callback: callback ? digest(String(bind(callback).id)) : null,
++      output: output.outputText === undefined ? null : stamp(output.outputText),
++      unavailable: output.unavailable ?? null};
++  };
++  let observation: Awaited<ReturnType<typeof execute>> | undefined;
++  await withHistoryState(async (state) => { observation = await execute(state.root); });
++  assert(observation);
++  return observation;
 +}
 +
-+export async function readQueueWindows(scope: Scope, a: string, b: string, commit: {
-+  eventId: string; key: string; text: string;
-+}) {
-+  const { readSessionPendingInputReceiptsInWorker } = await import("../../src/config/sessions/session-pending-input-receipts.js");
-+  const receipts = await readSessionPendingInputReceiptsInWorker(scope, { runIds: [a, b] });
-+  const selected = receipts.find((receipt) => receipt.runId === a);
-+  const sibling = receipts.find((receipt) => receipt.runId === b);
-+  check(a !== b && receipts.length === 2 && selected?.state === "consumed" &&
-+    sibling?.state === "consumed" && selected !== sibling &&
-+    selected.consumedByEventId === sibling.consumedByEventId &&
-+    selected.consumedByEventId === commit.eventId, "unbound collection receipts");
-+  check(receipts.includes(selected) && receipts.includes(sibling), "receipt not returned by worker");
-+  const spend = issue([selected], "queue", scope.sessionId, selected.consumedByEventId, selected.runId);
-+  return inSnapshot(scope, (db) => {
-+    const event = oneEvent(db, scope.sessionId, selected.consumedByEventId);
-+    const keyOwner = readIdempotencyKeyOwner(db, scope.sessionId, commit.key);
-+    check(keyOwner?.eventId === selected.consumedByEventId && readMessageIdempotencyKey(event.message) === commit.key &&
-+      asRecord(event.message).role === "user" && sameBytes(textOf(event.message), commit.text),
-+      "aggregate commit mismatch");
-+    return spend(db, [selected], selected.runId, sibling.runId, [sibling]);
++type Result = Awaited<ReturnType<typeof trial>>;
++const subset = (a: number[], b: number[]) => a.every((k) => b.includes(k));
++function decide(axes: number[], history: { removed: number[]; result: Result }[]) {
++  assert(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length);
++  const domain = Array.from({length: 2 ** axes.length}, (_, mask) => axes.filter((_, i) => mask & (1 << i)))
++    .toSorted((a,b) => a.length - b.length);
++  const open = domain.filter((v) => !history.some((h) => h.removed.length === v.length && subset(h.removed,v)));
++  const terms = history.flatMap(({result}) => {
++    if (result.consumed === null) return [];
++    const epoch = digest(result.ids.join(""));
++    const binding = epoch + ":binding";
++    const roots = [binding, ...result.consumed.map((at) => epoch + ":edge-" + at)];
++    const goal = epoch + ":exact";
++    const proof = extractObserved({epoch, goal, roots, firings:[
++      {rule:"callback", output:epoch+":selected", inputs:roots, source:epoch+":point"},
++      {rule:"exact", output:goal, inputs:[epoch+":selected"], source:epoch+":output"},
++    ]});
++    const [term] = proof.supports;
++    assert(term && proof.supports.length === 1 && term.members.includes(binding));
++    return [term.members.filter((m) => m !== binding).map((m) => m.slice(epoch.length + 6))];
 +  });
++  const computed = structuralCuts(terms,false).cuts.map((row) => row.map(Number).toSorted((a,b) => a-b));
++  // Sort the family consistently with numeric mask order, not string order of byte offsets.
++  const cuts = computed.toSorted((a,b) => domain.findIndex((v) => v.length === a.length && subset(v,a))
++    - domain.findIndex((v) => v.length === b.length && subset(v,b)));
++  const challenges = open.filter((v) => cuts.some((c) => c.length === v.length && subset(c,v)));
++  const next = (challenges.length ? challenges : open).toSorted((a,b) => a.length-b.length)[0] ?? null;
++  const failures = history.filter((h) => h.result.consumed === null).map((h) => h.removed);
++  const minimal = open.length ? null : failures.filter((v) => !failures.some((w) => w.length < v.length && subset(w,v)));
++  const origin = next && history.find((h) => h.result.consumed !== null &&
++    h.removed.length + 1 === next.length && subset(h.removed, next));
++  const operation = next && origin ? {
++    from: origin.result.callback, remove: next.filter((at) => origin.result.consumed?.includes(at)),
++  } : null;
++  return {open, cuts, next, operation, prediction: !next ? "complete" : challenges.length ? "challenge" : "audit",
++    expectedExact: !next || !challenges.length ? null : false, minimal};
 +}
 +
-+export async function readChildWindows(scope: Scope, expected: {
-+  childRun: string; childSessionKey: string; generation: number; continuation: string; commitId: string;
-+}) {
-+  const { closeStateDatabaseForTest } = await import("../../src/test-utils/database-cleanup.js");
-+  const { openOpenClawStateDatabase } = await import("../../src/state/openclaw-state-db.js");
-+  const { readSubagentRun } = await import("../../src/agents/subagents/registry/subagent-registry.store.sqlite.js");
-+  await closeStateDatabaseForTest();
-+  const row = readSubagentRun(openOpenClawStateDatabase(), expected.childRun);
-+  const fact = row?.delivery?.requesterDelivery;
-+  check(row && row.runId === expected.childRun && row.childSessionKey === expected.childSessionKey &&
-+    row.requesterAgentId === scope.agentId && row.requesterSessionKey === scope.sessionKey &&
-+    row.completionRequesterSessionId === scope.sessionId && row.requesterStorePath === scope.storePath &&
-+    row.requesterSettleWake?.rearmGeneration === expected.generation &&
-+    row.requesterSettleWake.batchRunIds?.length === 1 && row.requesterSettleWake.batchRunIds[0] === row.runId &&
-+    fact?.state === "consumed" && fact.runId === expected.continuation, "unbound reopened receipt");
-+  check(row.delivery?.requesterDelivery === fact, "receipt not returned by registry");
-+  const physical = row.completionRequesterSessionId;
-+  const key = buildRunUserTurnIdempotencyKey(fact.runId);
-+  return inSnapshot(scope, (db) => {
-+    const owner = readIdempotencyKeyOwner(db, physical, key);
-+    check(owner && owner.eventId === expected.commitId && owner.eventId !== fact.runId, "missing continuation key owner");
-+    const record = readTranscriptEventAtSeqInTransaction(db, physical, owner.seq);
-+    const event = asRecord(record?.event);
-+    const message = asRecord(event.message);
-+    const provenance = asRecord(message.provenance);
-+    const completions = asRecord(message.__openclaw).subagentCompletions;
-+    check(record?.seq === owner.seq && event.type === "message" && event.id === owner.eventId &&
-+      message.role === "user" && readMessageIdempotencyKey(message) === key &&
-+      Array.isArray(completions) && completions.length === 1 &&
-+      asRecord(completions[0]).runId === row.runId && asRecord(completions[0]).sessionKey === row.childSessionKey &&
-+      provenance.kind === "inter_session" && provenance.sourceTool === "subagent_settle" &&
-+      provenance.sourceSessionKey === row.childSessionKey, "wrong keyed parent row");
-+    const spend = issue([fact, owner], "child", physical, owner.eventId, fact.runId);
-+    return spend(db, [fact, owner], fact.runId, row.runId);
++export async function searchBlocks(signal: AbortSignal, diagnostic: Snapshot) {
++  const seed = ["A","B","C","D"].map((suffix) => "A short sentence. ".repeat(22_000).slice(0,393_215) + suffix);
++  const logical = seed.join("\n");
++  const prefix: Snapshot[] = [];
++  Object.assign(diagnostic, {status:"inconclusive", prefix, open:null});
++  const measure = async (blocks: string[], removed: number[]) => {
++    const audit: Snapshot = {status:"inconclusive",removed};
++    prefix.push(audit);
++    try {
++      const result = await trial(blocks,signal,audit);
++      audit.status = "measured";
++      return result;
++    } catch {
++      diagnostic.status = audit.status;
++      throw new Error("unqualified observation");
++    }
++  };
++  const control = await measure(seed, []);
++  const axes = control.consumed;
++  assert(axes && axes.length === seed.length - 1);
++  const history: { removed: number[]; result: Result }[] = [{removed:[], result:control}];
++  const decisions = [decide(axes, history)];
++  const identities = new Set(control.ids);
++  while (history.length <= 2 ** axes.length) {
++    const before = decisions.at(-1);
++    assert(before);
++    diagnostic.open = before.open;
++    const removed = before.next;
++    if (!removed) break;
++    const op = before.operation;
++    const origin = op && history.find((v) => v.result.callback === op.from);
++    assert(op && origin?.result.consumed && op.remove.length === 1);
++    const remaining = origin.result.consumed.filter((at) => !op.remove.includes(at));
++    assert.deepEqual(remaining, axes.filter((at) => !removed.includes(at)));
++    const result = await measure(project(logical, remaining),removed);
++    assert(result.ids.every((v) => !identities.has(v)));
++    for (const v of result.ids) identities.add(v);
++    if (result.consumed !== null) assert.deepEqual(result.consumed,remaining);
++    history.push({removed, result});
++    decisions.push(decide(axes,history));
++  }
++  const end = decisions.at(-1);
++  assert(end && !end.next && !end.open.length && history.length === 2 ** axes.length);
++  signal.throwIfAborted();
++  // Reclassify every prefix under an explicit audit budget without rerunning the reader.
++  const prefixes = decisions.map((decision, i) => {
++    const budget = i+1;
++    const bounded = decide(axes,history.slice(0,budget));
++    assert.deepEqual(bounded,decision);
++    return {budget, open:bounded.open, minimal:bounded.minimal,
++      stop: bounded.open.length ? "budget" : "complete"};
 +  });
++  return {version:2, logical:stamp(logical), axes, history, decisions, prefixes};
 +}
