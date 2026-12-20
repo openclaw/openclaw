@@ -893,7 +893,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.sessionProjection.agentUnreadCount(normalized, rows, this);
   }
 
-  otherAgentsHaveUnread(): boolean {
-    return this.sessionProjection.otherAgentsHaveUnread(this);
+  otherAgentsHaveUnread(agents: readonly { id: string }[]): boolean {
+    // A pending chat can change the displayed chip before the expanded agent changes.
+    const active = this.expandedAgentId();
+    return agents.some(
+      ({ id }) => normalizeAgentId(id) !== active && this.agentUnreadCount(id) > 0,
+    );
   }
 }

@@ -251,6 +251,32 @@ it("retains membership across reorders and drops agents replaced by duplicate ca
   expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
 });
 
+it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const identities = vi.spyOn(owner.sessionDataContext.agentIdentity, "entries");
+  const replay = (reads: number) => {
+    owner.shouldPublishSessionData();
+    display.mockClear();
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(display).toHaveBeenCalledTimes(reads);
+  };
+
+  replay(1);
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  replay(0);
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  replay(1);
+  identities.mockReturnValue([{ agentId: "work", name: "Work" }]);
+  expect(owner.shouldPublishSessionData()).toBe(true);
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  sidebar.sidebarAgentsMode = "chip";
+  replay(1);
+  owner.sidebarMenus.closeAgentMenu();
+  await settleLitElement(sidebar);
+});
+
 it("shares one navigation read across roster Homes per publication", async () => {
   const { sidebar } = await mountRoster(undefined, [
     rosterHome("main", 1),
