@@ -146,6 +146,9 @@ export function resolveFailureDestination(
       (overrideTo ? resolveTargetPrefixedChannel(overrideTo) : undefined);
     const overrideAccountId = normalizeOptionalString(routeOverride.accountId);
     const overrideMode = normalizeFailureMode(routeOverride.mode);
+    if (overrideMode === "webhook" && !overrideTo && (mode !== "webhook" || !to)) {
+      continue;
+    }
     const hasChannelField = Object.hasOwn(routeOverride, "channel");
     const hasToField = Object.hasOwn(routeOverride, "to");
     const hasAccountIdField = Object.hasOwn(routeOverride, "accountId");
