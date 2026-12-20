@@ -27,7 +27,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
-  isCompletedRequesterSettleTurn,
+  isCompletedRestartResumeSelection,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
@@ -213,18 +213,7 @@ async function persistRunningSessions(
               continue;
             }
             const savedSession = { session, sessionKey, sessionId: entry.sessionId };
-            const completedSettleWait =
-              session.parked &&
-              !session.interruptedOperation &&
-              !session.sourceRunId &&
-              isCompletedRequesterSettleTurn(entry);
-            const completedSelectedRun =
-              session.sourceRunId &&
-              entry.status === "done" &&
-              entry.lastRunId === session.sourceRunId &&
-              !entry.lifecycleRunId &&
-              (!entry.activeWriterRunId || entry.activeWriterRunId === session.sourceRunId);
-            if (!session.needsResume || completedSettleWait || completedSelectedRun) {
+            if (!session.needsResume || isCompletedRestartResumeSelection(entry, session)) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,
