@@ -14,7 +14,7 @@ import {
   type SerializedDurableMessagePayloadOutcome,
 } from "../../channels/message/runtime.js";
 import type { DurableMessageSendIntent } from "../../channels/message/types.js";
-import { deliveryThreadIssue } from "../../channels/plugins/thread-actions.js";
+import { assertDeliveryThreadId } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelPollResult } from "../../channels/plugins/types.public.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
@@ -277,7 +277,10 @@ async function resolveDirectMessageTarget(
   return target;
 }
 
-async function resolveSendChannel(params: MessageSendParams | MessagePollParams, cfg: OpenClawConfig) {
+async function resolveSendChannel(
+  params: MessageSendParams | MessagePollParams,
+  cfg: OpenClawConfig,
+) {
   let plugin = params.preparedPlugin;
   const channel = plugin?.id ?? normalizeMessageChannel(params.channel);
   const disabled = channel && channelDisabledReason(cfg, channel);
@@ -286,15 +289,17 @@ async function resolveSendChannel(params: MessageSendParams | MessagePollParams,
       throw new Error(disabled);
     }
     plugin ??= resolveOutboundChannelPlugin({ channel, cfg, allowBootstrap: false });
-    if (plugin?.outbound?.deliveryMode !== "gateway" || !(await hasExplicitMessageGateway(params.gateway))) {
+    if (
+      plugin?.outbound?.deliveryMode !== "gateway" ||
+      !(await hasExplicitMessageGateway(params.gateway))
+    ) {
       throw new Error(disabled);
     }
   }
-  const selected = plugin ? {channel: plugin.id,plugin} : await resolveMessageChannelSelection({ cfg, channel: params.channel });
-  const issue = deliveryThreadIssue(selected.plugin, params.threadId);
-  if (issue) {
-    throw new Error(issue);
-  }
+  const selected = plugin
+    ? { channel: plugin.id, plugin }
+    : await resolveMessageChannelSelection({ cfg, channel: params.channel });
+  assertDeliveryThreadId(selected.plugin, params.threadId);
   return selected;
 }
 

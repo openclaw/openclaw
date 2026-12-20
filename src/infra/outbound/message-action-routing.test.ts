@@ -1139,51 +1139,107 @@ describe("runMessageAction plugin dispatch", () => {
       });
     });
 
-    it("resolves a direct directory recipient before selecting a local thread account", async () => {
-      const listGroups = vi.fn(async () => [
-        { id: "parent", name: "Work", kind: "group" as const },
-      ]);
-      setTestPlugin(
-        {
-          ...accountPlugin,
-          directory: { listGroups },
-          messaging: {
-            targetResolver: { looksLikeId: (raw) => raw === "parent" },
-            inferTargetChatType: () => "group",
+    it.each([
+      { threads: false, id: "77", issue: "does not support thread delivery" },
+      { threads: true, id: "  ", issue: "nonempty string" },
+    ])(
+      "rejects an invalid scoped thread before binding (threads=$threads)",
+      async ({ threads, id, issue }) => {
+        const select = vi.fn((_to: string) => id);
+        const inherit = vi.fn(() => "88");
+        const project = vi.fn(() => "parent:topic:77");
+        setTestPlugin(
+          {
+            ...accountPlugin,
+            capabilities: { chatTypes: ["group"], threads },
+            directory: { listGroups: async () => [{ id: "parent", name: "Work", kind: "group" }] },
+            messaging: {
+              targetResolver: { looksLikeId: (raw) => raw === "parent" },
+              inferTargetChatType: () => "group",
+            },
+            threading: {
+              deliveryThreadIds: { send: () => select },
+              resolveCurrentChannelId: project,
+              resolveAutoThreadId: inherit,
+            },
           },
-          threading: { resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}` },
-        } satisfies ChannelPlugin,
-        "accountchat",
-      );
-      await sendAccountAction(
-        { target: "channel:Work", threadId: "77" },
-        {
-          agentId: "agent-b",
-          conversationReadOrigin: "direct-operator",
-          cfg: {
-            bindings: [
-              { agentId: "agent-b", match: { channel: "accountchat", accountId: "default" } },
-              {
-                agentId: "agent-b",
-                match: {
-                  channel: "accountchat",
-                  accountId: "ops",
-                  peer: { kind: "group", id: "parent:topic:77" },
+          "accountchat",
+        );
+        for (const dryRun of [true, false]) {
+          await expect(
+            sendAccountAction(
+              { target: "channel:Work" },
+              { agentId: "agent-b", conversationReadOrigin: "direct-operator", dryRun },
+            ),
+          ).rejects.toThrow(issue);
+        }
+        expect(select.mock.calls).toEqual([["parent"], ["parent"]]);
+        for (const effect of [
+          project,
+          inherit,
+          handleAction,
+          mocks.executeSendAction,
+          mocks.callGatewayLeastPrivilege,
+        ]) {
+          expect(effect).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it.each(["input", "callback"] as const)(
+      "resolves a direct directory recipient before selecting a local thread account (%s)",
+      async (source) => {
+        const listGroups = vi.fn(async () => [
+          { id: "parent", name: "Work", kind: "group" as const },
+        ]);
+        setTestPlugin(
+          {
+            ...accountPlugin,
+            directory: { listGroups },
+            messaging: {
+              targetResolver: { looksLikeId: (raw) => raw === "parent" },
+              inferTargetChatType: () => "group",
+            },
+            threading: {
+              deliveryThreadIds:
+                source === "callback"
+                  ? { send: () => (to) => (to === "parent" ? 77 : 88) }
+                  : undefined,
+              resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}`,
+            },
+          } satisfies ChannelPlugin,
+          "accountchat",
+        );
+        await sendAccountAction(
+          { target: "channel:Work", ...(source === "input" ? { threadId: "77" } : {}) },
+          {
+            agentId: "agent-b",
+            conversationReadOrigin: "direct-operator",
+            cfg: {
+              bindings: [
+                { agentId: "agent-b", match: { channel: "accountchat", accountId: "default" } },
+                {
+                  agentId: "agent-b",
+                  match: {
+                    channel: "accountchat",
+                    accountId: "ops",
+                    peer: { kind: "group", id: "parent:topic:77" },
+                  },
                 },
-              },
-            ],
+              ],
+            },
           },
-        },
-      );
-      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ accountId: "default", query: "Work" }),
-      );
-      expect(handleAction).toHaveBeenCalledOnce();
-      expect(readFirstPluginCall(handleAction)).toMatchObject({
-        accountId: "ops",
-        params: { accountId: "ops", target: "parent", to: "parent", threadId: "77" },
-      });
-    });
+        );
+        expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ accountId: "default", query: "Work" }),
+        );
+        expect(handleAction).toHaveBeenCalledOnce();
+        expect(readFirstPluginCall(handleAction)).toMatchObject({
+          accountId: "ops",
+          params: { accountId: "ops", target: "parent", to: "parent", threadId: "77" },
+        });
+      },
+    );
 
     it("prefers the account bound to the target peer", async () => {
       const binding = (accountId: string, peerId?: string) => ({

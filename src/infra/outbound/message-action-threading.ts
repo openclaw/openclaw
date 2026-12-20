@@ -1,6 +1,9 @@
 import { readToolStringParam } from "../../agents/tools/common.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
-import { deliveryThreadIssue, type DeliveryChannel } from "../../channels/plugins/thread-actions.js";
+import {
+  assertDeliveryThreadId,
+  type DeliveryChannel,
+} from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelId,
   ChannelThreadingAdapter,
@@ -44,10 +47,7 @@ export function resolveAndApplyOutboundThreadId(
   if (plugin && inherited !== undefined) {
     // Inheritance can run after explicit input validation. Check it before
     // the resolved ID can select another account or reach a preview or send.
-    const issue = deliveryThreadIssue(plugin, inherited);
-    if (issue) {
-      throw new Error(issue);
-    }
+    assertDeliveryThreadId(plugin, inherited);
     actionParams.threadId = inherited;
   }
   const resolvedThreadId = threadId ?? inherited;

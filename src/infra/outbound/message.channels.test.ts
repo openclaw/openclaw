@@ -280,18 +280,22 @@ describe("sendMessage replyToId threading", () => {
     return capturedCtx;
   };
 
-  it("keeps ordinary quoted replies usable when thread delivery is unsupported",async()=>{
-    const sends=setupThreadChatCapture(false);
-    await expect(sendThreadMessage({threadId:"child"})).rejects.toThrow(/does not support thread delivery/);
-    await expect(sendDemoPoll({channel:"threadchat",threadId:"child",dryRun:true})).rejects.toThrow(/does not support thread delivery/);
-    await sendThreadMessage({replyToId:"message"});
+  it("keeps ordinary quoted replies usable when thread delivery is unsupported", async () => {
+    const sends = setupThreadChatCapture(false);
+    await expect(sendThreadMessage({ threadId: "child" })).rejects.toThrow(
+      /does not support thread delivery/,
+    );
+    await expect(
+      sendDemoPoll({ channel: "threadchat", threadId: "child", dryRun: true }),
+    ).rejects.toThrow(/does not support thread delivery/);
+    await sendThreadMessage({ replyToId: "message" });
     expect(sends).toHaveLength(1);
     expect(sends[0]?.replyToId).toBe("message");
   });
 
-  it("rejects an empty thread ID before a send reaches the parent",async()=>{
-    const sends=setupThreadChatCapture(true);
-    await expect(sendThreadMessage({threadId:"  "})).rejects.toThrow(/nonempty string/);
+  it("rejects an empty thread ID before a send reaches the parent", async () => {
+    const sends = setupThreadChatCapture(true);
+    await expect(sendThreadMessage({ threadId: "  " })).rejects.toThrow(/nonempty string/);
     expect(sends).toHaveLength(0);
   });
 

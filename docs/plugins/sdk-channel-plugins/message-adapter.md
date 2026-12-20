@@ -153,7 +153,11 @@ IDs for explicit controls.
 
 Chat-scoped parsers can return a function that validates the resolved
 recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
-and a single `to` target.
+and a single `to` target. Return a nonempty string or a safe integer.
+Once a parser selects a thread, an invalid result stops delivery before
+account selection. It cannot fall through to an inherited thread.
+Direct Gateway actions also check the ID against the native recipient.
+They preserve plugin-specific addresses and implicit destinations.
 
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.

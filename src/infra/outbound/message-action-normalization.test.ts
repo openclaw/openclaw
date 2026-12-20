@@ -17,6 +17,7 @@ vi.mock("../../utils/message-channel.js", async (importOriginal) => ({
 describe("normalizeMessageActionInput", () => {
   type Input = Parameters<typeof normalizeMessageActionInput>[0];
   const normalizeArgs = (input: Input) => normalizeMessageActionInput(input).args;
+  const channel = { id: "forum", capabilities: { chatTypes: ["group" as const] } };
   const makeInput = (
     action: Input["action"],
     args: Input["args"],
@@ -41,7 +42,7 @@ describe("normalizeMessageActionInput", () => {
       const result = normalizeArgs({
         action,
         args,
-        threading: { deliveryThreadIds: { [action]: parse } },
+        plugin: { ...channel, threading: { deliveryThreadIds: { [action]: parse } } },
       });
       expect(parse).not.toHaveBeenCalled();
       expect(result.threadId).toBeUndefined();
@@ -55,7 +56,7 @@ describe("normalizeMessageActionInput", () => {
       const result = normalizeArgs({
         action,
         args: { target: "C1" },
-        threading: { deliveryThreadIds: { [action]: parse } },
+        plugin: { ...channel, threading: { deliveryThreadIds: { [action]: parse } } },
       });
       expect(parse).toHaveBeenCalledOnce();
       expect(result.threadId).toBe("77");
@@ -67,16 +68,27 @@ describe("normalizeMessageActionInput", () => {
     const deliveryThreadIds = { send: () => select, "channel-info": () => select };
     const resolveCurrentChannelId = () => "C1";
     const args = { target: "C1" };
-    expect(() => normalizeArgs({ action: "send", args, threading: { deliveryThreadIds } })).toThrow(
+    expect(() =>
+      normalizeArgs({
+        action: "send",
+        args,
+        plugin: { ...channel, threading: { deliveryThreadIds } },
+      }),
+    ).toThrow("requires a resolvable recipient");
+    const plugin = { ...channel, threading: { deliveryThreadIds, resolveCurrentChannelId } };
+    expect(() => normalizeArgs({ action: "channel-info", args, plugin })).toThrow(
       "requires a resolvable recipient",
     );
-    const threading = { deliveryThreadIds, resolveCurrentChannelId };
-    expect(() => normalizeArgs({ action: "channel-info", args, threading })).toThrow(
-      "requires a resolvable recipient",
-    );
-    const { threadRecipient } = normalizeMessageActionInput({ action: "send", args, threading });
+    const { threadRecipient } = normalizeMessageActionInput({ action: "send", args, plugin });
     expect(threadRecipient?.selectAfterLookup).toBe(select);
     expect(select).not.toHaveBeenCalled();
+  });
+
+  it("rejects a blank native thread selection without disabling blank caller input", () => {
+    const args = { target: "C1", threadId: "   " };
+    const plugin = { ...channel, threading: { deliveryThreadIds: { send: () => "  " } } };
+    expect(() => normalizeArgs({ action: "send", args, plugin })).toThrow("nonempty string");
+    expect(normalizeArgs({ action: "send", args, plugin: channel })).not.toHaveProperty("threadId");
   });
 
   it("normalizes delivery thread IDs before deciding whether to inherit", () => {

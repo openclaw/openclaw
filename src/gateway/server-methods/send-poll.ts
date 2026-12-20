@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, validatePollParams } from "../../../packages/gateway-protocol/src/index.js";
+import { assertDeliveryThreadId } from "../../channels/plugins/thread-actions.js";
 import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
 import { normalizePollInput } from "../../polls.js";
 import {
@@ -48,7 +49,10 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
     respond,
     requestChannel: request.channel,
     bindingAccountIds: [request.accountId],
-    routeAccountIds: (binding) => [request.accountId, binding?.reservedRoute?.accountId],
+    routeAccountIds: (binding, { plugin }) => {
+      assertDeliveryThreadId(plugin, request.threadId);
+      return [request.accountId, binding?.reservedRoute?.accountId];
+    },
     conflictMessage: "poll account selections do not match",
     authority: messageAuthority,
     resolveChannel: async (requestChannel) => {

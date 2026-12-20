@@ -610,9 +610,11 @@ function* buildMessageToolSchemaSteps(
       : undefined,
   });
   return buildMessageToolSchemaFromActions(schemaActions, {
-    includeThreadId: channels.length === 0 || channels.some((entry) =>
-      "capabilities" in entry ? acceptsDeliveryThreadId(entry) : entry.acceptsThreadId !== false,
-    ),
+    includeThreadId:
+      channels.length === 0 ||
+      channels.some((entry) =>
+        "capabilities" in entry ? acceptsDeliveryThreadId(entry) : entry.acceptsThreadId !== false,
+      ),
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,
@@ -658,7 +660,10 @@ export function resolveAgentAccountId(value?: string): string | undefined {
   return trimmed ? normalizeAccountId(trimmed) : undefined;
 }
 
-export function buildMessageToolDescription(actions: string[] | undefined, includeThreadId = true): string {
+export function buildMessageToolDescription(
+  actions: string[] | undefined,
+  includeThreadId = true,
+): string {
   const baseDescription = "Send/manage channel messages.";
   if (actions && actions.length > 0) {
     const sortedActions = sortUniqueStrings(actions);

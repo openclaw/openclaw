@@ -38,12 +38,18 @@ afterEach(() => resetPluginRuntimeStateForTest());
 it("prepares thread delivery for partial channel descriptors without changing registered channels", () => {
   const flat = channel("flat");
   flat.capabilities.threads = false;
-  const partial = { id: "bindings", meta: { aliases: [] }, conversationBindings: { supportsCurrentConversationBinding: true } };
-  setActivePluginRegistry(createTestRegistry([
-    { pluginId: "bindings", source: "test", plugin: partial },
-    { pluginId: "flat", source: "test", plugin: flat },
-    { pluginId: "regular", source: "test", plugin: channel("regular") },
-  ]));
+  const partial = {
+    id: "bindings",
+    meta: { aliases: [] },
+    conversationBindings: { supportsCurrentConversationBinding: true },
+  };
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "bindings", source: "test", plugin: partial },
+      { pluginId: "flat", source: "test", plugin: flat },
+      { pluginId: "regular", source: "test", plugin: channel("regular") },
+    ]),
+  );
   const catalog = getPreparedMessageToolCatalog();
   expect(catalog?.getChannel("bindings")).toMatchObject({ id: "bindings", acceptsThreadId: true });
   expect(catalog?.getChannel("bindings")?.actions).toBeUndefined();

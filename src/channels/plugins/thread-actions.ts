@@ -18,10 +18,16 @@ export type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threa
 export function acceptsDeliveryThreadId(plugin: Partial<DeliveryChannel>): boolean {
   // Catalogs can include partial channel descriptors. Only a declared opt-out
   // or a message-only reply changes the existing delivery contract.
-  return plugin.capabilities?.threads !== false && plugin.threading?.operations?.reply?.action !== "reply";
+  return (
+    plugin.capabilities?.threads !== false &&
+    plugin.threading?.operations?.reply?.action !== "reply"
+  );
 }
 
-export function deliveryThreadIssue(plugin: DeliveryChannel, threadId: unknown): string | undefined {
+export function deliveryThreadIssue(
+  plugin: DeliveryChannel,
+  threadId: unknown,
+): string | undefined {
   if (threadId == null) {
     return undefined;
   }
@@ -34,6 +40,13 @@ export function deliveryThreadIssue(plugin: DeliveryChannel, threadId: unknown):
     return "Pass threadId as a nonempty string or safe integer.";
   }
   return undefined;
+}
+
+export function assertDeliveryThreadId(plugin: DeliveryChannel, threadId: unknown) {
+  const issue = deliveryThreadIssue(plugin, threadId);
+  if (issue) {
+    throw new Error(issue);
+  }
 }
 
 export function isCliThreadAction(action: string): action is CliThreadAction {

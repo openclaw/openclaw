@@ -176,6 +176,10 @@ export function resolveChannelMessageActionFacts(
   return typeof action === "string" ? CHANNEL_MESSAGE_ACTION_FACTS.get(action) : undefined;
 }
 
+export function isChannelMessageActionName(action: string): action is ChannelMessageActionName {
+  return CHANNEL_MESSAGE_ACTION_FACTS.has(action);
+}
+
 export function isBoundThreadControl(action: string): action is ChannelMessageActionName {
   const facts = resolveChannelMessageActionFacts(action);
   return facts?.bindThreadAccount === true && !facts.operatorOnly;

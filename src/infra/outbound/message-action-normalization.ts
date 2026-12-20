@@ -4,9 +4,13 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import {
+  assertDeliveryThreadId,
+  type DeliveryChannel,
+} from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelMessageActionName,
-  ChannelThreadingAdapter,
+  ChannelPlugin,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import { readSnakeCaseParamRaw } from "../../param-key.js";
@@ -52,23 +56,86 @@ export function resolveImplicitMessageActionTarget(
 
 export function applyMessageThreadId(
   args: Record<string, unknown>,
-  selected: string | number | undefined,
-  delivery = true,
+  id: unknown,
+  delivery: boolean,
+  plugin?: DeliveryChannel,
 ) {
-  const id = selected ?? args.threadId;
+  if (id == null) {
+    throw new Error("The channel could not resolve a thread ID for this recipient.");
+  }
+  if (delivery && plugin) {
+    assertDeliveryThreadId(plugin, id);
+  }
   if (typeof id === "number") {
     if (!Number.isSafeInteger(id)) {
       throw new Error("Pass threadId as a string or safe integer.");
     }
     args.threadId = String(id);
   } else if (typeof id === "string") {
-    const value = delivery ? id.trim() : id;
-    if (value || !delivery) {
-      args.threadId = value;
-    } else {
-      delete args.threadId;
-    }
+    args.threadId = delivery ? id.trim() : id;
   }
+}
+
+function prepareActionThreadId(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  plugin: DeliveryChannel | undefined,
+  delivery: boolean,
+) {
+  // Native selection takes precedence over the generic field. A scoped
+  // selection must wait for the recipient that the adapter will actually use.
+  const selected = plugin?.threading?.deliveryThreadIds?.[action]?.(args);
+  if (typeof selected === "function") {
+    if (
+      !plugin?.threading?.resolveCurrentChannelId ||
+      resolveChannelMessageActionFacts(action)?.targetMode !== "to"
+    ) {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
+    }
+    return selected;
+  }
+  const raw = args.threadId;
+  // Blank caller input can inherit. A parser selecting a blank ID must
+  // fail before it can switch to an inherited destination.
+  if (delivery && selected === undefined && typeof raw === "string" && !raw.trim()) {
+    delete args.threadId;
+  } else if (selected !== undefined || raw != null) {
+    applyMessageThreadId(args, selected === undefined ? raw : selected, delivery, plugin);
+  }
+  return undefined;
+}
+
+export function normalizeDirectActionThread(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  plugin: ChannelPlugin,
+) {
+  if (resolveActionThreadTarget(action, plugin.threading) !== "delivery") {
+    return args;
+  }
+  // Direct Gateway actions already carry plugin-native destinations. Keep
+  // recipient aliases and implicit peers intact while checking the thread.
+  const params = { ...args };
+  const aliasSpec = plugin.actions?.messageActionTargetAliases?.[action] ?? null;
+  if (Object.hasOwn(params, "thread_id") && !aliasSpec?.aliases.includes("thread_id")) {
+    params.threadId = readSnakeCaseParamRaw(params, "threadId");
+    delete params.thread_id;
+  }
+  const select = prepareActionThreadId(action, params, plugin, true);
+  if (select) {
+    const to =
+      resolveNativeActionTarget(action, params, { channel: plugin.id, aliasSpec }) ??
+      readActionDestinationFields(
+        params,
+        resolveChannelMessageActionFacts(action)?.preferChannelId,
+      ) ??
+      normalizeOptionalString(params.target);
+    if (!to) {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
+    }
+    applyMessageThreadId(params, select(to), true, plugin);
+  }
+  return params;
 }
 
 export function normalizeMessageActionInput(params: {
@@ -76,13 +143,14 @@ export function normalizeMessageActionInput(params: {
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
-  threading?: ChannelThreadingAdapter;
+  plugin?: DeliveryChannel;
   allowResourceOnly?: boolean;
   directAdapter?: boolean;
 }) {
   const normalizedArgs = { ...params.args };
   const facts = resolveChannelMessageActionFacts(params.action);
-  const threadTarget = resolveActionThreadTarget(params.action, params.threading);
+  const threading = params.plugin?.threading;
+  const threadTarget = resolveActionThreadTarget(params.action, threading);
   const explicitThread = threadTarget === "explicit";
   if (explicitThread || facts?.preferChannelId) {
     // Keep numeric destinations in the same precedence and conflict checks as
@@ -254,29 +322,25 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
-  // A native ID can override an alias. Binding must see the same choice as delivery.
   const selected =
     explicitThread || threadTarget === "delivery"
-      ? params.threading?.deliveryThreadIds?.[action]?.(normalizedArgs)
+      ? prepareActionThreadId(action, normalizedArgs, params.plugin, !explicitThread)
       : undefined;
-  if (typeof selected === "function") {
-    if (!target || mode !== "to" || !params.threading?.resolveCurrentChannelId) {
-      throw new Error("A scoped thread ID requires a resolvable recipient.");
-    }
-  } else if (explicitThread || threadTarget === "delivery") {
-    applyMessageThreadId(normalizedArgs, selected, !explicitThread);
+  if (selected && !target) {
+    throw new Error("A scoped thread ID requires a resolvable recipient.");
   }
   // For adapters that project threads into conversation IDs, a directory name
   // must become the actual recipient before binding, even on a context-free CLI call.
   const threadRecipient =
     target &&
-    params.threading?.resolveCurrentChannelId &&
+    threading?.resolveCurrentChannelId &&
     (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
       ? {
           target,
           toolContext,
-          selectAfterLookup: typeof selected === "function" ? selected : undefined,
-          inherit: threadTarget === "delivery" && Boolean(params.threading.resolveAutoThreadId),
+          selectAfterLookup: selected,
+          delivery: threadTarget === "delivery",
+          inherit: threadTarget === "delivery" && Boolean(threading.resolveAutoThreadId),
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
         }
       : undefined;

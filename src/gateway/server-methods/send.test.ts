@@ -1674,12 +1674,117 @@ describe("gateway send conversation ownership", () => {
       ]);
     });
 
-    it("rejects a thread on a flat channel before preparing a Gateway delivery",async()=>{
-      plugin.capabilities.threads=false;
-      const response=await expectRejectedSend({channel:"twitch",threadId:"child"},"does not support thread delivery");
+    it("rejects a thread on a flat channel before preparing a Gateway delivery", async () => {
+      plugin.capabilities.threads = false;
+      const response = await expectRejectedSend(
+        { channel: "twitch", threadId: "child" },
+        "does not support thread delivery",
+      );
       expect(response[2]?.code).toBe(ErrorCodes.INVALID_REQUEST);
       expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
       expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+    });
+
+    it("rejects an unsupported thread on the poll RPC before resolving its recipient", async () => {
+      plugin.capabilities.threads = false;
+      plugin.outbound!.sendPoll = mocks.sendPoll;
+      const { respond } = await runPoll({
+        channel: "twitch",
+        to: "room",
+        question: "Ship it?",
+        options: ["Yes", "No"],
+        threadId: "77",
+        idempotencyKey: "thread-poll",
+      });
+      expect(firstRespondCall(respond)[2]).toMatchObject({
+        code: ErrorCodes.INVALID_REQUEST,
+        message: expect.stringContaining("does not support thread delivery"),
+      });
+      expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+      expect(mocks.sendPoll).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["poll", { to: "room", pollQuestion: "Ship it?", pollOption: ["Yes", "No"] }, "threadId"],
+      ["upload-file", { chatJid: "room", media: "https://example.org/file.txt" }, "thread_id"],
+    ] as const)(
+      "checks the thread before direct %s dispatch without rewriting native fields",
+      async (action, params, field) => {
+        plugin.capabilities.threads = false;
+        plugin.actions = {
+          describeMessageTool: () => ({ actions: [action] }),
+          supportsAction: (ctx) => ctx.action === action,
+          handleAction: async () => jsonResult({ ok: true }),
+        };
+        mocks.dispatchChannelMessageAction.mockResolvedValue(jsonResult({ ok: true }));
+        const call = (thread: boolean) =>
+          runMessageActionRequest(
+            {
+              channel: "twitch",
+              action,
+              params: thread ? { ...params, [field]: "77" } : params,
+              idempotencyKey: `native-${action}-${thread}`,
+            },
+            directCliClient(),
+          );
+        const rejected = await call(true);
+        expect(firstRespondCall(rejected.respond)[2]).toMatchObject({
+          code: ErrorCodes.INVALID_REQUEST,
+          message: expect.stringContaining("does not support thread delivery"),
+        });
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+        expect(mocks.sendPoll).not.toHaveBeenCalled();
+        const allowed = await call(false);
+        expect(firstRespondCall(allowed.respond)[0]).toBe(true);
+        expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ action, params: expect.objectContaining(params) }),
+        );
+      },
+    );
+
+    it("checks the scoped thread against the native poll recipient", async () => {
+      const select = vi.fn((to: string) => {
+        if (to !== "room") {
+          throw new Error("Wrong thread recipient");
+        }
+        return 77;
+      });
+      plugin.capabilities.threads = true;
+      plugin.threading = {
+        resolveCurrentChannelId: ({ to }) => to,
+        deliveryThreadIds: { poll: () => select },
+      };
+      plugin.actions = {
+        describeMessageTool: () => ({ actions: ["poll"] }),
+        handleAction: async () => jsonResult({ ok: true }),
+      };
+      mocks.dispatchChannelMessageAction.mockResolvedValue(jsonResult({ ok: true }));
+      const call = (to: string) =>
+        runMessageActionRequest(
+          {
+            channel: "twitch",
+            action: "poll",
+            params: {
+              to,
+              pollQuestion: "Ship it?",
+              pollOption: ["Yes", "No"],
+              threadId: "room:77",
+            },
+            idempotencyKey: "scoped-poll-" + to,
+          },
+          directCliClient(),
+        );
+      const mismatch = await call("other");
+      expect(firstRespondCall(mismatch.respond)[2]?.message).toContain("Wrong thread recipient");
+      expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+      const accepted = await call("room");
+      expect(firstRespondCall(accepted.respond)[0]).toBe(true);
+      expect(select.mock.calls).toEqual([["other"], ["room"]]);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ to: "room", threadId: "77" }),
+        }),
+      );
     });
 
     it.each(["sendText", "sendPayload"] as const)(

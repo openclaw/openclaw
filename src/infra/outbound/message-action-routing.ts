@@ -13,7 +13,7 @@ import {
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
 import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
-import { deliveryThreadIssue, isCliThreadAction } from "../../channels/plugins/thread-actions.js";
+import { isCliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -288,7 +288,7 @@ export async function prepareMessageRoute(params: {
     args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
-    threading: channelPlugin.threading,
+    plugin: channelPlugin,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   actionParams = normalized.args;
@@ -330,12 +330,6 @@ export async function prepareMessageRoute(params: {
     !channelPlugin.actions.supportsAction({ action })
   ) {
     throw new Error(`Message action ${action} not supported for channel ${channel}.`);
-  }
-  if (resolveActionThreadTarget(action, channelPlugin.threading) === "delivery") {
-    const issue = deliveryThreadIssue(channelPlugin, actionParams.threadId);
-    if (issue) {
-      throw new Error(issue);
-    }
   }
   // Some adapters delegate buffers but send public URLs locally. Resolve the
   // primary source before delegation decides who selects the account and prefix.
@@ -642,7 +636,12 @@ export async function resolveMessageTarget(params: {
   }
 
   if (resolvedTarget && params.threadRecipient?.selectAfterLookup) {
-    applyMessageThreadId(params.args, params.threadRecipient.selectAfterLookup(resolvedTarget.to));
+    applyMessageThreadId(
+      params.args,
+      params.threadRecipient.selectAfterLookup(resolvedTarget.to),
+      params.threadRecipient.delivery,
+      params.plugin,
+    );
   }
   if (resolvedTarget && params.threadRecipient?.inherit) {
     const { toolContext, nativeTarget } = params.threadRecipient;

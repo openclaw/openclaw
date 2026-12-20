@@ -118,71 +118,125 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
-  it.each([false,true])("rejects explicit threads for a flat channel before dispatch (preview=%s)",async (dryRun)=>{
-    const channel="flatchat";
-    const handleAction=vi.fn(async()=>jsonResult({ok:true}));
-    setTestPlugin(createActionPlugin(channel,{
-      actions:["send","poll","upload-file","sticker"],
-      capabilities:{chatTypes:["direct"],threads:false},
-      threading:{
-        resolveCurrentChannelId: ({to})=>to,
-        resolveAutoThreadId: ({toolContext})=>toolContext?.currentThreadTs,
-        deliveryThreadIds:{ sticker: (args) => typeof args.topic === "string" ? args.topic : undefined }},
-      handleAction,
-    }),channel);
-    for (const action of ["sticker","send","poll","upload-file"] as const) {
-      await expect(runMessageAction({
-        cfg:createEnabledMessageActionConfig(channel),
-        action,
-        dryRun,
-        gateway:{clientName:"cli",mode:"cli"},
-        params:{channel,target:"chat",...(action==="sticker"?{topic:"8"}:{thread_id:"8"}),message:"hello"},
-      })).rejects.toThrow(/does not support thread delivery/);
+  it("rejects a scoped sticker destination before native preview and dispatch", async () => {
+    const channel = "flatchat";
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    const select = vi.fn(() => "77");
+    setTestPlugin(
+      createActionPlugin(channel, {
+        actions: ["sticker"],
+        capabilities: { chatTypes: ["group"], threads: false },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { sticker: () => select },
+        },
+        handleAction,
+      }),
+      channel,
+    );
+    for (const dryRun of [true, false]) {
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig(channel),
+          action: "sticker",
+          dryRun,
+          params: { channel, target: "channel:chat", stickerId: "8" },
+        }),
+      ).rejects.toThrow("does not support thread delivery");
     }
-    expectUncalled(handleAction,mocks.callGatewayLeastPrivilege,mocks.callGateway);
+    expect(select).toHaveBeenCalledTimes(2);
+    expectUncalled(handleAction, mocks.callGatewayLeastPrivilege, mocks.callGateway);
   });
 
+  it.each([false, true])(
+    "rejects explicit threads for a flat channel before dispatch (preview=%s)",
+    async (dryRun) => {
+      const channel = "flatchat";
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["send", "poll", "upload-file", "sticker"],
+          capabilities: { chatTypes: ["direct"], threads: false },
+          threading: {
+            resolveCurrentChannelId: ({ to }) => to,
+            resolveAutoThreadId: ({ toolContext }) => toolContext?.currentThreadTs,
+            deliveryThreadIds: {
+              sticker: (args) => (typeof args.topic === "string" ? args.topic : undefined),
+            },
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      for (const action of ["sticker", "send", "poll", "upload-file"] as const) {
+        await expect(
+          runMessageAction({
+            cfg: createEnabledMessageActionConfig(channel),
+            action,
+            dryRun,
+            gateway: { clientName: "cli", mode: "cli" },
+            params: {
+              channel,
+              target: "chat",
+              ...(action === "sticker" ? { topic: "8" } : { thread_id: "8" }),
+              message: "hello",
+            },
+          }),
+        ).rejects.toThrow(/does not support thread delivery/);
+      }
+      expectUncalled(handleAction, mocks.callGatewayLeastPrivilege, mocks.callGateway);
+    },
+  );
 
   it.each([
     { dryRun: false, projected: true },
     { dryRun: true, projected: true },
     { dryRun: false, projected: false },
     { dryRun: true, projected: false },
-  ])("rejects inherited threads for a flat channel (preview=$dryRun, projected=$projected)", async ({ dryRun, projected }) => {
-    const channel = "flatchat";
-    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
-    const resolveAutoThreadId = vi.fn(() => "8");
-    setTestPlugin(
-      createActionPlugin(channel, {
-        actions: ["send", "poll", "sticker"],
-        gatewayActions: [],
-        capabilities: { chatTypes: ["direct"], threads: false },
-        threading: {
-          ...(projected ? { resolveCurrentChannelId: ({ to }: { to: string }) => to } : {}),
-          resolveAutoThreadId,
-          deliveryThreadIds: { sticker: () => undefined },
-        },
-        handleAction,
-      }),
-      channel,
-    );
-    for (const action of ["send", "poll", "sticker"] as const) {
-      await expect(runMessageAction({
-        cfg: createEnabledMessageActionConfig(channel),
-        action,
-        dryRun,
-        toolContext: { currentChannelProvider: channel, currentChannelId: "channel:chat", currentThreadTs: "8" },
-        params: {
-          channel,
-          target: "channel:chat",
-          message: "reply",
-          ...(action === "poll" ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] } : {}),
-        },
-      })).rejects.toThrow(/does not support thread delivery/);
-    }
-    expect(resolveAutoThreadId).toHaveBeenCalledTimes(3);
-    expectUncalled(handleAction, mocks.callGatewayLeastPrivilege, mocks.callGateway);
-  });
+  ])(
+    "rejects inherited threads for a flat channel (preview=$dryRun, projected=$projected)",
+    async ({ dryRun, projected }) => {
+      const channel = "flatchat";
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const resolveAutoThreadId = vi.fn(() => "8");
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["send", "poll", "sticker"],
+          gatewayActions: [],
+          capabilities: { chatTypes: ["direct"], threads: false },
+          threading: {
+            ...(projected ? { resolveCurrentChannelId: ({ to }: { to: string }) => to } : {}),
+            resolveAutoThreadId,
+            deliveryThreadIds: { sticker: () => undefined },
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      for (const action of ["send", "poll", "sticker"] as const) {
+        await expect(
+          runMessageAction({
+            cfg: createEnabledMessageActionConfig(channel),
+            action,
+            dryRun,
+            toolContext: {
+              currentChannelProvider: channel,
+              currentChannelId: "channel:chat",
+              currentThreadTs: "8",
+            },
+            params: {
+              channel,
+              target: "channel:chat",
+              message: "reply",
+              ...(action === "poll" ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] } : {}),
+            },
+          }),
+        ).rejects.toThrow(/does not support thread delivery/);
+      }
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(3);
+      expectUncalled(handleAction, mocks.callGatewayLeastPrivilege, mocks.callGateway);
+    },
+  );
   it("rejects mixed directory and guild filters before removing the parent channel", async () => {
     const channel = "discord";
     const handleAction = vi.fn(async () => jsonResult({ ok: true }));
