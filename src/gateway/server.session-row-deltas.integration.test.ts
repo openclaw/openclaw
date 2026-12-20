@@ -734,7 +734,7 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
   });
   const cpuStart = process.threadCpuUsage();
   const receipts = await pLimit(4).map(targets, async (target, i) => {
-    const commits: { id: string; at: number; hidden: boolean; custom: boolean }[] = [];
+    const commits: { id: string; at: number; hidden: boolean }[] = [];
     const runId = runIds[i]!;
     const ws = exact[i]!.ws;
     const emit = async (
@@ -747,8 +747,7 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
         touchSessionEntry: true,
         messages: [entry],
         onMessageCommitted: ({ messageId }) => {
-          const custom = asOptionalRecord(entry.message)?.role === "custom";
-          commits.push({ id: messageId, at: performance.now(), hidden, custom });
+          commits.push({ id: messageId, at: performance.now(), hidden });
           const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
           seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
           void seen.catch(() => undefined);
@@ -863,15 +862,9 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
     expect(messageIds(captured[i]!, key)).toEqual(
       commits.filter(({ hidden }) => !hidden).map(({ id }) => id),
     );
-    // Legacy roster sockets skip custom activity like optional-body sockets; body requesters get all.
-    for (const stream of captured.slice(exact.length, exact.length + legacy.length)) {
-      expect(messageIds(stream, key)).toEqual(
-        commits.filter(({ custom }) => !custom).map(({ id }) => id),
-      );
+    for (const stream of captured.slice(exact.length, exact.length + legacy.length + 1)) {
+      expect(messageIds(stream, key)).toEqual(commits.map(({ id }) => id));
     }
-    expect(messageIds(captured[exact.length + legacy.length]!, key)).toEqual(
-      commits.map(({ id }) => id),
-    );
   }
   expect(rosterFrames.filter(({ event }) => event === "session.message")).toHaveLength(
     roster.length * keys.length * 2,
@@ -905,7 +898,7 @@ test("roster frames omit custom bodies unless the client subscribed exactly or r
   const deliver = async (
     entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
   ) => {
-    let seen: Promise<EventFrame[]> | undefined;
+    let seen: Promise<{ payload?: unknown }[]> | undefined;
     await persistSessionTranscriptTurn(target, {
       touchSessionEntry: true,
       runId: "roster-custom-run",
@@ -913,7 +906,7 @@ test("roster frames omit custom bodies unless the client subscribed exactly or r
       onMessageCommitted: ({ messageId }) => {
         seen = Promise.all(
           [roster, full, exact].map((ws) =>
-            onceMessage<EventFrame>(
+            onceMessage(
               ws,
               (frame) =>
                 frame.event === "session.message" && frame.payload?.messageId === messageId,

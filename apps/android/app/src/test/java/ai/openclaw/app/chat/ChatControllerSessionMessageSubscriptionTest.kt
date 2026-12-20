@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -34,9 +35,11 @@ class ChatControllerSessionMessageSubscriptionTest {
   @Test
   fun openChatSubscribesBeforeHistoryAndRendersLiveCustomRow() =
     runTest {
+      val custom = """{"role":"custom","customType":"plugin.note","content":"Plugin note","display":true,"__openclaw":{"id":"live-custom"}}"""
+      val delta = CompletableDeferred<String>()
       val (controller, requests) =
         backgroundScope.chatControllerTestSetup {
-          respond("chat.history") { params -> page(if (params.orEmpty().contains(second)) "second" else "first") }
+          respond("chat.history") { params -> if (params.orEmpty().contains("\"cursor\"")) delta.await() else page("first") }
         }
       controller.load(first)
       runCurrent()
@@ -44,12 +47,14 @@ class ChatControllerSessionMessageSubscriptionTest {
       assertTrue(methods.indexOf("sessions.messages.subscribe") in 0 until methods.indexOf("chat.history"))
       assertEquals(listOf("subscribe $first"), subscriptionCalls(requests))
 
-      controller.handleGatewayEvent(
-        "session.message",
-        """{"sessionKey":"$first","agentId":"main","message":{"role":"custom","customType":"plugin.note","content":"Plugin note","display":true,"__openclaw":{"id":"live-custom"}}}""",
-      )
+      controller.handleGatewayEvent("session.message", """{"sessionKey":"$first","agentId":"main","message":$custom}""")
       runCurrent()
-      assertTrue(controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" })
+      fun rendered() = controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" }
+      assertTrue("live row renders before the transcript read settles", rendered())
+
+      delta.complete("""{"kind":"delta","messages":[$custom],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom"}}""")
+      runCurrent()
+      assertTrue("the confirming delta keeps the row", rendered())
     }
 
   @Test
