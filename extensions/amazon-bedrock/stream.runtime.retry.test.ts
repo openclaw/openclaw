@@ -1,4 +1,5 @@
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
+import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import * as bedrockClient from "./bedrock-client.js";
@@ -34,6 +35,7 @@ it("preserves SDK Document and blob normalization without policy preparation", a
         region: "us-east-1",
         credentials: { accessKeyId: "test-access-key", secretAccessKey: "test-secret-key" },
         maxAttempts: 1,
+        requestHandler: new NodeHttpHandler(),
       });
       try {
         const codec = client.config.protocol?.getPayloadCodec();

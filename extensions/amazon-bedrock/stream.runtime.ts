@@ -398,7 +398,7 @@ function streamBedrock(
         const config = client.config;
         policyGuard(() => {
           const operation = command.schema;
-          const inputSchemaRef = Array.isArray(operation) ? operation[4] : operation?.input;
+          const inputSchemaRef = Array.isArray(operation) ? operation[4] : undefined;
           const codec = config.protocol?.getPayloadCodec();
           if (inputSchemaRef === undefined || !codec) {
             throw new Error("Bedrock SDK request serialization metadata is unavailable");
