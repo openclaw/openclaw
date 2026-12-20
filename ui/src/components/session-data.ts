@@ -455,10 +455,15 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   }
 
   private synchronizeOwnerSessionCounts(): void {
-    const hasProfiles =
+    const visible =
       this.inputs.navigationVisible &&
       !this.inputs.navigationCollapsed &&
-      this.inputs.navigationView === "online" &&
+      this.inputs.navigationView === "online";
+    if (visible) {
+      this.context.gateway.requestPresence?.();
+    }
+    const hasProfiles =
+      visible &&
       projectPresencePayload(this.presencePayload).users.some(
         (user) => user.identity?.type === "profile",
       );

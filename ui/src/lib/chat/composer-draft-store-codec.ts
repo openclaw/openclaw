@@ -1,15 +1,26 @@
 import { asOptionalObjectRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isSessionPermissionMode } from "../protocol-validators.generated/session-input.js";
-import { isStoredAttachmentData, type StoredAttachment } from "./attachment-storage.ts";
+import {
+  attachmentBlob,
+  isStoredAttachmentData,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
 import type {
   DurableComposerDraft,
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "./chat-types.ts";
-import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
+import {
+  isChatGoalDraftMode,
+  readPreviousInput,
+  restoreGoalDraft,
+  type StoredGoalDraft,
+} from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
+
+export const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" | "attachments"> &
   StoredGoalDraft &
@@ -131,4 +142,62 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   record.previousInput = readPreviousInput(record.goalMode, record.previousInput);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;
+}
+
+export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
+  return Boolean(
+    record.text ||
+    record.goalMode ||
+    record.replyTarget ||
+    record.modelSelection ||
+    record.permissionMode ||
+    record.attachments.length > 0 ||
+    record.questionDrafts?.length ||
+    record.selectionAnnotations?.length,
+  );
+}
+
+function restoreStoredDraft(
+  current: StoredDurableComposerDraft,
+): DurableComposerDraft & { writeId: string } {
+  return {
+    revision: current.revision,
+    ...(current.attachmentVersion !== undefined
+      ? { attachmentVersion: current.attachmentVersion }
+      : {}),
+    writeId: current.writeId,
+    text: current.text,
+    ...(current.mentions?.length ? { mentions: current.mentions } : {}),
+    ...(current.goalMode ? { goalMode: restoreGoalDraft(current) } : {}),
+    ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
+    ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
+    ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
+    attachments: current.attachments.map(({ blob, ...metadata }) => ({
+      ...metadata,
+      blob: attachmentBlob(blob, metadata.mimeType),
+    })),
+    ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
+    ...(current.selectionAnnotations?.length
+      ? { selectionAnnotations: current.selectionAnnotations }
+      : {}),
+  };
+}
+
+export function storedDraftResult(current: StoredDurableComposerDraft | null) {
+  if (!current || !isActiveDraft(current)) {
+    return {
+      status: "not-found" as const,
+      ...(current ? { revision: current.revision, writeId: current.writeId } : {}),
+      ...(current?.pendingDictationIds?.length
+        ? { pendingDictationIds: current.pendingDictationIds }
+        : {}),
+    };
+  }
+  return {
+    status: "found" as const,
+    ...(current.pendingDictationIds?.length
+      ? { pendingDictationIds: current.pendingDictationIds }
+      : {}),
+    draft: restoreStoredDraft(current),
+  };
 }
