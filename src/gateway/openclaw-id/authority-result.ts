@@ -13,6 +13,8 @@ export type AuthorityAccepted = {
 };
 
 const setupFailures = {
+  upgrade_members_changed:
+    "Check the former members and their roles, then select who to invite again.",
   upgrade_requires_https: "Use an HTTPS Discovery address to upgrade remote access.",
   upgrade_binding_changed:
     "The claw no longer matches the approved setup. Check the address and start again.",

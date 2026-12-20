@@ -3,7 +3,7 @@ import type {
   MemberRole,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
-import type { ResetScheduler } from "./client-trust.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { isPendingExpired } from "./invite-expiry.js";
 import type { OpenClawIdEffects } from "./service.js";
 
@@ -34,6 +34,10 @@ function pendingInvites(state: AuthorityState) {
   ).length;
 }
 
+function remoteOwners(state: AuthorityState) {
+  return Object.values(state.owner_devices).filter(({ cert }) => cert.body.peer_keys.length > 0);
+}
+
 export function formerPeople(record: StoredClaw): FormerPeople {
   const state = predecessor(record);
   const labels = new Map<string, string>();
@@ -47,7 +51,7 @@ export function formerPeople(record: StoredClaw): FormerPeople {
     }
   }
   return {
-    ownerDevices: Object.values(state.owner_devices).map(({ cert }) => ({
+    ownerDevices: remoteOwners(state).map(({ cert }) => ({
       label: cert.body.label,
     })),
     members: Object.entries(state.members).map(([accountId, { role }]) => ({
@@ -62,10 +66,54 @@ export function formerPeople(record: StoredClaw): FormerPeople {
   };
 }
 
+function takeLabel(labels: (string | undefined)[], label: string | undefined) {
+  const index = labels.indexOf(label);
+  if (index < 0) {
+    return false;
+  }
+  labels.splice(index, 1);
+  return true;
+}
+
+export function formerPeopleProgress(snapshot: FormerPeople, trust: ClientTrust) {
+  const owners = trust.subjects.flatMap((subject) =>
+    subject.registration.role === "owner"
+      ? subject.devices.map((device) => device.label || undefined)
+      : [],
+  );
+  const named = snapshot.ownerDevices.map(({ label }) => takeLabel(owners, label));
+  const members = new Map(
+    trust.subjects
+      .filter((s) => s.member && s.registration.role === "member")
+      .map((s) => [s.registration.accountId, s.devices.length]),
+  );
+  const nodes = (trust.nodes ?? []).map(({ description }) => description.display_name);
+  return {
+    ownerDevices: snapshot.ownerDevices.map(({ label }, index) => ({
+      label,
+      state:
+        named[index] || takeLabel(owners, undefined)
+          ? ("reconnected" as const)
+          : ("waiting" as const),
+    })),
+    members: snapshot.members.map(({ accountId, label, role }) => {
+      const count = members.get(accountId);
+      const state: "not_invited" | "joined" | "invited" =
+        count === undefined ? "not_invited" : count > 0 ? "joined" : "invited";
+      return { accountId, label, role, state };
+    }),
+    nodes: snapshot.nodes.map(({ name }) => ({
+      name,
+      state: takeLabel(nodes, name) ? ("paired" as const) : ("waiting" as const),
+    })),
+    pendingInvites: snapshot.pendingInvites,
+  };
+}
+
 export async function upgradeImpact(record: StoredClaw, scheduler: ResetScheduler | undefined) {
   const state = predecessor(record);
   return {
-    ownerDevices: Object.keys(state.owner_devices).length,
+    ownerDevices: remoteOwners(state).length,
     members: Object.keys(state.members).length,
     nodes: Object.keys(state.nodes).length,
     pendingInvites: pendingInvites(state),

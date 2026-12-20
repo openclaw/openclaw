@@ -19,11 +19,14 @@ export type OpenClawIdAccount = {
   emailVerified?: boolean;
 };
 
+export type UpgradeMember = { accountId: string; role: string };
+
 export type ProtocolUpgrade =
   | { state: "preparing" | "confirmed" }
   | {
       state: "switching" | "retiring" | "failed";
       storeKey: string;
+      reinvite?: UpgradeMember[];
       change: import("./upgrade-switch.js").UpgradeSwitch;
     };
 

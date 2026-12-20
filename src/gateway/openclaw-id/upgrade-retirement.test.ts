@@ -5,11 +5,12 @@ import { countOpenClawIdJobs } from "../../cron/service/openclaw-id-impact.js";
 import { planCronJobMutation } from "../../cron/store/job-mutations.js";
 import { makeCronStreamOperatorSnapshot } from "../../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../../cron/types.js";
-import type { ResetScheduler } from "./client-trust.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { linkedClaw, nowSeconds } from "./openclaw-id.test-support.js";
 import type { OpenClawIdEffects } from "./service.js";
 import {
   formerPeople,
+  formerPeopleProgress,
   quiescePredecessor,
   retirePredecessor,
   upgradeImpact,
@@ -99,6 +100,88 @@ it("retains only reconnect labels, member IDs and roles, and outstanding invite 
     pendingInvites: 2,
     automations: null,
   });
+});
+
+it("omits the peerless local Control UI certificate even with a remote device's label", async () => {
+  const { record } = await fixture();
+  const [local] = Object.values(record.authority!.owner_devices);
+  local!.cert.body.peer_keys = [];
+  expect(formerPeople(record).ownerDevices).toEqual([]);
+  expect(await upgradeImpact(record, undefined)).toMatchObject({ ownerDevices: 0 });
+});
+
+it("projects current grants and enrollments without carrying keys or counting a device twice", async () => {
+  const { record } = await fixture();
+  const snapshot = formerPeople(record);
+  snapshot.ownerDevices.push({ label: "tablet" }, { label: "tablet" });
+  snapshot.nodes.push({ name: "Laptop" });
+  const before = structuredClone(snapshot);
+  const binding = { clawId: "new", generation: "g", rootPin: "pin", bindingDigest: "digest" };
+  const device = {
+    keys: { ed25519: "ed", mlDsa87: "pq" },
+    peerKey: orphan,
+    scopeDigest: "scope",
+    operationId: "op",
+    enrolledAtMs: 1000,
+  };
+  const registration = { ...binding, grantId: "grant", recoveryKey: "kit" };
+  const trust: ClientTrust = {
+    binding,
+    publicBinding: null,
+    revision: 1,
+    digest: "digest",
+    notices: [],
+    subjects: [
+      {
+        registration: { ...registration, accountId: "owner", role: "owner" },
+        devices: [{ ...device, label: "tablet" }],
+        pending: null,
+      },
+    ],
+    nodes: [
+      {
+        ...device,
+        nodeId: "node",
+        grantId: "nodeGrant",
+        keyId: "key",
+        peerKey: node,
+        description: record.authority!.nodes[node]!.description,
+      },
+    ],
+  };
+  const progress = () => formerPeopleProgress(snapshot, trust);
+  expect(progress()).toEqual({
+    ownerDevices: [
+      { label: "phone", state: "waiting" },
+      { label: "tablet", state: "reconnected" },
+      { label: "tablet", state: "waiting" },
+    ],
+    members: [{ accountId: "alex", label: "Alex", role: "operator", state: "not_invited" }],
+    nodes: [
+      { name: "Laptop", state: "paired" },
+      { name: "Laptop", state: "waiting" },
+    ],
+    pendingInvites: 2,
+  });
+  trust.subjects.push({
+    registration: { ...registration, accountId: "alex", role: "member", grantId: "alexGrant" },
+    member: { role: "operator", scopeDigest: "scope" },
+    devices: [],
+    pending: null,
+  });
+  expect(progress().members[0]?.state).toBe("invited");
+  trust.subjects[1]!.devices.push({ ...device, peerKey: member, label: "phone" });
+  expect(progress().members[0]?.state).toBe("joined");
+  expect(progress().ownerDevices[0]?.state).toBe("waiting");
+  trust.subjects[0]!.devices.push({ ...device, peerKey: `iroh:${"d0".repeat(32)}` });
+  expect(progress().ownerDevices.map((row) => row.state)).toEqual([
+    "reconnected",
+    "reconnected",
+    "waiting",
+  ]);
+  trust.subjects.pop();
+  expect(progress().members[0]?.state).toBe("not_invited");
+  expect(snapshot).toEqual(before);
 });
 
 it("replays all predecessor effects after incomplete token revocation and fences the scheduler commit", async () => {

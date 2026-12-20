@@ -1,19 +1,44 @@
-import { afterEach, expect, vi } from "vitest";
+import { afterEach, expect, vi, onTestFinished } from "vitest";
 import {
   clientRecoveryPublicKey,
+  createBrowserDevice,
+  generateEd25519Signer,
+  formatEd25519PublicKey,
+  nativeMlDsa87,
+  proveDeviceEnrollment,
+  verifyDiscoveryProjection,
+  type ClientRecoveryRequest,
   issueOwnerKit,
   nativeRecoveryMlDsa87,
   prepareClawBinding,
   proveOwnership,
   signStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  setRuntimeConfigSnapshot,
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
+import type { DeliveryHead } from "./client-trust.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./service.js";
+
+vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
+  startTunnelRuntime: async ({
+    settings,
+  }: Parameters<typeof import("./tunnel-runtime.js").startTunnelRuntime>[0]) => ({
+    settings,
+    supervisor: { status: () => ({ state: "starting" }) },
+    pushMembership: vi.fn(),
+    stop: async () => {},
+  }),
+}));
 
 const it = stateTest("id-protocol-upgrade");
 afterEach(() => vi.restoreAllMocks());
@@ -27,8 +52,33 @@ const config = {
   relayUrl: "https://relay.example.test",
 } as const;
 
-async function start(inventory = true, discoveryUrl: string = config.discoveryUrl) {
-  const { authority, prep, stateDir, w1 } = await linkedClaw({
+async function start(
+  inventory = true,
+  discoveryUrl: string = config.discoveryUrl,
+  withMembers = false,
+) {
+  if (withMembers) {
+    const previous = getRuntimeConfigSnapshot();
+    onTestFinished(() =>
+      previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
+    );
+    setRuntimeConfigSnapshot({
+      gateway: {
+        openclawId: config,
+        roles: {
+          definitions: {
+            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
+            writer: {
+              scopes: ["operator.read", "operator.write"],
+              agents: "*",
+              sessions: { others: "none" },
+            },
+          },
+        },
+      },
+    });
+  }
+  const { authority, prep, stateDir, w1, sign, root, cert } = await linkedClaw({
     read: readStoredClaw,
     write: writeStoredClaw,
   });
@@ -37,7 +87,45 @@ async function start(inventory = true, discoveryUrl: string = config.discoveryUr
     published_binding_seq: prep.binding_seq,
   });
 
+  if (withMembers) {
+    const local = await signStatement(
+      "OwnerDeviceCert",
+      {
+        ...cert.body,
+        device_pub: formatEd25519PublicKey((await generateEd25519Signer()).publicKey),
+        label: "Local Control UI",
+        peer_keys: [],
+      },
+      root,
+    );
+    expect(
+      (
+        await authority.submit(
+          await sign({ op: "add_owner_device", cert: local }, root),
+          "local_operator",
+        )
+      ).ok,
+    ).toBe(true);
+    for (const [id, role, n] of [
+      ["alex", "reader", "ab"],
+      ["blair", "writer", "bc"],
+      ["casey", "reader", "cd"],
+    ] as const) {
+      const result = await authority.submit(
+        await sign({
+          op: "add",
+          account_id: id,
+          role,
+          peer_keys: [`iroh:${n.repeat(32)}`],
+          invite_id: null,
+        }),
+        "local_operator",
+      );
+      expect(result.ok).toBe(true);
+    }
+  }
   const suspend = vi.fn(async () => ({ enabled: 2, disabled: 0, stopRequested: 0 }));
+  const alerts = vi.fn();
   const close = vi.fn();
   const cancel = vi.fn(async () => 1);
   const stopJobs = vi.fn(async () => {});
@@ -51,6 +139,7 @@ async function start(inventory = true, discoveryUrl: string = config.discoveryUr
         protocol,
         ...(offline ? { relayUrl: undefined } : {}),
       }),
+      onOwnerAttention: alerts,
       getStateDir: () => stateDir,
       getGatewayServer: () => undefined,
       log: { warn: vi.fn(), info: vi.fn() },
@@ -69,7 +158,7 @@ async function start(inventory = true, discoveryUrl: string = config.discoveryUr
       closeConnections: close,
       cancelRuns: cancel,
       reconcileNodePairings: reconcileNodes,
-      revokeDeviceTokens: async (tokens) => tokens,
+      revokeDeviceTokens: async (tokens) => [...tokens],
     }));
     return service;
   };
@@ -82,9 +171,8 @@ async function start(inventory = true, discoveryUrl: string = config.discoveryUr
   const gateway = createContext([], () => ({
     gateway: { openclawId: { ...config, discoveryUrl } },
   }));
-  const rpc = async (params: Record<string, unknown>) => {
+  const rpc = async (params: Record<string, unknown>, method = "openclawId.authority") => {
     const respond = vi.fn();
-    const method = "openclawId.authority";
     await openclawIdHandlers[method]!({
       req: { type: "req", method, id: "upgrade", params },
       params,
@@ -110,6 +198,7 @@ async function start(inventory = true, discoveryUrl: string = config.discoveryUr
     suspend,
     w1,
     reconcileNodes,
+    alerts,
     rpc,
     setup,
     log: gateway.logGateway,
@@ -150,6 +239,8 @@ it("keeps v1 admission until switch and discards cancelled or interrupted prepar
 
 for (const scenario of [
   "success",
+  "reinvite",
+  "omit",
   "lost",
   "retiring",
   "refused",
@@ -172,9 +263,14 @@ for (const scenario of [
       suspend,
       w1,
       reconcileNodes,
+      alerts,
       rpc,
       log,
-    } = await start(scenario !== "no-inventory");
+    } = await start(
+      scenario !== "no-inventory",
+      config.discoveryUrl,
+      scenario === "reinvite" || scenario === "omit",
+    );
     let current = owner;
     try {
       const context = await run(begin);
@@ -201,6 +297,12 @@ for (const scenario of [
       let request: unknown;
       let persisted: unknown;
       let handover: object = {};
+      const member = scenario === "reinvite" ? await createBrowserDevice(nativeMlDsa87) : undefined;
+      let head: DeliveryHead | undefined;
+      let rows: unknown;
+      let enroll = false;
+      let returningOwner: Awaited<ReturnType<typeof createBrowserDevice>> | undefined;
+      let challenge: ClientRecoveryRequest | undefined;
       const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
         const path = new URL(input instanceof Request ? input.url : input).pathname;
         if (path === "/v1/sessions") {
@@ -229,7 +331,8 @@ for (const scenario of [
           if (initial && ["lost", "retry", "expired", "conflict"].includes(scenario)) {
             throw new Error("lost response");
           }
-          return Response.json(stage.change.successor.delivery?.pending?.target, { status: 201 });
+          head = stage.change.successor.delivery?.pending?.target;
+          return Response.json(head, { status: 201 });
         }
         if (path.startsWith("/v1/claws/") && scenario === "conflict") {
           return Response.json({ error: { code: "unlinked" } }, { status: 410 });
@@ -250,6 +353,73 @@ for (const scenario of [
         }
         if (path.startsWith("/v1/claws/") && scenario === "lost") {
           return Response.json({ error: { code: "unlinked", ...handover } }, { status: 410 });
+        }
+        if (member && head) {
+          if (path.endsWith("/lease-challenge")) {
+            return Response.json({ challenge: "A".repeat(43) }, { status: 201 });
+          }
+          if (path.endsWith("/lease")) {
+            return Response.json({
+              holder: "0f8fad5b-d9cb-469f-a165-70867728950e",
+              validForMs: 30000,
+              current: { projection: head.checkpoint, route: head.route },
+            });
+          }
+          if (path.endsWith("/head")) {
+            return Response.json(head);
+          }
+          if (path.endsWith("/evidence")) {
+            const { publication, projection } = JSON.parse(String(init?.body));
+            const verified = await verifyDiscoveryProjection(
+              {
+                binding: plan.binding,
+                bindingDigest: plan.bindingDigest,
+                previous: head.checkpoint,
+              },
+              publication,
+              projection,
+              nativeMlDsa87,
+            );
+            if (!verified) {
+              throw new Error("invalid publication");
+            }
+            rows = verified.projection;
+            head = { ...head, checkpoint: verified.checkpoint };
+            return Response.json({ head });
+          }
+          if (path.endsWith("/join-requests")) {
+            return Response.json([]);
+          }
+          if (path.endsWith("/enroll-requests")) {
+            return Response.json(
+              enroll
+                ? [
+                    {
+                      accountId: returningOwner ? account.sub : "alex",
+                      requestId: "req",
+                      keys: (returningOwner ?? member).signer.keys,
+                      peerKey: `iroh:${(returningOwner ? "ed" : "ef").repeat(32)}`,
+                      method: "approval",
+                      ...(!returningOwner ? { askOwner: true } : {}),
+                      ...(challenge ? { operationId: challenge.operationId } : {}),
+                    },
+                  ]
+                : [],
+            );
+          }
+          if (path.endsWith("/req/challenge")) {
+            challenge = JSON.parse(String(init?.body)).request;
+            return new Response(null, { status: 204 });
+          }
+          if (path.endsWith("/req/claim") && challenge) {
+            return Response.json({
+              proof: await proveDeviceEnrollment(challenge, (returningOwner ?? member).signer),
+            });
+          }
+          if (path.endsWith("/req/result")) {
+            enroll = false;
+            return new Response(null, { status: 204 });
+          }
         }
         throw new Error("No registration lease in fixture");
       });
@@ -275,6 +445,108 @@ for (const scenario of [
         expect(close).not.toHaveBeenCalled();
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
         expect((await readStoredClaw())?.upgrade).toBeUndefined();
+        return;
+      }
+      if (scenario === "reinvite" || scenario === "omit") {
+        for (const accountIds of [["unknown"], ["alex", "alex"], ["owner"]]) {
+          const [ok, , failure] = await rpc({ ...commit, reinvite: { accountIds } });
+          expect(ok).toBe(false);
+          expect(failure.details.code).toBe("upgrade_members_changed");
+        }
+        expect(network).not.toHaveBeenCalled();
+        const [ok, , error] = await rpc({
+          ...commit,
+          ...(member ? { reinvite: { accountIds: ["blair", "alex"] } } : {}),
+        });
+        expect(error).toBeUndefined();
+        expect(ok).toBe(true);
+        const snapshot = async () => (await rpc({}, "openclawId.formerPeople"))[1];
+        const before = await snapshot();
+        expect(before.ownerDevices).toEqual([{ label: "phone", state: "waiting" }]);
+        expect(before.members).toEqual([
+          expect.objectContaining({
+            accountId: "alex",
+            role: "reader",
+            state: member ? "invited" : "not_invited",
+          }),
+          expect.objectContaining({
+            accountId: "blair",
+            role: "writer",
+            state: member ? "invited" : "not_invited",
+          }),
+          expect.objectContaining({ accountId: "casey", state: "not_invited" }),
+        ]);
+        const saved = (await readStoredClaw())!.client_trust!;
+        expect(saved.subjects).toHaveLength(member ? 3 : 1);
+        if (!member) {
+          return;
+        }
+        expect(
+          saved.subjects
+            .slice(1)
+            .every((s) => s.devices.length === 0 && !s.registration.recoveryKey),
+        ).toBe(true);
+        await vi.waitFor(
+          () =>
+            expect(rows).toEqual({
+              members: [
+                { accountId: "alex", role: "reader" },
+                { accountId: "blair", role: "writer" },
+              ],
+              ownerPeerKeys: [],
+              memberPeerKeys: [],
+              nodePeerKeys: [],
+            }),
+          { timeout: 5000 },
+        );
+        const live = (await owner.liveAuthority())!;
+        const ready = vi.fn();
+        const changed = vi.fn();
+        owner.onPeopleChanged(() => {
+          changed();
+          if (live.enrollment.pending()) {
+            ready();
+          }
+        });
+        enroll = true;
+        await live.enrollment.serve(new AbortController().signal);
+        expect(ready).toHaveBeenCalled();
+        const pending = (await rpc({}, "openclawId.enrollment.pending"))[1].pending;
+        expect(pending).toMatchObject({
+          accountId: "alex",
+          role: "member",
+          operationId: expect.stringMatching(/^owner:/),
+        });
+        changed.mockClear();
+        const [, result] = await rpc(
+          { operationId: pending.operationId, code: pending.code },
+          "openclawId.enrollment.approve",
+        );
+        expect(result).toEqual({ ok: true });
+        expect(changed).toHaveBeenCalled();
+        expect((await snapshot()).members.map((m: { state: string }) => m.state)).toEqual([
+          "joined",
+          "invited",
+          "not_invited",
+        ]);
+        await vi.waitFor(() => expect(head?.checkpoint.membershipRevision).toBe(3), {
+          timeout: 5000,
+        });
+        returningOwner = await createBrowserDevice(nativeMlDsa87);
+        challenge = undefined;
+        enroll = true;
+        await live.enrollment.serve(new AbortController().signal);
+        const next = (await rpc({}, "openclawId.enrollment.pending"))[1].pending;
+        expect(next).toMatchObject({ accountId: account.sub, role: "owner" });
+        expect(
+          (
+            await rpc(
+              { operationId: next.operationId, code: next.code },
+              "openclawId.enrollment.approve",
+            )
+          )[1],
+        ).toEqual({ ok: true });
+        expect((await snapshot()).ownerDevices).toEqual([{ label: "phone", state: "reconnected" }]);
         return;
       }
       const result =
@@ -309,6 +581,23 @@ for (const scenario of [
             approval.expiresAtMs + (scenario === "expired" ? 60001 : 59999),
           );
         }
+        if (scenario === "expired") {
+          const paused = (await readStoredClaw())!;
+          await writeStoredClaw({
+            ...paused,
+            member_recovery_uses: [
+              {
+                seq: 2,
+                accountId: "prior",
+                memberName: "Prior",
+                deviceLabel: "Phone",
+                peerKey: w1,
+                peerFp: "fp:prior",
+                usedAt: Math.floor(Date.now() / 1000),
+              },
+            ],
+          });
+        }
         reconcileNodes.mockClear();
         current = scenario === "expired" ? restart("v2", true) : restart("v1");
         await current.reconcileRuntimePolicy();
@@ -317,6 +606,12 @@ for (const scenario of [
             upgrade: { state: scenario === "expired" ? "available" : "failed" },
           });
           expect(await current.isOwnerClient("tunnel", w1)).toBe(scenario === "expired");
+          if (scenario === "expired") {
+            expect(alerts).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({ kind: "recovery-use" }),
+              expect.any(Function),
+            );
+          }
           expect(reconcileNodes).not.toHaveBeenCalled();
           expect(posts).toHaveLength(1);
           expect(suspend).not.toHaveBeenCalled();

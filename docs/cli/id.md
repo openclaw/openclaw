@@ -53,9 +53,10 @@ any upgrade in progress. When v2 is available, use **Upgrade remote access** in 
 local Control UI to keep your address. **Do not unlink**: unlinking a v1 claw retires
 its name permanently.
 
-Sign in with the owner account, save the new recovery kit and compare the codes
-before you confirm the switch. Until the switch starts, v1 keeps working. Cancelling
-or restarting the Gateway before then discards the attempt.
+Choose which former members to invite back. Sign in with the owner account, save
+the new recovery kit and compare the codes before confirming the switch. Until the
+switch starts, v1 keeps working. Cancelling or restarting the Gateway before then
+discards the attempt.
 
 During the switch, local access still works. If the Gateway loses contact with
 Discovery, remote access pauses until the Gateway can verify the outcome. Check
@@ -63,8 +64,10 @@ Discovery, remote access pauses until the Gateway can verify the outcome. Check
 local Control UI. Once v2 is active, you cannot switch back to v1.
 
 The address stays the same, but old sessions and approvals do not carry over.
-Use the reconnect list to approve owner devices, invite members again and pair
-nodes again. Review and restore paused automations, then dismiss the list.
+Selected members get fresh access grants with their former roles. They can sign in
+at the same address and ask you to approve a new browser. Compare the codes before
+approving. Use the reconnect list to follow progress, reconnect remote owner devices
+and pair nodes again. Review and restore paused automations, then dismiss the list.
 
 ## Reset all remote access
 

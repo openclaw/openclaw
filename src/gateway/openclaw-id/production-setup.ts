@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import type { OpenClawIdAccount } from "./claw-store.js";
+import { MAX_MEMBERS } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { OpenClawIdAccount, UpgradeMember } from "./claw-store.js";
 import { pendingInitialSetup } from "./client-trust.js";
 import type { BindingApproval } from "./joint-binding.js";
 import { ownerScopeDigest } from "./live-authority-inventory.js";
@@ -30,6 +31,9 @@ const request = z.discriminatedUnion("action", [
     action: z.literal("setup_commit"),
     ...confirmation,
     ownerProof: z.string().min(1).max(8192),
+    reinvite: z
+      .strictObject({ accountIds: z.array(z.string().min(1).max(256)).max(MAX_MEMBERS) })
+      .optional(),
   }),
   z.strictObject({ action: z.literal("setup_resume"), ...confirmation }),
 ]);
@@ -46,10 +50,12 @@ export type UpgradeSetup = {
   accountId: string;
   prepare: (guard: () => void) => Promise<void>;
   cancel: (guard: () => void) => Promise<void>;
+  selectMembers: (ids: string[]) => Promise<UpgradeMember[]>;
   commit: (
     successor: NonNullable<import("./claw-store.js").StoredClaw["client_trust"]>,
     code: string,
     expiresAtMs: number,
+    reinvite: UpgradeMember[],
     guard: () => void,
   ) => Promise<boolean>;
 };
@@ -211,6 +217,13 @@ export function createProductionSetup(
         const clawId = approval.request.initial.clawId;
         confirming = true;
         try {
+          const selection = params.action === "setup_commit" ? params.reinvite : undefined;
+          if (selection && !upgrade) {
+            return null;
+          }
+          const reinvite =
+            selection && upgrade ? await upgrade.selectMembers(selection.accountIds) : [];
+          assertCurrent();
           const session = await fetch(new URL("/v1/sessions", audience), {
             method: "POST",
             redirect: "error",
@@ -247,7 +260,7 @@ export function createProductionSetup(
           if (upgrade) {
             const successor = authority.current()?.client_trust;
             return successor &&
-              (await upgrade.commit(successor, code, approval.expiresAtMs, assertCurrent))
+              (await upgrade.commit(successor, code, approval.expiresAtMs, reinvite, assertCurrent))
               ? { published: true, clawId }
               : null;
           }

@@ -111,6 +111,10 @@ export function listOwnerAttention(record: StoredClaw | undefined, now: number):
 
 type OwnerAttentionAlert = (item: OwnerAttention, isCurrent: () => boolean) => void;
 
+export function deferOwnerAttention(record?: StoredClaw) {
+  return Boolean(record?.authority && record.upgrade && record.upgrade.state !== "failed");
+}
+
 export function createOwnerAttentionAlerts(params: {
   onAttention: OwnerAttentionAlert | undefined;
   enabled: () => boolean;
@@ -119,24 +123,51 @@ export function createOwnerAttentionAlerts(params: {
   warn: (message: string) => void;
 }) {
   const raised = new Set<string>();
+  let clawId: string | undefined;
+  let deferredRefusal: BoundKeyRefusal | undefined;
+  let deferredSuperseded = false;
+  const current = () => {
+    const record = params.record();
+    if (record && record.claw_id !== clawId) {
+      clawId = record.claw_id;
+      raised.clear();
+      deferredRefusal = undefined;
+      deferredSuperseded = false;
+    }
+    return record;
+  };
   let baselined = false;
   const now = () => Math.floor(Date.now() / 1000);
-  const isListed = (item: OwnerAttention) =>
-    item.kind === "keys" ||
-    listOwnerAttention(params.record(), now()).some((row) => row.id === item.id);
   const raise = (item: OwnerAttention) => {
     const notify = params.onAttention;
     if (raised.has(item.id)) {
       return;
     }
     raised.add(item.id);
-    const isCurrent = () => params.enabled() && isListed(item);
+    const identity = clawId;
+    const isCurrent = () => {
+      const record = params.record();
+      return (
+        params.enabled() &&
+        record?.claw_id === identity &&
+        !deferOwnerAttention(record) &&
+        (item.kind === "keys"
+          ? Boolean(record?.authority)
+          : listOwnerAttention(record, now()).some((row) => row.id === item.id))
+      );
+    };
     if (!notify || item.kind !== "browser-request") {
       notify?.(item, isCurrent);
       return;
     }
     void params.memberProfiles([item.accountId]).then(
       (profiles) => {
+        if (!isCurrent()) {
+          if (identity === clawId) {
+            raised.delete(item.id);
+          }
+          return;
+        }
         const profile = profiles[item.accountId];
         notify(
           { ...item, name: profile?.displayName ?? null, email: profile?.email ?? null },
@@ -147,29 +178,53 @@ export function createOwnerAttentionAlerts(params: {
     );
   };
   const raiseKeys = (reason: BoundKeyRefusal | "binding_superseded") => {
-    const record = params.record();
-    if (record?.authority) {
+    const record = current();
+    if (record?.authority && deferOwnerAttention(record)) {
+      if (reason === "binding_superseded") {
+        deferredSuperseded = true;
+      } else {
+        deferredRefusal = reason;
+      }
+    } else if (record?.authority) {
       raise({ kind: "keys", id: `keys:${record.claw_id}:${reason}`, reason });
     }
   };
   return {
     baseline(): void {
+      const record = current();
       if (!baselined) {
         baselined = true;
-        listOwnerAttention(params.record(), now()).forEach((item) => raised.add(item.id));
+        listOwnerAttention(record, now()).forEach((item) => raised.add(item.id));
       }
     },
-    observe(): void {
+    observe(resuming = false): void {
+      const record = current();
+      if (resuming && record?.authority && !record.upgrade) {
+        baselined = true;
+      }
+      if (!record || deferOwnerAttention(record)) {
+        return;
+      }
       if (baselined) {
-        listOwnerAttention(params.record(), now()).forEach(raise);
+        listOwnerAttention(record, now()).forEach(raise);
+      }
+      if (deferredRefusal) {
+        raiseKeys(deferredRefusal);
+        deferredRefusal = undefined;
+      }
+      if (deferredSuperseded) {
+        raiseKeys("binding_superseded");
+        deferredSuperseded = false;
       }
     },
     observeStatus(status: OpenClawIdStatus): void {
+      deferredRefusal = undefined;
       if (status.state === "keys_refused") {
         raiseKeys(status.reason);
       }
     },
     observePublication(outcome: PublishOutcome): void {
+      deferredSuperseded = false;
       if (outcome.state === "failed" && outcome.code === "binding_superseded") {
         raiseKeys("binding_superseded");
       }

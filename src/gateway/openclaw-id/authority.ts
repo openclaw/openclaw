@@ -273,6 +273,8 @@ export function createOpenClawIdAuthority(
       record = next;
       committed = true;
       if (
+        previous?.upgrade !== next.upgrade ||
+        previous?.formerPeople !== next.formerPeople ||
         previous?.authority !== next.authority ||
         previous?.client_trust !== next.client_trust ||
         previous?.invite_reports !== next.invite_reports ||

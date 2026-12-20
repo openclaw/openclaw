@@ -116,7 +116,7 @@ describe("OpenClaw ID people access", () => {
     const { service } = serviceFor(claw.authority);
     const method = "openclawId.formerPeople";
     const snapshot = {
-      ownerDevices: [{ label: "phone" }],
+      ownerDevices: [{ label: "phone", state: "waiting" as const }],
       members: [],
       nodes: [],
       pendingInvites: 2,

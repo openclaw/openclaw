@@ -180,6 +180,7 @@ export function createOpenClawIdService(params: {
     memberProfiles: async (ids) => (await createdAuthority()).memberProfiles(ids),
     warn: params.log.warn,
   });
+  let resumingPredecessor = false;
   const peopleChanged = () => {
     notifyOpenClawIdTunnelPrincipalsChanged();
     notifyListeners(peopleListeners, undefined);
@@ -279,6 +280,7 @@ export function createOpenClawIdService(params: {
               queue = queue.then(reconcile, reconcile).then(peopleChanged, peopleChanged);
             });
             const stopReset = owner.api.reset.subscribe(peopleChanged);
+            const stopEnrollment = owner.api.enrollment.subscribe(peopleChanged);
             const enrolling = new AbortController();
             let serving = false;
             const enrollTimer = setInterval(() => {
@@ -303,6 +305,7 @@ export function createOpenClawIdService(params: {
             stopRegistrationChanges = () => {
               stopLease();
               stopReset();
+              stopEnrollment();
               clearInterval(enrollTimer);
               enrolling.abort();
               owner.api.reset.stop();
@@ -321,6 +324,7 @@ export function createOpenClawIdService(params: {
             if (stored?.upgrade && !("change" in stored.upgrade)) {
               const { discardAttempt } = await import("./service-upgrade.js");
               await discardAttempt(owner, stored, () => switchLifetime.signal.throwIfAborted());
+              resumingPredecessor = true;
             }
             return owner;
           }));
@@ -401,7 +405,12 @@ export function createOpenClawIdService(params: {
     }
     const observing = stopAuthorityChanges;
     await current.load();
-    ownerAttention.baseline();
+    if (resumingPredecessor && enabled()) {
+      resumingPredecessor = false;
+      ownerAttention.observe(true);
+    } else {
+      ownerAttention.baseline();
+    }
     if (firstObserver && observing === stopAuthorityChanges) {
       peopleExpiry.arm();
       await armOwnerExpiry(current);
@@ -557,6 +566,9 @@ export function createOpenClawIdService(params: {
       if (result === "closed") {
         status = { state: "failed", reason: "Discovery did not confirm the OpenClaw ID successor" };
         return;
+      }
+      if (result === "v1") {
+        ownerAttention.observe(true);
       }
       if (result === "v2") {
         v2 = "production";
@@ -1170,7 +1182,11 @@ export function createOpenClawIdService(params: {
       if (dismiss) {
         await owner.dismissFormerPeople(guard);
       }
-      return owner.current()?.formerPeople ?? null;
+      const { formerPeopleProgress } = await import("./upgrade-retirement.js");
+      const record = owner.current();
+      return record?.formerPeople && record.client_trust
+        ? formerPeopleProgress(record.formerPeople, record.client_trust)
+        : null;
     },
     async localSetup() {
       if (!enabled()) {

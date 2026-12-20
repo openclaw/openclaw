@@ -2,8 +2,10 @@ import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { OpenClawIdSetupError } from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, remotePaused, type StoredClaw } from "./claw-store.js";
-import type { ResetScheduler } from "./client-trust.js";
+import { advance } from "./client-recovery-operations.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { createLiveAuthority } from "./live-authority.js";
+import { freshMemberGrant, requireRole } from "./live-membership.js";
 import { createProductionAuthority } from "./production-authority.js";
 import type { OpenClawIdEffects } from "./service.js";
 import { formerPeople, retirePredecessor, upgradeImpact } from "./upgrade-retirement.js";
@@ -71,6 +73,27 @@ export async function stageUpgrade(params: {
     }
     return record;
   };
+  const selectMembers = async (ids: string[]) => {
+    const record = check();
+    const members = record.authority!.members;
+    if (
+      new Set(ids).size !== ids.length ||
+      ids.some((id) => id === record.discovery.owner_account_id || !Object.hasOwn(members, id))
+    ) {
+      throw new OpenClawIdSetupError("upgrade_members_changed");
+    }
+    const profiles = await owner.memberProfiles(ids);
+    const selected = ids.map((accountId) => ({
+      accountId,
+      role: profiles[accountId]?.effectiveRole ?? members[accountId]!.role,
+    }));
+    for (const role of new Set(selected.map((member) => member.role))) {
+      await requireRole(role).catch(() => {
+        throw new OpenClawIdSetupError("upgrade_members_changed");
+      });
+    }
+    return selected;
+  };
   const production = createProductionAuthority(config, stateDir, undefined, {
     hostname: original.hostname,
     accountId: original.discovery.owner_account_id,
@@ -90,7 +113,8 @@ export async function stageUpgrade(params: {
         await discardAttempt(owner, record, guard);
       }
     },
-    async commit(successor, code, expiresAtMs, guard) {
+    selectMembers,
+    async commit(successor, code, expiresAtMs, reinvite, guard) {
       try {
         const record = check();
         if (record.upgrade?.state !== "preparing") {
@@ -129,9 +153,23 @@ export async function stageUpgrade(params: {
         ) {
           throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
         }
+        if (reinvite.length) {
+          const latest = await selectMembers(reinvite.map((member) => member.accountId));
+          if (latest.some((member, i) => member.role !== reinvite[i]?.role)) {
+            throw new OpenClawIdSetupError("upgrade_members_changed");
+          }
+        }
         await owner.transitionUpgrade(
           confirmed,
-          { ...confirmed, upgrade: { state: "switching", change, storeKey } },
+          {
+            ...confirmed,
+            upgrade: {
+              state: "switching",
+              change,
+              storeKey,
+              ...(reinvite.length ? { reinvite } : {}),
+            },
+          },
           () => {
             assertCurrent();
             const currentScheduler = params.scheduler();
@@ -213,7 +251,7 @@ export async function advanceUpgrade(
       record,
       {
         ...record,
-        upgrade: { state, change, storeKey: stage.storeKey },
+        upgrade: { ...stage, state },
         ...(state === "retiring" ? { formerPeople: formerPeople(record) } : {}),
       },
       guard,
@@ -234,6 +272,19 @@ export async function advanceUpgrade(
   ) {
     throw new Error("Incomplete OpenClaw ID successor");
   }
+  const ownerTrust: ClientTrust = {
+    ...trust,
+    previousGrantDigest: accepted.checkpoint.grantDigest,
+    delivery: { accepted, pending: null },
+  };
+  const grants = await Promise.all(
+    (stage.reinvite ?? []).map(({ accountId, role }) =>
+      freshMemberGrant(ownerTrust.binding, accountId, role),
+    ),
+  );
+  const active = grants.length
+    ? await advance(ownerTrust, ownerTrust.binding, [...ownerTrust.subjects, ...grants])
+    : ownerTrust;
   await retirePredecessor(record, scheduler, await effects(), guard, stage.storeKey);
   await owner.transitionUpgrade(
     record,
@@ -242,11 +293,7 @@ export async function advanceUpgrade(
       hostname: record.hostname,
       upgradedEndpoint: true,
       formerPeople: record.formerPeople,
-      client_trust: {
-        ...trust,
-        previousGrantDigest: accepted.checkpoint.grantDigest,
-        delivery: { accepted, pending: null },
-      },
+      client_trust: active,
     },
     guard,
   );

@@ -55,7 +55,7 @@ async function requestStatus(
     params: {},
     client: {
       connect: gatewayConnect([admin ? "operator.admin" : "operator.read"]),
-      internal: { isLocalClient, openclawIdPeerKey },
+      internal: { ...(isLocalClient ? { isLocalClient: true as const } : {}), openclawIdPeerKey },
     },
     context: { ...context, openclawIdService: owner },
     isWebchatConnect: () => false,
@@ -249,6 +249,7 @@ it("requires local sign-in and account confirmation for the exact binding before
     setup.signedIn(other.signal, account);
     expect(await setup.run(other.signal, commit, guard)).toBeNull();
     expect(await run({ ...commit, confirmed: false })).toBeNull();
+    expect(await run({ ...commit, reinvite: { accountIds: [] } })).toBeNull();
     expect(await run({ ...commit, bindingDigest: "x".repeat(43) })).toBeNull();
     expect(network).not.toHaveBeenCalled();
     expect(await run(commit)).toBeNull();
