@@ -1,4 +1,5 @@
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
@@ -62,11 +63,12 @@ suite.define(() => {
       expect(await rows.first().getAttribute("data-activity-session")).toBe(keys.initial);
       const requests = await gateway.getRequests("sessions.list");
       expect(
-        requests.flatMap(({ params }) =>
-          params?.includeActivitySummary && params?.search
+        requests.flatMap((request) => {
+          const params = asOptionalRecord(request.params);
+          return params?.includeActivitySummary && params?.search
             ? [{ search: params.search, activeOnly: params.activeOnly === true }]
-            : [],
-        ),
+            : [];
+        }),
       ).toEqual([
         { search: "release", activeOnly: false },
         { search: "release", activeOnly: true },
