@@ -46,7 +46,7 @@ import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
-import { modelRequestBodyState } from "./model-request-body.js";
+import { getModelRequestPolicyGuard } from "./model-request-body.js";
 import {
   coerceTransportToolCallArguments,
   failTransportStream,
@@ -136,8 +136,7 @@ export async function runAnthropicStreamLifecycle(params: {
       if (prewarm) {
         assertAnthropicPrewarmable(body);
       }
-      const runPolicyValidation =
-        prepared.options && modelRequestBodyState(prepared.options).runPolicyValidation;
+      const runPolicyValidation = getModelRequestPolicyGuard(prepared.options);
       const prepareWireBody = () => {
         const requestBody: MessageCreateParams = prewarm
           ? { ...body, max_tokens: 0, stream: false }
@@ -158,9 +157,7 @@ export async function runAnthropicStreamLifecycle(params: {
         }
         return { body: requestBody, messageCount, encodeBody };
       };
-      const wire = runPolicyValidation
-        ? runPolicyValidation(prepareWireBody)
-        : prepareWireBody();
+      const wire = runPolicyValidation ? runPolicyValidation(prepareWireBody) : prepareWireBody();
       const wireBody = wire.body;
       sentMessages = wire.messageCount;
       try {

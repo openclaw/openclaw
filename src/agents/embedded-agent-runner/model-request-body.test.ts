@@ -2,8 +2,12 @@ import crypto, { hash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { serialize } from "node:v8";
 import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
+import {
+  getModelRequestPolicyGuard,
+  inheritModelRequestBodyState,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
 import { Type } from "typebox";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../packages/ai/src/host.js";
 import {
   modelRequestBodyState,
@@ -40,6 +44,53 @@ afterEach(() => {
   resetDiagnosticEventsForTest();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+it("shares return-preserving request policy state through the transport SDK", () => {
+  const source = {};
+  const state = modelRequestBodyState(source);
+  const guard = <T>(prepare: () => T): T => prepare();
+  state.runPolicyValidation = guard;
+  const target = { temperature: 0.2 };
+  const inherited = inheritModelRequestBodyState(source, target);
+  expectTypeOf(inherited).toEqualTypeOf<typeof target>();
+  expect(inherited).toBe(target);
+  expect(modelRequestBodyState(inherited)).toBe(state);
+  expect(getModelRequestPolicyGuard(inherited)).toBe(guard);
+  const value = { body: new Uint8Array([1, 2, 3]) };
+  const prepare = vi.fn(() => value);
+  const prepared = getModelRequestPolicyGuard(inherited)?.(prepare);
+  expectTypeOf(prepared).toEqualTypeOf<typeof value | undefined>();
+  expect(prepared).toBe(value);
+  expect(prepare).toHaveBeenCalledOnce();
+  const replacement = <T>(work: () => T): T => work();
+  state.runPolicyValidation = replacement;
+  expect(getModelRequestPolicyGuard(inherited)).toBe(replacement);
+});
+
+it("keeps policy lookup read-only and respects destination-owned state", () => {
+  const absent = {};
+  expect(getModelRequestPolicyGuard(undefined)).toBeUndefined();
+  expect(getModelRequestPolicyGuard(absent)).toBeUndefined();
+  expect(Reflect.ownKeys(absent)).toEqual([]);
+  expect(inheritModelRequestBodyState(undefined, absent)).toBe(absent);
+  expect(getModelRequestPolicyGuard(absent)).toBeUndefined();
+
+  const source = {};
+  modelRequestBodyState(source).runPolicyValidation = (prepare) => prepare();
+  const target = {};
+  const targetState = modelRequestBodyState(target);
+  const targetGuard = <T>(prepare: () => T): T => prepare();
+  targetState.runPolicyValidation = targetGuard;
+  inheritModelRequestBodyState(source, target);
+  expect(modelRequestBodyState(target)).toBe(targetState);
+  expect(getModelRequestPolicyGuard(target)).toBe(targetGuard);
+
+  const emptyTarget = {};
+  const emptyState = modelRequestBodyState(emptyTarget);
+  inheritModelRequestBodyState(source, emptyTarget);
+  expect(modelRequestBodyState(emptyTarget)).toBe(emptyState);
+  expect(getModelRequestPolicyGuard(emptyTarget)).toBeUndefined();
 });
 
 it.each([undefined, 2])(

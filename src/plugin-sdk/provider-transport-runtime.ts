@@ -32,6 +32,8 @@ export {
   convertGoogleTools,
   createGoogleVideoPlaceholder,
   GOOGLE_VIDEO_SLOT_OMISSION,
+  getModelRequestPolicyGuard,
+  inheritModelRequestBodyState,
   materializeGoogleVideoSlots,
   prepareFinalModelRequestJson,
   type GoogleVideoSlots,

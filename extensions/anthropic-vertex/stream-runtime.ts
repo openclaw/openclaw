@@ -16,6 +16,7 @@ import {
   applyAnthropicThinkingOptions,
   clampMaxTokensToModel,
   copyProviderAcceptanceObserver,
+  inheritModelRequestBodyState,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
 import { resolveAnthropicVertexClientRegion } from "./region-endpoint.js";
@@ -128,7 +129,11 @@ export function createAnthropicVertexStreamFn(
       metadata: options?.metadata,
     });
 
-    return deps.streamAnthropic(transportModel, context, opts);
+    return deps.streamAnthropic(
+      transportModel,
+      context,
+      inheritModelRequestBodyState(options, opts),
+    );
   };
 }
 

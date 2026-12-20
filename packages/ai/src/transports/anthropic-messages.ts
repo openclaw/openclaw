@@ -70,7 +70,7 @@ import {
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
-import { modelRequestBodyState } from "./model-request-body.js";
+import { getModelRequestPolicyGuard } from "./model-request-body.js";
 import {
   coerceTransportToolCallArguments,
   sanitizeTransportPayloadText,
@@ -686,6 +686,6 @@ export async function prepareAnthropicRequest(
       (betaHeader ? { "anthropic-beta": betaHeader } : undefined);
     return { params, headers, messageSources: hooked.messageSources };
   };
-  const runPolicyValidation = options && modelRequestBodyState(options).runPolicyValidation;
+  const runPolicyValidation = getModelRequestPolicyGuard(options);
   return runPolicyValidation ? runPolicyValidation(prepare) : prepare();
 }

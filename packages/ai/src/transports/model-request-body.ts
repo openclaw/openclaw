@@ -147,6 +147,21 @@ export function modelRequestBodyState(
   return state;
 }
 
+export function getModelRequestPolicyGuard(options: object | undefined) {
+  const value = options && Reflect.get(options, REQUEST_BODY);
+  // SAFETY: Only this module writes the private symbol, always with ModelRequestBodyState.
+  const state = value as ModelRequestBodyState | undefined;
+  return state?.runPolicyValidation;
+}
+
+export function inheritModelRequestBodyState<T extends object>(
+  source: object | undefined,
+  target: T,
+): T {
+  modelRequestBodyState(target, source);
+  return target;
+}
+
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,

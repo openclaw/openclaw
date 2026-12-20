@@ -4,12 +4,12 @@ import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import type { AnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
-import { modelRequestBodyState } from "./model-request-body.js";
 import {
   createAnthropicTransportTestHostFixture,
   makeAnthropicTransportModel,
   type AnthropicMessagesModel,
 } from "./anthropic-transport-stream.test-support.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 
 const { guardedFetchMock, registerHooks } = createAnthropicTransportTestHostFixture();
 
