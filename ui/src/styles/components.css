@@ -3011,16 +3011,6 @@ openclaw-tooltip:last-child > .refresh-button,
   opacity: 1;
 }
 
-.cmd-palette__empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding: 8px 18px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 @media (max-width: 768px) {
   .exec-approval-card {
     padding: 16px;
