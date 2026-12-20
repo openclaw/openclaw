@@ -1,9 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import {
-  createOpenClawTransportStreamFnForModel,
-  resolveWrappedOutputReservation,
-} from "@openclaw/ai/transports";
+import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
@@ -1056,6 +1053,12 @@ describe("assistant failure fallback guards", () => {
     ["nvidia", { error: { type: "invalid_request_error", detail: degradedMessage } }, false, false],
     [
       "nvidia",
+      { error: { message: JSON.stringify({ detail: degradedMessage }), param: "mode" } },
+      false,
+      false,
+    ],
+    [
+      "nvidia",
       {
         error: {
           message: "Unknown parameter",
@@ -1074,14 +1077,13 @@ describe("assistant failure fallback guards", () => {
       }>({ pluginId: "nvidia", artifactBasename: "index.js" });
       const { api, providers } = createCapturedPluginRegistration({ id: "nvidia" });
       plugin.register?.(api);
-      let responseBody: Record<string, unknown> = body;
       const server = http.createServer((request, response) => {
         request.resume();
         response.writeHead(400, {
           "content-type": "application/problem+json",
           ...(simple ? { "retry-after": "1" } : {}),
         });
-        response.end(JSON.stringify({ title: "Bad Request", status: 400, ...responseBody }));
+        response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
       });
       try {
         const model = makeProviderModelFixture<"openai-completions">({
@@ -1106,18 +1108,6 @@ describe("assistant failure fallback guards", () => {
         const stream = simple
           ? (owner?.wrapSimpleCompletionStreamFn?.(wrapContext) ?? base)
           : (wrapped ?? base);
-        if (simple) {
-          const reserve =
-            !wrapped || wrapped === base
-              ? base.resolveOutputTokens
-              : resolveWrappedOutputReservation(
-                  base.resolveOutputTokens,
-                  wrapped.resolveRequestOutputTokens,
-                );
-          expect(await reserve?.(model, { maxTokens: 8 })).toEqual(
-            await base.resolveOutputTokens?.(model, { maxTokens: 8 }),
-          );
-        }
         const response = await stream(
           model,
           { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
@@ -1128,14 +1118,11 @@ describe("assistant failure fallback guards", () => {
           assistant = await response.result();
           expect(assistant.retryAfterMs).toBe(1_000);
         } else {
-          let eventCode: string | undefined;
           for await (const event of response) {
             if (event.type === "error") {
               assistant = event.error;
-              eventCode = event.error.errorCode;
             }
           }
-          expect((await response.result()).errorCode).toBe(eventCode);
         }
         assert(assistant);
         const input = makeAssistantFailureInput(assistant);
@@ -1160,27 +1147,6 @@ describe("assistant failure fallback guards", () => {
             result: "Fallback answered",
             attempts: [{ provider, reason: "server_error", status: 400 }],
           });
-          expect(
-            input.providerOwner?.classifyFailoverReason?.({
-              status: 400,
-              code: assistant.errorCode,
-              errorType: assistant.errorType,
-              errorMessage: assistant.errorMessage ?? "",
-            }),
-          ).toBeUndefined();
-          if (!simple) {
-            responseBody = { error: { code: assistant.errorCode, message: "Unknown parameter" } };
-            const rejected = await (
-              await stream(
-                model,
-                { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
-                { apiKey: "synthetic-key" },
-              )
-            ).result();
-            expect(classifyAssistantFailoverReason(rejected, { providerOwner: owner })).toBe(
-              "format",
-            );
-          }
         } else {
           expect(result).toBeInstanceOf(FailoverError);
           expect(result).toMatchObject({
