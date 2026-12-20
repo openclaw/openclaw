@@ -23,6 +23,15 @@ suite.define(() => {
       workspaceGit: true,
       featureMethods: ["projects.list", "sessions.create", "worktrees.branches"],
       methodResponses: {
+        "agents.list": {
+          agents: [
+            { id: "main", name: "Roboclaw", workspace: "/workspace/openclaw", workspaceGit: true },
+            { id: "research", name: "Research", workspace: "/workspace/research" },
+          ],
+          defaultId: "main",
+          mainKey: "main",
+          scope: "agent",
+        },
         "worktrees.branches": {
           branches: [{ kind: "local", name: "main" }],
           defaultBranch: "main",
@@ -39,6 +48,8 @@ suite.define(() => {
     const composer = page.locator(".new-session-page__composer");
     const send = page.locator(".new-session-page__start-submit");
     await editor.fill("Please check the mobile layout.");
+    const faces = page.locator(".agent-arc__face:visible");
+    await expect.poll(() => faces.count()).toBe(2);
     const initialAvatar = await page.locator(".agent-chat__welcome-avatar").boundingBox();
 
     for (const offsetTop of [0, 48, 874 - 380]) {
@@ -50,6 +61,16 @@ suite.define(() => {
         window.visualViewport!.dispatchEvent(new Event("scroll"));
       }, offsetTop);
       await waitForLayoutSettled(page, ".new-session-page__composer");
+      if (offsetTop === 0) {
+        await captureUiProof(suite, page, "mobile-keyboard-compact.png");
+        expect(await faces.count()).toBe(1);
+        expect(await faces.getAttribute("data-agent-id")).toBe("main");
+        const avatar = (await faces.boundingBox())!;
+        const name = (await page
+          .locator(".agent-chat__welcome-name .agent-select__label")
+          .boundingBox())!;
+        expect(name.x - (avatar.x + avatar.width)).toBeCloseTo(8, 0);
+      }
       for (const prompt of [
         "Please check the mobile layout.",
         "A longer first prompt.\n".repeat(20),
@@ -84,6 +105,7 @@ suite.define(() => {
       );
       await editor.fill("A longer first prompt.\n".repeat(20));
       await waitForLayoutSettled(page, ".new-session-page__composer");
+      expect(await faces.count()).toBe(1);
       expect((await editor.boundingBox())!.height).toBeGreaterThan(48);
       const roomyBox = (await composer.boundingBox())!;
       expect(roomyBox.y).toBeGreaterThanOrEqual(offsetTop);
@@ -110,6 +132,7 @@ suite.define(() => {
     expect((await page.locator(".agent-chat__welcome-avatar").boundingBox())!.height).toBe(
       initialAvatar!.height,
     );
+    expect(await faces.count()).toBe(2);
     expect(await editor.inputValue()).toBe("Please check the mobile layout.");
   });
 });
