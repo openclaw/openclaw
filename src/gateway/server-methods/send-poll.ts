@@ -34,6 +34,7 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
   if (!assertValidParams(request, validatePollParams, "poll", respond)) {
     return;
   }
+  const requestedThreadId = normalizeOptionalString(request.threadId);
   const messageAuthority = createMessageActionRuntimeAuthority({
     client,
     sessionMutationCommitGuard,
@@ -86,7 +87,7 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
       return { cfg, channel, plugin, outbound, sendPoll: outbound.sendPoll };
     },
     routeAccountIds: (binding, { plugin }) => {
-      assertDeliveryThreadId(plugin, request.threadId);
+      assertDeliveryThreadId(plugin, requestedThreadId);
       return [request.accountId, binding?.reservedRoute?.accountId];
     },
     work: async ({
@@ -117,12 +118,7 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
         if (!resolvedTarget.ok) {
           return { ok: false, error: resolvedTarget.error };
         }
-        const thread = resolveGatewayThreadId(
-          plugin,
-          "poll",
-          resolvedTarget.to,
-          normalizeOptionalString(request.threadId),
-        );
+        const thread = resolveGatewayThreadId(plugin, "poll", resolvedTarget.to, requestedThreadId);
         if (!thread.ok) {
           return thread;
         }

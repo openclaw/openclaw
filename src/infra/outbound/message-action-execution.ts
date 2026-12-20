@@ -449,7 +449,7 @@ export async function executeMessagePlugin(
       ctx,
       targetForThreading,
       Boolean(readToolStringParam(params, "replyTo")),
-      threadTarget.mode !== "contextual",
+      threadTarget.delivery,
     );
   }
 

@@ -528,6 +528,7 @@ export const sendHandlers: GatewayRequestHandlers = {
       return;
     }
     const requestedAccountId = normalizeOptionalString(request.accountId);
+    const requestedThreadId = normalizeOptionalString(request.threadId);
     const replyToId = normalizeOptionalString(request.replyToId);
     const messageActionAuthorization = resolveAgentRuntimeMessageActionAuthorization(client);
     const messageActionConfig = resolveAgentRuntimeMessageActionConfig(client);
@@ -549,7 +550,7 @@ export const sendHandlers: GatewayRequestHandlers = {
       requestChannel: request.channel,
       bindingAccountIds: [request.accountId],
       routeAccountIds: (binding, { plugin }) => {
-        assertDeliveryThreadId(plugin, request.threadId);
+        assertDeliveryThreadId(plugin, requestedThreadId);
         return [requestedAccountId, binding?.reservedRoute?.accountId];
       },
       conflictMessage: "send account selections do not match",
@@ -602,12 +603,7 @@ export const sendHandlers: GatewayRequestHandlers = {
               }),
           );
           const deliveryTarget = idLikeTarget?.to ?? resolvedTarget.to;
-          const thread = resolveGatewayThreadId(
-            plugin,
-            "send",
-            deliveryTarget,
-            normalizeOptionalString(request.threadId),
-          );
+          const thread = resolveGatewayThreadId(plugin, "send", deliveryTarget, requestedThreadId);
           if (!thread.ok) {
             return { ...thread, meta: { channel } };
           }

@@ -1772,6 +1772,50 @@ describe("gateway send conversation ownership", () => {
       ]);
     });
 
+    it.each([
+      ["send", undefined],
+      ["send", ""],
+      ["send", "  "],
+      ["poll", undefined],
+      ["poll", ""],
+      ["poll", "  "],
+    ] as const)(
+      "treats an omitted or blank thread on the %s RPC as a parent request (%j)",
+      async (action, threadId) => {
+        plugin.capabilities.threads = false;
+        plugin.outbound!.sendPoll = mocks.sendPoll;
+        const select = vi.fn(() => "77");
+        plugin.threading = { deliveryThreadIds: { [action]: select } };
+        mocks.resolveOutboundTarget.mockResolvedValue({ ok: true, to: "room" });
+        const base = {
+          channel: "twitch",
+          to: "room",
+          ...(threadId === undefined ? {} : { threadId }),
+          idempotencyKey: "parent-" + action,
+        };
+        const { respond } =
+          action === "send"
+            ? await runSend(base)
+            : await runPoll({ ...base, question: "Ship it?", options: ["Yes", "No"] });
+        expect(firstRespondCall(respond)[0]).toBe(true);
+        expect(select).not.toHaveBeenCalled();
+        if (action === "send") {
+          expect(mocks.resolveOutboundSessionRoute).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ threadId: undefined }),
+          );
+          expect(mocks.deliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ to: "room", threadId: null }),
+            undefined,
+            undefined,
+          );
+        } else {
+          expect(mocks.sendPoll).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ to: "room", threadId: undefined }),
+          );
+        }
+      },
+    );
+
     it("rejects a thread on a flat channel before preparing a Gateway delivery", async () => {
       plugin.capabilities.threads = false;
       const response = await expectRejectedSend(

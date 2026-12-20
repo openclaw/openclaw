@@ -251,6 +251,59 @@ describe("runMessageAction plugin dispatch", () => {
       expectUncalled(handleAction, mocks.callGatewayLeastPrivilege, mocks.callGateway);
     },
   );
+  it.each([false, true])(
+    "keeps native reply context outside thread delivery (projected %s)",
+    async (projected) => {
+      const channel = "flatchat";
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(() => "8");
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["reply"],
+          gatewayActions: [],
+          capabilities: { chatTypes: ["group"], threads: false },
+          threading: {
+            ...(projected ? { resolveCurrentChannelId: ({ to }: { to: string }) => to } : {}),
+            resolveAutoThreadId,
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      const send = (dryRun: boolean) =>
+        runDelegated(
+          channel,
+          "reply",
+          {
+            target: "chat",
+            messageId: "007",
+            message: "answer",
+          },
+          {
+            dryRun,
+            toolContext: {
+              currentChannelId: "chat",
+              currentChannelProvider: channel,
+              currentThreadTs: "8",
+            },
+          },
+        );
+      await expect(send(true)).resolves.toMatchObject({ dryRun: true });
+      expect(handleAction).not.toHaveBeenCalled();
+      resolveAutoThreadId.mockClear();
+      await send(false);
+      expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+      expect(handleAction).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ messageId: "007", threadId: "8" }),
+        }),
+      );
+      expectUncalled(mocks.callGatewayLeastPrivilege, mocks.callGateway);
+    },
+  );
+
   it("rejects mixed directory and guild filters before removing the parent channel", async () => {
     const channel = "discord";
     const handleAction = vi.fn(async () => jsonResult({ ok: true }));
