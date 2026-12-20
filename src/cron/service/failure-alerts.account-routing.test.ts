@@ -318,6 +318,26 @@ it.each([
   },
 );
 
+it("keeps a configured default route ahead of the last-used chat", async () => {
+  const chat = { channel: "telegram", to: "-1002222222222" };
+  await withLastChats({ "agent:main:report": chat }, async (fixture) => {
+    const cron = { delivery: { channel: "slack", to: "channel:C123" } };
+    fixture.cfg.cron = { ...fixture.cfg.cron, ...cron };
+    fixture.state.deps.cronConfig = { ...fixture.state.deps.cronConfig, ...cron };
+    const job = await fixture.cron.add(
+      makeCronJob({
+        agentId: "main",
+        sessionKey: "agent:main:report",
+        delivery: { mode: "announce", channel: "last" },
+        failureAlert: { after: 1, accountId: "slack-alerts" },
+      }),
+    );
+    for (const entry of await previewAndSave(fixture, job, toTelegram)) {
+      expect.soft(entry?.failureAlert).toEqual({ after: 1 });
+    }
+  });
+});
+
 it("keeps the alert topic when a report stays on its last-used chat", async () => {
   const chat = { channel: "telegram", to: "-1002222222222", threadId: 77 };
   await withLastChats({ "agent:main:report": chat }, async (fixture) => {

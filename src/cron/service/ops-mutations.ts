@@ -16,8 +16,10 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../config-revision.js";
+import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import {
   resolveCronDeliveryAccountRoute,
+  resolveCronDeliveryPlan,
   usesLastCronChannel,
   withKnownLastChannel,
 } from "../delivery-plan.js";
@@ -366,7 +368,13 @@ export async function resolveLastCronChannel(
   job: CronStoredJob,
   patch: CronJobPatch,
 ): Promise<string | undefined> {
-  if (!patch.delivery || !usesLastCronChannel(job)) {
+  const defaultAgentId = state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId;
+  const defaults = resolveCronDeliveryDefaultsScope(state.deps.cronConfig, job, defaultAgentId);
+  if (
+    !patch.delivery ||
+    !usesLastCronChannel(job) ||
+    resolveCronDeliveryPlan(job, defaults).channel !== "last"
+  ) {
     return undefined;
   }
   const route = { agentId: job.agentId, sessionKey: resolveCronDeliverySessionKey(job) };
