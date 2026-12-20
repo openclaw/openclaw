@@ -25,6 +25,7 @@ import {
 } from "./editor-status.ts";
 import { hasUnchangedCronSchedule, buildCronSchedule } from "./form-schedule.ts";
 import {
+  alertChannel,
   alertChannelChanged,
   hasCronFormErrors,
   isReadOnlyCronPayload,
@@ -314,11 +315,16 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       const nested = editingJob.delivery?.failureDestination;
       const previous = editingJob.failureAlert;
       const moved = alertChannelChanged(editingJob, form);
+      const channel = alertChannel(editingJob, form);
+      const uncertain = !channel || channel === "last";
       for (const key of ["channel", "to", "threadId", "accountId", "mode"] as const) {
         if (nested && failureDestination[key] === nested[key]) {
           delete failureDestination[key];
         }
         if (failureAlert && previous) {
+          if (key === "accountId" && uncertain && failureAlert.accountId) {
+            continue;
+          }
           const unchanged = failureAlert[key] === previous[key];
           if (key === "accountId" && moved ? !failureAlert.accountId : unchanged) {
             delete failureAlert[key];

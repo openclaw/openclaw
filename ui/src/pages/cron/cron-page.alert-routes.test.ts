@@ -140,3 +140,48 @@ it.each(["return", "via last", "replace", "pinned draft"])(
     }
   },
 );
+
+it.each(["report", "alert"])(
+  "keeps the explicit %s account for a provider-prefixed recipient",
+  async (kind) => {
+    const to = "telegram:-1002222222222";
+    const row = scheduledJob("digest", {
+      delivery: {
+        mode: "announce",
+        channel: "slack",
+        to: "channel:C123",
+        accountId: "slack-reports",
+      },
+      failureAlert: kind === "alert" ? { after: 1, to: "slack:C456", accountId: "ops" } : undefined,
+    });
+    const update = vi.fn((_params?: unknown) => row);
+    const { page } = mountCronPage(
+      cronRpc({ "cron.list": () => cronListResponse([row]), "cron.update": update }),
+      { render: false },
+    );
+    try {
+      page.selectJob(await heldJob(page, row.id), null, true);
+      if (kind === "report") {
+        page.patchForm({ deliveryChannel: "telegram", deliveryTo: to });
+        page.patchForm({ deliveryAccountId: "tg-reports" });
+        page.patchForm({ deliveryChannel: "last" });
+        expect.soft(page.cron.cronForm.deliveryAccountId).toBe("tg-reports");
+      } else {
+        page.patchForm({ failureAlertTo: to });
+        page.patchForm({ failureAlertAccountId: "" });
+        page.patchForm({ failureAlertAccountId: "ops" });
+      }
+      page.submitForm();
+      await waitForCronPage(() => expect(update).toHaveBeenCalledOnce());
+      const wire = JSON.stringify(update.mock.calls[0]?.[0]);
+      const { patch }: CronUpdateParams = JSON.parse(wire);
+      if (kind === "report") {
+        expect(patch.delivery).toMatchObject({ channel: "last", to, accountId: "tg-reports" });
+      } else {
+        expect(patch.failureAlert).toMatchObject({ to, accountId: "ops" });
+      }
+    } finally {
+      page.remove();
+    }
+  },
+);

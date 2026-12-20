@@ -43,6 +43,12 @@ type TopicCase = {
 
 const cases: TopicCase[] = [
   {
+    name: "ownerless nested announcement follows the report topic after an account change",
+    initial: { delivery: { ...slack, failureDestination: { mode: "announce", ...account } } },
+    patch: move,
+    expected: { to: b, threadId: 77 },
+  },
+  {
     name: "a nested destination switches the account's channel",
     initial: {
       ...alertAccount,

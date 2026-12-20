@@ -310,6 +310,7 @@ export function resolveFailureAlert(
     (alternateRoute === null ||
       !failureDestination ||
       (hasDirectAlertTopic(job) && !failureDestination.to) ||
+      (!hasAnnounceRouteSelector && !Object.hasOwn(failureDestination, "threadId")) ||
       primaryAnnounceRoute?.threadId == null ||
       jobConfig?.to !== undefined);
   const threadId =

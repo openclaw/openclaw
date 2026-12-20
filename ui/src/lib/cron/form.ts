@@ -27,7 +27,7 @@ function isCronFormSessionTarget(value: string): value is CronFormState["session
   );
 }
 
-function alertChannel(job: CronJob, form?: CronFormState) {
+export function alertChannel(job: CronJob, form?: CronFormState) {
   const alert = job.failureAlert || undefined;
   const nested = job.delivery?.failureDestination;
   const channel = form?.failureAlertChannel ?? alert?.channel ?? "last";
@@ -81,12 +81,13 @@ export function invalidateStaleDeliveryRoute(
       : patch;
   if (editing && (patch.deliveryChannel || patch.failureAlertChannel)) {
     const next = { ...current, ...patch };
-    if (next.deliveryChannel !== current.deliveryChannel) {
+    if (next.deliveryChannel !== "last" && next.deliveryChannel !== current.deliveryChannel) {
       const saved = editing.delivery;
       const account = changedChannel(saved?.channel, next.deliveryChannel) ? "" : saved?.accountId;
       resolved = { ...resolved, deliveryAccountId: patch.deliveryAccountId ?? account ?? "" };
     }
-    if (alertChannel(editing, current) !== alertChannel(editing, next)) {
+    const channel = alertChannel(editing, next);
+    if (channel && channel !== "last" && channel !== alertChannel(editing, current)) {
       const moved = alertChannelChanged(editing, next);
       const account = moved || !editing.failureAlert ? "" : editing.failureAlert.accountId;
       const failureAlertAccountId = patch.failureAlertAccountId ?? account ?? "";
