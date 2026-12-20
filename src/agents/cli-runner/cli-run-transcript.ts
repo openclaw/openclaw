@@ -103,6 +103,14 @@ export function collectCliNativeReplies(
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
+      onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
+        for (const id of externalIds) {
+          const reply = replies.get(id);
+          if (reply) {
+            reply.phase = phase;
+          }
+        }
+      },
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
@@ -244,6 +252,7 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
+  phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   /** The switch view this run's reseed was served; the final reply records it. */
@@ -305,6 +314,7 @@ export async function persistCliAssistantTranscript(params: {
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
+              phase: reply.phase,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -401,7 +411,22 @@ export async function persistCliAssistantTranscript(params: {
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: usageOnly ? [] : [{ type: "text", text: params.text }],
+          content: usageOnly
+            ? []
+            : [
+                {
+                  type: "text",
+                  text: params.text,
+                  ...((narration || params.phase) &&
+                    params.stopReason === "stop" && {
+                      textSignature: JSON.stringify({
+                        v: 1,
+                        id: idempotencyKey,
+                        phase: "commentary",
+                      }),
+                    }),
+                },
+              ],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
