@@ -84,7 +84,10 @@ describe("ModelSetupPage first-run activation ownership", () => {
       expect(pendingReceipt()).toBe(receipt);
       response.resolve(success);
       await waitForOnboarding(context);
-      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "openclaw.setup.activate.start",
+        "openclaw.setup.welcome",
+      ]);
     } finally {
       response.resolve(success);
     }
@@ -531,7 +534,6 @@ const utility = {
 const { kind: candidateKind, modelRef, modelTarget } = utility;
 const activatedUtility = activated(modelRef, { modelTarget });
 const utilitySelection = { kind: candidateKind, modelRef, modelTarget };
-const onboarding = { search: "?onboarding=1" };
 const primaryModel = { configuredModel: "cloud/primary", setupComplete: true };
 const configuredUtility = { candidates: [utility], utilityModel: modelRef };
 const utilityAuth = { ...authOption("utility-login", "Login"), modelTarget };
@@ -539,8 +541,8 @@ const utilityKey = { id: "manual-utility", label: "API key", modelTarget };
 
 const expectRequest = (request: Fixture["request"], method: string, params: object) =>
   expect(request).toHaveBeenCalledWith(method, expect.objectContaining(params), expect.anything());
-const expectAssistant = (context: Fixture["context"]) =>
-  waitForFast(() => expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding));
+const expectModels = (context: Fixture["context"]) =>
+  waitForFast(() => expect(context.navigate).toHaveBeenCalledWith("model-providers"));
 
 function createUtilityContext() {
   const fixture = createFirstRunContext();
@@ -553,10 +555,12 @@ function createUtilityContext() {
 describe("ModelSetupPage utility roles", () => {
   useFirstRunFixtures("synthetic-utility-device-key");
 
-  it("opens the assistant after utility activation outside first run", async () => {
+  it("closes embedded discovery after utility activation", async () => {
     const { context, request, mount } = createUtilityContext();
     request.mockResolvedValue(activatedUtility);
     const { page } = await mount({ candidates: [utility] }, false);
+    const close = vi.fn();
+    page.onClose = close;
     expect(page.textContent).toContain("Setup & utility");
     expect(page.textContent).toContain("Use for setup");
     expect(request).not.toHaveBeenCalled();
@@ -564,10 +568,10 @@ describe("ModelSetupPage utility roles", () => {
     await waitForText(page, "Setup & utility model ready");
     const success = page.querySelector(".model-setup-success")!;
     expect(success.textContent).not.toMatch(/start chatting|Active model/u);
-    modalButton(page, "Open setup agent")!.click();
-    await expectAssistant(context);
+    modalButton(page, "Back to Models")!.click();
+    await waitForFast(() => expect(close).toHaveBeenCalledOnce());
     expect(request.mock.calls[0]?.[1]).toMatchObject(utilitySelection);
-    expect(context.navigate).not.toHaveBeenCalledWith("chat");
+    expect(context.navigate).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -584,13 +588,11 @@ describe("ModelSetupPage utility roles", () => {
 
       expect(page.querySelector(`[data-candidate-kind="${utility.kind}"]`)).toBeNull();
       expect(page.textContent).toContain(
-        primary
-          ? "Other sessions use your primary model"
-          : "Choose a primary model below for other sessions",
+        primary ? "Other sessions use your primary model" : "Choose a primary model for chat",
       );
       const buttons = [...page.querySelectorAll<HTMLButtonElement>(".model-setup__utility button")];
-      buttons.find((button) => button.textContent?.includes("Open setup agent"))!.click();
-      expect(context.navigate).toHaveBeenCalledWith("custodian", primary ? {} : onboarding);
+      buttons.find((button) => button.textContent?.includes("Back to Models"))!.click();
+      expect(context.navigate).toHaveBeenCalledWith("model-providers");
       expect(request).not.toHaveBeenCalled();
       buttons.find((button) => button.textContent?.includes("Recheck & repair"))!.click();
       await waitForFast(() =>
@@ -640,7 +642,7 @@ describe("ModelSetupPage utility roles", () => {
         await page.updateComplete;
         pageButton(page, ".model-setup__manual .btn.primary")!.click();
       }
-      await expectAssistant(context);
+      await expectModels(context);
       expectRequest(request, method, params);
       expect(request.mock.calls.map(([called]) => called)).toEqual([
         method,
@@ -667,7 +669,7 @@ describe("ModelSetupPage utility roles", () => {
     page.discoveryOpen = true;
     await page.updateComplete;
     pageButton(page, '[data-prepare-choice="local"] button')!.click();
-    await expectAssistant(context);
+    await expectModels(context);
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "openclaw.setup.prepare.start",
       "openclaw.setup.activate.start",
@@ -698,7 +700,7 @@ describe("ModelSetupPage utility roles", () => {
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
       if (replyTarget) {
-        expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding);
+        expect(context.navigate).toHaveBeenCalledWith("model-providers");
       } else {
         expect(context.navigate).not.toHaveBeenCalled();
       }

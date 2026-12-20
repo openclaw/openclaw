@@ -166,6 +166,18 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun retiredSettingsRoutesRestoreToHomeAndKeepThePreviousChat() {
+    for (route in listOf("SystemAgent", "Dreaming")) {
+      val restored = ShellNavigation.Saver.restore(listOf("Settings", route, "Chat", "false", "saved-chat"))!!
+      assertEquals(Tab.Settings, restored.activeTab)
+      assertEquals(SettingsRoute.Home, restored.settingsRoute)
+      assertEquals("saved-chat", restored.dashboardSessionKey)
+      restored.back()
+      assertEquals(Tab.Chat, restored.activeTab)
+    }
+  }
+
+  @Test
   fun shellNavigationSaverRestoresLegacyVoiceDestinationsToChat() {
     val activeVoice = ShellNavigation.Saver.restore(listOf("Voice", "Home", "", "false", "main"))!!
     assertEquals(Tab.Chat, activeVoice.activeTab)
@@ -718,7 +730,6 @@ class ShellScreenLogicTest {
       settingsSections(
         listOf(
           settingsRow(SettingsRoute.Voice),
-          settingsRow(SettingsRoute.SystemAgent),
           settingsRow(SettingsRoute.Gateway),
           settingsRow(SettingsRoute.Appearance),
           settingsRow(SettingsRoute.ProvidersModels),

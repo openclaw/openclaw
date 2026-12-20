@@ -305,7 +305,7 @@ suite.define(() => {
   });
 
   it.for([false, true])(
-    "keeps accepted Custodian history steady on reopen (empty: %s)",
+    "keeps accepted system history steady on refresh (empty: %s)",
     async (empty) => {
       await withPage(async (page) => {
         const method = "openclaw.changes.list";
@@ -327,19 +327,20 @@ suite.define(() => {
           featureMethods: [...defaultControlUiFeatureMethods, method],
           methodResponses: { [method]: result },
         });
-        await page.goto(`${suite.server.baseUrl}custodian`);
-        await waitForControlUiRoute(page, { pathname: "/custodian", routeId: "custodian" });
-        const toggle = page.getByRole("button", { name: "History", exact: true });
-        const history = page.locator(".custodian__history");
+        await page.goto(`${suite.server.baseUrl}settings/system-history`);
+        await waitForControlUiRoute(page, {
+          pathname: "/settings/system-history",
+          routeId: "system-history",
+        });
+        const toggle = page.getByRole("button", { name: "Refresh", exact: true });
+        const history = page.locator(".system-history__history");
         const target = empty
           ? history.getByText("No recorded changes yet.")
           : history.locator("summary");
-        await toggle.click();
         await target.waitFor();
         await page.evaluate(() => document.fonts.ready);
         const accepted = await target.boundingBox();
-        await toggle.click();
-        await history.waitFor({ state: "detached" });
+
         const after = await gateway.deferNext(method);
         await toggle.click();
         await gateway.waitForRequest(method, { after });

@@ -100,7 +100,11 @@ internal class ShellNavigation(
         restore = { saved ->
           ShellNavigation(
             activeTab = restoreTab(saved[0]),
-            settingsRoute = SettingsRoute.valueOf(saved[1]),
+            settingsRoute =
+              when (saved[1]) {
+                "SystemAgent", "Dreaming" -> SettingsRoute.Home
+                else -> SettingsRoute.valueOf(saved[1])
+              },
             returnTab = saved[2].takeIf { it.isNotEmpty() }?.let(::restoreTab),
             settingsRouteFromHome = saved[3].toBoolean(),
             dashboardSessionKey = saved.getOrNull(4) ?: "main",

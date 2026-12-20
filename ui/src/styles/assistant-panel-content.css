@@ -12,19 +12,15 @@ openclaw-assistant-panel-content {
     display: none;
   }
 
-  > openclaw-custodian-surface,
   > openclaw-home-session {
     display: flex;
     min-height: 0;
     flex: 1 1 0;
-  }
-
-  > openclaw-home-session {
     flex-direction: column;
     min-width: 0;
   }
 
-  &[destination="home"] {
+  .assistant-panel--home > & {
     .chat-context-attachment {
       display: none;
     }
@@ -41,23 +37,6 @@ openclaw-assistant-panel-content {
         display: none;
       }
     }
-  }
-}
-
-.assistant-panel {
-  .custodian-surface {
-    width: 100%;
-    min-height: 0;
-    padding: 0 12px 12px;
-  }
-
-  .custodian__messages {
-    padding-block: 16px;
-  }
-
-  .custodian__option-card {
-    margin-right: 0;
-    margin-left: 42px;
   }
 }
 

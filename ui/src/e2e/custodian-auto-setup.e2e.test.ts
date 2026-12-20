@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { NativeSetupCapability } from "../app/native-setup.ts";
-import type { SetupAutoResult } from "../pages/custodian/custodian-auto-setup.ts";
+import type { SetupAutoResult } from "../pages/model-setup/automatic-setup.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -118,30 +118,12 @@ async function capture(page: Page, name: string, surface: Locator, content: Loca
 }
 
 suite.define(() => {
-  it("keeps the existing greeting when automatic setup is not advertised", async () => {
-    await suite.withPage(options, async ({ page }) => {
-      const gateway = await installMockGateway(page, {
-        featureMethods: [...defaultControlUiFeatureMethods, "openclaw.chat"],
-        methodResponses: {
-          "openclaw.chat": { sessionId: "before", reply: "Welcome to OpenClaw.", action: "none" },
-        },
-      });
-      await page.goto(`${suite.server.baseUrl}custodian?onboarding=1`);
-      const greeting = page.getByText("Welcome to OpenClaw.", { exact: true });
-      await greeting.waitFor();
-      expect(await page.locator(".custodian-setup").count()).toBe(0);
-      expect(await gateway.getRequests("openclaw.setup.auto")).toHaveLength(0);
-      await capture(page, "before-automatic-setup", page.locator("openclaw-custodian-page"), [
-        greeting,
-      ]);
-    });
-  });
-
   it("shows pending, preserves a failed choice, activates an alternative, and retains dismissal", async () => {
     await suite.withPage(options, async ({ page }) => {
       await nativeSetup(page);
       const gateway = await install(page, { deferredMethods: ["openclaw.setup.auto"] });
-      await page.goto(`${suite.server.baseUrl}custodian?onboarding=1`);
+      await page.goto(suite.server.baseUrl + "settings/model-providers?firstRun=explicit");
+      await page.getByRole("button", { name: "AI setup", exact: true }).click();
       const card = page.locator(".custodian-setup");
       const connecting = card.getByRole("heading", { name: "Connecting your AI…" });
       await connecting.waitFor();
@@ -152,9 +134,7 @@ suite.define(() => {
         name: "Using Codex (openai/default) on This Mac",
       });
       await selected.waitFor();
-      await page
-        .getByText("Your AI is ready. Let’s get to know each other.", { exact: true })
-        .waitFor();
+      expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
       expect(await gateway.getRequests("openclaw.setup.auto")).toHaveLength(1);
       await capture(page, "configured-automatic-setup", card, [selected]);
       await card.getByRole("button", { name: "Use a different Gateway" }).click();
@@ -171,6 +151,7 @@ suite.define(() => {
       await card.getByRole("button", { name: "Local model", exact: true }).click();
       expect((await gateway.waitForRequest("openclaw.setup.activate")).params).toEqual({
         kind: "ollama",
+        modelRef: local.modelRef,
       });
       await card.getByText("The local model stopped.", { exact: true }).waitFor();
       await selected.waitFor();
@@ -191,7 +172,8 @@ suite.define(() => {
       await card.getByRole("button", { name: "Dismiss", exact: true }).click();
       await card.waitFor({ state: "detached" });
       await page.reload();
-      await gateway.waitForRequest("openclaw.setup.auto");
+      await page.getByRole("button", { name: "AI setup", exact: true }).waitFor();
+      expect(await gateway.getRequests("openclaw.setup.auto")).toHaveLength(0);
       expect(await card.count()).toBe(0);
     });
   });
@@ -223,7 +205,8 @@ suite.define(() => {
           },
         },
       });
-      await page.goto(`${suite.server.baseUrl}custodian?onboarding=1`);
+      await page.goto(suite.server.baseUrl + "settings/model-providers?firstRun=explicit");
+      await page.getByRole("button", { name: "AI setup", exact: true }).click();
       const card = page.locator(".custodian-setup");
       const signIn = card.getByRole("button", {
         name: reuse ? "Sign in separately" : "Sign in with ChatGPT",
@@ -263,9 +246,7 @@ suite.define(() => {
       if (reuse) {
         await capture(page, "separate-codex-login", card, [selected]);
       }
-      await page
-        .getByText("Your AI is ready. Let’s get to know each other.", { exact: true })
-        .waitFor();
+      expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
     });
   });
 
@@ -294,7 +275,8 @@ suite.define(() => {
             "openclaw.setup.auth.start": { sessionId: "recovery", done: true, status: "done" },
           },
         });
-        await page.goto(`${suite.server.baseUrl}custodian?onboarding=1`);
+        await page.goto(suite.server.baseUrl + "settings/model-providers?firstRun=explicit");
+        await page.getByRole("button", { name: "AI setup", exact: true }).click();
         const card = page.locator(".custodian-setup");
         await card.getByRole("heading", { name: title }).waitFor();
         const failure = card.getByText(error, { exact: false });
@@ -319,7 +301,8 @@ suite.define(() => {
           await nativeSetup(page);
         }
         await install(page, { methodResponses: { "openclaw.setup.auto": unavailable } });
-        await page.goto(`${suite.server.baseUrl}custodian?onboarding=1`);
+        await page.goto(suite.server.baseUrl + "settings/model-providers?firstRun=explicit");
+        await page.getByRole("button", { name: "AI setup", exact: true }).click();
         const card = page.locator(".custodian-setup");
         const failure = card.getByText("The download could not be completed.", { exact: false });
         await failure.waitFor();

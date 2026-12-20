@@ -291,7 +291,7 @@ const censusRoutes = [
   "terminal",
   "dashboard",
   "dashboards",
-  "custodian",
+  "system-history",
   "meetings",
   "memory-import",
   "debug",
@@ -329,10 +329,10 @@ function censusTarget(id: CensusRoute): RouteTarget {
       selector: ".dashboard-preview .board-report__text",
       requiredMethods: ["sessions.list", "board.get"],
     },
-    custodian: {
-      pathname: "/custodian",
-      selector: "openclaw-custodian-page .custodian-surface textarea:not(:disabled)",
-      requiredMethods: ["openclaw.chat.history", "openclaw.chat"],
+    "system-history": {
+      pathname: "/settings/system-history",
+      selector: ".system-history__transcript",
+      requiredMethods: ["openclaw.chat.history", "openclaw.changes.list"],
     },
     meetings: {
       pathname: "/meetings",
@@ -431,15 +431,11 @@ function censusFixture(
       ],
     });
   }
-  if (id === "custodian") {
+  if (id === "system-history") {
     add("openclaw.chat.history", {
       turns: [{ role: "assistant", text: "Synthetic census history ready.", at: censusTime }],
     });
-    add("openclaw.chat", {
-      sessionId: "census-custodian",
-      reply: "Synthetic census caretaker ready.",
-      action: "none",
-    });
+    add("openclaw.changes.list", { entries: [] });
   }
   if (id === "meetings") {
     add("transcripts.list", { sessions: [censusMeeting], nextCursor: null });
@@ -651,11 +647,10 @@ function censusReady({ id, sessionKey }: { id: CensusRoute; sessionKey: string }
       (id !== "dashboard" || window.openclawControlUi?.snapshot().sessionKey === sessionKey)
     );
   }
-  if (id === "custodian") {
+  if (id === "system-history") {
     return (
-      present("openclaw-custodian-page textarea:not(:disabled)") &&
-      text("openclaw-custodian-page .custodian__messages", "Synthetic census caretaker ready.") &&
-      !present("openclaw-custodian-page .custodian__thinking")
+      present(".system-history__history") &&
+      text(".system-history__transcript", "Synthetic census history ready.")
     );
   }
   if (id === "meetings") {

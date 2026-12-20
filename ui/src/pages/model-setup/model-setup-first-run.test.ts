@@ -137,8 +137,12 @@ describe("ModelSetupPage first-run inference", () => {
             modelRef: "anthropic/replacement",
           },
         ],
+        ["openclaw.setup.welcome", {}],
       ]);
-      expect(context.navigate).toHaveBeenCalledWith("custodian", { search: "?onboarding=1" });
+      expect(context.navigate).toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+      );
     });
   });
 
@@ -168,12 +172,15 @@ describe("ModelSetupPage first-run inference", () => {
       expect(context.navigate).not.toHaveBeenCalled();
       const retry = pageButton(page, ".model-setup__recovery .btn.primary")!;
       expect(retry.disabled).toBe(false);
-      request.mockResolvedValueOnce({ ok: true, modelRef: "openai/relaunch", latencyMs: 31 });
+      request
+        .mockResolvedValueOnce({ ok: true, modelRef: "openai/relaunch", latencyMs: 31 })
+        .mockResolvedValueOnce({ sessionKey: null });
       retry.click();
       await waitForOnboarding(context);
       expect(request.mock.calls.map(([method]) => method)).toEqual([
         "openclaw.setup.verify",
         "openclaw.setup.verify",
+        "openclaw.setup.welcome",
       ]);
     },
   );
@@ -238,8 +245,12 @@ describe("ModelSetupPage first-run inference", () => {
             "openclaw.setup.activate.start",
             "openclaw.setup.detect",
             "openclaw.setup.verify",
+            "openclaw.setup.welcome",
           ]);
-          expect(context.navigate).toHaveBeenCalledWith("custodian", { search: "?onboarding=1" });
+          expect(context.navigate).toHaveBeenCalledWith(
+            "chat",
+            expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+          );
         });
         expect(context.navigate).not.toHaveBeenCalledWith("chat");
         activation.resolve(activated(expected, { gatewayRestartRequired: true }));
@@ -330,6 +341,7 @@ describe("ModelSetupPage first-run inference", () => {
             modelRef: "anthropic/fresh",
           },
         ],
+        ["openclaw.setup.welcome", {}],
       ]);
     });
     await waitForOnboarding(context);
@@ -470,6 +482,17 @@ describe("ModelSetupPage first-run application recovery", () => {
     const original = await interruptedActivation();
 
     const relaunched = createFirstRunContext();
+    const { hello } = relaunched.snapshot;
+    relaunched.publishGatewaySnapshot({
+      ...relaunched.snapshot,
+      hello: {
+        ...hello,
+        features: {
+          ...hello.features,
+          methods: [...hello.features.methods, "openclaw.setup.auto"],
+        },
+      },
+    });
     mockRequests(relaunched.request, {
       "openclaw.setup.detect": () => ({
         ...detection,
@@ -486,6 +509,7 @@ describe("ModelSetupPage first-run application recovery", () => {
     await waitForFast(() => {
       expect(page.textContent).toContain("previous activation is unresolved");
       expect(page.textContent).toContain("Check again");
+      expect(page.textContent).not.toContain("AI setup");
       expect(pageButton(page, '[data-candidate-kind="openai-api-key"] button')?.disabled).toBe(
         true,
       );
@@ -500,16 +524,19 @@ describe("ModelSetupPage first-run application recovery", () => {
     expect(relaunched.request.mock.calls.map(([method]) => method)).toEqual([
       "openclaw.setup.detect",
     ]);
+    await waitForText(page, "AI setup");
     await clickCandidate(page, "openai-api-key");
 
     await waitForFast(() => {
       expect(relaunched.request.mock.calls.map(([method]) => method)).toEqual([
         "openclaw.setup.detect",
         "openclaw.setup.activate.start",
+        "openclaw.setup.welcome",
       ]);
-      expect(relaunched.context.navigate).toHaveBeenCalledWith("custodian", {
-        search: "?onboarding=1",
-      });
+      expect(relaunched.context.navigate).toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+      );
     });
     expect(original.request).toHaveBeenCalledOnce();
   });
@@ -570,7 +597,10 @@ describe("ModelSetupPage first-run application recovery", () => {
 
     await waitForFast(() => {
       expect(activationCount).toBe(2);
-      expect(context.navigate).toHaveBeenCalledWith("custodian", { search: "?onboarding=1" });
+      expect(context.navigate).toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+      );
     });
     resolveFirstActivation?.(activated("openai/new", { gatewayRestartRequired: true }));
   });

@@ -39,8 +39,7 @@ xAI Responses.
     ```
     For API-backed providers you can instead set the provider's env var (for
     example `BRAVE_API_KEY`). You can also say `configure web search` to
-    [OpenClaw](/cli/openclaw) in `openclaw setup` or **Settings → Ask
-    OpenClaw**; API keys are entered in a masked wizard.
+    [OpenClaw](/cli/openclaw) in `openclaw setup`. The wizard masks the API key as you type.
 
   </Step>
   <Step title="Use it">

@@ -16,7 +16,6 @@ it("opens meeting transcripts from search without querying agent chat history", 
     includeSlashCommands: false,
     catalogItems: [],
     desktopAvailable: false,
-    custodianAvailable: false,
   });
   const items = mergeCommandPaletteItems(commands, []);
   expectItem(items, { label: "Meetings", action: "nav:meetings" });
@@ -63,7 +62,6 @@ it("lists named commands, sessions, archived sessions, loose matches, then messa
       setting("Voice"),
     ],
     desktopAvailable: false,
-    custodianAvailable: false,
   });
   const items = mergeCommandPaletteItems(commands, [
     session("Fix voice notes", "chats"),
@@ -103,7 +101,6 @@ it("keeps a named setting before the catalog cap excludes loose matches", () => 
     includeSlashCommands: false,
     catalogItems,
     desktopAvailable: false,
-    custodianAvailable: false,
   });
   const items = mergeCommandPaletteItems(commands, []);
   expect(items[0]?.id).toBe("named");

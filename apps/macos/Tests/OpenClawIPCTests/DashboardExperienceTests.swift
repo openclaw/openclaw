@@ -35,8 +35,8 @@ struct DashboardExperienceTests {
         if existingDashboard { manager._testSetController(self.makeController(server: server)) }
         let opening = Task {
             await manager.show(
-                atPath: DashboardRouteMap.custodianPagePath,
-                search: DashboardRouteMap.custodianOnboardingSearch,
+                atPath: "/settings/model-providers",
+                search: "?firstRun=1",
                 target: .primary,
                 waitForLoad: true,
                 reportErrors: false)
@@ -60,7 +60,7 @@ struct DashboardExperienceTests {
                 try await opening.value.get()
                 try await DashboardTestWait.document(replacement, "onboarding route after replacement") {
                     try await replacement.webView
-                        .evaluateJavaScript("location.pathname === '/custodian'") as? Bool == true
+                        .evaluateJavaScript("location.pathname === '/settings/model-providers' && location.search === '?firstRun=1'") as? Bool == true
                 }
                 #expect(manager.openWindowCount(for: .primary) == 1)
             }
@@ -84,8 +84,8 @@ struct DashboardExperienceTests {
         defer { manager.close() }
         let opening = Task {
             await manager.show(
-                atPath: DashboardRouteMap.custodianPagePath,
-                search: DashboardRouteMap.custodianOnboardingSearch,
+                atPath: "/settings/model-providers",
+                search: "?firstRun=1",
                 target: .primary,
                 waitForLoad: true,
                 reportErrors: false)
@@ -93,7 +93,7 @@ struct DashboardExperienceTests {
         do {
             await gate.waitUntilRequested()
             let controller = try #require(manager._testController())
-            #expect(controller._testPendingNativeNavigation?.search == DashboardRouteMap.custodianOnboardingSearch)
+            #expect(controller._testPendingNativeNavigation?.search == "?firstRun=1")
             let loadingChanges = AsyncTestSignal()
             let loadingObservation = controller.webView.observe(\.isLoading) { _, _ in
                 loadingChanges.notify()

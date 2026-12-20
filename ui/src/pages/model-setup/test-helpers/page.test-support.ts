@@ -51,6 +51,7 @@ export function createContext() {
           "config.set",
           "openclaw.setup.detect",
           "openclaw.setup.verify",
+          "openclaw.setup.welcome",
           "openclaw.setup.activate.start",
           "openclaw.setup.prepare.start",
         ],
@@ -75,6 +76,9 @@ export function createContext() {
   const runtimeConfig = createRuntimeConfigCapability(gateway);
   const context = {
     gateway,
+    agents: {
+      state: { agentsList: { defaultId: "main", mainKey: "main", agents: [{ id: "main" }] } },
+    },
     agentSelection: selection(),
     settingsAgentSelection: selection(),
     basePath: "/openclaw",

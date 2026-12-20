@@ -4,7 +4,6 @@ export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SESSION_LIST_EXCLUDE_SUBAGENT_KEYS = "session-list-exclude-subagent-keys";
-export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 export const GATEWAY_SERVER_CAPS = {
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
@@ -72,7 +71,8 @@ export const GATEWAY_SERVER_CAPS = {
   SESSION_SETTINGS_CONTRACT: "session-settings-contract",
   SESSION_SETTINGS_CAS: "session-settings-cas-v1",
   SENDER_RESTRICTED_HIDDEN_HELPERS: "sender-restricted-hidden-helpers-v1",
-  SYSTEM_AGENT_WIZARD_CANCEL,
+  SYSTEM_AGENT_REVIEW_PENDING: "openclaw-chat-review-pending",
+  SYSTEM_AGENT_WIZARD_CANCEL: "openclaw-chat-wizard-cancel",
   SYSTEM_AGENT_SETUP_MODEL_REF: "openclaw-setup-model-ref",
   TASK_SUGGESTIONS_ACCEPT_MODES: "taskSuggestions.acceptModes",
   TALK_CHAT_SETTINGS: "talk-chat-settings",

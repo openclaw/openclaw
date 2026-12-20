@@ -49,6 +49,15 @@ const PluginCapabilityNamesSchema = Type.Optional(
 export const SystemAgentChatParamsSchema = closedObject({
   sessionId: NonEmptyString,
   message: Type.Optional(Type.String()),
+  reviewPending: Type.Optional(
+    Type.Union([
+      Type.Literal("inspect"),
+      closedObject({
+        proposalId: NonEmptyString,
+        decision: stringLiteralUnion(["allow-once", "deny"]),
+      }),
+    ]),
+  ),
   wizardAnswer: Type.Optional(WizardAnswerSchema),
   wizardCancel: Type.Optional(SystemAgentWizardCancelSchema),
   welcomeVariant: Type.Optional(stringLiteralUnion(["onboarding", "new-agent"])),

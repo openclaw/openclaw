@@ -58,19 +58,10 @@ export function createPaletteResults() {
         catalog(s),
         Boolean(s.onSlashCommand),
         s.desktopAvailable,
-        s.custodianAvailable,
         s.primaryModelSearch,
         s.mode,
       ] as const,
-    ([
-      query,
-      catalogItems,
-      includeSlashCommands,
-      desktopAvailable,
-      custodianAvailable,
-      primaryModelSearch,
-      mode,
-    ]) =>
+    ([query, catalogItems, includeSlashCommands, desktopAvailable, primaryModelSearch, mode]) =>
       mode === "compose"
         ? null
         : filterCommandPaletteItems({
@@ -78,7 +69,6 @@ export function createPaletteResults() {
             catalogItems,
             includeSlashCommands,
             desktopAvailable,
-            custodianAvailable,
             primaryModelSearch,
           }),
   );

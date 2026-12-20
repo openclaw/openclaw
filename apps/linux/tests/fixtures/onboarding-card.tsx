@@ -2,12 +2,9 @@ import { render } from "@solidjs/web";
 import type { GatewayBrowserClient } from "../../../../ui/src/api/gateway.ts";
 import type { ApplicationContext } from "../../../../ui/src/app/context.ts";
 import { ApplicationProvider } from "../../../../ui/src/lib/reactive/context.ts";
-import { createCustodianActions } from "../../../../ui/src/pages/custodian/custodian-actions.ts";
-import { CustodianSessionStore } from "../../../../ui/src/pages/custodian/custodian-session-store.ts";
-import { CustodianSetupCard } from "../../../../ui/src/pages/custodian/custodian-setup-card.tsx";
+import { AutomaticSetupPrompt } from "../../../../ui/src/pages/model-setup/automatic-setup-card.tsx";
 import "../../../../ui/src/styles/base.css";
 import "../../../../ui/src/styles/components.css";
-import "../../../../ui/src/styles/custodian.css";
 import "./onboarding-card.css";
 
 // Only setup results and surrounding navigation are synthetic. The card and
@@ -15,7 +12,6 @@ import "./onboarding-card.css";
 const capabilityAtBoot = document.documentElement.dataset.nativeSetupAtBoot === "true";
 window.dispatchEvent(new Event("openclaw:native-window-chrome-available"));
 const instance = crypto.randomUUID();
-const store = new CustodianSessionStore();
 const client = {
   async request<T>(method: string): Promise<T> {
     if (method !== "openclaw.setup.auto") {
@@ -30,11 +26,12 @@ const client = {
 } as GatewayBrowserClient;
 const context = {
   gateway: {
+    subscribe: () => () => {},
     connection: { gatewayUrl: location.origin + "/fixture/" },
     snapshot: {
       client,
       phase: "connected",
-      hello: { features: { methods: ["openclaw.setup.auto"] } },
+      hello: { auth: { role: "operator", scopes: ["operator.admin"] }, features: { methods: ["openclaw.setup.auto"] } },
     },
   },
   agents: { refreshList: async () => undefined },
@@ -50,7 +47,6 @@ function report() {
       path: location.pathname,
       capabilityAtBoot,
       currentGateway: window["__OPENCLAW_NATIVE_SETUP__"]?.currentGateway,
-      setupStatus: store.autoSetup.result?.status,
     }),
   });
 }
@@ -61,7 +57,7 @@ function title() {
     : location.pathname.includes("device/permissions")
       ? "Native permissions"
       : location.pathname.startsWith("/fixture/")
-        ? "Custodian chat"
+        ? (location.pathname.includes("model-providers") ? "Models" : "Home chat")
         : "Sibling path";
 }
 
@@ -79,18 +75,17 @@ window.addEventListener("openclaw:native-gateways-changed", report);
 
 render(
   () => {
-    const { actions } = createCustodianActions(() => store);
     return (
       <ApplicationProvider value={context}>
         <header>OPENCLAW · SYNTHETIC GATEWAY DATA</header>
         <main>
           <h1>{title()}</h1>
           <p>Production setup card in the native desktop app. Provider results are synthetic.</p>
-          <CustodianSetupCard store={store} actions={actions.setup} />
+          <AutomaticSetupPrompt />
           <p id="action-error" role="alert" />
           <nav aria-label="Proof navigation">
-            <a href="/fixture/chat/custodian">Open chat</a>
-            <a href="/fixture/custodian?unavailable=1">Show unavailable provider</a>
+            <a href="/fixture/chat/main">Open chat</a>
+            <a href="/fixture/settings/model-providers?unavailable=1">Show unavailable provider</a>
             <button type="button" onClick={() => location.reload()}>
               Reload chat
             </button>
@@ -104,6 +99,4 @@ render(
   },
   document.getElementById("app")!,
 );
-store.subscribe(report);
-store.autoSetup.synchronize(context, true, location.origin);
 report();

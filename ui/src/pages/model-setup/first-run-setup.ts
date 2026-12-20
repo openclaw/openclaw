@@ -10,6 +10,8 @@ import { t } from "../../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { formatDateTimeMs } from "../../lib/format.ts";
 import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
+import { selectedHomeTarget } from "../../lib/sessions/home-target.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import {
   clearFirstRunActivationReceipt,
   persistFirstRunActivationReceipt,
@@ -528,24 +530,7 @@ export class FirstRunSetup {
 
   continueSetup(modelTarget?: "utility"): void {
     if (!this.pending) {
-      const page = this.host.pageState();
-      const activation = this.host.activationState();
-      if (
-        modelTarget === "utility" ||
-        (activation.phase === "success" && activation.modelTarget === "utility") ||
-        (page.phase === "ready" && page.result.setupModel)
-      ) {
-        this.host
-          .context()
-          .navigate(
-            "custodian",
-            page.phase === "ready" && !page.result.configuredModel
-              ? { search: "?onboarding=1" }
-              : {},
-          );
-      } else {
-        void this.openChat(this.owner(true));
-      }
+      this.navigateAfterSetup(modelTarget === "utility");
     } else if (this.pending.outcome === "verified" && this.ownsActivation()) {
       this.completeNavigation();
     }
@@ -555,15 +540,33 @@ export class FirstRunSetup {
     const context = this.host.context();
     const welcome = await firstRunChatTarget(context);
     if (this.owns(owner)) {
-      context.navigate("chat", welcome?.options);
+      const target =
+        welcome?.options ??
+        sessionNavigationTarget({
+          context,
+          face: "chat",
+          ...selectedHomeTarget(context),
+          row: null,
+        }).options;
+      context.navigate("chat", target);
     }
   }
 
   private completeNavigation(): void {
+    const utility = this.pending?.modelTarget === "utility";
     this.pending = null;
     clearFirstRunActivationReceipt();
     this.host.setRefreshWarning(null);
-    this.host.context().navigate("custodian", { search: "?onboarding=1" });
+    this.navigateAfterSetup(utility);
+  }
+
+  private navigateAfterSetup(utility: boolean): void {
+    const context = this.host.context();
+    if (utility) {
+      context.navigate("model-providers");
+      return;
+    }
+    void this.openChat(this.owner(true));
   }
 
   private showUnresolved(): void {

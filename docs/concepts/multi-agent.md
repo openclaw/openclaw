@@ -135,10 +135,7 @@ Templates surface enabled, the equivalent source path from a source
 checkout is `openclaw templates add docs/reference/templates/roles/<role>`; follow
 the [Template preview and consent flow](/cli/templates#inspect-and-preview).
 
-You can also create the chief of staff or the full team from the Control UI:
-choose **New agent** in the sidebar or Agents home, then select the role or
-small-team recommendation in the custodian chat. Creation uses the same role
-templates and waits for your approval.
+To create an individual agent from the Control UI, select **New agent**, enter its name, and confirm. For role and team templates, use the template flow above.
 
 The relevant per-agent delegation fragment is:
 

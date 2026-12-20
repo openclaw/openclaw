@@ -2,7 +2,7 @@ import type { ModelAuthStatusProfile, ModelAuthStatusResult } from "../api/types
 import { routeSearch } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
-import { clampText, formatTimeAgo } from "../lib/format.ts";
+import { formatTimeAgo } from "../lib/format.ts";
 import { modelAccountLabel } from "../lib/model-account-label.ts";
 import {
   hasDirectAccountRecovery,
@@ -14,8 +14,6 @@ import { accountScope } from "./sidebar-attention-dismissals.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerModelProviderAuthEnglish();
-
-const ALERT_QUESTION_MAX_LENGTH = 1_000;
 
 function accountRecovery(type?: ModelAuthStatusProfile["type"]) {
   switch (type) {
@@ -100,7 +98,6 @@ export function buildSidebarAttentionEntries(params: {
     const signature = params.modelAuthAgentId
       ? `agent:${params.modelAuthAgentId}\n${provider.provider}`
       : provider.provider;
-    const fact = `${provider.displayName}: ${provider.status}`;
     const profiles = [];
     const reconnects = [];
     for (const profile of provider.profiles) {
@@ -158,7 +155,6 @@ export function buildSidebarAttentionEntries(params: {
     const detail = scope
       ? t("attention.modelAuthExpiredWithScope", { scope, status, time })
       : t("attention.modelAuthExpiredState", { status, time });
-    const alertTitle = t("attention.modelAuthExpired", { providers: provider.displayName });
     entries.push({
       type: "attention",
       category: "system",
@@ -184,22 +180,7 @@ export function buildSidebarAttentionEntries(params: {
         agentId: params.modelAuthAgentId ?? null,
       },
       signature,
-      action: {
-        kind: "askCustodian",
-        alert: {
-          id: `modelAuthExpired:${signature}`,
-          title: alertTitle,
-          facts: [fact],
-          question: clampText(
-            t("attention.alerts.modelAuthExpiredQuestion", { facts: fact }),
-            ALERT_QUESTION_MAX_LENGTH,
-          ),
-          action: {
-            label: t("routeTitles.modelProviders"),
-            target: { kind: "navigate", routeId: "model-providers" },
-          },
-        },
-      },
+      action: { kind: "navigate", routeId: "model-providers" },
     });
   }
   return entries;

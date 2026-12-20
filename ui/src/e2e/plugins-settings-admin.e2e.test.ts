@@ -141,7 +141,8 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         featureMethods: [
           ...pluginMethods,
-          "openclaw.chat",
+          "chat.history",
+          "chat.send",
           "mcp.authLogin",
           "wizard.next",
           "wizard.cancel",
@@ -178,7 +179,7 @@ suite.define(() => {
       const iconUrl = await heroIcon.getAttribute("src");
       const actions = page.locator(".plugin-catalog-detail__actions");
       await actions
-        .getByRole("button", { name: "Ask OpenClaw", exact: true })
+        .getByRole("button", { name: "Ask your agent", exact: true })
         .waitFor({ timeout: 3000 });
       await actions.getByRole("button", { name: "Sign in to linear-mcp", exact: true }).waitFor();
       expect(await actions.getByRole("switch", { name: "Linear" }).count()).toBe(0);

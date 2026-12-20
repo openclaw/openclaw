@@ -219,6 +219,8 @@ export function createPluginsPage(options: {
   };
 
   onSettled(() => context.overlays.subscribe(publish));
+  // Help actions capture the Home target at render time, including same-agent reselection.
+  onSettled(() => context.agentSelection.subscribe(publish));
 
   const canMutate = () => state.result?.mutationAllowed === true && accessBlockedReason() === null;
 

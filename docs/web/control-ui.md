@@ -52,10 +52,7 @@ disk. They appear below 5% free or 1 GiB, whichever is smaller, and clear at
 7.5% free or 1.5 GiB, whichever is smaller. Allow a minute for a disk recovery
 check with the Control UI visible.
 
-Expand an alert to see the next step. When Ask OpenClaw is available,
-**Investigate** requests read-only checks and **Guide me through a fix** requests
-a repair plan. Neither action approves a change. Alerts clear independently as
-the Gateway reports recovery.
+Expand an alert to see the next step. Administrators can select **Investigate** for read-only checks or **Guide me through a fix** for a repair plan. Review the alert details in the Home composer and send the draft when ready. Alerts clear independently as the Gateway reports recovery.
 
 ## Serving settings
 
@@ -98,7 +95,7 @@ browser or operating system.
 - <a id="device-pairing-first-connection" /><a id="insecure-http" /><a id="blank-control-ui-page" />[Connect and pair](/web/control-ui/connect-and-pair): sign in, pair a browser or phone, reach the UI over Tailscale or plain HTTP, and fix a blank page.
 - <a id="command-palette-file-attachments" />[Sessions and sidebar](/web/control-ui/sessions-and-sidebar): sidebar, agent selector, session menus, command palette, the New session page, and the Systems workspace.
 - [Chat](/web/control-ui/chat): composer, transcript rendering, run activity, rewind and fork, Talk, and hosted embeds.
-- <a id="download-files" />[Panels and docks](/web/control-ui/panels): Details, Subagents, Processes, Files, Ask OpenClaw, the Home dock, the operator terminal, desktop, and the browser panel.
+- <a id="download-files" />[Panels and docks](/web/control-ui/panels): Details, Subagents, Processes, Files, the Home dock, the operator terminal, desktop, and the browser panel.
 - [Settings](/web/control-ui/settings): identity, appearance, models, plugins, skills, devices, configuration, logs, updates, MCP, and meetings.
 - [Offline and reconnect](/web/control-ui/offline-and-reconnect): what survives a dropped connection or Gateway restart.
 - [Security model](/web/control-ui/security-model): connection permissions, content security policy, media route auth, and approval links.

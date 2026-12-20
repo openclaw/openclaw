@@ -5,6 +5,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
+import { hasHomeHelpDraft, subscribeHomeHelp, takeHomeHelpDraft } from "../../app/home-help.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
@@ -21,7 +22,10 @@ import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
-import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import {
+  parseAgentSessionKey,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
 import * as chatAvatars from "./chat-avatar.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
@@ -434,6 +438,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     const sessionHandoff = this.takeSessionHandoff(pageState.sessionKey);
     restorePaneStagedAttachments(this.context, this.paneId, pageState, mountGatewayOwner);
     chatState.composerPersistence.start();
+    chatState.addCleanup(subscribeHomeHelp(this.context, () => this.receiveHomeHelpDraft()));
     if (sessionHandoff) {
       this.applySessionHandoff(pageState.sessionKey, sessionHandoff);
     }
@@ -663,7 +668,43 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
   }
 
+  private receiveHomeHelpDraft(): void {
+    const { state, context } = this;
+    if (!state || !hasHomeHelpDraft(context) || !this.active || !this.presented) {
+      return;
+    }
+    const persistence = this.chatState.composerPersistence;
+    if (!persistence.active) {
+      return;
+    }
+    void persistence.restoring.then(() => {
+      if (
+        this.context !== context ||
+        this.state !== state ||
+        !persistence.active ||
+        !this.active ||
+        !this.presented ||
+        chatInputOwnerForContext(context).current !== this.inputRegion
+      ) {
+        return;
+      }
+      const editor = getChatComposerState(this.presentationId);
+      if (!editor.composerTextarea?.isConnected || editor.composerComposing) {
+        return;
+      }
+      const draft = takeHomeHelpDraft(
+        context,
+        resolveUiConversationIdentity(state, state.sessionKey, this.agentId),
+      );
+      if (draft !== undefined) {
+        state.handleChatDraftChange([state.chatMessage, draft].filter(Boolean).join("\n\n"));
+        focusComposerInput(editor.composerTextarea, { preventScroll: true });
+      }
+    });
+  }
+
   override afterRender(focusComposerChanged: boolean) {
+    this.receiveHomeHelpDraft();
     this.panelActions?.syncLaunch();
     void chatAvatars.refreshSenderAgentAvatars(this.state);
     const textarea = getChatComposerState(this.presentationId).composerTextarea;

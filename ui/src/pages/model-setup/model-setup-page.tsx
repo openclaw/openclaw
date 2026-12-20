@@ -1,5 +1,6 @@
-import { createMemo } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { AutomaticSetupPrompt } from "./automatic-setup-card.tsx";
 import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
 import { ModelSetupView } from "./view.tsx";
 
@@ -7,7 +8,16 @@ export function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElem
   const setup = createModelSetup(props, useApplication());
   const current = createMemo(setup.view);
   return (
-    <ModelSetupView {...current()} wizardBusy={setup.wizardSaving()} revision={setup.revision} />
+    <>
+      <ModelSetupView {...current()} wizardBusy={setup.wizardSaving()} revision={setup.revision} />
+      <Show
+        when={
+          props.routeData?.firstRun && !current().activationUnresolved && !current().actionsDisabled
+        }
+      >
+        <AutomaticSetupPrompt />
+      </Show>
+    </>
   );
 }
 

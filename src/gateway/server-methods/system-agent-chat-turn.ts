@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   SystemAgentChatParams,
   SystemAgentChatResult,
@@ -36,7 +37,69 @@ export function buildSystemAgentRejoinResult(params: {
   };
 }
 
+// Called under the system-agent execution lock, after authenticating the original
+// session owner. An expired session must never enter the greeting or creation path.
+export async function reviewPendingSetupChange(
+  sessionId: string,
+  session: GatewaySystemAgentSession | undefined,
+  review: NonNullable<SystemAgentChatParams["reviewPending"]>,
+  assertCurrent: () => void,
+): Promise<SystemAgentChatResult> {
+  const unavailable = {
+    sessionId,
+    action: "none" as const,
+    reply:
+      "This setup decision is no longer pending. Check the current settings before requesting a fresh proposal.",
+  };
+  const pending = session?.engine.getPendingOperatorProposal();
+  if (!session || !pending || session.pendingApproval) {
+    return unavailable;
+  }
+  function present(live: GatewaySystemAgentSession, proposalHash: string): SystemAgentChatResult {
+    const { question } = live.engine.decorateRejoinReply({ text: "", action: "none" });
+    if (question?.id !== "operation-approval") {
+      return unavailable;
+    }
+    if (live.reviewedDirectProposal?.proposalHash !== proposalHash) {
+      live.reviewedDirectProposal = { id: randomUUID(), proposalHash };
+    }
+    return {
+      sessionId,
+      action: "none",
+      reply: question.question,
+      proposalId: live.reviewedDirectProposal.id,
+    };
+  }
+  if (review === "inspect") {
+    return present(session, pending.hash);
+  }
+  const receipt = session.reviewedDirectProposal;
+  if (!receipt || receipt.id !== review.proposalId || receipt.proposalHash !== pending.hash) {
+    return unavailable;
+  }
+  assertCurrent();
+  delete session.reviewedDirectProposal;
+  const result = await session.engine.resolveOperatorApproval(
+    review.decision,
+    receipt.proposalHash,
+    assertCurrent,
+  );
+  if (!result) {
+    return unavailable;
+  }
+  const next = session.engine.getPendingOperatorProposal();
+  return next
+    ? present(session, next.hash)
+    : buildSystemAgentChatResult({ sessionId, reply: result });
+}
+
 export function getSystemAgentChatInputError(params: SystemAgentChatParams): string | undefined {
+  if (
+    params.reviewPending !== undefined &&
+    Object.keys(params).some((key) => !["sessionId", "reviewPending"].includes(key))
+  ) {
+    return "Review a pending setup change separately from other chat actions.";
+  }
   if (params.message !== undefined && params.wizardAnswer !== undefined) {
     return "Send either message or wizardAnswer, not both.";
   }

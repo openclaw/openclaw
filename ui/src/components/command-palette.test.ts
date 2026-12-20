@@ -27,10 +27,7 @@ import {
   transcriptResult,
 } from "./command-palette.test-support.ts";
 import "./command-palette.tsx";
-import {
-  CUSTODIAN_PANEL_TOGGLE_EVENT,
-  DESKTOP_PANEL_TOGGLE_EVENT,
-} from "./panel-toggle-contract.ts";
+import { DESKTOP_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 
 const modelGateway = (request: (method: string, params: unknown) => unknown) =>
   createGateway(true, {
@@ -490,9 +487,9 @@ describe("CommandPalette search", () => {
       mainKey: "main",
       scope: "per-sender" as const,
       agents: [
-        { id: "a", name: "Review Alpha" },
-        { id: "b", name: "Review Bravo" },
-        { id: "c", name: "Review Charlie" },
+        { id: "a", name: "Orchard Alpha" },
+        { id: "b", name: "Orchard Bravo" },
+        { id: "c", name: "Orchard Charlie" },
       ],
     };
     const refresh = createDeferred<typeof roster>();
@@ -501,16 +498,18 @@ describe("CommandPalette search", () => {
       ...context,
       agents: { ...context.agents, ensureList },
     });
-    await searchPalette(palette, "review");
+    await searchPalette(palette, "orchard");
     vi.setSystemTime(Date.now() + 30_001);
     const input = paletteInput(palette);
-    setInputValue(input, "review ");
+    setInputValue(input, "orchard ");
     await settlePalette(palette);
     for (let i = 0; i < 2; i++) {
       pressKey(input, "ArrowDown");
       await palette.updateComplete;
     }
-    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Review Charlie");
+    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain(
+      "Orchard Charlie",
+    );
     refresh.resolve({
       ...roster,
       agents: roster.agents.slice(2),
@@ -643,23 +642,22 @@ describe("CommandPalette search", () => {
     expect(palette.isOpen).toBe(false);
   });
 
-  it.each([
-    ["desktop", true, "Desktop", DESKTOP_PANEL_TOGGLE_EVENT],
-    ["openclaw", false, "Ask OpenClaw", CUSTODIAN_PANEL_TOGGLE_EVENT],
-  ] as const)("opens the %s panel action", async (query, desktop, label, event) => {
-    const { palette } = await mountSearch();
-    palette.desktopAvailable = desktop;
-    palette.custodianAvailable = !desktop;
-    await searchPalette(palette, query);
-    const listener = vi.fn();
-    window.addEventListener(event, listener);
-    try {
-      findPaletteOption(palette, label, true)?.click();
-    } finally {
-      window.removeEventListener(event, listener);
-    }
-    expect(listener).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ detail: { open: true } }),
-    );
-  });
+  it.each([["desktop", true, "Desktop", DESKTOP_PANEL_TOGGLE_EVENT]] as const)(
+    "opens the %s panel action",
+    async (query, desktop, label, event) => {
+      const { palette } = await mountSearch();
+      palette.desktopAvailable = desktop;
+      await searchPalette(palette, query);
+      const listener = vi.fn();
+      window.addEventListener(event, listener);
+      try {
+        findPaletteOption(palette, label, true)?.click();
+      } finally {
+        window.removeEventListener(event, listener);
+      }
+      expect(listener).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { open: true } }),
+      );
+    },
+  );
 });

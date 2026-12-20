@@ -65,14 +65,13 @@ credentials intact. The older app's Doctor cannot downgrade the schema.
 
 Install and launch **OpenClaw.app**. On a fresh installation with no saved
 Gateway or configuration, a progress window prepares the bundled runtime, starts
-a Gateway on **This Mac**, and opens the dashboard's onboarding conversation. It
+a Gateway on **This Mac**, and opens **Models** in the dashboard. It
 never joins a discovered Gateway automatically. Choose **Set up manually** to use
 native setup instead.
 
-The dashboard connects your AI, shows what it selected, and offers alternatives.
+In **Models**, select **AI setup** to check available connections.
 From the setup card you can choose another Gateway or review this Mac's
-permissions. OpenClaw then guides memory import, channels, and permissions in the
-same conversation. Grant macOS permissions any time from
+permissions. Grant macOS permissions any time from
 **Dashboard → Settings → This Mac → Permissions**.
 
 If runtime preparation, Gateway startup or authentication, or dashboard loading
@@ -83,7 +82,7 @@ Gateway's address, then select an AI connection to run its live model check.
 
 Existing installations and remote connections keep their saved setup. After
 verifying a primary model, OpenClaw opens agent chat in your chosen view (native
-or dashboard). A utility-only model opens **Ask OpenClaw** to add a primary model.
+or dashboard). If only a utility model is available, **Models** opens so you can add a primary model.
 
 Automatic setup preserves an existing configured model. Otherwise it tries saved
 OpenClaw auth profiles, a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`,

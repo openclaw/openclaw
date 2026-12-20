@@ -28,15 +28,14 @@ shell columns and wizard bounds, classes, and heading. Its per-frame layout
 reads must stay out of timing comparisons.
 
 The driver opens the default URL, asserts that detection has not activated a
-model, opens and dismisses Add account to exercise the provider catalog, then
+model, opens discovery from the Models catalog, then
 explicitly chooses a custom provider and answers each visible form step.
 It preserves key-storage choice, protocol/model selection, image-input consent,
-verification, setup consent, and the handoff to the first chat. The local HTTP
+verification, and the handoff to the saved welcome chat. The local HTTP
 provider serves a deterministic catalog and reply through the normal inference
 transport. It measures Gateway and renderer cost, not an external provider's
 network or generation latency. No operator credentials or accounts are used.
-The journey checks a first, second, and third reply so comparisons also cover
-ordinary later-turn readiness.
+The journey waits for the saved welcome, then measures three distinct user-initiated replies.
 The child has an isolated home and a system-only `PATH`. macOS application-bundle
 discovery still probes installed apps by absolute path; record that host inventory
 when interpreting detection time. This is fresh OpenClaw state, not an empty OS image.
@@ -49,10 +48,7 @@ reported explicitly. `--empty-plugin-installation` enables empty Workboard, X,
 ClawRouter, Knowledge, and MCP Relay installations in a separate synthetic seed.
 It assigns Knowledge the memory slot and points MCP Relay at the loopback fixture.
 It never requests a QR code, publishes a profile, or sends a social message.
-Applying the fresh setup authors Gateway settings and schedules a restart. The
-driver records the first visible composer, then separately waits for the announced
-shutdown, a new hello boot ID, and an enabled composer before sending the first
-message. `onboardingRestart` records this wall-time gap and document replacement;
+When provider activation announces a restart during handoff, the driver waits for a new hello boot ID and an enabled composer before sending the first message. `onboardingRestart` records this wall-time gap and document replacement;
 it does not claim CPU or CLS coverage across documents. This avoids mistaking the
 early composer for a stable connection, while keeping that premature readiness
 and restart delay visible in the report.

@@ -150,7 +150,7 @@ describe("sidebar attention source publication", () => {
       "models.authStatus": () => emptyAuth(),
     });
     const harness = gateway(request, true);
-    const connect = (scope = role, methods = ["system.info", "health", "openclaw.chat"]) =>
+    const connect = (scope = role, methods = ["system.info", "health", "chat.send"]) =>
       harness.update({
         phase: "connected",
         hello: {

@@ -63,8 +63,8 @@ enum AppNavigationActions {
     /// Gateway-owned onboarding has no native equivalent.
     static func openDashboardOnboarding() {
         self.openPrimaryWebRoute(
-            DashboardRouteMap.custodianPagePath,
-            search: DashboardRouteMap.custodianOnboardingSearch)
+            "/settings/model-providers",
+            search: "?firstRun=1")
     }
 
     static func openFirstRunChat() {

@@ -15,9 +15,13 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createContext, mountPage } from "./test-helpers/page.test-support.ts";
 import type { TestModelSetupPage } from "./test-helpers/solid-page.test-support.tsx";
 
-const onboarding = { search: "?onboarding=1" };
 export const waitForOnboarding = (context: Pick<ApplicationContext, "navigate">) =>
-  waitForFast(() => expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding));
+  waitForFast(() =>
+    expect(context.navigate).toHaveBeenCalledWith(
+      "chat",
+      expect.objectContaining({ pathname: "/openclaw/chat/main" }),
+    ),
+  );
 
 export const missingWizardError = () =>
   new GatewayRequestError({
@@ -98,6 +102,9 @@ export function mockRequests(
   handlers: Record<string, (params: unknown) => unknown>,
 ) {
   request.mockImplementation(async (method, params) => {
+    if (method === "openclaw.setup.welcome" && !Object.hasOwn(handlers, method)) {
+      return { sessionKey: null };
+    }
     const handler = handlers[method];
     if (!Object.hasOwn(handlers, method) || !handler) {
       throw new Error(`Unexpected method ${method}`);

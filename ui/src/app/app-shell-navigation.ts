@@ -38,14 +38,13 @@ import {
   isNativeWebChromeHost,
 } from "./native-web-chrome.ts";
 import type { NavDrawerCloseOptions } from "./navigation-surface.ts";
-import { resolveOnboardingMode } from "./onboarding-mode.ts";
 
 export interface ShellNavigationHost {
   readonly context: ApplicationContext | undefined;
   activeSessionKey: string;
   routeState: ShellRouteState;
   lastWorkspaceLocation: ({ routeId: RouteId } & Required<ApplicationNavigationOptions>) | null;
-  custodianMinimizeRequestId: number;
+  /** This page showed first-use setup; its automatic panels and promotions stay quiet. */
   firstUse: boolean;
   lastConcreteRouteId: RouteId | undefined;
   didConsiderNativeRouteRestore: boolean;
@@ -58,12 +57,9 @@ export interface ShellNavigationHost {
 }
 
 export function isFirstUseRoute({ routeId, location }: ShellRouteState): boolean {
-  if (!location) {
-    return false;
-  }
-  return routeId === "custodian"
-    ? resolveOnboardingMode(location.search)
-    : routeId === "model-providers" && modelProvidersFirstRun(location.search);
+  return (
+    routeId === "model-providers" && location != null && modelProvidersFirstRun(location.search)
+  );
 }
 
 export class ShellNavigationOwner {
@@ -260,9 +256,6 @@ export class ShellNavigationOwner {
   updateRouteState(routeState: ShellRouteState): void {
     this.host.routeState = routeState;
     if (routeState.routeId !== undefined) {
-      if (this.host.lastConcreteRouteId === "custodian" && routeState.routeId !== "custodian") {
-        this.host.custodianMinimizeRequestId += 1;
-      }
       this.host.lastConcreteRouteId = routeState.routeId;
     }
     if (!this.host.firstUse && isFirstUseRoute(routeState)) {
