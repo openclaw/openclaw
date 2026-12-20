@@ -11,32 +11,40 @@ import { makeChatPageHost } from "./chat-pending-inputs.test-support.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
 import { readRetainedReconnectReply } from "./chat-reconnect-reply.ts";
+import { readChatSessionCommands } from "./chat-session-commands.ts";
 import { readChatRequiredWorkerInferenceProfileId, refreshPageChat } from "./chat-state-refresh.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
 
-it("loads omitted commands after the reply when startup includes only other metadata", async () => {
-  const message = { role: "assistant", content: "The train leaves at noon." };
-  const facts = { swarmEnabled: false, requiredWorkerInferenceProfileId: "worker" };
-  const host = makeChatPageHost({
-    sessionKey: "agent:main:active",
-    hello: gatewayHelloForMethods(["chat.metadata", "chat.startup"], []),
-    requestHandlers: {
-      "chat.startup": { messages: [message], metadata: facts },
-      "chat.metadata": { ...facts, commands: [] },
-    },
-  });
-  const release = holdReconnectReply(host.client!);
-  await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
-  expect(host.chatMessages).toEqual([message]);
-  expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
-  expect(requestCalls(host.request, "models.list")).toHaveLength(0);
-  release();
-  await waitForFast(() => expect(readChatRequiredWorkerInferenceProfileId(host)).toBe("worker"));
-  expect(requestCalls(host.request, "chat.metadata")).toHaveLength(1);
-  expect(requestCalls(host.request, "models.list")).toHaveLength(1);
-});
+it.each([false, true])(
+  "keeps the startup worker profile when commands are omitted (reconnecting: %s)",
+  async (reconnecting) => {
+    const message = { role: "assistant", content: "The train leaves at noon." };
+    const facts = { swarmEnabled: false, requiredWorkerInferenceProfileId: "worker" };
+    const host = makeChatPageHost({
+      sessionKey: "agent:main:active",
+      hello: gatewayHelloForMethods(["chat.metadata", "chat.startup"], []),
+      requestHandlers: {
+        "chat.startup": { messages: [message], metadata: facts },
+        "chat.metadata": { commands: [], revision: "commands-1" },
+      },
+    });
+    const release = reconnecting ? holdReconnectReply(host.client!) : undefined;
+    await refreshPageChat(host, { startup: true, awaitHistory: true, deferBranches: true });
+    expect(host.chatMessages).toEqual([message]);
+    expect(readChatRequiredWorkerInferenceProfileId(host)).toBe("worker");
+    expect(requestCalls(host.request, "chat.metadata")).toHaveLength(0);
+    if (release) {
+      expect(requestCalls(host.request, "models.list")).toHaveLength(0);
+      release();
+      await waitForFast(() => expect(readChatSessionCommands(host)).toBeDefined());
+      expect(requestCalls(host.request, "chat.metadata")).toHaveLength(1);
+      expect(readChatRequiredWorkerInferenceProfileId(host)).toBe("worker");
+    }
+    expect(requestCalls(host.request, "models.list")).toHaveLength(1);
+  },
+);
 
 it.each([
   [false, "ready"],

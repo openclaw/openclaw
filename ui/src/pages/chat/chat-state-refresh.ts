@@ -223,8 +223,17 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         if (!binding.isCurrent()) {
           return;
         }
-        binding.requiredWorkerInferenceProfileId =
-          update.type === "result" ? update.result.requiredWorkerInferenceProfileId : undefined;
+        if (update.type === "worker-profile") {
+          binding.requiredWorkerInferenceProfileId = update.profileId;
+          return;
+        }
+        if (update.type === "result") {
+          binding.requiredWorkerInferenceProfileId =
+            update.result.requiredWorkerInferenceProfileId ??
+            binding.requiredWorkerInferenceProfileId;
+        } else if (update.type !== "loading" || update.startup) {
+          binding.requiredWorkerInferenceProfileId = undefined;
+        }
         if (update.type === "invalidated" || update.type === "loading") {
           binding.sessionRefreshPending =
             update.type === "invalidated" && update.scope === "session";
@@ -589,17 +598,25 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     }
     if (metadata?.commands !== undefined) {
       publication.publish(metadata);
-    } else if (!metadata || commandsDeferred) {
-      const reply = pendingReconnectReply(binding.client);
-      if (reply && (!(await reply) || !publication.isCurrent())) {
+      return;
+    }
+    if (metadata) {
+      if (metadata.requiredWorkerInferenceProfileId) {
+        publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+      }
+      if (!commandsDeferred) {
         return;
       }
-      const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
-        kind: "metadata",
-        revalidateMetadata: () => publication.isCurrent(),
-      });
-      await fallback.completed;
     }
+    const reply = pendingReconnectReply(binding.client);
+    if (reply && (!(await reply) || !publication.isCurrent())) {
+      return;
+    }
+    const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
+      kind: "metadata",
+      revalidateMetadata: () => publication.isCurrent(),
+    });
+    await fallback.completed;
   };
   const refreshedSessions = host.sessions;
   const refreshConnectionIsCurrent = captureChatConnectionOwner(host);
