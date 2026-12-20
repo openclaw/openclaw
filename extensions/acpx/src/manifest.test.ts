@@ -35,6 +35,7 @@ describe("acpx package manifest", () => {
     expect(packageJson.dependencies?.["@zed-industries/codex-acp"]).toBeUndefined();
     expect(packageJson.dependencies?.["@agentclientprotocol/claude-agent-acp"]).toBe("0.99.1");
     expect(packageJson.devDependencies?.["@agentclientprotocol/claude-agent-acp"]).toBeUndefined();
+    expect(packageJson.dependencies?.["@mattbusel/throng-acp-host"]).toBeTypeOf("string");
   });
 
   it("declares the transitive native platform packages required by ACP adapters", () => {
@@ -47,6 +48,12 @@ describe("acpx package manifest", () => {
       "@anthropic-ai/claude-agent-sdk-darwin-arm64",
       "@anthropic-ai/claude-agent-sdk-win32-x64",
       "@anthropic-ai/claude-agent-sdk-win32-arm64",
+      "@mattbusel/throng-acp-linux-x64",
+      "@mattbusel/throng-acp-linux-arm64",
+      "@mattbusel/throng-acp-darwin-x64",
+      "@mattbusel/throng-acp-darwin-arm64",
+      "@mattbusel/throng-acp-win32-x64",
+      "@mattbusel/throng-acp-win32-arm64",
       "@openai/codex-linux-x64",
       "@openai/codex-linux-arm64",
       "@openai/codex-darwin-x64",
