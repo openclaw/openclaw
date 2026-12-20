@@ -112,7 +112,7 @@ function ReadBoundary(props: {
   read: () => void;
   scope: string;
   loading?: JSX.Element;
-  retry?: () => void;
+  retry?: (error: unknown) => void;
   onFocusTarget?: (element: HTMLElement) => (() => void) | undefined;
   error?: JSX.Element;
   children?: JSX.Element;
@@ -127,7 +127,7 @@ function ReadBoundary(props: {
               <ReadError
                 error={error()}
                 retry={() => {
-                  props.retry?.();
+                  props.retry?.(error());
                   reset();
                 }}
                 onFocusTarget={props.onFocusTarget}
@@ -242,7 +242,7 @@ function Library(props: TranscriptsViewProps) {
           read={props.listRead}
           scope={JSON.stringify(transcriptListParams(props.search))}
           loading={<LoadingIndicator label={t("meetings.loadingMeetings")} />}
-          retry={props.onRefresh}
+          retry={props.onListRetry}
         >
           {!props.list ? (
             <LoadingIndicator label={t("meetings.loadingMeetings")} />

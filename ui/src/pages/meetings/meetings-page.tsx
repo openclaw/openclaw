@@ -807,6 +807,17 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           context.navigate(target.routeId, { search: target.search, hash: target.hash });
         }}
         onRefresh={refresh}
+        onListRetry={(error) => {
+          const rejection = asNullableRecord(error);
+          if (
+            rejection?.gatewayCode === "INVALID_REQUEST" &&
+            asNullableRecord(rejection.details)?.type === "transcript_invalid_cursor"
+          ) {
+            refresh();
+            return;
+          }
+          void listTask.run();
+        }}
         onReaderRetry={() => {
           if (!readerPages.length) {
             resetReader();

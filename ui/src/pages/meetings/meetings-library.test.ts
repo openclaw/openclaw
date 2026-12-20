@@ -132,6 +132,44 @@ it("recovers an oversized saved query without loading all meetings while the rou
   }
 });
 
+it.each([
+  {
+    reason: "a temporary error",
+    failure: new Error("Archive unavailable"),
+    expectedCursor: "older",
+  },
+  {
+    reason: "an invalid cursor",
+    failure: { gatewayCode: "INVALID_REQUEST", details: { type: "transcript_invalid_cursor" } },
+    expectedCursor: undefined,
+  },
+])(
+  "retries the filtered library on the correct page after $reason",
+  async ({ failure, expectedCursor }) => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue({
+        sessions: [meetingEntry],
+        nextCursor: null,
+      });
+    const { page, routeSearch, unmount } = mount(request, "?query=design&cursor=older");
+    try {
+      const retry = await waitForSolid(() => button(page, "Retry"));
+      retry.click();
+      await waitForSolid(() => expect(page.textContent).toContain(meetingEntry.title));
+      expect(request).toHaveBeenLastCalledWith(
+        "transcripts.list",
+        expect.objectContaining({ query: "design", cursor: expectedCursor }),
+        expect.anything(),
+      );
+      expect(new URLSearchParams(routeSearch()).get("cursor")).toBe(expectedCursor ?? null);
+    } finally {
+      unmount();
+    }
+  },
+);
+
 it("does not reformat unchanged rows on refresh and still presents changed meeting fields", async () => {
   const date = vi.spyOn(Date.prototype, "toLocaleDateString");
   const time = vi.spyOn(Date.prototype, "toLocaleTimeString");

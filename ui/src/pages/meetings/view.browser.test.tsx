@@ -47,6 +47,7 @@ beforeEach(async () => {
     onNavigate: vi.fn(),
     onOpenCaptureSettings: vi.fn(),
     onRefresh: vi.fn(),
+    onListRetry: vi.fn(),
     onReaderRetry: vi.fn(),
     onReaderTab: vi.fn(),
     onDownload: vi.fn(),

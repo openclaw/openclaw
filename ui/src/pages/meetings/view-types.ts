@@ -37,6 +37,7 @@ export type TranscriptsViewProps = {
   onNavigate: (patch: Record<string, string | null>, originRow?: HTMLAnchorElement) => void;
   onOpenCaptureSettings: () => void;
   onRefresh: () => void;
+  onListRetry: (error: unknown) => void;
   onReaderRetry: () => void;
   onReaderTab: (tab: "text" | "summary") => void;
   onDownload: (format: TranscriptsExportParams["format"]) => void;
