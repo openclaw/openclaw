@@ -8,7 +8,6 @@ import {
   resolveSubagentSpawnModelFallbacksOverride,
 } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
-import { resolveConfiguredImageModelRefs } from "./image-model-config.js";
 import {
   type ModelManifestNormalizationContext,
   type ModelRef,
@@ -79,40 +78,6 @@ export function resolveAllowedModelRefCore(
     aliasIndex: buildModelAliasIndex(params),
     getStatus: (ref) => getModelRefStatus({ ...params, ref }),
   });
-}
-
-export function resolveImageModelSelection(
-  params: { cfg: OpenClawConfig | undefined } & ModelManifestNormalizationContext,
-) {
-  const { primary, fallbacks = [] } = resolveConfiguredImageModelRefs({
-    cfg: params.cfg,
-    imageModelConfig: {
-      primary: resolveAgentModelPrimaryValue(params.cfg?.agents?.defaults?.imageModel),
-      fallbacks: resolveAgentModelFallbackValues(params.cfg?.agents?.defaults?.imageModel),
-    },
-  });
-  let defaultProvider = DEFAULT_PROVIDER;
-  if (primary?.trim()) {
-    const primaryAliasIndex = buildModelAliasIndex({
-      cfg: params.cfg ?? {},
-      defaultProvider: DEFAULT_PROVIDER,
-      manifestPlugins: params.manifestPlugins,
-    });
-    const resolvedPrimary = resolveModelRefFromString({
-      cfg: params.cfg,
-      raw: primary,
-      defaultProvider: DEFAULT_PROVIDER,
-      aliasIndex: primaryAliasIndex,
-      manifestPlugins: params.manifestPlugins,
-    });
-    defaultProvider = resolvedPrimary?.ref.provider || DEFAULT_PROVIDER;
-  }
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg ?? {},
-    defaultProvider,
-    manifestPlugins: params.manifestPlugins,
-  });
-  return { primary, fallbacks, defaultProvider, aliasIndex };
 }
 
 export function resolveFallbackModelSelection(

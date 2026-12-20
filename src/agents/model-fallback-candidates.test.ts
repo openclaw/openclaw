@@ -110,27 +110,26 @@ it("keeps same-model fallbacks for distinct saved accounts", () => {
 });
 
 describe("resolveImageFallbackCandidates", () => {
-  it.each([undefined, "ollama/moondream"])(
-    "reaches the configured image provider with model override %s",
-    async (modelOverride) => {
-      const baseUrl = "http://127.0.0.1:11434";
+  it.each([
+    ["bare primary", undefined, "qwen2.5vl:7b", []],
+    ["override of ambiguous primary", "ollama/moondream", "qwen2.5vl:7b", ["moondream"]],
+    ["fallback alias before literal model", "ollama/moondream", "quick", ["quick"]],
+    ["unused ambiguous fallback", "ollama/qwen2.5vl:7b", "moondream", ["moondream"]],
+  ] as const)(
+    "reaches the configured image provider: %s",
+    async (_name, modelOverride, fallback, otherModels) => {
       const cfg: OpenClawConfig = {
-        ...imageConfig({ primary: "moondream", fallbacks: ["qwen2.5vl:7b"] }),
+        ...imageConfig(
+          { primary: "moondream", fallbacks: [fallback] },
+          { "ollama/qwen2.5vl:7b": { alias: "quick" } },
+        ),
         models: {
           providers: {
             ollama: {
+              ...configuredModels("ollama", ["moondream", "qwen2.5vl:7b"], ["text", "image"]),
               api: "ollama",
-              baseUrl,
-              models: ["moondream", "qwen2.5vl:7b"].map((id) =>
-                makeProviderModelFixture({
-                  id,
-                  provider: "ollama",
-                  api: "ollama",
-                  baseUrl,
-                  input: ["text", "image"],
-                }),
-              ),
             },
+            other: configuredModels("other", otherModels, ["text", "image"]),
           },
         },
       };
@@ -147,7 +146,10 @@ describe("resolveImageFallbackCandidates", () => {
         result: "image description",
         provider: "ollama",
         model: "qwen2.5vl:7b",
-        attempts: [{ provider: "ollama", model: "moondream" }],
+        attempts:
+          modelOverride === "ollama/qwen2.5vl:7b"
+            ? []
+            : [{ provider: "ollama", model: "moondream" }],
       });
     },
   );
@@ -241,12 +243,18 @@ function chain(
   return resolveModelCandidateChain({ cfg, provider, model, ...options });
 }
 
-function configuredModels(provider: string, ids: string[]) {
+function configuredModels(
+  provider: string,
+  ids: readonly string[],
+  input: Array<"text" | "image"> = ["text"],
+) {
   const baseUrl = "http://127.0.0.1:9/v1";
   const api = "openai-completions" as const;
   return {
     baseUrl,
-    models: ids.map((id) => makeProviderModelFixture<typeof api>({ id, provider, api, baseUrl })),
+    models: ids.map((id) =>
+      makeProviderModelFixture<typeof api>({ id, provider, api, baseUrl, input }),
+    ),
   };
 }
 

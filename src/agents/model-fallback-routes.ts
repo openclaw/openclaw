@@ -1,12 +1,21 @@
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import {
+  resolveAgentModelFallbackValues,
+  resolveAgentModelPrimaryValue,
+} from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   allowsPluginModelNormalization,
   hasExactConfiguredProviderModel,
 } from "./configured-provider-model.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
+import {
+  findConfiguredImageModelRefs,
+  resolveConfiguredImageModelRefs,
+} from "./image-model-config.js";
 import type {
   ModelCandidate,
   ModelFallbackCandidate,
@@ -17,9 +26,9 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { type ModelManifestNormalizationContext, normalizeProviderId } from "./model-ref-shared.js";
 import { normalizeModelRef } from "./model-selection-normalize.js";
 import {
+  buildModelAliasIndex,
   resolveConfiguredModelFallbacks,
   resolveFallbackModelSelection,
-  resolveImageModelSelection,
   resolveModelAliasFromPair,
   resolveModelRefFromString,
 } from "./model-selection-resolve.js";
@@ -75,25 +84,50 @@ type ImageRouteParams = {
 } & ModelManifestNormalizationContext;
 
 function collectImageCandidates(params: ImageRouteParams, independentRetries: boolean) {
-  const { primary, fallbacks, defaultProvider, aliasIndex } = resolveImageModelSelection(params);
+  const primary = resolveAgentModelPrimaryValue(params.cfg?.agents?.defaults?.imageModel);
+  let defaultProvider = DEFAULT_PROVIDER;
+  let aliasIndex = buildModelAliasIndex({
+    cfg: params.cfg ?? {},
+    defaultProvider,
+    manifestPlugins: params.manifestPlugins,
+  });
   const { candidates, addCandidate } = createModelCandidateCollector();
 
-  const resolve = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
-    const resolved = resolveModelRefFromString({
+  const resolve = (raw: string, routeOrigin?: ModelFallbackRouteOrigin) => {
+    const selection = {
       cfg: params.cfg,
       raw,
       defaultProvider,
       aliasIndex,
       manifestPlugins: params.manifestPlugins,
-    });
+    };
+    let resolved = resolveModelRefFromString(selection);
+    if (resolved && !resolved.alias && !raw.includes("/")) {
+      const matches = findConfiguredImageModelRefs({ cfg: params.cfg, ref: raw });
+      if (matches.length > 1) {
+        resolved = null;
+      } else if (matches[0]) {
+        resolved = resolveModelRefFromString({ ...selection, raw: matches[0] });
+      }
+    }
     if (!resolved) {
-      log.warn(
-        `Unresolved image model "${sanitizeForLog(raw)}"; skipped ${routeOrigin} candidate.`,
-      );
+      if (routeOrigin) {
+        log.warn(
+          `Unresolved image model "${sanitizeForLog(raw)}"; skipped ${routeOrigin} candidate.`,
+        );
+      }
       return undefined;
     }
     return resolved.ref;
   };
+  if (primary?.trim()) {
+    defaultProvider = resolve(primary)?.provider ?? DEFAULT_PROVIDER;
+    aliasIndex = buildModelAliasIndex({
+      cfg: params.cfg ?? {},
+      defaultProvider,
+      manifestPlugins: params.manifestPlugins,
+    });
+  }
   const requested = params.modelOverride?.trim();
   const origin = requested ? "requested" : "configured-primary";
   const start = requested || primary?.trim();
@@ -101,7 +135,7 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
   if (first && !independentRetries) {
     addCandidate(first, origin, "resolved");
   }
-  for (const raw of fallbacks) {
+  for (const raw of resolveAgentModelFallbackValues(params.cfg?.agents?.defaults?.imageModel)) {
     const ref = resolve(raw, "configured-fallback");
     if (ref) {
       addCandidate(ref, "configured-fallback", "resolved");
@@ -122,9 +156,13 @@ export function configuredImageRoutes(cfg: OpenClawConfig) {
     if (!model) {
       return undefined;
     }
+    const imageModel = resolveConfiguredImageModelRefs({
+      cfg,
+      imageModelConfig: typeof model === "string" ? { primary: model } : model,
+    });
     const effective = {
       ...cfg,
-      agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel: model } },
+      agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel } },
     };
     return collectImageCandidates({ cfg: effective }, true);
   });
