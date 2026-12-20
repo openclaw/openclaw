@@ -4,9 +4,13 @@ import android.graphics.Rect
 import android.text.InputType
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +26,7 @@ import org.robolectric.shadows.ShadowAccessibilityNodeInfo
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [SnapshotNodeShadow::class])
+@OptIn(ExperimentalCoroutinesApi::class)
 class AccessibilitySnapshotterTest {
   @Test
   fun observableServiceInstanceTracksTheLiveInstance() {
@@ -57,6 +62,7 @@ class AccessibilitySnapshotterTest {
     val result = AccessibilityTreeNormalizer.normalize(root)
 
     assertEquals(MAX_NODES, result.nodes.size)
+    assertFalse(result.isComplete)
     assertEquals("n0", result.nodes.first().ref)
     assertEquals("n${MAX_NODES - 1}", result.nodes.last().ref)
     assertTrue(root.snapshotShadow.recycled)
@@ -77,7 +83,50 @@ class AccessibilitySnapshotterTest {
     val result = AccessibilityTreeNormalizer.normalize(root)
 
     assertEquals(MAX_DEPTH + 1, result.nodes.size)
+    assertFalse(result.isComplete)
     result.retainedNodes.values.forEach { it.snapshotShadow.recycle() }
+  }
+
+  @Test
+  fun normalizerMarksTruncatedTextAsIncomplete() {
+    val result = AccessibilityTreeNormalizer.normalize(snapshotNode(text = "x".repeat(MAX_TEXT_PER_NODE + 1)))
+
+    assertFalse(result.isComplete)
+    result.retainedNodes.values.forEach { it.snapshotShadow.recycle() }
+  }
+
+  @Test
+  fun normalizerMarksTruncatedStateDescriptionAsIncomplete() {
+    val node = snapshotNode().apply { stateDescription = "x".repeat(MAX_TEXT_PER_NODE + 1) }
+
+    val result = AccessibilityTreeNormalizer.normalize(node)
+
+    assertFalse(result.isComplete)
+  }
+
+  @Test
+  fun normalizerRedactsSecureNodeStateDescription() {
+    val secure =
+      snapshotNode(password = true).apply {
+        isEditable = true
+        stateDescription = "PIN entered"
+      }
+
+    val result = AccessibilityTreeNormalizer.normalize(secure)
+
+    assertEquals("[redacted]", result.nodes.single().stateDescription)
+  }
+
+  @Test
+  fun normalizerMarksNodesOutsideTheWindowAsNotVisible() {
+    val inside = snapshotNode(text = "Continue", boundsInScreen = Rect(10, 10, 60, 60))
+    val offscreen = snapshotNode(text = "delegate", boundsInScreen = Rect(200, 200, 260, 260))
+    val root = snapshotNode(boundsInScreen = Rect(0, 0, 100, 100), children = listOf(inside, offscreen))
+
+    val result = AccessibilityTreeNormalizer.normalize(root)
+
+    assertTrue(result.nodes.single { it.text == "Continue" }.visible)
+    assertFalse(result.nodes.single { it.text == "delegate" }.visible)
   }
 
   @Test
@@ -129,6 +178,7 @@ class AccessibilitySnapshotterTest {
       packageName = "example.one",
       uiEpoch = 11,
       connectionGeneration = 21,
+      contentDigest = "digest-1",
       values = mapOf("n0" to "first"),
     )
 
@@ -141,12 +191,14 @@ class AccessibilitySnapshotterTest {
       packageName = "example.two",
       uiEpoch = 12,
       connectionGeneration = 22,
+      contentDigest = "digest-2",
       values = emptyMap(),
     )
     assertEquals(listOf("first"), released)
     assertEquals("example.two", store.packageName)
     assertEquals(12L, store.uiEpoch)
     assertEquals(22L, store.connectionGeneration)
+    assertEquals("digest-2", store.contentDigest)
   }
 
   @Test
@@ -207,6 +259,7 @@ class AccessibilitySnapshotterTest {
 
     assertEquals(MAX_NODES, result.nodes.size)
     assertEquals(MAX_VISITED_NODES - 1, root.snapshotShadow.childRequests)
+    assertFalse(result.isComplete)
     result.retainedNodes.values.forEach { it.snapshotShadow.recycle() }
     assertTrue(root.snapshotShadow.recycled)
     assertTrue(children.take(MAX_VISITED_NODES - 1).all { it.snapshotShadow.recycled })
@@ -246,10 +299,13 @@ class AccessibilitySnapshotterTest {
   fun coordinateGestureIsStaleAfterUiEpochAdvances() =
     runTest {
       val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var visibleText = "Continue"
       val executor =
         AccessibilityActionExecutor(
           connectionProvider = { testConnection(service) },
-          captureSnapshot = { fakeCapture("epoch-snapshot", "example.package") },
+          captureSnapshot = {
+            visibleCapture("epoch-snapshot", "example.package", listOf(visibleNode(text = visibleText)))
+          },
           foregroundPackageProvider = { "example.package" },
         )
       val observed = executor.observe()
@@ -264,10 +320,239 @@ class AccessibilitySnapshotterTest {
       sendAccessibilityEvent(service, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)
       sendAccessibilityEvent(service, AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
       assertEquals(capturedEpoch + 6, OpenClawAccessibilityService.uiEpoch)
+      visibleText = "Cancel"
       val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
 
       assertEquals(ActionOutcomeCode.TargetStale, result.code)
       assertEquals("UI changed since observe; re-observe before coordinate actions", result.message)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureStaysValidWhenUiEpochAdvancesWithoutVisibleChange() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      val serviceShadow = shadowOf(service).apply { setCanDispatchGestures(true) }
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { visibleCapture("unchanged-snapshot", "example.package", listOf(visibleNode())) },
+          foregroundPackageProvider = { "example.package" },
+        )
+      val observed = executor.observe()
+      val capturedEpoch = OpenClawAccessibilityService.uiEpoch
+
+      sendAccessibilityEvent(service, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+      assertEquals(capturedEpoch + 1, OpenClawAccessibilityService.uiEpoch)
+
+      val resultDeferred = async { executor.act(observed.id, MobileUiAction.Tap(10, 20)) }
+      runCurrent()
+      assertEquals(1, serviceShadow.gesturesDispatched.size)
+      serviceShadow
+        .gesturesDispatched
+        .single()
+        .callback()
+        .onCompleted(null)
+
+      val result = resultDeferred.await()
+      assertEquals(ActionOutcomeCode.Completed, result.code)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureStaysValidWhenOnlyOffscreenDelegateNodesChange() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var uiEpoch = 600L
+      var delegateCount = 1
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = {
+            visibleCapture(
+              "delegate-churn-snapshot",
+              "example.package",
+              listOf(
+                visibleNode(),
+                visibleNode(
+                  ref = "n1",
+                  text = "delegate-$delegateCount",
+                  bounds = Rect(200, 200, 260, 260),
+                  visible = false,
+                ),
+              ),
+            )
+          },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+      uiEpoch += 1
+      delegateCount += 1
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertNotEquals(ActionOutcomeCode.TargetStale, result.code)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureIsStaleWhenVisibleContentChanges() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      val serviceShadow = shadowOf(service).apply { setCanDispatchGestures(true) }
+      var visibleText = "Continue"
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { visibleCapture("changed-snapshot", "example.package", listOf(visibleNode(text = visibleText))) },
+          foregroundPackageProvider = { "example.package" },
+        )
+      val observed = executor.observe()
+      val capturedEpoch = OpenClawAccessibilityService.uiEpoch
+
+      sendAccessibilityEvent(service, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+      assertEquals(capturedEpoch + 1, OpenClawAccessibilityService.uiEpoch)
+      visibleText = "Cancel"
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertEquals(ActionOutcomeCode.TargetStale, result.code)
+      assertEquals("UI changed since observe; re-observe before coordinate actions", result.message)
+      assertTrue(serviceShadow.gesturesDispatched.isEmpty())
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureFailsClosedWhenObservedSnapshotIsIncomplete() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      val serviceShadow = shadowOf(service).apply { setCanDispatchGestures(true) }
+      var uiEpoch = 900L
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = {
+            visibleCapture(
+              "truncated-snapshot",
+              "example.package",
+              listOf(visibleNode()),
+              isComplete = false,
+            )
+          },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+      uiEpoch += 1
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertEquals(ActionOutcomeCode.TargetStale, result.code)
+      assertEquals("UI changed since observe; re-observe before coordinate actions", result.message)
+      assertTrue(serviceShadow.gesturesDispatched.isEmpty())
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun coordinateGestureIsStaleWhenVisibleBoundsMove() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      var uiEpoch = 800L
+      var bounds = Rect(0, 0, 100, 100)
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { visibleCapture("moved-snapshot", "example.package", listOf(visibleNode(bounds = bounds))) },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+      uiEpoch += 1
+      bounds = Rect(0, 0, 100, 200)
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(10, 20))
+
+      assertEquals(ActionOutcomeCode.TargetStale, result.code)
+      executor.close()
+      service.onDestroy()
+    }
+
+  @Test
+  fun normalizerCapturesCheckedStateAndStateDescription() {
+    val checked = checkboxCapture(checked = true, stateDescription = "Checked")
+    val checkbox = checked.snapshot.nodes.single { it.role == "checkbox" }
+
+    assertEquals(true, checkbox.checked)
+    assertEquals("Checked", checkbox.stateDescription)
+    val unchecked = checkboxCapture(checked = false).snapshot.nodes.single { it.role == "checkbox" }
+    assertEquals(false, unchecked.checked)
+  }
+
+  @Test
+  fun visibleContentDigestIgnoresInvisibleNodes() {
+    val visible = visibleNode()
+    val offscreenBase = visibleNode(ref = "n1", text = "delegate", bounds = Rect(200, 200, 260, 260), visible = false)
+
+    val first = visibleCapture("first", "example.package", listOf(visible, offscreenBase.copy(text = "delegate-1"))).snapshot
+    val second = visibleCapture("second", "example.package", listOf(visible, offscreenBase.copy(text = "delegate-2"))).snapshot
+
+    assertEquals(first.visibleContentDigest(), second.visibleContentDigest())
+  }
+
+  @Test
+  fun visibleContentDigestChangesWhenOnlyCheckedStateChanges() {
+    val unchecked = checkboxCapture(checked = false).snapshot
+    val checked = checkboxCapture(checked = true).snapshot
+
+    // Label, bounds, flags and actions are identical; only the toggle state differs.
+    assertNotEquals(unchecked.visibleContentDigest(), checked.visibleContentDigest())
+
+    val announcedUnchecked = checkboxCapture(checked = false, stateDescription = "Not checked").snapshot
+    assertNotEquals(unchecked.visibleContentDigest(), announcedUnchecked.visibleContentDigest())
+  }
+
+  @Test
+  fun coordinateGestureToleratesEventJitterButRejectsCheckedOnlyChange() =
+    runTest {
+      val service = Robolectric.buildService(OpenClawAccessibilityService::class.java).create().get()
+      val serviceShadow = shadowOf(service).apply { setCanDispatchGestures(true) }
+      var uiEpoch = 800L
+      var checked = false
+      val executor =
+        AccessibilityActionExecutor(
+          connectionProvider = { testConnection(service) },
+          captureSnapshot = { checkboxCapture(checked = checked) },
+          foregroundPackageProvider = { "example.package" },
+          uiEpochProvider = { uiEpoch },
+        )
+      val observed = executor.observe()
+
+      // A redundant content-change event must not invalidate identical visible content.
+      uiEpoch += 1
+      val jitter = async { executor.act(observed.id, MobileUiAction.Tap(20, 20)) }
+      runCurrent()
+      serviceShadow
+        .gesturesDispatched
+        .single()
+        .callback()
+        .onCompleted(null)
+      assertEquals(ActionOutcomeCode.Completed, jitter.await().code)
+
+      // Flipping the checkbox alone must invalidate the stale coordinates.
+      checked = true
+      uiEpoch += 1
+
+      val result = executor.act(observed.id, MobileUiAction.Tap(20, 20))
+
+      assertEquals(ActionOutcomeCode.TargetStale, result.code)
+      assertEquals("UI changed since observe; re-observe before coordinate actions", result.message)
+      assertEquals(1, serviceShadow.gesturesDispatched.size)
       executor.close()
       service.onDestroy()
     }
@@ -470,6 +755,49 @@ private fun fakeCapture(
         nodes = emptyList(),
       ),
     nodesByRef = nodesByRef,
+    isComplete = true,
+  )
+
+private fun visibleCapture(
+  id: String,
+  packageName: String?,
+  nodes: List<MobileUiNode>,
+  isComplete: Boolean = true,
+): AccessibilitySnapshotCapture =
+  AccessibilitySnapshotCapture(
+    snapshot =
+      MobileUiSnapshot(
+        id = id,
+        capturedAtMs = 0,
+        packageName = packageName,
+        windowTitle = null,
+        nodes = nodes,
+      ),
+    nodesByRef = emptyMap(),
+    isComplete = isComplete,
+  )
+
+private fun visibleNode(
+  ref: String = "n0",
+  text: String? = "Continue",
+  bounds: Rect = Rect(0, 0, 100, 100),
+  visible: Boolean = true,
+): MobileUiNode =
+  MobileUiNode(
+    ref = ref,
+    parentRef = null,
+    role = "button",
+    text = text,
+    contentDescription = null,
+    viewId = null,
+    boundsInScreen = bounds,
+    clickable = true,
+    editable = false,
+    scrollable = false,
+    enabled = true,
+    focused = false,
+    visible = visible,
+    actions = listOf("activate"),
   )
 
 @Suppress("DEPRECATION")
@@ -483,6 +811,34 @@ private fun sendAccessibilityEvent(
   } finally {
     event.recycle()
   }
+}
+
+@Suppress("DEPRECATION")
+private fun checkboxCapture(
+  checked: Boolean,
+  stateDescription: String? = null,
+): AccessibilitySnapshotCapture {
+  val checkbox =
+    snapshotNode(text = "Enable", boundsInScreen = Rect(10, 10, 90, 90)).apply {
+      className = "android.widget.CheckBox"
+      isCheckable = true
+      isChecked = checked
+      this.stateDescription = stateDescription
+    }
+  val root = snapshotNode(boundsInScreen = Rect(0, 0, 100, 100), children = listOf(checkbox))
+  val normalized = AccessibilityTreeNormalizer.normalize(root)
+  return AccessibilitySnapshotCapture(
+    snapshot =
+      MobileUiSnapshot(
+        id = "checkbox-snapshot",
+        capturedAtMs = 0,
+        packageName = "example.package",
+        windowTitle = null,
+        nodes = normalized.nodes,
+      ),
+    nodesByRef = normalized.retainedNodes,
+    isComplete = normalized.isComplete,
+  )
 }
 
 private fun snapshotNode(
@@ -501,6 +857,7 @@ private fun snapshotNode(
     setBoundsInScreen(boundsInScreen)
     isPassword = password
     isEnabled = true
+    isVisibleToUser = true
     snapshotShadow.children = children
   }
 
