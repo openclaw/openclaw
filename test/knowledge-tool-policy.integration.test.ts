@@ -526,6 +526,27 @@ it("rejects invalid relative evidence without poisoning an earlier save", async 
   expect((await f.detail(before[0].id)).occurredAt).toBe(item.occurred_at);
 });
 
+it("rejects a conflicting calendar date even when the relative date differs from the note day", async () => {
+  const quote = "I remembered yesterday that the courier arrived on 2026-11-07.";
+  const { f, submit, check, note } = await openDailyImport(quote);
+  const item = { kind: "event", text: "The courier arrived." };
+  await expect(
+    submit([
+      {
+        ...item,
+        occurred_at: "2026-11-08",
+        sourceRelativeDates: { occurred_at: { quote, expression: "yesterday" } },
+      },
+    ]),
+  ).rejects.toThrow("Invalid relative-date evidence");
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
+  expect((await f.tool(progress, check)).completed).toEqual([]);
+  expect(await submit([{ ...item, occurred_at: "2026-11-07" }])).toMatchObject({
+    completed: [note],
+    saved: 1,
+  });
+});
+
 it.each([
   "I remembered today that the courier arrived on 2026-11-08.",
   "2026-11-09: I remembered today that the courier arrived on 2026-11-08.",
