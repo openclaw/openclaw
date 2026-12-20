@@ -268,6 +268,8 @@ export const startSubagentAnnounceCleanupFlow = (
   let latestDeliveryError = getDeliveryLastError(entry);
   let committedDeliveryOwner: SubagentRunRecord | undefined;
   let waitForRequesterDelivery: (() => Promise<void> | undefined) | undefined;
+  let childCleanupPending = false;
+  let childCleanupFailure: { error: unknown } | undefined;
   const finalizeAnnounceCleanup = async (announceOutcome: SubagentAnnounceFlowOutcome) => {
     assertPersistenceCurrent();
     if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
@@ -360,31 +362,15 @@ export const startSubagentAnnounceCleanupFlow = (
       );
     },
     isCompletionOwnedByRequesterYield: requesterOwnsCompletion,
-    onBeforeDeleteChildSession:
+    deleteChildSession:
       cleanup === "delete"
         ? async () => {
-            if (!announcementSessionEffectsAllowed()) {
-              return false;
+            try {
+              childCleanupPending = !(await cleanupChildSession());
+            } catch (error) {
+              childCleanupFailure = { error };
+              throw error;
             }
-            await commit((draft) => {
-              if (isSubagentDeliveryClosed(draft)) {
-                return false;
-              }
-              if (
-                draft.completion?.required === true &&
-                draft.delivery?.status !== "delivered" &&
-                draft.delivery?.status !== "failed" &&
-                draft.delivery?.status !== "discarded" &&
-                draft.delivery?.status !== "not_required"
-              ) {
-                const delivery = ensureDeliveryState(draft);
-                delivery.createdAt ??= Date.now();
-                delivery.payload = loadPendingFinalDeliveryPayload(draft);
-              }
-              draft.deleteCleanupDispatchedAt ??= Date.now();
-              return undefined;
-            });
-            return announcementSessionEffectsAllowed();
           }
         : undefined,
     onDeliveryResult: async (observedDelivery) => {
@@ -518,7 +504,7 @@ export const startSubagentAnnounceCleanupFlow = (
           : deliver();
       });
     } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
+      if (childCleanupFailure?.error === error || hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;
       }
       defaultRuntime.log(
@@ -529,6 +515,9 @@ export const startSubagentAnnounceCleanupFlow = (
       if (controllerInput && !controllerInput.custody.rpcAdopted) {
         retireSessionControllerInput(controllerInput);
       }
+    }
+    if (childCleanupPending) {
+      return;
     }
     assertPersistenceCurrent();
     await finalizeAnnounceCleanup(announceOutcome);

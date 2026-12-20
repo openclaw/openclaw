@@ -27,6 +27,7 @@ import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup
 import { completeSubagentRunAttempt } from "./subagent-registry-lifecycle-completion.js";
 import type {
   CleanupBookkeepingParams,
+  CompletedSubagentChildDeletion,
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
   SubagentCleanupResume,
@@ -90,6 +91,7 @@ const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   entry.execution.suppressSessionEffects !== true;
 
 export class SubagentLifecycleController {
+  readonly completedChildDeletions = new Map<object, CompletedSubagentChildDeletion>();
   readonly scheduledResumeTimers = new Map<object, SubagentCleanupResume>();
   readonly cleanupFailureCounts = new WeakMap<object, number>();
   readonly activeRequesterSettleWakes = new Map<string, RequesterSettleWakeEvaluation>();
@@ -151,6 +153,7 @@ export class SubagentLifecycleController {
         continue;
       }
       this.runtimeRuns.delete(identity);
+      this.completedChildDeletions.delete(identity);
       this.options.resumedRuns.delete(identity);
       this.restoredRequesterSettleWakeRuns.delete(identity);
       for (const [scope, waiting] of this.waitingRequesterSettleWakes) {
@@ -318,6 +321,7 @@ export class SubagentLifecycleController {
     this.restoredRequesterSettleWakeRuns.clear();
     this.cleanupReservations.clear();
     this.runtimeRuns.clear();
+    this.completedChildDeletions.clear();
     this.stopRuntimePruning?.();
     this.stopRuntimePruning = undefined;
   };

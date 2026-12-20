@@ -1967,20 +1967,26 @@ describe("subagent registry lifecycle hardening", () => {
   ])(
     "persists a required completion before delete cleanup for $name delivery",
     async ({ beforeDelete, persisted }) => {
-      const entry = createRunEntry({ cleanup: "delete", expectsCompletionMessage: true });
+      const entry = createRunEntry({
+        cleanup: "delete",
+        expectsCompletionMessage: true,
+        childSessionIdentity: { ...childSessionIdentity },
+      });
       const runs = new Map([[entry.runId, entry]]);
       const persistedSnapshots: SubagentRunRecord[] = [];
       const announceRelease = createDeferredCore<AnnounceFlowOutcome>();
-      const deleteHandoff = createDeferredCore<boolean | undefined>();
-      const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
-        async (announceParams) => {
+      const deleteHandoff = createDeferredCore();
+      const runSubagentAnnounceFlow = vi.fn(
+        async (
+          announceParams: Parameters<LifecycleControllerParams["runSubagentAnnounceFlow"]>[0],
+        ) => {
           if (beforeDelete) {
             await mutateLifecycleRun(entry, (draft) => {
               draft.delivery = { ...draft.delivery, ...beforeDelete };
             });
           }
           try {
-            deleteHandoff.resolve(await announceParams.onBeforeDeleteChildSession?.());
+            deleteHandoff.resolve(await announceParams.deleteChildSession?.());
           } catch (error) {
             deleteHandoff.reject(error);
             throw error;
@@ -2006,7 +2012,10 @@ describe("subagent registry lifecycle hardening", () => {
           triggerCleanup: true,
           terminalReply: { disposition: "visible", text: "final completion reply" },
         });
-        expect(await deleteHandoff.promise).toBe(true);
+        await deleteHandoff.promise;
+        expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
+          expect.objectContaining({ method: "sessions.delete" }),
+        );
         expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeTypeOf("number");
         expect(
           markSubagentRunPausedAfterYield({
@@ -2049,19 +2058,25 @@ describe("subagent registry lifecycle hardening", () => {
   it("does not hand off delete cleanup when the replay payload cannot be persisted", async ({
     signal,
   }) => {
-    const entry = createRunEntry({ cleanup: "delete", expectsCompletionMessage: true });
+    const entry = createRunEntry({
+      cleanup: "delete",
+      expectsCompletionMessage: true,
+      childSessionIdentity: { ...childSessionIdentity },
+    });
     const runs = new Map([[entry.runId, entry]]);
     const beforeWrite = vi.fn();
     const attemptDelete = createDeferredCore();
-    const deleteResult = createDeferredCore<boolean | undefined>();
+    const deleteResult = createDeferredCore();
     const announceEntered = createDeferredCore();
     const announceRelease = createDeferredCore<AnnounceFlowOutcome>();
-    const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
-      async (announceParams) => {
+    const runSubagentAnnounceFlow = vi.fn(
+      async (
+        announceParams: Parameters<LifecycleControllerParams["runSubagentAnnounceFlow"]>[0],
+      ) => {
         announceEntered.resolve();
         await attemptDelete.promise;
         try {
-          deleteResult.resolve(await announceParams.onBeforeDeleteChildSession?.());
+          deleteResult.resolve(await announceParams.deleteChildSession?.());
         } catch (error) {
           deleteResult.reject(error);
         }
@@ -2093,6 +2108,9 @@ describe("subagent registry lifecycle hardening", () => {
       });
       attemptDelete.resolve();
       await rejectedWrite;
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "sessions.delete" }),
+      );
       expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeUndefined();
       expect(readLifecycleRun(entry).delivery?.payload).toBeUndefined();
     } finally {

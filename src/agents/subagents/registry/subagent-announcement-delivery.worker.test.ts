@@ -3,6 +3,7 @@ import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { GatewayClientRequestTimeoutError } from "../../../../packages/gateway-client/src/request-error.js";
 import { withinTest, withTestTimeout } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
@@ -922,7 +923,80 @@ it.each([false, true])(
   },
 );
 
-it.each(["retired", "reassigned"] as const)(
+it("retries native announcement cleanup after hosted deletion preparation times out", async () => {
+  vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
+  const run = await registerCompletion("announcement-delete-preparation", { cleanup: "delete" });
+  const failedPreparation = createDeferred();
+  const retryPreparation = createDeferred();
+  const releaseRetry = createDeferred();
+  const bind = lifecycleDispatch.bindGatewayLifecycleRequest;
+  const gateway = fixture.gateway.getMockImplementation()!;
+  fixture.gateway.mockImplementation(async (request) => {
+    if (request.method !== "sessions.delete") {
+      return gateway(request);
+    }
+    await request.prepareDispatchCurrent?.();
+    request.assertDispatchCurrent?.();
+    await removeSubagentSessionEntry({
+      stateDir: fixture.stateDir,
+      sessionKey: run.childSessionKey,
+      agentId: "main",
+    });
+    return {};
+  });
+  let preparations = 0;
+  using binding = vi.spyOn(lifecycleDispatch, "bindGatewayLifecycleRequest");
+  binding.mockImplementation((...args) => {
+    const call = bind(...args);
+    return <T>(request: Parameters<typeof call>[0]) =>
+      call<T>({
+        ...request,
+        prepareDispatchCurrent:
+          request.method === "sessions.delete"
+            ? async () => {
+                await request.prepareDispatchCurrent?.();
+                if (++preparations === 1) {
+                  failedPreparation.resolve();
+                  throw new GatewayClientRequestTimeoutError({
+                    method: request.method,
+                    timeoutMs: request.timeoutMs ?? 10_000,
+                    requestSent: false,
+                  });
+                }
+                retryPreparation.resolve();
+                await releaseRetry.promise;
+              }
+            : request.prepareDispatchCurrent,
+      });
+  });
+  fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
+  try {
+    completeRegistered(run);
+    await withTestTimeout(failedPreparation.promise, 10_000, "deletion preparation did not fail");
+    await withTestTimeout(retryPreparation.promise, 10_000, "deletion cleanup was not retried");
+    expect(currentRun(run.runId)).toMatchObject({
+      delivery: { status: "delivered" },
+    });
+    expect(currentRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
+    expect(turns.start).toHaveBeenCalledOnce();
+    expect(
+      fixture.gateway.mock.calls.filter(([request]) => request.method === "sessions.delete"),
+    ).toHaveLength(0);
+    releaseRetry.resolve();
+    await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), { timeout: 10_000 });
+    await fixture.settle();
+    expect(fixture.announce).toHaveBeenCalledOnce();
+    expect(turns.start).toHaveBeenCalledOnce();
+    expect(
+      fixture.gateway.mock.calls.filter(([request]) => request.method === "sessions.delete"),
+    ).toHaveLength(1);
+  } finally {
+    releaseRetry.resolve();
+    await fixture.settle();
+  }
+});
+
+it.each(["retired", "reassigned", "store changed"] as const)(
   "suppresses retained-child cleanup when its bare-key owner is %s",
   async (mode) => {
     const previousConfig = getRuntimeConfig();
@@ -975,12 +1049,20 @@ it.each(["retired", "reassigned"] as const)(
       });
       setRuntimeConfigSnapshot({
         ...activeConfig,
+        ...(mode === "store changed"
+          ? {
+              session: {
+                ...activeConfig.session,
+                store: path.join(fixture.stateDir, "other", "sessions.json"),
+              },
+            }
+          : {}),
         agents: {
           ...activeConfig.agents,
           entries: mode === "retired" ? { other: {} } : { main: {}, other: {} },
           defaults: {
             ...activeConfig.agents?.defaults,
-            sessionStore: { agentId: mode === "retired" ? "main" : "other" },
+            sessionStore: { agentId: mode === "reassigned" ? "other" : "main" },
           },
         },
       });
@@ -988,7 +1070,7 @@ it.each(["retired", "reassigned"] as const)(
         childSessionKey,
         "main",
       );
-      expect(refusedLookup.agentId).toBeUndefined();
+      expect(refusedLookup.agentId).toBe(mode === "store changed" ? "main" : undefined);
       expect(refusedLookup.entry).toBeUndefined();
       let suppressed = false;
       stopObserving = subscribeSubagentRunChanges("persistence", () => {

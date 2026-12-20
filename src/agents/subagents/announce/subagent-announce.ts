@@ -134,7 +134,7 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   onAccepted?: () => void;
   onExecutionStarted?: () => void;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void | Promise<void>;
-  onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
+  deleteChildSession?: () => Promise<void>;
   resolveGatewayContext?: import("../../../gateway/server-methods/types.js").GatewayContextResolver;
   endedReason?: SubagentRunRecord["endedReason"];
 };
@@ -586,21 +586,23 @@ async function runSubagentAnnounceFlowBound(
     if (
       shouldDeleteChildSession &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed() &&
-      ((await params.onBeforeDeleteChildSession?.()) ?? true) &&
       childSessionEffectsAllowed()
     ) {
-      await deleteSubagentSessionForCleanup({
-        callGateway: callSubagentLifecycleGateway,
-        gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
-        prepareCurrent: prepareChildSessionEffects,
-        isCurrent: childSessionEffectsAllowed,
-        childSessionKey: params.childSessionKey,
-        childAgentId: params.childAgentId,
-        spawnMode: params.spawnMode,
-        expectedSessionId: params.childSessionIdentity?.sessionId,
-        expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
-      });
+      if (params.deleteChildSession) {
+        await params.deleteChildSession();
+      } else {
+        await deleteSubagentSessionForCleanup({
+          callGateway: callSubagentLifecycleGateway,
+          gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
+          prepareCurrent: prepareChildSessionEffects,
+          isCurrent: childSessionEffectsAllowed,
+          childSessionKey: params.childSessionKey,
+          childAgentId: params.childAgentId,
+          spawnMode: params.spawnMode,
+          expectedSessionId: params.childSessionIdentity?.sessionId,
+          expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
+        });
+      }
     }
   }
   return obligation.outcome;

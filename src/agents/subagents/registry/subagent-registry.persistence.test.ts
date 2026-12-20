@@ -332,19 +332,24 @@ describe("subagent registry persistence", () => {
     } finally {
       clock.mockRestore();
     }
-    expect(callGateway).toHaveBeenCalledExactlyOnceWith({
-      method: "sessions.delete",
-      params: {
-        key: run.childSessionKey,
-        agentId: "worker",
-        deleteTranscript: true,
-        emitLifecycleHooks: false,
-        expectedSessionId: "session-swarm-restart",
-        expectedLifecycleRevision: "revision-swarm-restart",
-      },
-      timeoutMs: 10_000,
-      assertDispatchCurrent: expect.any(Function),
-    });
+    expect(callGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "sessions.delete",
+        params: {
+          key: run.childSessionKey,
+          agentId: "worker",
+          deleteTranscript: true,
+          emitLifecycleHooks: false,
+          expectedSessionId: "session-swarm-restart",
+          expectedLifecycleRevision: "revision-swarm-restart",
+        },
+        timeoutMs: expect.any(Number),
+        assertDispatchCurrent: expect.any(Function),
+      }),
+    );
+    const budget = vi.mocked(callGateway).mock.calls[0]?.[0].timeoutMs;
+    expect(budget).toBeGreaterThan(0);
+    expect(budget).toBeLessThanOrEqual(10_000);
     expect(readPersistedRun(run.runId)).toBeUndefined();
   });
 
@@ -390,19 +395,24 @@ describe("subagent registry persistence", () => {
     await vi.waitFor(() => expect(readPersistedRun(run.runId)).toBeUndefined(), {
       timeout: 5_000,
     });
-    expect(callGateway).toHaveBeenCalledWith({
-      method: "sessions.delete",
-      params: {
-        key: run.childSessionKey,
-        agentId: "main",
-        deleteTranscript: true,
-        emitLifecycleHooks: false,
-        expectedSessionId: "interrupted-archive-session",
-        expectedLifecycleRevision: "interrupted-archive-revision",
-      },
-      timeoutMs: 10_000,
-      assertDispatchCurrent: expect.any(Function),
-    });
+    expect(callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.delete",
+        params: {
+          key: run.childSessionKey,
+          agentId: "main",
+          deleteTranscript: true,
+          emitLifecycleHooks: false,
+          expectedSessionId: "interrupted-archive-session",
+          expectedLifecycleRevision: "interrupted-archive-revision",
+        },
+        timeoutMs: expect.any(Number),
+        assertDispatchCurrent: expect.any(Function),
+      }),
+    );
+    const budget = vi.mocked(callGateway).mock.calls[0]?.[0].timeoutMs;
+    expect(budget).toBeGreaterThan(0);
+    expect(budget).toBeLessThanOrEqual(10_000);
     expect(announceSpy).not.toHaveBeenCalled();
   });
 

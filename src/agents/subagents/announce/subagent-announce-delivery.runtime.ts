@@ -13,6 +13,7 @@ import {
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoreInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
+import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -34,6 +35,7 @@ type RequesterSessionEntryResult = {
   agentId?: string;
   storePath?: string;
   physicalStorePath?: string;
+  source?: CapturedSessionEntryReadSource;
 };
 
 export function hasUsableSessionEntry(entry: unknown): entry is Record<string, unknown> {
@@ -133,6 +135,7 @@ export async function loadRequesterSessionEntry(
             ...resolved,
             storePath,
             physicalStorePath: owner.scope?.storePath,
+            source: owner.source,
             entry: read.value,
           };
         },

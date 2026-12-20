@@ -1,3 +1,4 @@
+import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -6,6 +7,7 @@ import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
+import { ensureDeliveryState, loadPendingFinalDeliveryPayload } from "./subagent-delivery-state.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
@@ -125,13 +127,21 @@ export function createSubagentChildSessionCleanup(
       const currentSession = await loadRequesterSessionEntry(entry.childSessionKey, childAgentId);
       if (await prepareChildSessionEffects()) {
         const sameAgent = currentSession.agentId === childAgentId;
+        const completedDeletion = context.completedChildDeletions.get(runtimeKey);
         if (
           sameAgent &&
-          currentSession.physicalStorePath &&
+          completedDeletion &&
+          currentSession.source &&
           !currentSession.entry &&
-          entry.deleteCleanupDispatchedAt !== undefined
+          completedDeletion.sessionIdentity.sessionId === entry.childSessionIdentity?.sessionId &&
+          completedDeletion.sessionIdentity.lifecycleRevision ===
+            entry.childSessionIdentity?.lifecycleRevision &&
+          completedDeletion.source.agentId === currentSession.source.agentId &&
+          completedDeletion.source.databaseIdentity === currentSession.source.databaseIdentity &&
+          completedDeletion.source.databaseBirthtime === currentSession.source.databaseBirthtime
         ) {
-          // Deletion may finish before its registry bookkeeping is retried.
+          // Only this process's successful deletion can confirm absence after bookkeeping retries.
+          assertCapturedSessionEntryReadSource(currentSession.source);
           return true;
         }
         const childAuthority = resolveSubagentChildAuthority(
@@ -163,6 +173,17 @@ export function createSubagentChildSessionCleanup(
           }
           let insertedMarker: number | undefined;
           await commit((draft) => {
+            if (
+              draft.completion?.required === true &&
+              draft.delivery?.status !== "delivered" &&
+              draft.delivery?.status !== "failed" &&
+              draft.delivery?.status !== "discarded" &&
+              draft.delivery?.status !== "not_required"
+            ) {
+              const delivery = ensureDeliveryState(draft);
+              delivery.createdAt ??= Date.now();
+              delivery.payload = loadPendingFinalDeliveryPayload(draft);
+            }
             if (draft.deleteCleanupDispatchedAt === undefined) {
               insertedMarker = Date.now();
               draft.deleteCleanupDispatchedAt = insertedMarker;
@@ -209,6 +230,11 @@ export function createSubagentChildSessionCleanup(
           }
           if (sessionCleanup === "changed") {
             await suppressChildSessionEffects();
+          } else if (currentSession.source) {
+            context.completedChildDeletions.set(runtimeKey, {
+              source: currentSession.source,
+              sessionIdentity: childAuthority.sessionIdentity,
+            });
           }
         }
       }

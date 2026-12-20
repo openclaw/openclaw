@@ -1,4 +1,5 @@
 import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
+import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -87,7 +88,13 @@ export type SubagentCleanupResume = {
   historyGeneration?: number;
 };
 
+export type CompletedSubagentChildDeletion = {
+  source: CapturedSessionEntryReadSource;
+  sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+};
+
 export interface SubagentLifecycleCleanupContext extends SubagentLifecycleCommonContext {
+  readonly completedChildDeletions: Map<object, CompletedSubagentChildDeletion>;
   readonly scheduledResumeTimers: Map<object, SubagentCleanupResume>;
   readonly cleanupFailureCounts: WeakMap<object, number>;
   readonly cleanupReservations: Set<object>;
