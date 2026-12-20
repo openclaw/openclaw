@@ -33,6 +33,7 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import type { LegacyWorkerPromptRepair } from "./legacy-worker-prompt.js";
 import {
   hashSessionArchiveBytes,
   trackSqliteArchiveTemporaryFile,
@@ -100,7 +101,7 @@ function* readTranscriptArchiveRows(
     database.db,
     db
       .selectFrom("transcript_events")
-      .select(transcriptEventJsonSql(database.db).as("event_json"))
+      .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc"),
   );
@@ -579,6 +580,45 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         { type: "published", results } satisfies TranscriptArchivePublishWorkerMessage,
         [],
       );
+      port.close();
+    } else if (operation === "legacy-worker-prompts") {
+      const { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } =
+        await import("../../infra/node-sqlite.js");
+      const { legacyWorkerPromptPlan } = await import("./legacy-worker-prompt.js");
+      const { appendSqliteTranscriptSnapshotDigestRow, createEmptySqliteTranscriptSnapshotDigest } =
+        await import("./session-accessor.sqlite-read.js");
+      const data = workerData as Extract<
+        SqliteArchiveOneShotWorkerData,
+        { operation: "legacy-worker-prompts" }
+      >;
+      const { snapshot, sourceStorePath } = data;
+      if (snapshot) {
+        assertDatabasePathIdentity(snapshot.canonicalPath, snapshot);
+      }
+      using db = openNodeSqliteDatabase(
+        snapshot?.canonicalPath ?? resolveImmutableSqliteFileUri(sourceStorePath),
+        { readOnly: true },
+      );
+      const results: LegacyWorkerPromptRepair[] = [];
+      for (const sessionId of data.sessionIds) {
+        const cold = readSessionColdTranscript(db, sessionId);
+        const plan = legacyWorkerPromptPlan();
+        let digest = createEmptySqliteTranscriptSnapshotDigest();
+        for (const { seq, event_json: eventJson } of readTranscriptArchiveRows(
+          { db, path: sourceStorePath },
+          sessionId,
+          cold,
+        )) {
+          const row = { seq, eventJson };
+          digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
+          plan.visit(row);
+        }
+        const { edits, preserved } = plan.finish();
+        if (edits.length || preserved) {
+          results.push({ sessionId, snapshot: digest, cold: Boolean(cold), edits, preserved });
+        }
+      }
+      port.postMessage({ type: "done", results }, []);
       port.close();
     } else if (operation === "cold-embed-snapshot") {
       const { openNodeSqliteDatabase, resolveExistingSqliteFileUri } =

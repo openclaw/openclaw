@@ -1,13 +1,23 @@
 import { stripSystemPromptCacheBoundary as stripCacheBoundary } from "@openclaw/ai/internal/shared";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../packages/agent-core/src/operator-messages.js";
-import { sentPromptUpdates } from "../agents/embedded-agent-runner/session-prompt-update.js";
-import type { SqliteTranscriptSnapshotRow } from "../config/sessions/session-accessor.sqlite-read.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../../packages/agent-core/src/operator-messages.js";
+import { sentPromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
+import type {
+  SqliteTranscriptSnapshotDigest,
+  SqliteTranscriptSnapshotRow,
+} from "./session-accessor.sqlite-read.js";
 
 const WORKER_COMMIT = /^worker-commit-[A-Za-z0-9_-]{43}$/;
 
 type Edit = { seq: number } | { seq: number; suffixLength: number; remove: boolean };
+export type LegacyWorkerPromptRepair = {
+  sessionId: string;
+  snapshot: SqliteTranscriptSnapshotDigest;
+  cold: boolean;
+  edits: Edit[];
+  preserved: boolean;
+};
 type User = { seq: number; projection: string; canonical: string };
 
 function promptSections(text: string) {

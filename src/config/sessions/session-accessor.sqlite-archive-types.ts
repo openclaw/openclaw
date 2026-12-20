@@ -207,6 +207,12 @@ export type SqliteArchiveOperation =
 
 export type SqliteArchiveOneShotWorkerData = (
   | Extract<SqliteArchiveOperation, { operation: "materialize" | "publish" }>
+  | {
+      operation: "legacy-worker-prompts";
+      sourceStorePath: string;
+      snapshot: DatabasePathIdentity | undefined;
+      sessionIds: string[];
+    }
   | { operation: "cold-embed-snapshot"; snapshotPath: string; sourceStorePath: string }
 ) & { type: "sqlite-transcript-archive-v2" };
 

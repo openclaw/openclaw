@@ -1,15 +1,16 @@
 import {
-  appendSqliteTranscriptSnapshotDigestRow,
+  repairWorkerPromptRow,
+  type LegacyWorkerPromptRepair,
+} from "../config/sessions/legacy-worker-prompt.js";
+import type { SqliteArchiveOneShotWorkerData } from "../config/sessions/session-accessor.sqlite-archive-types.js";
+import { runSqliteTranscriptArchiveWorkerOperation } from "../config/sessions/session-accessor.sqlite-archive.js";
+import {
   assertSqliteTranscriptDigestUnchanged,
-  createEmptySqliteTranscriptSnapshotDigest,
   readTranscriptEventAtSeqInTransaction,
-  readTranscriptEventRowsDigest,
 } from "../config/sessions/session-accessor.sqlite-read.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { updateSqliteTranscriptEventJsonInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
-import { iterateSessionColdRecords } from "../config/sessions/session-cold-storage-chunks.js";
-import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { restoreSessionColdTranscript } from "../config/sessions/session-cold-storage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
@@ -22,6 +23,7 @@ import {
 import { backupDoctorSqliteRepair } from "../infra/sqlite-index-recovery.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
+  getArtifactPreservingSqliteRead,
   openSqliteReadOnlyDatabase,
   prepareArtifactPreservingSqliteRead,
 } from "../infra/sqlite-snapshot-source.js";
@@ -30,7 +32,6 @@ import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js"
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
-import { legacyWorkerPromptPlan, repairWorkerPromptRow } from "./doctor-legacy-worker-prompt.js";
 import type { DoctorStartupMigration } from "./doctor-startup-migrations.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
@@ -54,26 +55,21 @@ async function inspectWorkerSessions(target: ExistingAgentDatabaseTarget) {
         .where("message_idempotency_key", "like", "worker-commit-%")
         .union(sql.selectFrom("session_transcript_cold_archives").select("session_id")),
     ).rows;
-    return sessions.flatMap(({ session_id: sessionId }) => {
-      signal?.throwIfAborted();
-      const plan = legacyWorkerPromptPlan();
-      const archive = readSessionColdTranscript(db, sessionId);
-      let snapshot = createEmptySqliteTranscriptSnapshotDigest();
-      if (archive) {
-        for (const record of iterateSessionColdRecords(db, target.sqlitePath, archive)) {
-          if (record.kind === "event") {
-            const row = { seq: record.row.seq, eventJson: record.row.event_json };
-            snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, row);
-            plan.visit(row);
-          }
-        }
-      } else {
-        snapshot = readTranscriptEventRowsDigest({ db }, sessionId, plan.visit);
-      }
-      const { edits, preserved } = plan.finish();
-      return edits.length || preserved
-        ? [{ sessionId, snapshot, cold: Boolean(archive), edits, preserved }]
-        : [];
+    if (!sessions.length) {
+      return [];
+    }
+    const snapshot = getArtifactPreservingSqliteRead(target.sqlitePath);
+    return await runSqliteTranscriptArchiveWorkerOperation<LegacyWorkerPromptRepair>({
+      expectedMessageType: "done",
+      nativeLocations: [snapshot?.canonicalPath ?? target.sqlitePath],
+      signal,
+      workerData: {
+        type: "sqlite-transcript-archive-v2",
+        operation: "legacy-worker-prompts",
+        sourceStorePath: target.sqlitePath,
+        snapshot,
+        sessionIds: sessions.map((row) => row.session_id),
+      } satisfies SqliteArchiveOneShotWorkerData,
     });
   } finally {
     db.close();
@@ -97,7 +93,7 @@ export async function planLegacyWorkerPrompts(params: {
   const notices: string[] = [];
   const repairs: {
     target: ExistingAgentDatabaseTarget;
-    affected: Awaited<ReturnType<typeof inspectWorkerSessions>>;
+    affected: LegacyWorkerPromptRepair[];
   }[] = [];
   let count = 0;
   const targets = getDatabaseEngineInput("agent")
