@@ -656,24 +656,29 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(0);
   });
 
-  it("leaves a pending trial for another profile untouched", async () => {
-    const { state, prefix, launcher } = await fixture("ready();");
-    const trial = {
-      ...(await pending(prefix)),
-      config: path.join(state, ".openclaw", "openclaw.json"),
-    };
-    await writeTrial(trial, prefix);
-    const run = start(launcher, ["--profile", "other", "gateway", "run"], undefined, {
-      OPENCLAW_HOME: state,
-      OPENCLAW_PROFILE: "default",
-      OPENCLAW_STATE_DIR: "",
-      OPENCLAW_CONFIG_PATH: "",
-    });
-    await output(run.child, "READY", run.stdout);
-    expect(run.stdout()).toContain("READY null");
-    expect(run.stdout()).toContain("OLD");
-    expect(await readTrial(prefix)).toEqual(trial);
-  });
+  it.each(["profile", "home"])(
+    "leaves a pending trial for another %s untouched",
+    async (selector) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      const trial = {
+        ...(await pending(prefix)),
+        config: path.join(state, ".openclaw", "openclaw.json"),
+      };
+      await writeTrial(trial, prefix);
+      const args =
+        selector === "profile" ? ["--profile", "other", "gateway", "run"] : ["gateway", "run"];
+      const run = start(launcher, args, undefined, {
+        OPENCLAW_HOME: selector === "home" ? path.join(state, "other") : state,
+        OPENCLAW_PROFILE: "default",
+        OPENCLAW_STATE_DIR: "",
+        OPENCLAW_CONFIG_PATH: "",
+      });
+      await output(run.child, "READY", run.stdout);
+      expect(run.stdout()).toContain("READY null");
+      expect(run.stdout()).toContain("OLD");
+      expect(await readTrial(prefix)).toEqual(trial);
+    },
+  );
 
   it("does not count attempts, commit, or roll back when another Gateway uses the trial slot", async () => {
     const { state, prefix, launcher, clock } = await fixture(`
@@ -723,7 +728,8 @@ describe("resident update launcher", () => {
         await fs.writeFile(path.join(state, stateDir, ".env"), dotenv + trial.config + "\n");
       }
       const run = start(launcher, undefined, undefined, {
-        OPENCLAW_HOME: state,
+        HOME: state,
+        OPENCLAW_HOME: "",
         OPENCLAW_PROFILE: "",
         OPENCLAW_STATE_DIR: stateDir && path.join(state, stateDir),
         OPENCLAW_CONFIG_PATH: configPath,

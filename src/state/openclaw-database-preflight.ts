@@ -757,6 +757,9 @@ export async function preflightOpenClawDatabaseSchemas(
             }
           }
         }
+        if (readSucceeded && options.onAgentDatabaseChecked) {
+          await options.onAgentDatabaseChecked(liveTargets.length);
+        }
       }
       return undefined;
     },
