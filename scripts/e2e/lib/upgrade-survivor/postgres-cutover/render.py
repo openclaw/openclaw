@@ -98,6 +98,26 @@ let phaseFrozen = false;
 function markPhase(name) {
   if (!phaseFrozen) { """ + marker + """ }
 }""")
+    source = replace(source, "function markPhase(name) {", r"""function recordFailureLocation(error) {
+  const sources = new Map([
+    [new URL("/proof/qualify.mjs", import.meta.url).href, "qualify"],
+    [new URL("/proof/observe.mjs", import.meta.url).href, "observe"],
+    [import.meta.url, "driver"],
+  ]);
+  let location = null;
+  if (error instanceof Error && typeof error.stack === "string") {
+    for (const frame of error.stack.slice(0, 8192).split("\n")) {
+      const match = /^\s*at (?:[^()]*\()?([^()]+):([1-9][0-9]{0,5}):([1-9][0-9]{0,5})\)?$/u.exec(frame);
+      const source = match && sources.get(match[1]);
+      if (source) {
+        location = { source, line: Number(match[2]), column: Number(match[3]) };
+        break;
+      }
+    }
+  }
+  try { writeJson("failure-location", location); } catch {}
+}
+function markPhase(name) {""")
     source = replace(source, "  return result;\n}\n\nfunction output", '  markPhase("assertions");\n  return result;\n}\n\nfunction output')
     source = replace(source, r'fs.writeFileSync(path.join(artifacts, "phase.txt"), `${failures[0].command ?? "assertions"}\n`);',
                      'markPhase(failures[0].command ?? "assertions");')
@@ -121,6 +141,24 @@ function markPhase(name) {
     const driverVersion = driverTag, reportsRun = true;
 """)
     source = section(source, '    if (differential && driverVersion === "2026.9.9")', "    const port = await freePort();")
+    source = replace(source, "commandEnv = env, cwd = root) {", "commandEnv = env, cwd = root, onStdout) {")
+    source = replace(source, 'stdio: ["ignore", out, err]', 'stdio: ["ignore", onStdout ? "pipe" : out, err]')
+    source = replace(source, 'onReady: (child) =>\n        child.once("exit",', """onReady: (child) => {
+        if (onStdout) {
+          child.stdout.on("data", (chunk) => {
+            try {
+              fs.writeFileSync(out, chunk);
+              if (!failure) { onStdout(chunk); }
+            } catch (error) {
+              failure ??= toErrorObject(error, "Invalid capture RPC output");
+            }
+          });
+        }
+        child.once("exit",""")
+    source = replace(source, "result.signal = signal;\n        }),", "result.signal = signal;\n        });\n      },")
+    source = replace(source, "const gateway = async (name, method, params) =>", "const gateway = async (name, method, params, onStdout) =>")
+    source = replace(source, "JSON.stringify(params),\n      ]);\n      return output(name);",
+                     "JSON.stringify(params),\n      ], false, env, root, onStdout);\n      return output(name);")
     source = replace(source, "    const config = {", """    const config = {
       database: {engine: "postgres", postgres: {connection: {source:"env", provider:"default", id:"OPENCLAW_DATABASE_DSN"},
         schemaPrefix:"cutover_"+randomUUID().replaceAll("-","").slice(0,8)}},
@@ -130,7 +168,7 @@ function markPhase(name) {
       ready, port, probe, gateway, servicePid, beforePid, workspace:config.agents.entries.main.workspace, writeJson, output});
 """)
     return replace(source, "  } catch (error) {\n    if (!failures.includes(error))",
-                   "  } catch (error) {\n    phaseFrozen = true;\n    if (!failures.includes(error))")
+                   "  } catch (error) {\n    recordFailureLocation(error);\n    phaseFrozen = true;\n    if (!failures.includes(error))")
 
 
 def has_logical_min_reader(ddl):

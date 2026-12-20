@@ -88,7 +88,14 @@ it("reports the producer verification stage without exposing command diagnostics
   expect(existsSync(f.file("output"))).toBe(false);
 });
 
-it.each(["during", "fresh ledger", "after capture", "different run", "wrong seed"] as const)(
+it.each([
+  "during",
+  "fresh ledger",
+  "teardown after capture",
+  "after capture",
+  "different run",
+  "wrong seed",
+] as const)(
   "qualifies a completed read-only Gateway RPC only during the same capture: %s",
   (timing) => {
     const f = fixture("during-capture");
@@ -139,7 +146,7 @@ it.each(["during", "fresh ledger", "after capture", "different run", "wrong seed
           packageRoot:process.cwd(), env:{CELL_DEADLINE_EPOCH_SECONDS:String(Date.now()/1000+100)}, bound:{previous:{schema:1,version:"old",buildId:"a"},next:{version:"next",buildId:"b"}},
           probe:async()=>({server:{buildId:"a"}}), output:()=>rec,
           updateTo:async()=>{state.ledger=true;state.run="capture-a"; await new Promise(resolve=>{state.finish=resolve;setTimeout(resolve,800);}); return {exitCode:0};},
-          gateway:async(name,method,params)=>{
+          gateway:async(name,method,params,onStdout)=>{
             if(method==="voicewake.set"){state.seed=params.triggers[0];return params;}
             if(method!=="voicewake.get") throw new Error("unexpected RPC");
             if(name==="during-capture-read") {
@@ -147,7 +154,14 @@ it.each(["during", "fresh ledger", "after capture", "different run", "wrong seed
               state.read=true;
               if(timing==="after capture") state.run=undefined;
               if(timing==="different run") state.run="capture-b";
-              if(timing==="wrong seed"){state.finish();return {triggers:["wrong"]};}
+              const response={triggers:[timing==="wrong seed"?"wrong":state.seed]};
+              if(timing==="wrong seed")state.finish();
+              onStdout(Buffer.from(JSON.stringify(response)+"\\n"));
+              if(timing==="teardown after capture"){
+                await new Promise(resolve=>setImmediate(resolve));
+                state.run=undefined;state.finish();
+              }
+              return response;
             }
             return {triggers:[state.seed]};
           },
@@ -163,7 +177,7 @@ it.each(["during", "fresh ledger", "after capture", "different run", "wrong seed
     expect(result.status).toBe(0);
     const observed = JSON.parse(result.stdout);
     expect(observed.read).toBe(true);
-    if (timing === "during" || timing === "fresh ledger") {
+    if (timing === "during" || timing === "fresh ledger" || timing === "teardown after capture") {
       expect(observed.result).toBe("verified RPC witness");
     } else if (timing === "wrong seed") {
       expect(observed.result).toContain("deep-equal");
@@ -597,6 +611,16 @@ it.each([
   );
   expect(result.status).toBe(code);
   expect(f.read("raw/phase.txt")).toBe(phase + "\n");
+  const locationText = f.read("raw/failure-location.json");
+  const location = JSON.parse(locationText);
+  expect(location).toEqual({
+    source: fault === "digest" || fault === "fresh" ? "qualify" : "driver",
+    line: expect.any(Number),
+    column: expect.any(Number),
+  });
+  expect(location.line).toBeGreaterThan(0);
+  expect(location.column).toBeGreaterThan(0);
+  expect(locationText).not.toContain("private-fixture-canary");
   if (fault === "digest") {
     expect(existsSync(f.file("raw/install-driver-exit.json"))).toBe(false);
   }
@@ -639,7 +663,13 @@ function runFakeCutover(
     hasLogicalMinReader = false,
     packedOpenclaw,
     selectedDdlBytes,
-  }: { hasLogicalMinReader?: boolean; packedOpenclaw?: string; selectedDdlBytes?: number } = {},
+    failureLocation,
+  }: {
+    hasLogicalMinReader?: boolean;
+    packedOpenclaw?: string;
+    selectedDdlBytes?: number;
+    failureLocation?: string;
+  } = {},
 ) {
   const f = fixture("cutover-failure");
   const source = "a".repeat(40),
@@ -680,6 +710,9 @@ function runFakeCutover(
       break;
   }
   f.file("builder.json", JSON.stringify(builder));
+  if (failureLocation !== undefined) {
+    f.file("failure-location.fixture", failureLocation);
+  }
   const ddl = [
     'CREATE TABLE "schema_meta" (',
     '  "meta_key" text NOT NULL,',
@@ -729,6 +762,7 @@ function runFakeCutover(
       'docker_e2e_run_with_harness() { if [[ "$BAD_OUTPUT" == entry ]]; then while [[ "$1" != bash ]]; do shift; done; local cell="${3//\\/tmp\\/cutover-evidence/$raw}"; node() { return 33; }; (export -f node; bash -euc "$cell" "$4" "$5"); return; fi',
       'if [[ "$BAD_OUTPUT" == detail-unavailable ]]; then driver_phase() { return 86; }; driver_observations() { return 86; }; fi',
       'printf "%s" "$MARKER" >"$raw/phase.txt"',
+      'if [[ -f "$PWD/failure-location.fixture" ]]; then cp "$PWD/failure-location.fixture" "$raw/failure-location.json"; if [[ "$BAD_OUTPUT" == location-link ]]; then mv "$raw/failure-location.json" "$raw/failure-location.saved"; ln -s failure-location.saved "$raw/failure-location.json"; fi; fi',
       'if [[ "$BAD_OUTPUT" == observations-* ]]; then printf "%064d" 1 >"$DOCKER_E2E_CONTAINER_CIDFILE"; printf "%s" "private-builder-note" >"$raw/state-before.json"; : >"$raw/during-capture-read.stdout"; fi',
       'case "$BAD_OUTPUT" in observations-links|observations-directories) for file in "$DOCKER_E2E_CONTAINER_CIDFILE" "$raw/phase.txt" "$raw/state-before.json" "$raw/during-capture-read.stdout"; do mv "$file" "$file.saved"; if [[ "$BAD_OUTPUT" == observations-links ]]; then ln -s "$file.saved" "$file"; else mkdir "$file"; fi; done;; observations-invalid-id) printf "%s" "secret-canary" >"$DOCKER_E2E_CONTAINER_CIDFILE";; observations-oversize-id) printf "%066d" 1 >"$DOCKER_E2E_CONTAINER_CIDFILE";; esac',
       'echo "Authorization: Bearer secret-canary" >&2; echo "postgresql://user:secret-canary@fixture/db"; return 37; }',
@@ -808,6 +842,26 @@ it.each(["invalid-build", "unbound-build", "invalid-schema", "oversize-fixture"]
     expect(existsSync(f.file("evidence/public/provenance.json"))).toBe(false);
   },
 );
+
+it.each([
+  ["valid", '{"source":"qualify","line":137,"column":9}', true],
+  ["private", '{"source":"secret-canary","line":137,"column":9}', false],
+  ["extra", '{"source":"qualify","line":137,"column":9,"message":"secret-canary"}', false],
+  ["boolean", '{"source":"qualify","line":true,"column":9}', false],
+  ["oversize", " ".repeat(513), false],
+  ["linked", '{"source":"qualify","line":137,"column":9}', false],
+] as const)("publishes only a bounded failure source location: %s", (fault, location, valid) => {
+  const { f, result } = runFakeCutover("assertions\n", fault === "linked" ? "location-link" : "", {
+    failureLocation: location,
+  });
+  expect(result.status).toBe(37);
+  const text = f.read("evidence/public/failure.json");
+  expect(JSON.parse(text).failureLocation).toEqual(
+    valid ? { source: "qualify", line: 137, column: 9 } : undefined,
+  );
+  expect(text).not.toMatch(/secret-canary|private-builder-note|postgresql:\/\//u);
+  expect(JSON.parse(f.read("evidence/public/cleanup.json")).resourcesAbsent).toBe(true);
+});
 
 it.each([
   ["observations-present", true, true],

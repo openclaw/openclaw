@@ -114,7 +114,7 @@ function launcherHash() {
   return sha(launcher);
 }
 
-async function witnessCaptureRead({ prepare, activeCapture, read, deadline }) {
+async function witnessCaptureRead({ prepare, activeCapture, read, seed, deadline }) {
   let finished = false;
   const update = Promise.resolve()
     .then(prepare)
@@ -128,13 +128,46 @@ async function witnessCaptureRead({ prepare, activeCapture, read, deadline }) {
       }
       const runId = await activeCapture();
       if (runId && !finished) {
-        await read();
-        assert(Date.now() < deadline && !finished, "Gateway read completed after preparation");
-        assert.equal(
-          await activeCapture(),
-          runId,
-          "Gateway read did not finish during the same capture",
-        );
+        const expected = { triggers: [seed] };
+        let bytes = Buffer.alloc(0);
+        /** @type {{ sample?: Promise<PromiseSettledResult<void>[]> }} */
+        const response = {};
+        const confirm = async () => {
+          assert(Date.now() < deadline && !finished, "Gateway read completed after preparation");
+          assert.equal(
+            await activeCapture(),
+            runId,
+            "Gateway read did not finish during the same capture",
+          );
+          assert(Date.now() < deadline, "Gateway capture observation exceeded the deadline");
+        };
+        const [command] = await Promise.allSettled([
+          read((chunk) => {
+            assert(bytes.length + chunk.length <= 4096, "Oversized capture RPC response");
+            bytes = Buffer.concat([bytes, chunk]);
+            if (response.sample || bytes.at(-1) !== 10) {
+              return;
+            }
+            let value;
+            try {
+              value = JSON.parse(bytes.toString("utf8"));
+            } catch {
+              return;
+            }
+            assert.deepEqual(value, expected);
+            response.sample = Promise.allSettled([confirm()]);
+          }),
+        ]);
+        const [observed] = (await response.sample) ?? [];
+        if (command.status === "rejected") {
+          throw command.reason;
+        }
+        assert.deepEqual(command.value, expected);
+        assert(observed, "Missing complete capture RPC response");
+        if (observed.status === "rejected") {
+          throw observed.reason;
+        }
+        assert(Date.now() < deadline, "Gateway read exceeded the deadline");
         return runId;
       }
       await sleep(50);
@@ -218,7 +251,8 @@ export async function qualify({
       return await witnessCaptureRead({
         prepare: () => updateTo("prepare", "/inputs/next.tgz", ["--no-restart"]),
         activeCapture,
-        read: () => get("during-capture-read", seed),
+        seed,
+        read: (onStdout) => gateway("during-capture-read", "voicewake.get", {}, onStdout),
         deadline:
           Number(env.CELL_DEADLINE_EPOCH_SECONDS ?? process.env.CELL_DEADLINE_EPOCH_SECONDS) *
             1000 -

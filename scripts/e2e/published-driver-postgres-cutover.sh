@@ -147,12 +147,32 @@ valid_id = False
 if regular(cid):
     with cid.open("rb") as stream:
         valid_id = re.fullmatch(rb"[0-9a-f]{64}\n?", stream.read(66)) is not None
-print(json.dumps({
+observations = {
     "containerIdValid": valid_id,
     "phaseFilePresent": regular(root / "phase.txt"),
     "stateBeforePresent": regular(root / "state-before.json"),
     "captureRpcOutputPresent": regular(root / "during-capture-read.stdout"),
-}))
+}
+try:
+    fd = os.open(root / "failure-location.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 512:
+            raise ValueError()
+        data = stream.read(513)
+    if len(data) != info.st_size:
+        raise ValueError()
+    location = json.loads(data)
+    if not isinstance(location, dict) or set(location) != {"source", "line", "column"}:
+        raise ValueError()
+    if location["source"] not in ("driver", "qualify", "observe"):
+        raise ValueError()
+    if not all(type(location[k]) is int and 1 <= location[k] <= 999999 for k in ("line", "column")):
+        raise ValueError()
+    observations["failureLocation"] = location
+except (OSError, ValueError, TypeError):
+    pass
+print(json.dumps(observations))
 PYOBS
 }
 
@@ -160,7 +180,8 @@ write_failure() {
   local observations
   observations=$(driver_observations 2>/dev/null) || observations='{"containerIdValid":null,"phaseFilePresent":null,"stateBeforePresent":null,"captureRpcOutputPresent":null}'
   jq -n --arg stage "$stage" --arg mode "$active_mode" --arg phase "$2" --argjson rc "$1" --argjson observations "$observations" \
-    '{stage:$stage,mode:$mode,phase:$phase,exitCode:$rc,observations:$observations}' >"$work/wrapper-failure.json" &&
+    '{stage:$stage,mode:$mode,phase:$phase,exitCode:$rc,observations:($observations | del(.failureLocation))} +
+      (if $observations.failureLocation then {failureLocation:$observations.failureLocation} else {} end)' >"$work/wrapper-failure.json" &&
     mv -fT -- "$work/wrapper-failure.json" "$public/failure.json"
 }
 
