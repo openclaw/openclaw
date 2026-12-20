@@ -185,9 +185,11 @@ describe("executeFollowupTurn", () => {
       expect(rowsAtClose).toBe(0);
       const context = input.currentInboundContext;
       expect(context?.text).toMatch(/Earlier note[\s\S]+Friday\nDock 3[\s\S]+Late notice/);
+      const expected = failed ? "Port 3000" : "Port 4000";
       for (const view of [context?.text, context?.fragments?.map((f) => f.text).join("\n")]) {
         expect(view).toContain("Earlier note");
-        expect(view).toContain(formatThreadStarterNote(failed ? "Port 3000" : "Port 4000"));
+        expect(view).toContain(formatThreadStarterNote(expected));
+        expect(view).toContain(`"thread_label":"${expected}"`);
         expect(view).not.toContain(failed ? "Port 4000" : "Port 3000");
       }
       expect(context?.text).not.toContain("Retired goal");

@@ -152,52 +152,63 @@ export async function refreshQueuedThreadStarter(
   context: CurrentInboundPromptContext,
   starter: QueuedThreadStarter,
   signal: AbortSignal,
-): Promise<CurrentInboundPromptContext> {
+): Promise<void> {
   const captured = starter.body.trim();
   const original = formatThreadStarterNote(captured);
-  if (!context.fragments?.some((fragment) => fragment.text === original)) {
-    return context;
+  if (
+    !context.fragments?.some(
+      (fragment) => fragment.kind === "conversation-data" && fragment.text === original,
+    )
+  ) {
+    return;
   }
   let latest;
   try {
     latest = await starter.read(signal);
   } catch {
     signal.throwIfAborted();
-    return context;
+    return;
   }
   const body = normalizeOptionalString(latest?.body);
   if (!body || body === captured) {
-    return context;
+    return;
   }
   const replacement = formatThreadStarterNote(normalizeInboundTextNewlines(body));
-  const label = normalizePromptMetadataString(latest?.label);
-  const previousLabel = normalizePromptMetadataString(starter.label);
-  const labelField = (value: string) => `"thread_label":${formatContextJson(value)}`;
-  const from = previousLabel && labelField(previousLabel);
-  const to = label && labelField(label);
-  const update = (text: string) => {
-    if (from && to && text.includes(markInboundContextLabel("Conversation info:"))) {
-      text = text.replace(from, () => to);
-    }
-    return text.replace(original, () => replacement);
+  const labelField = (value?: string) => {
+    const label = normalizePromptMetadataString(value);
+    return label && `"thread_label":${formatContextJson(label)}`;
   };
-  function project<T extends CurrentInboundPromptContext>(view: T) {
-    const fragments = view.fragments?.map((fragment) => {
+  const from = labelField(starter.label);
+  const to = labelField(latest?.label);
+  const header = markInboundContextLabel("Conversation info:");
+  const updateLabel = (text: string) => {
+    const start = text.indexOf(header);
+    if (!from || !to || start < 0) {
+      return text;
+    }
+    return text.slice(0, start) + text.slice(start).replace(from, () => to);
+  };
+  const note = original.replace(/\n{2,}/gu, "\n\n");
+  const updateText = (text: string) =>
+    text.startsWith(note)
+      ? replacement + updateLabel(text.slice(note.length))
+      : updateLabel(text).replace("\n\n" + note, () => "\n\n" + replacement);
+  for (const view of [context, context.participationAssessed]) {
+    if (!view) {
+      continue;
+    }
+    view.text = updateText(view.text);
+    view.fragments = view.fragments?.map((fragment) => {
       if (fragment.kind !== "conversation-data") {
         return fragment;
       }
-      const text = update(fragment.text);
+      const text = fragment.text === original ? replacement : updateLabel(fragment.text);
       return text === fragment.text ? fragment : { ...fragment, text };
     });
-    return { ...view, text: update(view.text), ...(fragments && { fragments }) };
   }
-  return {
-    ...project(context),
-    ...(context.resumableText && { resumableText: update(context.resumableText) }),
-    ...(context.participationAssessed && {
-      participationAssessed: project(context.participationAssessed),
-    }),
-  };
+  if (context.resumableText) {
+    context.resumableText = updateText(context.resumableText);
+  }
 }
 
 function normalizePromptMediaPath(value: unknown): string | undefined {

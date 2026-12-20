@@ -508,7 +508,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       }
       const starter = queuedSource && turn.queued.turnAdoptionLifecycle?.queuedThreadStarter;
       if (starter && turn.queued.currentInboundContext && !turn.preflightError) {
-        turn.queued.currentInboundContext = await refreshQueuedThreadStarter(
+        await refreshQueuedThreadStarter(
           turn.queued.currentInboundContext,
           starter,
           operation.abortSignal,
