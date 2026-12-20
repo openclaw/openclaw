@@ -6,7 +6,10 @@ import { resolveAttemptProviderInput } from "../../agents/model-input.js";
 import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
-import { createInitialState } from "../../auto-reply/reply/model-selection.inputs.test-support.js";
+import {
+  createInitialState,
+  makeEntry,
+} from "../../auto-reply/reply/model-selection.inputs.test-support.js";
 import { resolveReplyStoredModelSelection } from "../../auto-reply/reply/stored-model-override.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
@@ -319,9 +322,13 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "resolves a stale runtime before preparing the actual Gemini replacement (operator: %s)",
-  async (operator) => {
+it.each([
+  { operator: false, legacy: false },
+  { operator: true, legacy: false },
+  { operator: false, legacy: true },
+])(
+  "resolves a stale runtime before preparing the actual Gemini replacement (operator: $operator, legacy: $legacy)",
+  async ({ operator, legacy }) => {
     await withOpenClawTestState({ label: "real-gemini-replacement" }, async (state) => {
       const cfg = enabledConfig(state, { mode: "off" });
       const provider = "google";
@@ -342,12 +349,12 @@ it.each([false, true])(
             modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: [`google/${id}`] } }),
           })
         : undefined;
-      const entry = {
-        providerOverride: provider,
-        modelOverride: saved,
-        modelOverrideSource: "user" as const,
+      const entry = makeEntry({
+        providerOverride: legacy ? "openai" : provider,
+        modelOverride: legacy ? "gpt-5.5" : saved,
+        modelOverrideSource: legacy ? "auto" : "user",
         agentRuntimeOverride: "codex",
-      };
+      });
       const context = createModelsListTestContext({
         cfg,
         catalog: [id, saved].map((model) => ({
@@ -371,8 +378,18 @@ it.each([false, true])(
         agentId: "main",
         sessionKey: params.sessionKey,
         sessionEntry: entry,
-        turnModel: { provider, model: saved },
+        turnModel: legacy
+          ? await resolveGatewaySessionTurnModelRef({
+              cfg,
+              sessionKey: params.sessionKey,
+              agentId: "main",
+              entry,
+            })
+          : { provider, model: saved },
       };
+      if (legacy) {
+        expect(readScope.turnModel).toEqual({ provider, model: id });
+      }
       const read = await prepareSessionModelsList({
         context,
         client: null,
@@ -748,7 +765,7 @@ it("negotiates wildcard model rows and retires a removed fallback with its provi
       defaults: {
         ...cfg.agents?.defaults,
         model: { primary: "custom/blocked", fallbacks: ["remote/z-first"] },
-        modelPolicy: { allow: ["remote/*"] },
+        modelPolicy: { allow: ["remote/*", "local/*"] },
       },
     };
     const authStore = modelAuthStore({
@@ -789,6 +806,22 @@ it("negotiates wildcard model rows and retires a removed fallback with its provi
         authStore: store,
       });
     expect(retained(authStore).modelSelectionPolicy?.defaultModel).toBe("remote/z-first");
+    for (const model of [
+      { primary: "local/plain", fallbacks: ["remote/z-first"] },
+      { primary: "custom/blocked", fallbacks: ["local/plain", "remote/z-first"] },
+    ]) {
+      const config = {
+        ...cfg,
+        agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, model } },
+      };
+      const changed = retainPublishedModelsList(capable, previous, {
+        config,
+        agentId: "main",
+        authStore,
+      });
+      expect(changed.models.some((row) => row.id === "z-first")).toBe(true);
+      expect(changed.modelSelectionPolicy?.defaultModel).toBeNull();
+    }
     const retired = retained(modelAuthStore({}));
     expect(retired.models.map((row) => row.provider)).toEqual(["custom"]);
     expect(retired.modelSelectionPolicy?.defaultModel).toBeNull();
@@ -898,6 +931,108 @@ it.each([
       });
       expect(result.ok).toBe(enabled && audio);
       expect(entry.modelOverride).toBe("blocked");
+    });
+  },
+);
+
+it.each([
+  { primary: "plain", channel: "voice", operator: false },
+  { primary: "voice", channel: "plain", operator: false },
+  { primary: "plain", channel: "voice", operator: true },
+  { primary: "voice", channel: "plain", operator: true },
+])(
+  "uses channel $channel instead of $primary for a denied pin (operator: $operator)",
+  async ({ primary, channel, operator }) => {
+    await withOpenClawTestState({ label: "channel-recording" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: `fixture/${primary}`,
+          modelPolicy: { allow: ["fixture/voice", "fixture/plain"] },
+        },
+      };
+      cfg.channels = { modelByChannel: { mattermost: { "chan-alpha": `fixture/${channel}` } } };
+      const entry = makeEntry({
+        delivery: {
+          kind: "external",
+          route: { channel: "mattermost" },
+          context: { channel: "mattermost" },
+          origin: { provider: "mattermost" },
+        },
+        groupId: "chan-alpha",
+        chatType: "channel",
+        providerOverride: "fixture",
+        modelOverride: "old",
+        modelOverrideSource: "user",
+      });
+      const key = "agent:main:mattermost:channel:chan-alpha";
+      const authority = operator
+        ? createTestOperatorAuthority({
+            profileId: "operator",
+            scopes: ["operator.write"],
+            modelPolicy: prepareOperatorModelPolicy({
+              cfg,
+              policy: { allow: ["fixture/voice", "fixture/plain"] },
+            }),
+          })
+        : undefined;
+      const copy = { ...entry };
+      const reply = await createInitialState(cfg, "fixture", primary, {
+        model: "old",
+        primaryProvider: "fixture",
+        primaryModel: channel,
+        sessionEntry: copy,
+        sessionKey: key,
+        sessionStore: { [key]: copy },
+        operatorAuthority: authority,
+      });
+      expect(reply.model).toBe(channel);
+      const turn = await resolveGatewaySessionTurnModelRef({
+        cfg,
+        sessionKey: key,
+        agentId: "main",
+        entry,
+      });
+      const row = buildGatewaySessionRow({
+        cfg,
+        agentId: "main",
+        key,
+        entry,
+        store: { [key]: entry },
+        storePath: "",
+        skipTranscriptUsageFallback: true,
+        lightweightListRow: true,
+      });
+      expect.soft([row.model, turn?.model]).toEqual([reply.model, reply.model]);
+      const params = attachmentParams("channel", "clip.wav", wav, { message: "", sessionKey: key });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: ["voice", "plain", "old"].map((id) => ({
+          id,
+          provider: "fixture",
+          name: id,
+          api: "openai-responses" as const,
+          baseUrl: "https://fixture.invalid/v1",
+          input: id === "voice" ? ["text" as const, "audio" as const] : ["text" as const],
+        })),
+        preparedAuthStore: modelAuthStore({
+          "fixture:test": { type: "api_key", provider: "fixture", key: "fixture" },
+        }),
+      });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: turn },
+        admission: { operatorAuthority: authority },
+        abortCleanup: () => {},
+        context,
+      });
+      expect(result.ok).toBe(channel === "voice");
+      expect(entry.modelOverride).toBe("old");
     });
   },
 );

@@ -104,9 +104,16 @@ export function retainPublishedModelsList(
   const { models, decisionModels, providerOutcomes, pendingProviders, ...rest } = published;
   const retained = models.filter((model) => keep(model.provider));
   const fallback = rest.modelSelectionPolicy?.defaultModel;
+  const selection = ({ config, agentId }: Pick<ProviderIdentitySource, "config" | "agentId">) => [
+    config.agents?.defaults?.model,
+    config.agents?.entries?.[agentId]?.model,
+    config.agents?.defaults?.modelPolicy,
+    config.agents?.entries?.[agentId]?.modelPolicy,
+  ];
   if (
-    fallback &&
-    !retained.some(({ provider, id }) => buildModelCatalogRef(provider, id) === fallback)
+    !isDeepStrictEqual(selection(previous), selection(current)) ||
+    (fallback &&
+      !retained.some(({ provider, id }) => buildModelCatalogRef(provider, id) === fallback))
   ) {
     rest.modelSelectionPolicy = { restricted: true, defaultModel: null };
   }

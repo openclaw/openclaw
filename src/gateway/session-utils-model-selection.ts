@@ -6,6 +6,10 @@ import {
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
+import {
+  allowsStoredModelOverride,
+  createModelVisibilityPolicy,
+} from "../agents/model-visibility-policy.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { hasLegacyAutoFallbackWithoutOrigin } from "../config/sessions/model-override-provenance.js";
@@ -32,13 +36,7 @@ function resolveSessionChannelModelRef(
   } & ModelManifestNormalizationContext,
 ) {
   const { cfg, entry } = params;
-  if (
-    !cfg.channels?.modelByChannel ||
-    !entry ||
-    ((entry.modelOverride?.trim() || entry.providerOverride?.trim()) &&
-      !hasLegacyAutoFallbackWithoutOrigin(entry)) ||
-    isModelSelectionLocked(entry)
-  ) {
+  if (!cfg.channels?.modelByChannel || !entry || isModelSelectionLocked(entry)) {
     return undefined;
   }
   const origin = sessionDeliveryOrigin(entry);
@@ -109,23 +107,46 @@ export function resolveSessionSelectedModelRef(
     storedOverride?.source === "session" &&
     !isModelSelectionLocked(params.source.entry) &&
     hasLegacyAutoFallbackWithoutOrigin(params.source.entry);
+  const defaultProvider = configuredDefault?.provider ?? DEFAULT_PROVIDER;
+  const channelModel = resolveSessionChannelModelRef({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    entry: params.source.entry,
+    defaultProvider,
+    allowPluginNormalization: params.allowPluginNormalization,
+    manifestPlugins: params.manifestPlugins,
+  });
   if (!storedOverride || staleAutomatic) {
-    const selected =
-      resolveSessionChannelModelRef({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        entry: params.source.entry,
-        defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
-        allowPluginNormalization: params.allowPluginNormalization,
-        manifestPlugins: params.manifestPlugins,
-      }) ?? configuredDefault;
+    const selected = channelModel ?? configuredDefault;
     return selected && { ...selected, storedOverrideSource: null };
   }
-  return {
-    provider: storedOverride.provider ?? configuredDefault?.provider ?? DEFAULT_PROVIDER,
+  const stored = {
+    provider: storedOverride.provider ?? defaultProvider,
     model: storedOverride.model,
     storedOverrideSource: storedOverride.source,
   };
+  if (channelModel) {
+    const visibility = createModelVisibilityPolicy({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      catalog: [],
+      defaultProvider,
+      defaultModel: configuredDefault,
+      allowPluginNormalization: params.allowPluginNormalization,
+      allowManifestNormalization: true,
+      manifestPlugins: params.manifestPlugins,
+    });
+    if (
+      !allowsStoredModelOverride(
+        visibility,
+        stored,
+        storedOverride.source === "session" ? params.source.entry : undefined,
+      )
+    ) {
+      return { ...channelModel, storedOverrideSource: null };
+    }
+  }
+  return stored;
 }
 
 export async function resolveSessionSelectedModelRefAsync(
