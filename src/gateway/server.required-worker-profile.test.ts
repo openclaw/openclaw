@@ -834,7 +834,15 @@ test("required preparation asks for the Doctor fix on an unmigrated placement", 
   expect(dispatch).not.toHaveBeenCalled();
 });
 
-test.each(["unallocated", "missing", "different", "matching"] as const)(
+test.each([
+  "unallocated",
+  "missing",
+  "different",
+  "matching",
+  "repaired",
+  "released",
+  "retargeted",
+] as const)(
   "required retry respects a failed placement with %s recorded environment",
   async (record) => {
     const { storePath } = await createSessionStoreDir();
@@ -877,7 +885,11 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
     const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>(async () => {
       throw reached;
     });
-    const profileSnapshot = { settings: { device: "original-node", inference: "gateway" } };
+    const repair = record === "repaired" || record === "released";
+    const device = repair ? "new-node" : "original-node";
+    const profileSnapshot = {
+      settings: { device, inference: repair || record === "retargeted" ? "worker" : "gateway" },
+    };
     const prepare = createRequiredWorkerSessionPreparation({
       getConfig: config.getRuntimeConfig,
       placements,
@@ -886,7 +898,9 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
           record === "missing" || record === "unallocated"
             ? undefined
             : {
-                state: "destroyed",
+                state: record === "released" ? "failed" : "destroyed",
+                leaseId: null,
+                nodeDeviceId: record === "released" ? null : device,
                 profileId: record === "different" ? "original-profile" : "dedicated-native",
                 providerId: "device",
                 profileSnapshot,
@@ -897,16 +911,26 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
       dispatch: { dispatch } as never,
     });
     try {
-      if (record === "matching" || record === "unallocated") {
+      if (record === "matching" || record === "unallocated" || repair) {
         await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toBe(
           reached,
         );
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
             profileId: "dedicated-native",
-            ...(record === "matching"
-              ? { inheritedProfile: { providerId: "device", profileSnapshot } }
-              : {}),
+            ...(record === "unallocated"
+              ? {}
+              : {
+                  inheritedProfile: {
+                    providerId: "device",
+                    profileSnapshot: repair
+                      ? {
+                          install: "bundle",
+                          settings: { device: "new-node", inference: "gateway" },
+                        }
+                      : profileSnapshot,
+                  },
+                }),
           }),
           expect.any(Function),
           expect.any(Function),
@@ -916,6 +940,12 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
         if (record === "unallocated") {
           expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty("inheritedProfile");
         }
+      } else if (record === "retargeted") {
+        await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toThrow(
+          "worker-local inference",
+        );
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(placements.get(identity.sessionId)).toEqual(failed);
       } else {
         await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toThrow(
           record === "missing"
