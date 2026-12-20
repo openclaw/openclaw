@@ -104,7 +104,7 @@ export async function prepareWorkerProjectSnapshot(params: {
   return { key, root: canonicalRoot, baseCommit, label };
 }
 
-export async function prepareWorkerWorkspaceGitPack(params: {
+type PrepareWorkerWorkspaceGitPackBaseParams = {
   root: string;
   baseCommit: string;
   retainedCommit?: string;
@@ -112,10 +112,31 @@ export async function prepareWorkerWorkspaceGitPack(params: {
   idleIoPriority?: boolean;
   temporaryRoot: string;
   outputPackPath?: string;
-  outputPackPrefix?: string;
   signal: AbortSignal;
   baseEnv?: NodeJS.ProcessEnv;
-}): Promise<string> {
+};
+
+export type PrepareWorkerWorkspaceGitPackParams =
+  | (PrepareWorkerWorkspaceGitPackBaseParams & { outputPackPrefix: string })
+  | (PrepareWorkerWorkspaceGitPackBaseParams & { outputPackPrefix?: undefined });
+
+export type PreparedWorkerWorkspaceIndexedGitPack = {
+  packPath: string;
+  indexedPackId?: string;
+};
+
+export function prepareWorkerWorkspaceGitPack(
+  params: PrepareWorkerWorkspaceGitPackBaseParams & { outputPackPrefix: string },
+): Promise<PreparedWorkerWorkspaceIndexedGitPack>;
+export function prepareWorkerWorkspaceGitPack(
+  params: PrepareWorkerWorkspaceGitPackBaseParams & { outputPackPrefix?: undefined },
+): Promise<string>;
+export function prepareWorkerWorkspaceGitPack(
+  params: PrepareWorkerWorkspaceGitPackParams,
+): Promise<string | PreparedWorkerWorkspaceIndexedGitPack>;
+export async function prepareWorkerWorkspaceGitPack(
+  params: PrepareWorkerWorkspaceGitPackParams,
+): Promise<string | PreparedWorkerWorkspaceIndexedGitPack> {
   const { root, baseCommit, signal } = params;
   if (!COMMIT_PATTERN.test(baseCommit)) {
     throw new Error("Worker workspace Git base is not a commit id");
@@ -198,19 +219,14 @@ export async function prepareWorkerWorkspaceGitPack(params: {
       });
       await fsp.appendFile(objectListPath, `${baseCommit}\n`);
     }
-    let directPrefix = !retainedCommit ? params.outputPackPrefix : undefined;
+    const scopedCommonDir = params.baseEnv?.GIT_COMMON_DIR;
+    let directPrefix = !retainedCommit && scopedCommonDir ? params.outputPackPrefix : undefined;
     let directPackEnv: NodeJS.ProcessEnv | undefined;
-    if (directPrefix) {
+    if (directPrefix && scopedCommonDir) {
       // Stage git pack-objects temporary files inside the destination object directory while
-      // reading source objects via GIT_ALTERNATE_OBJECT_DIRECTORIES, keeping the host object
-      // store read-only and avoiding cross-mount EXDEV on rename.
-      const { commonDir } = await resolveGitRepositoryPaths(root, {
-        idleIoPriority: params.idleIoPriority,
-        baseEnv: params.baseEnv,
-        signal,
-        timeoutMs: GIT_TIMEOUT_MS,
-      });
-      const sourceObjects = path.join(commonDir, "objects");
+      // reading source objects via the caller's scoped GIT_COMMON_DIR alternate, keeping the host
+      // object store read-only and avoiding cross-mount EXDEV on rename.
+      const sourceObjects = path.join(scopedCommonDir, "objects");
       const destinationObjects = path.dirname(path.dirname(directPrefix));
       const existingAlternates = params.baseEnv?.GIT_ALTERNATE_OBJECT_DIRECTORIES;
       directPackEnv = {
@@ -223,42 +239,52 @@ export async function prepareWorkerWorkspaceGitPack(params: {
     }
     if (directPrefix) {
       // Only write an indexed pack directly when the uncompressed upper bound fits the byte limit;
-      // otherwise keep the bounded --stdout writer so Git is terminated before exceeding disk budget.
-      await runWorkspaceInventoryCommandToFile({
-        idleIoPriority: params.idleIoPriority,
-        argv: ["git", "-C", root, "cat-file", "--batch-check=%(objectsize)"],
-        inputPath: objectListPath,
-        outputPath: objectSizesPath,
-        baseEnv: params.baseEnv,
-        signal,
-        timeoutMs: GIT_TIMEOUT_MS,
-        maxOutputBytes: MAX_WORKSPACE_INVENTORY_PATH_BYTES,
-      });
-      const sizeLines = (await fsp.readFile(objectSizesPath, "utf8")).split("\n");
-      // RFC 1951 deflate expands incompressible data by at most 5 bytes per 16 KiB (~0.031%);
-      // reserve 1% + 64 bytes per object plus 64 bytes for the pack header/trailer.
-      let upperBoundBytes = 64;
-      let bounded = true;
-      for (const line of sizeLines) {
-        if (!line) {
-          continue;
+      // otherwise (or if the pre-check fails) keep the bounded --stdout writer.
+      try {
+        await runWorkspaceInventoryCommandToFile({
+          idleIoPriority: params.idleIoPriority,
+          argv: ["git", "-C", root, "cat-file", "--batch-check=%(objectsize)"],
+          inputPath: objectListPath,
+          outputPath: objectSizesPath,
+          baseEnv: params.baseEnv,
+          signal,
+          timeoutMs: GIT_TIMEOUT_MS,
+          maxOutputBytes: MAX_WORKSPACE_INVENTORY_PATH_BYTES,
+        });
+        const sizeLines = (await fsp.readFile(objectSizesPath, "utf8")).split("\n");
+        // RFC 1951 deflate expands incompressible data by at most 5 bytes per 16 KiB (~0.031%);
+        // reserve 1% + 64 bytes per object plus 64 bytes for the pack header/trailer.
+        let upperBoundBytes = 64;
+        let bounded = true;
+        for (const line of sizeLines) {
+          if (!line) {
+            continue;
+          }
+          if (!/^\d+$/u.test(line)) {
+            bounded = false;
+            break;
+          }
+          const objectSize = Number(line);
+          upperBoundBytes += objectSize + Math.ceil(objectSize / 100) + 64;
+          if (upperBoundBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
+            bounded = false;
+            break;
+          }
         }
-        if (!/^\d+$/u.test(line)) {
-          bounded = false;
-          break;
+        if (!bounded) {
+          directPrefix = undefined;
         }
-        const objectSize = Number(line);
-        upperBoundBytes += objectSize + Math.ceil(objectSize / 100) + 64;
-        if (upperBoundBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
-          bounded = false;
-          break;
+      } catch (error) {
+        if (signal.aborted) {
+          throw error;
         }
-      }
-      if (!bounded) {
+        await fsp.rm(objectSizesPath, { force: true });
         directPrefix = undefined;
       }
     }
-    const runPackObjects = async (fast: boolean): Promise<string> => {
+    const runPackObjects = async (
+      fast: boolean,
+    ): Promise<PreparedWorkerWorkspaceIndexedGitPack> => {
       if (directPrefix) {
         try {
           await fsp.rm(packIdPath, { force: true });
@@ -294,7 +320,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
               `Worker workspace pack exceeds the ${MAX_WORKSPACE_INVENTORY_TOTAL_BYTES} byte limit`,
             );
           }
-          return producedPackPath;
+          return { packPath: producedPackPath, indexedPackId: packId };
         } catch (error) {
           if (
             signal.aborted ||
@@ -335,11 +361,13 @@ export async function prepareWorkerWorkspaceGitPack(params: {
         timeoutMs: GIT_TIMEOUT_MS,
         maxOutputBytes: MAX_WORKSPACE_INVENTORY_TOTAL_BYTES,
       });
-      return packPath;
+      return { packPath };
     };
     const useFastLocalPack = !retainedCommit && params.fastLocalPack === true;
+    const formatResult = (result: PreparedWorkerWorkspaceIndexedGitPack) =>
+      params.outputPackPrefix ? result : result.packPath;
     try {
-      return await runPackObjects(useFastLocalPack);
+      return formatResult(await runPackObjects(useFastLocalPack));
     } catch (error) {
       if (
         !useFastLocalPack ||
@@ -353,7 +381,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
       await removeProducedPack(producedPrefix);
       producedPrefix = undefined;
       await fsp.rm(packPath, { force: true });
-      return await runPackObjects(false);
+      return formatResult(await runPackObjects(false));
     }
   } catch (error) {
     await fsp.rm(objectListPath, { force: true });

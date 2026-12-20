@@ -197,7 +197,7 @@ export async function prepareLocalWorkspaceCheckout(
         "--object-format=" + (params.baseCommit.length === 40 ? "sha1" : "sha256"),
       ]);
     }
-    const pack = await withWorktreeGitConfig(
+    const preparedPack = await withWorktreeGitConfig(
       params.source,
       true,
       {
@@ -210,112 +210,114 @@ export async function prepareLocalWorkspaceCheckout(
         sourceGit.withContentEnvironment(async (baseEnv) => {
           await prepare();
           current();
-          return prepareWorkerWorkspaceGitPack({
-            root: params.source,
-            baseCommit: params.baseCommit,
-            retainedCommit: params.retainedCommit,
-            fastLocalPack: !params.retainedCommit,
-            temporaryRoot: temporary,
-            outputPackPath: staged && `${staged}.pack`,
-            outputPackPrefix: staged,
-            signal,
-            baseEnv,
-            idleIoPriority: params.idleIoPriority,
-          });
+          if (staged) {
+            return await prepareWorkerWorkspaceGitPack({
+              root: params.source,
+              baseCommit: params.baseCommit,
+              retainedCommit: params.retainedCommit,
+              fastLocalPack: !params.retainedCommit,
+              temporaryRoot: temporary,
+              outputPackPath: `${staged}.pack`,
+              outputPackPrefix: staged,
+              signal,
+              baseEnv,
+              idleIoPriority: params.idleIoPriority,
+            });
+          }
+          return {
+            packPath: await prepareWorkerWorkspaceGitPack({
+              root: params.source,
+              baseCommit: params.baseCommit,
+              retainedCommit: params.retainedCommit,
+              fastLocalPack: !params.retainedCommit,
+              temporaryRoot: temporary,
+              signal,
+              baseEnv,
+              idleIoPriority: params.idleIoPriority,
+            }),
+          };
         }),
     );
-    let preIndexedPackId: string | undefined;
-    if (staged && pack.startsWith(`${staged}-`) && pack.endsWith(".pack")) {
-      const candidateId = pack.slice(staged.length + 1, -".pack".length);
-      staged = pack.slice(0, -".pack".length);
-      if (candidateId.length === params.baseCommit.length && /^[a-f0-9]+$/u.test(candidateId)) {
-        const hasIndex = await fs
-          .stat(`${staged}.idx`)
-          .then((stat) => stat.isFile())
-          .catch(() => false);
-        if (hasIndex) {
-          preIndexedPackId = candidateId;
-        }
-      }
+    const pack = preparedPack.packPath;
+    let packId = preparedPack.indexedPackId;
+    if (staged && packId) {
+      staged = `${staged}-${packId}`;
     }
     phases.mark(`${RECONCILE_PHASE}.checkout.index`);
-    {
-      let packId = preIndexedPackId;
-      if (!packId) {
-        await using input = staged ? undefined : await openCommandStdinFile(pack);
-        const indexArgs = staged ? [pack] : ["--stdin", "--fix-thin"];
-        await prepare();
-        current();
-        const result = await withGitProcessOperation(
-          "workspace.inventory",
-          () =>
-            runCommandWithTimeout(
-              idleIoPriorityArgv(
-                ["git", "-C", repo, "index-pack", ...indexArgs],
-                params.idleIoPriority,
-              ),
-              {
-                stdinFile: input?.stdinFile,
-                baseEnv: gitEnvironment(cleanEnv),
-                signal,
-                timeoutMs: 300_000,
-                maxOutputBytes: 4096,
-                terminateOnOutputLimit: true,
-                killProcessTree: true,
-                requireProcessTreeExtinction: true,
-              },
+    if (!packId) {
+      await using input = staged ? undefined : await openCommandStdinFile(pack);
+      const indexArgs = staged ? [pack] : ["--stdin", "--fix-thin"];
+      await prepare();
+      current();
+      const result = await withGitProcessOperation(
+        "workspace.inventory",
+        () =>
+          runCommandWithTimeout(
+            idleIoPriorityArgv(
+              ["git", "-C", repo, "index-pack", ...indexArgs],
+              params.idleIoPriority,
             ),
-          "default",
-        );
-        if (result.code !== 0 || result.termination !== "exit") {
-          throw commandError("git index-pack", result);
-        }
-        if (staged) {
-          packId = result.stdout.trim();
-        }
+            {
+              stdinFile: input?.stdinFile,
+              baseEnv: gitEnvironment(cleanEnv),
+              signal,
+              timeoutMs: 300_000,
+              maxOutputBytes: 4096,
+              terminateOnOutputLimit: true,
+              killProcessTree: true,
+              requireProcessTreeExtinction: true,
+            },
+          ),
+        "default",
+      );
+      if (result.code !== 0 || result.termination !== "exit") {
+        throw commandError("git index-pack", result);
       }
       if (staged) {
-        if (!packId || packId.length !== params.baseCommit.length || !/^[a-f0-9]+$/u.test(packId)) {
-          throw new Error("Git returned an invalid workspace pack identity");
-        }
-        const installed = path.join(packDirectory, `pack-${packId}`);
-        await prepare();
-        current();
-        {
-          await using packFile = await fs.open(pack, "r");
-          await prepare();
-          current();
-          await packFile.sync();
-        }
-        await prepare();
-        current();
-        const modePath = `${staged}.mode`;
-        let mode: number;
-        {
-          await using probe = await fs.open(modePath, "wx", 0o444);
-          mode = (await probe.stat()).mode & 0o777;
-        }
-        await prepare();
-        current();
-        await fs.unlink(modePath);
-        for (const extension of [".pack", ".rev", ".idx"]) {
-          const file = `${staged}${extension}`;
-          await prepare();
-          current();
-          try {
-            await fs.chmod(file, mode);
-          } catch (error) {
-            if (extension !== ".rev" || !hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            continue;
-          }
-          await prepare();
-          current();
-          await fs.rename(file, `${installed}${extension}`);
-        }
-        staged = undefined;
+        packId = result.stdout.trim();
       }
+    }
+    if (staged) {
+      if (!packId || packId.length !== params.baseCommit.length || !/^[a-f0-9]+$/u.test(packId)) {
+        throw new Error("Git returned an invalid workspace pack identity");
+      }
+      const installed = path.join(packDirectory, `pack-${packId}`);
+      await prepare();
+      current();
+      {
+        await using packFile = await fs.open(pack, "r");
+        await prepare();
+        current();
+        await packFile.sync();
+      }
+      await prepare();
+      current();
+      const modePath = `${staged}.mode`;
+      let mode: number;
+      {
+        await using probe = await fs.open(modePath, "wx", 0o444);
+        mode = (await probe.stat()).mode & 0o777;
+      }
+      await prepare();
+      current();
+      await fs.unlink(modePath);
+      for (const extension of [".pack", ".rev", ".idx"]) {
+        const file = `${staged}${extension}`;
+        await prepare();
+        current();
+        try {
+          await fs.chmod(file, mode);
+        } catch (error) {
+          if (extension !== ".rev" || !hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          continue;
+        }
+        await prepare();
+        current();
+        await fs.rename(file, `${installed}${extension}`);
+      }
+      staged = undefined;
     }
     await prepare();
     current();
