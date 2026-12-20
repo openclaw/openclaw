@@ -187,17 +187,20 @@ export function placeChatInputs(
     const key = queued.sendRunId
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
-    const canSteer =
-      queued.queueMode === "steer" ||
-      (!queued.queueMode &&
-        !queued.intent &&
-        !queued.offlineTarget &&
-        (queued.sendAttempts ?? 0) <= 1);
-    const target = previousTargets?.has(key)
-      ? previousTargets.get(key)
-      : canSteer && activeRunId && activeRunId !== queued.sendRunId
-        ? activeRunId
-        : null;
+    let target = queued.displayTargetRunId;
+    if (target === undefined) {
+      const canSteer =
+        queued.queueMode === "steer" ||
+        (!queued.queueMode &&
+          !queued.intent &&
+          !queued.offlineTarget &&
+          (queued.sendAttempts ?? 0) <= 1);
+      target = previousTargets?.has(key)
+        ? previousTargets.get(key)
+        : canSteer && activeRunId !== queued.sendRunId
+          ? activeRunId
+          : undefined;
+    }
     (orderState.targets ??= new Map()).set(key, target ?? null);
     if (target) {
       message["__openclaw"].steerTargetRunId = target;

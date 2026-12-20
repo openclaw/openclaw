@@ -49,6 +49,39 @@ afterEach(() => {
 });
 
 describe("chat submission handoff", () => {
+  it.each(["opener", "inherited", "steer"] as const)(
+    "retains the original display target for a %s across outbox recovery without sending it",
+    async (mode) => {
+      const dispatched = createDeferred();
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        currentSessionId: "physical-session",
+        chatRunId: mode === "opener" ? null : "working",
+        chatFollowUpMode: "steer",
+        requestHandlers: {
+          "chat.send": () => {
+            dispatched.resolve();
+            return ack.promise;
+          },
+        },
+      });
+      const sending = handleSendChat(
+        host,
+        "Update the summary",
+        mode === "steer" ? { followUpMode: "steer" } : {},
+      );
+      await dispatched.promise;
+      const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored input");
+      ack.resolve({ runId: stored.sendRunId, status: "started" });
+      await sending;
+      expect(stored).toMatchObject({ displayTargetRunId: mode === "opener" ? null : "working" });
+      expect(findChatSendPayload(host)).not.toHaveProperty("displayTargetRunId");
+      if (mode === "inherited") {
+        expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+      }
+    },
+  );
+
   it("keeps a setup-held original ahead of a steer through dispatch, custody, and persistence", async () => {
     const originalRunId = "setup-run";
     const original = {

@@ -333,6 +333,10 @@ export function normalizeStoredQueueItem(
       item[key] = fieldValue;
     }
   }
+  const displayTarget = normalizeOptionalString(entry.displayTargetRunId);
+  if (entry.displayTargetRunId === null || displayTarget) {
+    item.displayTargetRunId = displayTarget ?? null;
+  }
   if (typeof entry.sendAttempts === "number" && Number.isFinite(entry.sendAttempts)) {
     item.sendAttempts = entry.sendAttempts;
   }

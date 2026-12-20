@@ -174,6 +174,31 @@ describe("chat transcript entry lifecycle", () => {
     expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
   });
 
+  it.each([
+    { target: null, mode: "steer" as const, busy: false },
+    { target: "working", mode: undefined, busy: true },
+    { target: "earlier", mode: "steer" as const, busy: false },
+  ])(
+    "restores the original target on a cold replay ($target, $mode)",
+    async ({ target, mode, busy }) => {
+      const view = await setupEntryTranscript();
+      view.startReply("working", "Continuing.");
+      const restored = {
+        ...pendingSend("Restored"),
+        sendAttempts: 2,
+        queueMode: mode,
+        displayTargetRunId: target,
+      };
+      view.set({ queue: [restored] });
+      expect(
+        required(view.container, ".chat-group.user .chat-bubble").hasAttribute("aria-busy"),
+      ).toBe(busy);
+      expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(
+        Number(busy),
+      );
+    },
+  );
+
   it("does not retarget a turn-opening steer to a later run during replay", async () => {
     const view = await setupEntryTranscript();
     const opener = { ...pendingSend("Start a turn"), queueMode: "steer" as const, sendAttempts: 1 };

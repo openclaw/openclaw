@@ -192,6 +192,7 @@ export type ChatQueueItem = {
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
+  displayTargetRunId?: string | null;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
