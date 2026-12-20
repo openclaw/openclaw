@@ -130,5 +130,33 @@ export function createSessionsArchive(host: {
       return host.publishError(scope, error);
     }
   }
-  return { archive, archiveMany };
+  async function restoreMany(
+    rows: readonly GatewaySessionRow[],
+  ): Promise<readonly Pick<GatewaySessionRow, "key" | "sessionId">[]> {
+    const scope = host.captureScope({ allowDeferred: true });
+    if (!scope || rows.length === 0) {
+      return [];
+    }
+    host.clearError();
+    try {
+      const { patchSessionRows } = await retryControlUiImport(
+        () => import("../../components/session-organizer-batch-mutations.ts"),
+      );
+      if (!host.isCurrent(scope)) {
+        return [];
+      }
+      const restored = await patchSessionRows(
+        actionHost(scope),
+        rows.map((row) => actionRow(row)),
+        { archived: false },
+        mutationScopeFor(scope),
+        { sessionScope: true },
+      );
+      return restored ?? [];
+    } catch (error) {
+      host.publishError(scope, error);
+      return [];
+    }
+  }
+  return { archive, archiveMany, restoreMany };
 }
