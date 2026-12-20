@@ -12,8 +12,8 @@ import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.t
 import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
-import { finishRetiredCheckoutForExpiryFixture } from "../../agents/worktrees/service.test-support.js";
 import {
+  finishRetiredCheckoutForExpiryFixture,
   removeForExpiry,
   waitForRetiredCheckoutCleanup,
 } from "../../agents/worktrees/service.test-support.js";
