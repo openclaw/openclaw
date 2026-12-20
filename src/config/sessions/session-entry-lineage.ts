@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import { resolveForkConversationScope } from "../../sessions/session-conversation-scope.js";
-import { isSameSessionOccurrence } from "./session-archive-undo.js";
 import type {
   InternalSessionEntry,
   InternalSessionEntryCore,
@@ -13,23 +12,6 @@ import type {
 export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
   forkRequesterUserEntryId?: string;
 };
-
-export function resolveBackgroundContinuation(
-  parent: Pick<InternalSessionEntry, "sessionId" | "$backgroundTurn"> | undefined,
-  key: string,
-  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "forkSource">,
-) {
-  const turn = parent?.$backgroundTurn;
-  return parent &&
-    turn &&
-    entry.forkSource &&
-    turn.key === key &&
-    isSameSessionOccurrence({ sessionId: parent.sessionId }, entry.forkSource) &&
-    isSameSessionOccurrence({ sessionId: turn.sourceId }, entry.forkSource) &&
-    isSameSessionOccurrence(turn, entry)
-    ? turn
-    : undefined;
-}
 
 export function sessionEntryForkedFromParent(
   entry: Pick<SessionEntry, "forkedFromParent" | "forkSource"> | undefined,

@@ -3,7 +3,6 @@ import { SESSION_ROWS_DELTA_PREFIX } from "../../packages/gateway-protocol/src/s
 import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
-import { resolveBackgroundContinuation } from "../config/sessions/session-entry-lineage.js";
 import { personalSessionPinRank } from "../config/sessions/session-pin-policy.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -69,6 +68,7 @@ import {
 import {
   hasExplicitSessionName,
   isTitlePending,
+  resolveBackgroundContinuation,
   resolveExplicitSessionName,
 } from "./session-title-state.js";
 import {

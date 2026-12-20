@@ -1,3 +1,4 @@
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 
@@ -84,6 +85,23 @@ export function isTitlePending(record: {
     sessionKey: record.key,
     sessionId: record.entry.sessionId,
   });
+}
+
+export function resolveBackgroundContinuation(
+  parent: Pick<SessionEntry, "sessionId" | "$backgroundTurn"> | undefined,
+  key: string,
+  entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "forkSource">,
+) {
+  const turn = parent?.$backgroundTurn;
+  return parent &&
+    turn &&
+    entry.forkSource &&
+    turn.key === key &&
+    isSameSessionOccurrence({ sessionId: parent.sessionId }, entry.forkSource) &&
+    isSameSessionOccurrence({ sessionId: turn.sourceId }, entry.forkSource) &&
+    isSameSessionOccurrence(turn, entry)
+    ? turn
+    : undefined;
 }
 
 export function resolveExplicitSessionName(entry: SessionEntry | undefined): string | undefined {
