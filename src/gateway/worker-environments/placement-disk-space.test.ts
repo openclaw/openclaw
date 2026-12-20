@@ -98,6 +98,10 @@ function createHarness(
   });
   return {
     monitor,
+    runnerAvailability,
+    advance(ms: number) {
+      nowMs += ms;
+    },
     get,
     nodeEnvironment,
     sshEndpoint: attached.sshEndpoint,
@@ -125,10 +129,14 @@ function createHarness(
     setRunnerOnline(online: boolean | undefined) {
       runnerOnline = online;
       runnerAvailability.markChanged();
+      monitor.invalidate({
+        nodeId: nodeEnvironment.nodeDeviceId,
+        runnerVersion: runnerAvailability.version(),
+      });
     },
     setPlacement(next: WorkerSessionPlacementRecord) {
       placement = next;
-      monitor.invalidate();
+      monitor.invalidate(next);
     },
   };
 }
@@ -327,10 +335,11 @@ it("probes and warns once per stale worker build binding", async () => {
     }
     await harness.sweep();
     expect(harness.monitor.nextSweepAtMs()).toBe(Infinity);
+    harness.monitor.invalidate();
     await harness.sweep();
-    if (binding === 1) {
-      await harness.sweep();
-    }
+    harness.setRunnerOnline(true);
+    await harness.sweep(60_000);
+    expect(harness.monitor.nextSweepAtMs()).toBe(Infinity);
     expect(harness.state()).toMatchObject({ warnings: binding, starts: binding });
   }
 });
@@ -409,7 +418,7 @@ it("keeps probing SSH, unknown transports, and placements without an exact offli
   expect(harness.state()).toMatchObject({ starts: 5, warnings: 0 });
 });
 
-it("keeps the last exact-binding sample and warns on every failed advisory probe", async () => {
+it("keeps the last sample, warns once per failure streak and resets after recovery", async () => {
   let fail = false;
   const harness = createHarness(async () => ({
     ...result(400 * MIB, 10 * GIB),
@@ -420,10 +429,299 @@ it("keeps the last exact-binding sample and warns on every failed advisory probe
   await harness.sweep(15 * 60_000);
   await harness.sweep(60_000);
 
-  expect(harness.state()).toMatchObject({ sample: { status: "warning" }, version: 1, warnings: 2 });
+  expect(harness.state()).toMatchObject({ sample: { status: "warning" }, version: 1, warnings: 1 });
   expect(harness.warn).toHaveBeenCalledWith(
     expect.stringContaining("Worker disk-space check command failed"),
   );
+  fail = false;
+  await harness.sweep(60_000);
+  expect(harness.state()).toMatchObject({ starts: 3, version: 1 });
+  await harness.sweep(60_000);
+  expect(harness.state()).toMatchObject({ starts: 4, version: 2 });
+  fail = true;
+  await harness.sweep(15 * 60_000);
+  expect(harness.state()).toMatchObject({ starts: 5, warnings: 2 });
+  expect(harness.monitor.nextSweepAtMs()).toBe(Date.now() + 60_000);
+});
+
+it.each(["retired", "unowned"])(
+  "backs off %s workspace failures without minute-by-minute warnings",
+  async (kind) => {
+    const harness = createHarness();
+    if (kind === "retired") {
+      harness.runCommand.mockRejectedValue(
+        new Error("INVALID_REQUEST: workspace process owner has retired"),
+      );
+    } else {
+      harness.startTunnel.mockRejectedValue(
+        new Error("dispatch requires a session-owned workspace"),
+      );
+    }
+    await harness.sweep();
+    for (const [index, minutes] of [1, 2, 4, 8, 15, 15].entries()) {
+      const delay = minutes * 60_000;
+      expect(harness.monitor.nextSweepAtMs()).toBe(Date.now() + delay);
+      await harness.sweep(delay - 1);
+      expect(harness.state()).toMatchObject({ starts: index + 1, warnings: 1 });
+      await harness.sweep(1);
+    }
+    expect(harness.state()).toMatchObject({ starts: 7, warnings: 1, sample: undefined });
+  },
+);
+
+it.each(["binding", "runner", "invalidate"])(
+  "retries before backoff expiry on %s change",
+  async (change) => {
+    const harness = createHarness();
+    harness.startTunnel
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockRejectedValueOnce(new Error("timeout"));
+    await harness.sweep();
+    await harness.sweep(60_000);
+    if (change === "binding") {
+      harness.setPlacement(activePlacement({ generation: 4, activeOwnerEpoch: 8 }));
+    } else if (change === "runner") {
+      harness.setRunnerOnline(false);
+      await harness.sweep();
+      expect(harness.monitor.nextSweepAtMs()).toBe(Infinity);
+      harness.setRunnerOnline(true);
+    } else {
+      harness.monitor.invalidate();
+    }
+    await harness.sweep();
+    expect(harness.state()).toMatchObject({ starts: 3, warnings: 1, sample: { status: "ok" } });
+  },
+);
+
+it("does not retry a failed placement when a different session wakes the sweep", async () => {
+  const harness = createHarness();
+  harness.startTunnel.mockRejectedValueOnce(new Error("timeout"));
+  await harness.sweep();
+  const other = activePlacement({ sessionId: "session-other", environmentId: "environment-other" });
+  harness.prepareMaintenancePlacements.mockResolvedValue({
+    placements: [harness.placement, other],
+    assertCurrent() {},
+    release: harness.releaseInventory,
+  });
+  harness.advance(30_000);
+  harness.monitor.invalidate(other);
+  expect(harness.monitor.nextSweepAtMs()).toBe(61_000);
+  await harness.sweep();
+  expect(harness.monitor.read(other)?.status).toBe("ok");
+  expect(harness.state()).toMatchObject({ starts: 2, sample: undefined });
+  expect(harness.monitor.nextSweepAtMs()).toBe(Date.now() + 30_000);
+  await harness.sweep(30_000);
+  expect(harness.state()).toMatchObject({ starts: 3, sample: { status: "ok" } });
+});
+
+it.each(["scoped", "before", "after"])("coalesces runner changes: %s", async (order) => {
+  const harness = createHarness();
+  const other = activePlacement({
+    sessionId: "second-session",
+    environmentId: "second-environment",
+  });
+  harness.get.mockImplementation((id) =>
+    id === other.environmentId
+      ? {
+          ...harness.nodeEnvironment,
+          environmentId: id,
+          attachedSessionIds: [other.sessionId],
+          nodeDeviceId: "node-2",
+        }
+      : harness.nodeEnvironment,
+  );
+  harness.prepareMaintenancePlacements.mockResolvedValue({
+    placements: [harness.placement, other],
+    assertCurrent() {},
+    release: harness.releaseInventory,
+  });
+  harness.startTunnel
+    .mockRejectedValueOnce(new Error("timeout"))
+    .mockRejectedValueOnce(new Error("timeout"));
+  await harness.sweep();
+  if (order === "before") {
+    harness.runnerAvailability.markChanged();
+  }
+  harness.setRunnerOnline(false);
+  harness.setRunnerOnline(true);
+  if (order === "after") {
+    harness.runnerAvailability.markChanged();
+  }
+  await harness.sweep(1_000);
+  if (order !== "scoped") {
+    expect(harness.monitor.read(other)?.status).toBe("ok");
+    expect(harness.state()).toMatchObject({ starts: 4, sample: { status: "ok" } });
+    return;
+  }
+  expect(harness.state()).toMatchObject({ starts: 3, sample: { status: "ok" } });
+  expect(harness.monitor.read(other)).toBeUndefined();
+  expect(harness.monitor.nextSweepAtMs()).toBe(61_000);
+});
+
+it("keeps a recovery signal through an inventory failure at the retry cap", async () => {
+  const harness = createHarness();
+  for (const minutes of [0, 1, 2, 4, 8]) {
+    harness.startTunnel.mockRejectedValueOnce(new Error("timeout"));
+    await harness.sweep(minutes * 60_000);
+  }
+  harness.monitor.invalidate();
+  harness.prepareMaintenancePlacements.mockRejectedValueOnce(new Error("inventory unavailable"));
+  await expect(harness.sweep()).rejects.toThrow("inventory unavailable");
+  await harness.sweep();
+  expect(harness.state()).toMatchObject({ starts: 6, warnings: 1, sample: { status: "ok" } });
+});
+
+it("keeps an earlier retry when inventory rejects an unrelated change", async () => {
+  const harness = createHarness();
+  harness.startTunnel.mockRejectedValueOnce(new Error("timeout"));
+  await harness.sweep();
+  harness.advance(30_000);
+  harness.monitor.invalidate({ sessionId: "other-session" });
+  harness.prepareMaintenancePlacements.mockRejectedValueOnce(new Error("inventory unavailable"));
+  await expect(harness.sweep()).rejects.toThrow("inventory unavailable");
+  expect(harness.monitor.nextSweepAtMs()).toBe(61_000);
+});
+
+it.each(["inventory", "reason", "wrapped"])(
+  "resumes only interrupted work after %s abort",
+  async (phase) => {
+    const harness = createHarness();
+    const controller = new AbortController();
+    const other = activePlacement({ sessionId: "abort-other", environmentId: "other-environment" });
+    harness.startTunnel
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockRejectedValueOnce(new Error("timeout"));
+    await harness.sweep();
+    await harness.sweep(60_000);
+    const deadline = harness.monitor.nextSweepAtMs();
+    harness.monitor.invalidate(other);
+    harness.prepareMaintenancePlacements.mockImplementation(async () => {
+      if (phase === "inventory" && !controller.signal.aborted) {
+        controller.abort();
+      }
+      return {
+        placements: [harness.placement, other],
+        assertCurrent() {},
+        release: harness.releaseInventory,
+      };
+    });
+    if (phase !== "inventory") {
+      harness.runCommand.mockImplementationOnce(async () => {
+        controller.abort();
+        throw phase === "reason"
+          ? controller.signal.reason
+          : new Error("tunnel aborted", { cause: controller.signal.reason });
+      });
+    }
+    await harness.monitor.sweep(controller.signal);
+    expect(harness.warn).toHaveBeenCalledTimes(1);
+    await harness.sweep();
+    expect(harness.monitor.read(other)?.status).toBe("ok");
+    expect(harness.snapshot()).toBeUndefined();
+    expect(harness.monitor.nextSweepAtMs()).toBe(deadline);
+  },
+);
+
+it("keeps a completed failure's deadline when a sibling is cancelled", async () => {
+  const harness = createHarness();
+  const controller = new AbortController();
+  const other = activePlacement({ sessionId: "pending-session", environmentId: "pending-env" });
+  harness.prepareMaintenancePlacements.mockResolvedValue({
+    placements: [harness.placement, other],
+    assertCurrent() {},
+    release: harness.releaseInventory,
+  });
+  harness.monitor.invalidate();
+  harness.startTunnel.mockRejectedValueOnce(new Error("timeout"));
+  harness.warn.mockImplementationOnce(() => controller.abort());
+  await harness.monitor.sweep(controller.signal);
+  expect(harness.monitor.read(other)).toBeUndefined();
+  await harness.sweep();
+  expect(harness.monitor.read(other)?.status).toBe("ok");
+  expect(harness.snapshot()).toBeUndefined();
+  await harness.sweep(60_000);
+  expect(harness.snapshot()?.status).toBe("ok");
+});
+
+it("does not let a bare node receipt consume a preceding unscoped runner change", async () => {
+  const harness = createHarness();
+  harness.startTunnel.mockRejectedValueOnce(new Error("timeout"));
+  await harness.sweep();
+  harness.runnerAvailability.markChanged();
+  harness.monitor.invalidate({ nodeId: "unrelated-node" });
+  await harness.sweep();
+  expect(harness.snapshot()?.status).toBe("ok");
+});
+
+it("keeps the first dirty deadline and floors an almost-due healthy refresh", async () => {
+  const harness = createHarness();
+  await harness.sweep();
+  harness.monitor.invalidate();
+  harness.advance(30_000);
+  harness.monitor.invalidate();
+  expect(harness.monitor.nextSweepAtMs()).toBe(61_000);
+  await harness.sweep(870_000 - 1);
+  expect(harness.monitor.nextSweepAtMs()).toBe(Date.now() + 60_000);
+  expect(harness.runCommand).toHaveBeenCalledOnce();
+});
+
+it("does not stamp an old inventory with a newer runner version", async () => {
+  const harness = createHarness();
+  harness.prepareMaintenancePlacements.mockImplementationOnce(async () => {
+    harness.runnerAvailability.markChanged();
+    return {
+      placements: [harness.placement],
+      assertCurrent() {},
+      release: harness.releaseInventory,
+    };
+  });
+  await harness.sweep();
+  await harness.sweep();
+  expect(harness.runCommand).toHaveBeenCalledTimes(2);
+});
+
+it.each(["sample", "stale"])("does not borrow another generation's %s deadline", async (kind) => {
+  const harness = createHarness();
+  if (kind === "stale") {
+    harness.startTunnel.mockRejectedValueOnce(new StaleWorkerBuildError());
+  }
+  await harness.sweep();
+  const replacement = activePlacement({
+    generation: 4,
+    remoteWorkspaceDir: "/workspace/replacement",
+  });
+  harness.prepareMaintenancePlacements.mockResolvedValueOnce({
+    placements: [replacement, harness.placement],
+    assertCurrent() {},
+    release: harness.releaseInventory,
+  });
+  harness.monitor.invalidate(replacement);
+  await harness.sweep();
+  expect(harness.runCommand.mock.calls.at(-1)?.[0].argv.at(-1)).toBe(
+    replacement.remoteWorkspaceDir,
+  );
+});
+
+it("starts a fresh failure streak for a replacement binding", async () => {
+  const harness = createHarness();
+  harness.startTunnel.mockRejectedValue(new Error("timeout"));
+  await harness.sweep();
+  await harness.sweep(60_000);
+  harness.setPlacement(activePlacement({ generation: 4 }));
+  await harness.sweep();
+  expect(harness.state()).toMatchObject({ starts: 3, warnings: 2 });
+  expect(harness.monitor.nextSweepAtMs()).toBe(Date.now() + 60_000);
+});
+
+it("retains an invalidation received while a failing probe is in flight", async () => {
+  const harness = createHarness();
+  harness.runCommand.mockImplementationOnce(async () => {
+    harness.monitor.invalidate();
+    throw new Error("timeout");
+  });
+  await harness.sweep();
+  await harness.sweep();
+  expect(harness.state()).toMatchObject({ starts: 2, warnings: 1, sample: { status: "ok" } });
 });
 
 it("parks an empty inventory until a placement receipt and retains receipts during reads", async () => {

@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPlacementDiskSpace } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
+import { computeBackoff } from "../../infra/backoff.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
@@ -21,7 +22,7 @@ const GIB = 1024 * MIB;
 const DISK_SPACE_PROBE_CONCURRENCY = 8;
 const DISK_SPACE_PROBE_TIMEOUT_MS = 30_000;
 const IDLE_DISK_SPACE_REFRESH_MS = 15 * 60_000;
-const DISK_SPACE_RETRY_MS = 60_000;
+const PROBE_RETRY = { initialMs: 60_000, maxMs: IDLE_DISK_SPACE_REFRESH_MS, factor: 2, jitter: 0 };
 
 const REMOTE_DISK_SPACE_PROBE_JS = String.raw`
 const fs = require("node:fs");
@@ -115,11 +116,42 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
   warn: (message: string) => void;
 }) {
   const observations = new Map<string, DiskSpaceObservation>();
-  const staleBindings = new Map<string, ActivePlacement>();
+  const failures = new Map<string, ActivePlacement & { attempts: number; retryAtMs: number }>();
   let observationVersion = 0;
-  let dirty = true;
-  let nextSweepAtMs = 0;
+  const newChanges = () => ({
+    sessions: new Set<string>(),
+    nodes: new Set<string>(),
+    all: false,
+    dueAtMs: Infinity,
+  });
+  let pending = newChanges();
+  let nextSweepAtMs = Infinity;
   let lastRunnerVersion = -1;
+
+  const invalidate = (
+    change?: { sessionId: string } | { nodeId: string; runnerVersion?: number },
+  ) => {
+    pending.dueAtMs = Math.min(pending.dueAtMs, Date.now() + PROBE_RETRY.initialMs);
+    if (!change) {
+      pending.all = true;
+    } else if ("sessionId" in change) {
+      pending.sessions.add(change.sessionId);
+    } else {
+      pending.nodes.add(change.nodeId);
+      if (change.runnerVersion === lastRunnerVersion + 1) {
+        lastRunnerVersion = change.runnerVersion;
+      }
+    }
+  };
+
+  const captureRunnerVersion = () => {
+    const version = params.runnerAvailability.version();
+    if (lastRunnerVersion !== version) {
+      invalidate();
+      lastRunnerVersion = version;
+    }
+    return version;
+  };
 
   const read: WorkerPlacementDiskSpaceReader["read"] = (placement) => {
     const observation = observations.get(placement.sessionId);
@@ -149,24 +181,35 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
     );
   };
 
-  const probe = async (placement: ActivePlacement, signal?: AbortSignal): Promise<void> => {
+  const failureFor = (placement: ActivePlacement) => {
+    const failure = failures.get(placement.sessionId);
+    return failure && hasExactBinding(failure, placement) ? failure : undefined;
+  };
+
+  const probeAt = (placement: ActivePlacement, runnerVersion: number, floor = 0) => {
+    const failure = failureFor(placement);
+    if (failure?.retryAtMs === Infinity || isRunnerOffline(placement)) {
+      return Infinity;
+    }
+    if (failure) {
+      return failure.retryAtMs;
+    }
+    const observation = observations.get(placement.sessionId);
+    return observation &&
+      hasExactBinding(observation, placement) &&
+      observation.updatedAtMs === placement.updatedAtMs &&
+      observation.runnerVersion === runnerVersion
+      ? Math.max(floor, observation.snapshot.observedAtMs + IDLE_DISK_SPACE_REFRESH_MS)
+      : floor;
+  };
+
+  const probe = async (
+    placement: ActivePlacement,
+    runnerVersion: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
     signal?.throwIfAborted();
-    const stale = staleBindings.get(placement.sessionId);
-    if (stale && hasExactBinding(stale, placement)) {
-      return;
-    }
-    if (isRunnerOffline(placement)) {
-      return;
-    }
-    const runnerVersion = params.runnerAvailability.version();
-    const previousObservation = observations.get(placement.sessionId);
-    if (
-      previousObservation &&
-      hasExactBinding(previousObservation, placement) &&
-      previousObservation.updatedAtMs === placement.updatedAtMs &&
-      previousObservation.runnerVersion === runnerVersion &&
-      Date.now() - previousObservation.snapshot.observedAtMs < IDLE_DISK_SPACE_REFRESH_MS
-    ) {
+    if (Date.now() < probeAt(placement, runnerVersion)) {
       return;
     }
     const tunnel = await params.environments.startTunnel({
@@ -191,6 +234,7 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
     );
     const candidate = { ...placement, snapshot, runnerVersion } satisfies DiskSpaceObservation;
     const previous = read(placement);
+    failures.delete(placement.sessionId);
     observations.set(placement.sessionId, candidate);
     if (
       !previous ||
@@ -209,91 +253,134 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
     }
   };
 
-  const sweep = async (signal?: AbortSignal): Promise<void> => {
-    if (signal?.aborted) {
-      return;
-    }
-    if (
-      !dirty &&
-      Date.now() < nextSweepAtMs &&
-      lastRunnerVersion === params.runnerAvailability.version()
-    ) {
-      return;
-    }
-    dirty = false;
-    lastRunnerVersion = params.runnerAvailability.version();
-    nextSweepAtMs = Date.now() + DISK_SPACE_RETRY_MS;
+  const runSweep = async (
+    changes: ReturnType<typeof newChanges>,
+    runnerVersion: number,
+    signal?: AbortSignal,
+  ) => {
     const inventory = await params.placements.prepareMaintenancePlacements();
-    let active: ActivePlacement[];
+    const activeBySession = new Map<string, ActivePlacement>();
     try {
-      active = [...inventory.placements].filter(
-        (placement): placement is ActivePlacement => placement.state === "active",
-      );
+      for (const placement of inventory.placements) {
+        if (
+          placement.state === "active" &&
+          placement.generation > (activeBySession.get(placement.sessionId)?.generation ?? -1)
+        ) {
+          activeBySession.set(placement.sessionId, placement);
+        }
+      }
     } finally {
       inventory.release();
     }
     if (signal?.aborted) {
-      dirty = true;
-      return;
+      return undefined;
     }
-    const activeBySession = new Map(active.map((placement) => [placement.sessionId, placement]));
     for (const [sessionId, observation] of observations) {
       if (!hasExactBinding(observation, activeBySession.get(sessionId))) {
         observations.delete(sessionId);
         observationVersion += 1;
       }
     }
-    for (const [sessionId, binding] of staleBindings) {
-      if (!hasExactBinding(binding, activeBySession.get(sessionId))) {
-        staleBindings.delete(sessionId);
+    for (const [sessionId, failure] of failures) {
+      if (!hasExactBinding(failure, activeBySession.get(sessionId))) {
+        failures.delete(sessionId);
+        continue;
+      }
+      if (failure.retryAtMs === Infinity) {
+        continue;
+      }
+      const environment = changes.nodes.size
+        ? params.environments.get(failure.environmentId)
+        : undefined;
+      if (
+        changes.all ||
+        changes.sessions.has(sessionId) ||
+        (environment?.nodeDeviceId &&
+          !environment.sshEndpoint &&
+          changes.nodes.has(environment.nodeDeviceId))
+      ) {
+        failure.retryAtMs = 0;
       }
     }
-    const tasks = active.map((placement) => () => probe(placement, signal));
+    changes.all = false;
+    changes.sessions.clear();
+    changes.nodes.clear();
+    const active = [...activeBySession.values()];
+    const tasks = active.map((placement) => () => probe(placement, runnerVersion, signal));
     await runTasksWithConcurrency({
       tasks,
       limit: DISK_SPACE_PROBE_CONCURRENCY,
       onTaskError: (error, index) => {
-        if (signal?.aborted && error === signal.reason) {
-          dirty = true;
+        if (signal?.aborted) {
           return;
         }
         const placement = active[index];
-        if (placement && error instanceof StaleWorkerBuildError) {
-          staleBindings.set(placement.sessionId, { ...placement });
+        if (!placement) {
+          return;
         }
-        params.warn(
-          `Worker disk-space check failed${placement ? ` (${placement.sessionId})` : ""}: ${formatErrorMessage(error)}`,
-        );
+        const { sessionId } = placement;
+        const attempts = (failureFor(placement)?.attempts ?? 0) + 1;
+        const delay =
+          error instanceof StaleWorkerBuildError ? Infinity : computeBackoff(PROBE_RETRY, attempts);
+        failures.set(sessionId, { ...placement, attempts, retryAtMs: Date.now() + delay });
+        if (attempts === 1 || delay === Infinity) {
+          params.warn(
+            `Worker disk-space check failed (${sessionId}): ${formatErrorMessage(error)}`,
+          );
+        }
       },
     });
-    nextSweepAtMs = Math.min(
+    if (signal?.aborted) {
+      return undefined;
+    }
+    const floor = Date.now() + PROBE_RETRY.initialMs;
+    return Math.min(
       Infinity,
-      ...active.map((placement) => {
-        const stale = staleBindings.get(placement.sessionId);
-        if ((stale && hasExactBinding(stale, placement)) || isRunnerOffline(placement)) {
-          return Infinity;
-        }
-        const observation = observations.get(placement.sessionId);
-        return observation && hasExactBinding(observation, placement)
-          ? Math.max(
-              Date.now() + DISK_SPACE_RETRY_MS,
-              observation.snapshot.observedAtMs + IDLE_DISK_SPACE_REFRESH_MS,
-            )
-          : Date.now() + DISK_SPACE_RETRY_MS;
-      }),
+      ...active.map((placement) => probeAt(placement, runnerVersion, floor)),
     );
+  };
+
+  const sweep = async (signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) {
+      return;
+    }
+    const runnerVersion = captureRunnerVersion();
+    const now = Date.now();
+    if (pending.dueAtMs === Infinity && now < nextSweepAtMs) {
+      return;
+    }
+    const changes = pending;
+    pending = newChanges();
+    if (nextSweepAtMs <= now) {
+      nextSweepAtMs = now + PROBE_RETRY.initialMs;
+    }
+    let deadline: number | undefined;
+    try {
+      deadline = await runSweep(changes, runnerVersion, signal);
+    } finally {
+      if (deadline === undefined) {
+        changes.sessions.forEach((id) => pending.sessions.add(id));
+        changes.nodes.forEach((id) => pending.nodes.add(id));
+        pending.all ||= changes.all;
+        pending.dueAtMs = Math.min(
+          pending.dueAtMs,
+          now + PROBE_RETRY.initialMs,
+          changes.dueAtMs > now ? changes.dueAtMs : Infinity,
+        );
+      } else {
+        nextSweepAtMs = deadline;
+      }
+    }
   };
 
   return {
     read,
     sweep,
-    invalidate() {
-      dirty = true;
+    invalidate,
+    nextSweepAtMs() {
+      captureRunnerVersion();
+      return Math.min(nextSweepAtMs, pending.dueAtMs);
     },
-    nextSweepAtMs: () =>
-      dirty || lastRunnerVersion !== params.runnerAvailability.version()
-        ? Date.now() + DISK_SPACE_RETRY_MS
-        : nextSweepAtMs,
     version: () => observationVersion,
   };
 }
