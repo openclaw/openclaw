@@ -15,7 +15,10 @@ import { chunkItems } from "../../utils/chunk-items.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { createTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-anchor.js";
+import {
+  createTranscriptEntryAnchor,
+  stampCommittedTranscriptEntryAnchor,
+} from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
@@ -274,7 +277,7 @@ export function readTranscriptMirrorFacts(
             continue;
           }
           facts.existingIdempotencyKeys.add(idempotencyKey);
-          const anchor = projection.anchorsReady
+          const entryAnchor = projection.anchorsReady
             ? createTranscriptEntryAnchor({
                 database,
                 resolved,
@@ -282,6 +285,13 @@ export function readTranscriptMirrorFacts(
                 row,
               })
             : undefined;
+          const anchor =
+            typeof event?.timestamp === "string"
+              ? stampCommittedTranscriptEntryAnchor(database, resolved, entryAnchor, {
+                  timestamp: event.timestamp,
+                  message,
+                })
+              : entryAnchor;
           if (anchor) {
             facts.anchorsByIdempotencyKey.set(idempotencyKey, anchor);
           }

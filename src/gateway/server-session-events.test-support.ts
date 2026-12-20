@@ -32,7 +32,6 @@ const listAccessorSessionEntriesReadOnlyMock = vi.hoisted(() => vi.fn());
 const loadAccessorSessionEntryReadOnlyMock = vi.hoisted(() => vi.fn());
 const loadGatewaySessionEntryReadOnlyMock = vi.hoisted(() => vi.fn());
 const readSessionMessageCountAsyncMock = vi.hoisted(() => vi.fn());
-const readSessionMessageByIdAsyncMock = vi.hoisted(() => vi.fn());
 const runtimeConfigState = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 const sessionEventStorePath = "/tmp/session-events-fixture.sqlite";
 
@@ -54,7 +53,6 @@ vi.mock("./session-transcript-readers.js", async (importOriginal) => {
   return {
     ...actual,
     readSessionMessageCountAsync: readSessionMessageCountAsyncMock,
-    readSessionMessageByIdAsync: readSessionMessageByIdAsyncMock,
   };
 });
 
@@ -194,15 +192,6 @@ export function createActiveRun(
   return ref;
 }
 
-export function storedMessage(messageId: string, seq = 1) {
-  return {
-    found: true,
-    oversized: false,
-    seq,
-    message: { role: "assistant", content: `Stored ${messageId}` },
-  };
-}
-
 export function transcriptTarget(storePath: string) {
   return { agentId: "main", sessionId: "sess-main", sessionKey: "agent:main:main", storePath };
 }
@@ -234,7 +223,6 @@ export function resetSessionEventMocks() {
   loadGatewaySessionEntryReadOnlyMock.mockReturnValue({ entry: undefined, storePath: "" });
   loadGatewaySessionRowMock.mockReturnValue(sessionRow);
   readSessionMessageCountAsyncMock.mockReset().mockResolvedValue(undefined);
-  readSessionMessageByIdAsyncMock.mockReset();
   runtimeConfigState.value = {};
   sessionRow.key = "agent:main:main";
 }
@@ -303,6 +291,5 @@ export {
   loadAccessorSessionEntryReadOnlyMock,
   loadGatewaySessionEntryReadOnlyMock,
   readSessionMessageCountAsyncMock,
-  readSessionMessageByIdAsyncMock,
   runtimeConfigState,
 };

@@ -6,13 +6,9 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
-import {
-  readTranscriptDisplayPosition,
-  type TranscriptDisplayPosition,
-} from "../chat/transcript-display-position.js";
+import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
-import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
@@ -50,11 +46,9 @@ import {
   resolveSessionSubscriptionKey,
   resolveSessionSubscriptionKeys,
 } from "./session-subscription-keys.js";
+import { projectCommittedTranscriptMessage } from "./session-transcript-entry-message.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
-import {
-  readSessionMessageByIdAsync,
-  readSessionMessageCountAsync,
-} from "./session-transcript-readers.js";
+import { readSessionMessageCountAsync } from "./session-transcript-readers.js";
 
 type SessionEventSubscribers = Pick<SessionEventSubscriberRegistry, "getAll">;
 type SessionMessageSubscribers = Pick<SessionMessageSubscriberRegistry, "get">;
@@ -463,32 +457,13 @@ async function handleTranscriptUpdateBroadcast(
   let publicationFailed = false;
   let messageSeq = asPositiveSafeInteger(update.messageSeq);
   let transcriptPosition: TranscriptDisplayPosition | undefined;
-  if (message !== undefined && update.messageId && completeTarget && targetSessionId) {
-    try {
-      const stored = await readSessionMessageByIdAsync(
-        {
-          agentId: targetAgentId,
-          sessionId: targetSessionId,
-          sessionKey,
-          storePath: targetStorePath,
-        },
-        update.messageId,
-      );
-      message = stored.message;
-      messageSeq = stored.seq;
-      transcriptPosition = readTranscriptDisplayPosition(
-        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.transcriptPosition,
-      );
-    } catch (error) {
-      if (
-        !isSessionTranscriptProjectionUnavailableError(error) &&
-        !(error instanceof WorkerTaskError && error.code === "overloaded")
-      ) {
-        throw error;
-      }
-      message = undefined;
-      publicationFailed = true;
-    }
+  // A third-party SDK caller may publish without the append's anchor: its message carries no
+  // display position, and its seq comes from the caller or the count read below.
+  if (message !== undefined && update.anchor && update.anchor.sessionId === targetSessionId) {
+    const committed = projectCommittedTranscriptMessage(message, update.anchor);
+    message = committed.message;
+    messageSeq = committed.seq;
+    transcriptPosition = committed.transcriptPosition;
   } else if (message !== undefined && messageSeq === undefined) {
     const query = routingAgentId
       ? { agentId: routingAgentId, key: sessionKey, storePath: publicationStorePath }

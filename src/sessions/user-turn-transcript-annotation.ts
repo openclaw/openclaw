@@ -183,6 +183,7 @@ export function bindUserTurnTranscriptAnnotation(params: {
           message: rewritten.message,
           messageId: admission.entryId,
           messageSeq: admission.activeMessagePosition + 1,
+          anchor: admission,
         });
         assertLive();
       }

@@ -15,7 +15,6 @@ import {
   createHandler,
   loadAccessorSessionEntryReadOnlyMock,
   loadGatewaySessionRowMock,
-  readSessionMessageByIdAsyncMock,
   readSessionMessageCountAsyncMock,
   runtimeConfigState,
   sessionRow,
@@ -27,7 +26,6 @@ async function seedBroadcastHistory(storePath: string) {
   const readers = await vi.importActual<typeof import("./session-transcript-readers.js")>(
     "./session-transcript-readers.js",
   );
-  readSessionMessageByIdAsyncMock.mockImplementation(readers.readSessionMessageByIdAsync);
   readSessionMessageCountAsyncMock.mockImplementation(readers.readSessionMessageCountAsync);
   runtimeConfigState.value = {};
   setRuntimeConfigSnapshot(runtimeConfigState.value);
@@ -54,9 +52,7 @@ async function seedBroadcastHistory(storePath: string) {
   return { target, readers, ...createHandler(false) };
 }
 
-it.each(["by-id", "count"] as const)(
-  "awaits the stored %s read without host SQLite before broadcasting",
-  (kind) =>
+it("awaits the stored count read without host SQLite before broadcasting", () =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const { target, readers, handler, broadcastToConnIds } = await seedBroadcastHistory(
         state.statePath("broadcast.sqlite"),
@@ -69,15 +65,9 @@ it.each(["by-id", "count"] as const)(
           await heldGate.hold();
           return result;
         };
-      if (kind === "by-id") {
-        readSessionMessageByIdAsyncMock.mockImplementation(
-          hold(readers.readSessionMessageByIdAsync),
-        );
-      } else {
-        readSessionMessageCountAsyncMock.mockImplementation(
-          hold(readers.readSessionMessageCountAsync),
-        );
-      }
+      readSessionMessageCountAsyncMock.mockImplementation(
+        hold(readers.readSessionMessageCountAsync),
+      );
       const snapshot = vi.spyOn(projection, "withCurrentProjectionSnapshot");
       const sql = observeMainThreadSql();
       sql.calibrate();
@@ -88,7 +78,6 @@ it.each(["by-id", "count"] as const)(
       });
       const pending = handler({
         target,
-        ...(kind === "by-id" ? { messageId: "answer" } : {}),
         message: { role: "assistant", content: "Queued answer" },
       });
       try {
@@ -109,7 +98,7 @@ it.each(["by-id", "count"] as const)(
           expect.objectContaining({
             messageSeq: 2,
             message: expect.objectContaining({
-              content: kind === "by-id" ? "Stored answer" : "Queued answer",
+              content: "Queued answer",
             }),
           }),
           expect.any(Set),

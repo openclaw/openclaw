@@ -2,7 +2,6 @@ import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
-import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { setRpcSourceProjectSessionActive } from "../sessions/session-controller.rpc-sources.js";
@@ -14,7 +13,6 @@ import {
   createHandler,
   createTranscriptUpdateBroadcastHandler,
   loadAccessorSessionEntryReadOnlyMock,
-  readSessionMessageByIdAsyncMock as readMessage,
   readSessionMessageCountAsyncMock as readCount,
   projectChatDisplayMessageMock,
   resetSessionEventMocks,
@@ -24,7 +22,6 @@ import {
 type Update = Parameters<ReturnType<typeof createTranscriptUpdateBroadcastHandler>>[0];
 const target = transcriptTarget("/tmp/recovery.sqlite");
 const update = (overrides: Partial<Update>): Update => ({ target, ...overrides });
-const stored = (message: unknown, seq = 2) => ({ found: true, oversized: false, seq, message });
 const diagnostic = (runId: string, text?: string, errorMessage?: string) => ({
   role: "assistant",
   stopReason: "error",
@@ -47,12 +44,12 @@ it("does not turn queued diagnostic errors into a history invalidation", async (
     lifecycleRevision: "original",
     updatedAt: 1,
   });
-  readMessage
+  readCount
     .mockImplementationOnce(async () => {
       await gate.hold();
-      return stored(visible, 1);
+      return 1;
     })
-    .mockResolvedValue(stored(error));
+    .mockResolvedValue(2);
   const { handler, broadcastToConnIds } = createHandler(false);
   const emit = (messageId: string, message: Update["message"]) =>
     handler(update({ lifecycleRevision: "original", messageId, message }));
@@ -64,7 +61,7 @@ it("does not turn queued diagnostic errors into a history invalidation", async (
     expect(first).not.toBe(second);
     gate.release();
     await withinTest(Promise.all([executing, first, second]), signal);
-    expect(readMessage).toHaveBeenCalledTimes(3);
+    expect(readCount).toHaveBeenCalledTimes(3);
     expect(broadcastToConnIds.mock.calls.map(([event]) => event)).toEqual(["session.message"]);
   } finally {
     gate.release();
@@ -72,47 +69,45 @@ it("does not turn queued diagnostic errors into a history invalidation", async (
   }
 });
 
-const quoted = stored({ role: "user", content: "reply", __openclaw: { replyToId: "original" } });
-it.each([
-  ["missing", { found: false, oversized: false }, undefined],
-  ["quoted reply", quoted, undefined],
-  ["rebuilding", new SessionTranscriptProjectionUnavailableError("sess-main"), false],
-  ["overloaded", new WorkerTaskError("reader overloaded", "overloaded"), false],
-  ["cursor overloaded", new WorkerTaskError("reader overloaded", "overloaded"), false],
-] as const)("reconciles %s transcript reads", async (kind, result, outcomeExpected) => {
-  const cursor = kind === "cursor overloaded";
-  const reader = cursor ? readCount : readMessage;
-  if (result instanceof Error) {
-    reader.mockRejectedValueOnce(result);
-  } else {
-    reader.mockResolvedValueOnce(result);
-  }
-  const { broadcastToConnIds, handler } = cursor
-    ? createHandler(false)
-    : createHandler(false, true, () => new Set(["targeted"]));
-  const outcome = await handler(
-    update({
-      target: { ...target, storePath: "/tmp/canonical-update.sqlite" },
-      ...(cursor ? {} : { messageId: "removed-id" }),
-      message: { role: "assistant", content: "reply" },
-    }),
-  );
-  expect(outcome).toBe(outcomeExpected);
-  expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
-    "sessions.changed",
-    expect.objectContaining({ sessionKey: "agent:main:main", phase: "message" }),
-    cursor ? expect.any(Set) : new Set(["conn-1", "targeted"]),
-    expect.objectContaining({ prepareSessionProjection: expect.any(Function) }),
-  );
-  if (!cursor) {
-    expect(broadcastToConnIds.mock.calls[0]?.[1]).not.toHaveProperty("message");
-    expect(readCount).not.toHaveBeenCalled();
-  }
-});
+it.each(["quoted reply", "cursor overloaded"] as const)(
+  "reconciles a %s publication through history",
+  async (kind) => {
+    const cursor = kind === "cursor overloaded";
+    if (cursor) {
+      readCount.mockRejectedValueOnce(new WorkerTaskError("reader overloaded", "overloaded"));
+    }
+    const { broadcastToConnIds, handler } = cursor
+      ? createHandler(false)
+      : createHandler(false, true, () => new Set(["targeted"]));
+    const outcome = await handler(
+      update({
+        target: { ...target, storePath: "/tmp/canonical-update.sqlite" },
+        ...(cursor
+          ? { message: { role: "assistant", content: "reply" } }
+          : {
+              messageId: "reply-id",
+              messageSeq: 2,
+              message: { role: "user", content: "reply", __openclaw: { replyToId: "original" } },
+            }),
+      }),
+    );
+    expect(outcome).toBe(cursor ? false : undefined);
+    expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "sessions.changed",
+      expect.objectContaining({ sessionKey: "agent:main:main", phase: "message" }),
+      cursor ? expect.any(Set) : new Set(["conn-1", "targeted"]),
+      expect.objectContaining({ prepareSessionProjection: expect.any(Function) }),
+    );
+    if (!cursor) {
+      expect(broadcastToConnIds.mock.calls[0]?.[1]).not.toHaveProperty("message");
+      expect(readCount).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("invalidates history and keeps the rejection when a transcript read fails", async () => {
   const failure = new Error("history worker failed");
-  readMessage.mockRejectedValueOnce(failure);
+  readCount.mockRejectedValueOnce(failure);
   const { broadcastToConnIds, handler } = createHandler(false, true, () => new Set(["targeted"]));
   await expect(
     handler(update({ messageId: "failed-id", message: { role: "assistant", content: "reply" } })),
@@ -136,7 +131,6 @@ it.each([
     text,
     kind === "overload" ? "503 service overloaded" : "request exceeds the available context",
   );
-  readMessage.mockResolvedValue(stored(message));
   const broadcastToConnIds = vi.fn();
   const activeRun = createActiveRun(true, true, { storePath: "/tmp/recovery.sqlite" });
   rpcSourceTesting.reset([["recovering-run", activeRun]]);
@@ -162,7 +156,6 @@ it.each([
     content: "Recovery exhausted.",
     details: { runId: "recovering-run" },
   };
-  readMessage.mockResolvedValue(stored(terminal, 3));
   await handler({ ...failedUpdate, messageId: "terminal", message: terminal });
   expect(broadcastToConnIds.mock.calls.map(([event]) => event)).toEqual(["session.message"]);
   expect(broadcastToConnIds.mock.calls[0]?.[1]).toMatchObject({

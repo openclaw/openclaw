@@ -23,6 +23,7 @@ import {
   readActiveTranscriptEntryAnchorInTransaction,
   readTranscriptMessageAppendMetadataInTransaction,
   readTranscriptMessageAppendMetadataBatchInTransaction,
+  stampCommittedTranscriptEntryAnchor,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import type { TranscriptAppendCursor } from "./session-accessor.sqlite-transcript-append.types.js";
 import { createTranscriptAppendBatch } from "./session-accessor.sqlite-transcript-batch.js";
@@ -78,6 +79,7 @@ export type { PreparedTranscriptMessageAppend } from "./session-accessor.sqlite-
 
 type TranscriptMessageCommit<TMessage> = {
   result: TranscriptMessageAppendResult<TMessage>;
+  recordTimestamp?: string;
   membershipChanged?: boolean;
   visibleTailEntryId?: string;
 };
@@ -362,8 +364,15 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
         );
   for (const committed of commits) {
     const facts = metadata.get(committed.result.messageId);
-    if (facts?.anchor) {
-      committed.result.anchor = facts.anchor;
+    const anchor =
+      committed.recordTimestamp === undefined
+        ? facts?.anchor
+        : stampCommittedTranscriptEntryAnchor(database, resolved, facts?.anchor, {
+            timestamp: committed.recordTimestamp,
+            message: committed.result.message,
+          });
+    if (anchor) {
+      committed.result.anchor = anchor;
     }
     if (facts?.visibleTailEntryId !== undefined) {
       committed.visibleTailEntryId = facts.visibleTailEntryId;
@@ -641,7 +650,10 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         entryId: messageId,
         message: persistedMessage,
       });
-  const anchor = metadata?.anchor;
+  const anchor = stampCommittedTranscriptEntryAnchor(database, resolved, metadata?.anchor, {
+    timestamp: event.timestamp,
+    message: persistedMessage,
+  });
   if (pending) {
     if (pending.stageRelocation) {
       pending.stageRelocation(messageId);
@@ -658,6 +670,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         message: persistedMessage,
         messageId,
       },
+      recordTimestamp: event.timestamp,
       membershipChanged,
       ...(metadata?.visibleTailEntryId !== undefined
         ? { visibleTailEntryId: metadata.visibleTailEntryId }

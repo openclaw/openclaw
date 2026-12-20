@@ -11,6 +11,10 @@ export type TranscriptEntryAnchor = Readonly<{
   effectiveParentId: string | null;
   activeMessagePosition: number;
   idempotencyKey?: string;
+  /** Writer-stamped record timestamp of the committed entry. */
+  recordTimestampMs?: number;
+  /** Writer-stamped raw sequence of a nested tool activity's `afterEntryId`; `null` when it has none. */
+  activityAfterRawSeq?: number | null;
 }>;
 
 export function sameTranscriptEntryAnchor(
@@ -56,6 +60,12 @@ export function snapshotTranscriptEntryAnchor(
     effectiveParentId: anchor.effectiveParentId,
     activeMessagePosition: anchor.activeMessagePosition,
     ...(Object.hasOwn(anchor, "idempotencyKey") ? { idempotencyKey: anchor.idempotencyKey } : {}),
+    ...(anchor.recordTimestampMs !== undefined
+      ? { recordTimestampMs: anchor.recordTimestampMs }
+      : {}),
+    ...(anchor.activityAfterRawSeq !== undefined
+      ? { activityAfterRawSeq: anchor.activityAfterRawSeq }
+      : {}),
   };
 }
 

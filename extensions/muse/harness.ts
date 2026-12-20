@@ -501,7 +501,10 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
                 message: committed.message,
                 messageId: committed.messageId,
                 ...(committed.anchor
-                  ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
+                  ? {
+                      messageSeq: committed.anchor.activeMessagePosition + 1,
+                      anchor: committed.anchor,
+                    }
                   : {}),
                 runId: params.runId,
                 ...(committed.message.role === "assistant" ? { assistantItemIds: [itemId] } : {}),

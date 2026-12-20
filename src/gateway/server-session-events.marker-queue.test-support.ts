@@ -7,9 +7,8 @@ import {
 import { createRequestGate } from "./server-methods.request-gate.test-support.js";
 import {
   createTranscriptUpdateBroadcastHandler,
-  readSessionMessageByIdAsyncMock,
+  readSessionMessageCountAsyncMock,
   runtimeConfigState,
-  storedMessage,
 } from "./server-session-events.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
@@ -92,11 +91,11 @@ export function registerTranscriptMarkerQueueTests() {
         return prepareRows(() => targets, consume, options);
       },
     );
-    readSessionMessageByIdAsyncMock.mockImplementation(async (_scope, id: string) => {
-      if (id === "earlier") {
+    readSessionMessageCountAsyncMock.mockImplementationOnce(async () => {
+      if (keyedFirst) {
         await earlierRead.pause();
       }
-      return storedMessage(id, 1);
+      return 1;
     });
     const broadcastToConnIds = vi.fn();
     const handler = createTranscriptUpdateBroadcastHandler({

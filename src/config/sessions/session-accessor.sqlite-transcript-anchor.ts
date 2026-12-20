@@ -8,8 +8,11 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
+import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-navigation.js";
 import {
+  getActiveTranscriptKysely,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -52,6 +55,54 @@ export function readActiveTranscriptEntryIdentityInSnapshot(
       .where("identity.event_id", "=", entryId)
       .limit(1),
   );
+}
+
+function readTranscriptEntrySeqInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  entryId: string,
+): number | undefined {
+  const actor = readSessionActorTransactionState(database, resolved);
+  const resident = actor?.transcript.identities.get(entryId)?.seq;
+  if (resident !== undefined || actor?.transcript.complete) {
+    return resident;
+  }
+  if (isPostgresSqlConnection(database.db) && !canFilterTranscriptEventId(entryId)) {
+    return undefined;
+  }
+  return executeSqliteQueryTakeFirstSync(
+    database.db,
+    getActiveTranscriptKysely(database)
+      .selectFrom("transcript_event_identities as identity")
+      .select("identity.seq")
+      .where("identity.session_id", "=", resolved.sessionId)
+      .where("identity.event_id", "=", entryId)
+      .limit(1),
+  )?.seq;
+}
+
+export function stampCommittedTranscriptEntryAnchor(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  anchor: TranscriptEntryAnchor | undefined,
+  committed: { timestamp: string; message: unknown },
+): TranscriptEntryAnchor | undefined {
+  if (!anchor) {
+    return undefined;
+  }
+  const recordTimestampMs = Date.parse(committed.timestamp);
+  const activity = readNestedToolActivity(committed.message)?.details;
+  const activityAfterRawSeq =
+    activity === undefined
+      ? undefined
+      : activity.afterEntryId === null
+        ? null
+        : readTranscriptEntrySeqInTransaction(database, resolved, activity.afterEntryId);
+  return Object.freeze({
+    ...anchor,
+    ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
+    ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
+  });
 }
 
 export function isOnActivePathInProjection(

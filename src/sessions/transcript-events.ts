@@ -1,6 +1,7 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSet, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
@@ -22,13 +23,15 @@ export type InternalSessionTranscriptUpdate = {
   message?: unknown;
   messageId?: string;
   messageSeq?: number;
+  /** Commit outcome of the appended `messageId`: placement and display facts stamped by the writer. */
+  anchor?: TranscriptEntryAnchor;
   runId?: string;
   assistantItemIds?: readonly string[];
 };
 
 export type SessionTranscriptUpdate = Omit<
   InternalSessionTranscriptUpdate,
-  "sessionFile" | "lifecycleRevision" | "target" | "assistantItemIds"
+  "sessionFile" | "lifecycleRevision" | "target" | "assistantItemIds" | "anchor"
 > & {
   target: Omit<SessionTranscriptUpdateTarget, "storePath">;
 };
@@ -170,6 +173,7 @@ function normalizeSessionTranscriptUpdate(
     ...(update.message !== undefined ? { message: update.message } : {}),
     ...(messageId ? { messageId } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
+    ...(messageId && update.anchor?.entryId === messageId ? { anchor: update.anchor } : {}),
     ...(runId ? { runId } : {}),
     ...(update.assistantItemIds ? { assistantItemIds: update.assistantItemIds } : {}),
   };

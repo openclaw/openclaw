@@ -383,6 +383,7 @@ export function installSessionToolResultGuard(
         message: persistedMessage,
         messageId: entryId,
         ...(messageSeq !== undefined ? { messageSeq } : {}),
+        ...(anchor ? { anchor } : {}),
         ...(runId ? { runId } : {}),
       }).catch(() =>
         log.warn(
