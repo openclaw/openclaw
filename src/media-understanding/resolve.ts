@@ -316,8 +316,11 @@ export function resolveModelEntries(params: {
     if (exact) {
       return [exact];
     }
+    const matching = (rank: number) =>
+      candidates.find(({ entry }) => mediaModelMatchRank(provider, entry.model, model) === rank);
     const inherited =
-      candidates.find(({ entry }) => mediaModelMatchRank(provider, entry.model, model) > 0) ??
+      matching(2) ??
+      matching(1) ??
       (mediaModelMatchRank(provider, params.defaultModel, model) > 0
         ? candidates.find(({ entry }) => !entry.model?.trim())
         : undefined);

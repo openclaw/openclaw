@@ -80,6 +80,7 @@ describe("resolveModelEntries", () => {
 
   it.each([
     "pin",
+    "prefixed pin",
     "qualified preference",
     "bare preference",
     "provider preference",
@@ -94,14 +95,17 @@ describe("resolveModelEntries", () => {
         profile: "google:alias",
         capabilities: ["audio"],
       };
-      const models = [alias, { ...alias, provider: "google", model, profile: "google:canonical" }];
-      const pin = mode === "pin" ? { provider: "google", model } : undefined;
-      const preferred =
-        mode === "pin"
-          ? undefined
-          : mode === "bare preference"
-            ? model
-            : `${mode === "aliased provider preference" ? "gemini" : "google"}/${model}`;
+      const canonical = mode === "prefixed pin" ? `google/${model}` : model;
+      const models = [
+        alias,
+        { ...alias, provider: "google", model: canonical, profile: "google:canonical" },
+      ];
+      const pin = mode.endsWith("pin") ? { provider: "google", model } : undefined;
+      const preferred = pin
+        ? undefined
+        : mode === "bare preference"
+          ? model
+          : `${mode === "aliased provider preference" ? "gemini" : "google"}/${model}`;
       expect(resolve(models, "audio", preferred, pin)[0]?.entry.profile).toBe("google:canonical");
     },
   );
