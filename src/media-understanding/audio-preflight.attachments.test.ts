@@ -163,6 +163,11 @@ process.stdout.write(process.argv[3] === "empty" && name === "first.wav" ? "  \\
         expect(ctx.MediaUnderstanding).toMatchObject([
           { kind: "audio.transcription", attachmentIndex: 3, text: "heard second.wav" },
         ]);
+        expect(ctx.MediaUnderstandingTranscriptText).toBe(
+          emptyFirst
+            ? "Transcript:\nheard second.wav\n\ntyped caption"
+            : "Transcript:\nheard first.wav\n\nheard second.wav\n\ntyped caption",
+        );
         expect(ctx.Body).toContain("heard second.wav");
         expect(ctx.agentText).toContain("heard second.wav");
         expect(ctx.BodyForAgent).toBe(ctx.agentText);

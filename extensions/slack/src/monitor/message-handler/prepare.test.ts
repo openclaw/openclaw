@@ -2036,20 +2036,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     };
     slackCtx.cfg.bindings = [{ agentId: "primary", match: { channel: "slack" } }];
     slackCtx.cfg.broadcast = { "slack:C0AHZFCAS1K": ["primary", "analyst", "writer"] };
-    const canonical = `Transcript:\n@Analyst please review\n\n${caption}`;
     transcribeFirstAudioMock.mockImplementation(
-      async ({
-        ctx,
-      }: {
-        ctx: {
-          media: Array<{ path?: string }>;
-          RawBody?: string;
-          MediaUnderstandingTranscriptText?: string;
-        };
-      }) => {
+      async ({ ctx }: { ctx: { media: Array<{ path?: string }> } }) => {
         trackMedia(ctx.media);
-        expect(ctx.RawBody).toBe(caption);
-        ctx.MediaUnderstandingTranscriptText = canonical;
         return "@Analyst please review";
       },
     );
@@ -2061,7 +2050,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(prepared.ctxPayload).toMatchObject({
       WasMentioned: true,
       Transcript: "@Analyst please review",
-      MediaUnderstandingTranscriptText: canonical,
+      RawBody: caption,
       CommandBody: caption,
     });
     expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);

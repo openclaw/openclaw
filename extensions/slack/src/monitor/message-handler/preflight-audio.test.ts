@@ -56,13 +56,8 @@ describe("Slack captionless audio preflight", () => {
     );
   });
 
-  it("transcribes the first audio attachment and carries its caption and presentation", async () => {
-    const rawBody = "Keep **this** caption";
-    const canonical = `Transcript:\nBill please review this\n\n${rawBody}`;
-    transcribeFirstAudioMock.mockImplementation(async ({ ctx }) => {
-      ctx.MediaUnderstandingTranscriptText = canonical;
-      return "Bill please review this";
-    });
+  it("transcribes the first audio attachment and returns its ordered media index", async () => {
+    transcribeFirstAudioMock.mockResolvedValue("Bill please review this");
     const cfg = {};
     const media = [
       { path: "/tmp/image.png", size: 1, contentType: "image/png", placeholder: "[image]" },
@@ -71,7 +66,6 @@ describe("Slack captionless audio preflight", () => {
 
     const result = await resolveSlackPreflightAudioTranscript({
       media,
-      rawBody,
       cfg,
       chatType: "channel",
       accountId: "work",
@@ -79,15 +73,10 @@ describe("Slack captionless audio preflight", () => {
       sessionKey: "agent:main:slack:channel:c1",
       messageThreadId: "1.000",
     });
-    expect(result).toEqual({
-      transcript: "Bill please review this",
-      mediaIndex: 1,
-      MediaUnderstandingTranscriptText: canonical,
-    });
+    expect(result).toEqual({ transcript: "Bill please review this", mediaIndex: 1 });
     expect(transcribeFirstAudioMock).toHaveBeenCalledExactlyOnceWith({
       ctx: expect.objectContaining({
         media,
-        RawBody: rawBody,
         OriginatingChannel: "slack",
         OriginatingTo: "channel:C1",
         AccountId: "work",

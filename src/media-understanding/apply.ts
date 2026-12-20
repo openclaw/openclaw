@@ -67,25 +67,6 @@ export async function applyMediaUnderstanding(params: {
 
   const media = normalizeMediaFacts(ctx.media);
   const attachments = normalizeMediaAttachments(ctx);
-  const caption = ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody;
-  const hasQuotedPreflightAudio = attachments.some(
-    (attachment) =>
-      attachment.alreadyTranscribed &&
-      resolveAttachmentKind(attachment) === "audio" &&
-      media[attachment.index]?.source === "quote",
-  );
-  const preflightTranscriptText =
-    ctx.MediaUnderstandingTranscriptText ??
-    (ctx.Transcript?.trim()
-      ? formatAudioTranscriptForDisplay({
-          caption: hasQuotedPreflightAudio ? undefined : caption,
-          transcript: hasQuotedPreflightAudio ? "" : ctx.Transcript,
-        })
-      : undefined);
-  if (preflightTranscriptText !== undefined) {
-    ctx.MediaUnderstandingTranscriptText = preflightTranscriptText || caption || "";
-  }
-
   let builtProviderRegistry: ReturnType<typeof buildProviderRegistry> | undefined;
   let providerRegistryError: { error: unknown } | undefined;
   const providerRegistry = (): ReturnType<typeof buildProviderRegistry> => {
@@ -196,26 +177,38 @@ export async function applyMediaUnderstanding(params: {
       ctx.MediaUnderstandingDecisions = [...(ctx.MediaUnderstandingDecisions ?? []), ...decisions];
     }
 
+    const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
+    const prepared = ctx.MediaUnderstandingTranscriptText;
+    const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
+    if (audioOutputs.length > 0 || preflight) {
+      const quoted =
+        preflight &&
+        attachments.some(
+          (attachment) =>
+            attachment.alreadyTranscribed &&
+            resolveAttachmentKind(attachment) === "audio" &&
+            media[attachment.index]?.source === "quote",
+        );
+      const current = formatAudioTranscripts(
+        audioOutputs.filter(
+          (output) =>
+            audioAttachmentIndexes.has(output.attachmentIndex) &&
+            media[output.attachmentIndex]?.source !== "quote",
+        ),
+      );
+      ctx.MediaUnderstandingTranscriptText = [
+        prepared,
+        formatAudioTranscriptForDisplay({
+          caption: prepared ? undefined : (ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody),
+          transcript: [quoted ? undefined : preflight, current].filter(Boolean).join("\n\n"),
+        }),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    }
     if (outputs.length > 0) {
-      const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
       if (audioOutputs.length > 0) {
         const transcript = formatAudioTranscripts(audioOutputs);
-        const currentTranscript = formatAudioTranscripts(
-          audioOutputs.filter(
-            (output) =>
-              audioAttachmentIndexes.has(output.attachmentIndex) &&
-              media[output.attachmentIndex]?.source !== "quote",
-          ),
-        );
-        ctx.MediaUnderstandingTranscriptText = [
-          preflightTranscriptText,
-          formatAudioTranscriptForDisplay({
-            caption: preflightTranscriptText ? undefined : caption,
-            transcript: currentTranscript,
-          }),
-        ]
-          .filter((text) => text !== undefined && text !== "")
-          .join("\n\n");
         ctx.Transcript = transcript;
         // Real STT outputs only; the synthetic too-small placeholder is not a transcription.
         if (audioAttachmentIndexes.size > 0) {
@@ -317,7 +310,7 @@ export async function applyMediaUnderstanding(params: {
       const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
       if (mediaMarkers.length > 0 && ctx.MediaUnderstandingTranscriptText === undefined) {
         ctx.MediaUnderstandingTranscriptText = enrich(
-          ctx.MediaUnderstandingTranscriptText ?? agentBody,
+          agentBody,
           applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),
         );
       }

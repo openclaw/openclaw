@@ -83,7 +83,7 @@ import type {
 import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
-import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
+import { hasInboundAudio, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
@@ -412,6 +412,10 @@ export async function tryDispatchAcpReplyCore(
       expectedSessionId: transcriptSessionId,
       promptText: modelPromptText,
       transcriptPromptText,
+      media:
+        !inputRecorder && hasInboundAudio(params.ctx)
+          ? params.ctx.media?.filter((fact) => fact.source !== "quote")
+          : undefined,
       finalText,
       terminalOutcome,
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,

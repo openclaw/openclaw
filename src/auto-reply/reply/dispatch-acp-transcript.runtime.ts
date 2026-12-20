@@ -6,6 +6,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { ReplyDispatchAssistantTranscript } from "../get-reply-options.types.js";
 
@@ -16,6 +17,7 @@ export async function persistAcpDispatchTranscript(params: {
   expectedSessionId?: string;
   promptText: string;
   transcriptPromptText?: string;
+  media?: UserTurnInput["media"];
   finalText: string;
   terminalOutcome: AgentRunTerminalOutcome;
   meta?: SessionAcpMeta;
@@ -27,7 +29,7 @@ export async function persistAcpDispatchTranscript(params: {
   const promptText = params.promptText;
   const transcriptPromptText = (params.transcriptPromptText ?? promptText).trim();
   const finalText = params.finalText.trim();
-  if (!promptText.trim() && !finalText) {
+  if (!promptText.trim() && !finalText && !params.media?.length) {
     return undefined;
   }
 
@@ -51,6 +53,9 @@ export async function persistAcpDispatchTranscript(params: {
   const result = await persistAcpTurnTranscript({
     body: promptText,
     transcriptBody: transcriptPromptText,
+    userInput: params.media?.length
+      ? { text: transcriptPromptText, media: params.media }
+      : undefined,
     finalText,
     terminalOutcome: params.terminalOutcome,
     sessionId,

@@ -170,10 +170,14 @@ async function transcribeAudio(
       }
     }
     ctx.media = facts;
-    ctx.MediaUnderstandingTranscriptText = formatAudioTranscriptForDisplay({
-      caption: ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody,
-      transcript: echoTranscript,
-    });
+    if (firstOnly) {
+      ctx.Transcript = transcript;
+    } else {
+      ctx.MediaUnderstandingTranscriptText = formatAudioTranscriptForDisplay({
+        caption: ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody,
+        transcript: echoTranscript,
+      });
+    }
 
     return transcript;
   } catch (err) {

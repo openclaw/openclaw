@@ -876,7 +876,7 @@ describe("tryDispatchAcpReplyCore", () => {
     }
   });
 
-  it("keeps settled ACP completion aligned with transcript persistence during caller cancellation", async () => {
+  it.each([true, false])("saves ACP audio on cancellation (recorder=%s)", async (record) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const target = {
         agentId: "codex-acp",
@@ -896,15 +896,24 @@ describe("tryDispatchAcpReplyCore", () => {
         meta: createAcpSessionMeta(),
       });
       const text = "Completed output awaiting transcript persistence.";
-      const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
-      const rich =
-        "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
-      const media = [{ path: "/tmp/voice.ogg", contentType: "audio/ogg", transcribed: true }];
+      const canonical = record ? "Transcript:\nCompare the notes\n\nKeep this caption" : "";
+      const rich = record
+        ? "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse"
+        : "[Audio]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]";
+      const media = [
+        {
+          path: "/tmp/voice.ogg",
+          contentType: "audio/ogg",
+          ...(record ? { transcribed: true } : {}),
+        },
+      ];
       const controller = new AbortController();
-      const recorder = createUserTurnTranscriptRecorder({
-        target: { ...target, sessionEntry: undefined },
-        resolveInput: async () => ({ text: canonical, media }),
-      });
+      const recorder = record
+        ? createUserTurnTranscriptRecorder({
+            target: { ...target, sessionEntry: undefined },
+            resolveInput: async () => ({ text: canonical, media }),
+          })
+        : undefined;
       managerMocks.runTurn.mockImplementationOnce(
         async ({
           onBeforePrompt,
@@ -917,10 +926,12 @@ describe("tryDispatchAcpReplyCore", () => {
         }) => {
           await onBeforePrompt();
           expect(prompt).toBe(rich);
-          expect(recorder.getPersistedMessage?.()).toMatchObject({
-            content: canonical,
-            __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
-          });
+          if (recorder) {
+            expect(recorder.getPersistedMessage?.()).toMatchObject({
+              content: canonical,
+              __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
+            });
+          }
           await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
           await onEvent({ type: "done" });
         },
