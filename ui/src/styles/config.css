@@ -669,6 +669,7 @@
 .settings-theme-import__field .btn,
 .settings-theme-import__meta .btn {
   flex: none;
+  max-width: calc(100% - 12rem - var(--space-3));
   gap: 0;
   white-space: pre;
 }
@@ -689,6 +690,11 @@
 }
 
 @media (max-width: 640px) {
+  .settings-theme-import__field .btn,
+  .settings-theme-import__meta .btn {
+    max-width: 100%;
+  }
+
   .settings-theme-import__head,
   .settings-theme-import__meta,
   .settings-theme-import__field {
