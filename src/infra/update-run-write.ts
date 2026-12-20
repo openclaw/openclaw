@@ -1,6 +1,7 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
@@ -15,6 +16,7 @@ import { updateOwedStepRow, updateRunOwesSteps } from "./update-run-owed-step.js
 import { decodeRun, readUpdateRunRecord } from "./update-run-read.kernel.js";
 import {
   finishUpdateRunRecord,
+  hasUpdateChatOrigin,
   type FinishUpdateRunInput,
   type UpdateRunDiagnostics,
   type UpdateRunPhase,
@@ -147,6 +149,45 @@ export function persistRun(
       .where("run_id", "=", record.runId),
   );
   return decodeRun(row);
+}
+
+export function recordRejectedUpdateNoticeInTransaction(
+  db: EngineConnection,
+  runId: string,
+  delivery: {
+    channel: string;
+    to: string;
+    accountId?: string;
+    threadId?: string | number | null;
+    session?: { key?: string };
+  },
+  options: UpdateRunLedgerOptions,
+): void {
+  if (!tableExists(db, "update_runs")) {
+    return;
+  }
+  const record = readUpdateRunRecord(db, runId);
+  if (
+    !record ||
+    record.status === "running" ||
+    !hasUpdateChatOrigin(record) ||
+    record.verification.noticeDelivered !== undefined
+  ) {
+    return;
+  }
+  const { deliveryContext: route, sessionKey } = record.origin;
+  if (
+    (sessionKey !== undefined && sessionKey !== delivery.session?.key) ||
+    (route?.channel !== undefined && route.channel !== delivery.channel) ||
+    (route?.to !== undefined && route.to !== delivery.to) ||
+    (route?.accountId !== undefined && route.accountId !== delivery.accountId) ||
+    (route?.threadId !== undefined && route.threadId !== delivery.threadId?.toString()) ||
+    (!sessionKey && !route?.to)
+  ) {
+    return;
+  }
+  recordUpdateRunVerificationRecord(record, { noticeDelivered: false });
+  persistRun(db, record, options);
 }
 
 export function mutateRunInTransaction(

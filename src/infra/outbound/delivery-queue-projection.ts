@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { z } from "zod";
 import type { DeliveryQueueEntryState } from "../delivery-queue-sqlite.types.js";
 import {
   COMMAND_OWNER_OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -7,6 +8,32 @@ import {
 } from "./delivery-queue-namespaces.js";
 import type { OutboundDeliverySnapshot } from "./delivery-queue-storage.types.js";
 import type { QueuedDelivery, QueuedDeliveryPayload } from "./delivery-queue-types.js";
+
+// v2026.12.16 retained notices permanently under these stable IDs.
+// Null is an attested public endpoint. Only a missing owner lacks evidence.
+export function resolveUnownedLifecycleNotice(entry: QueuedDelivery) {
+  if (
+    entry.completionRetention !== "permanent" ||
+    entry.preparedBatch.threadOwnerId !== undefined ||
+    entry.preparedBatch.deliveryThreadOwnerId !== undefined
+  ) {
+    return undefined;
+  }
+  const key = entry.session?.key;
+  const prefix = key && "restart-sentinel-notice:" + key + ":";
+  if (prefix && entry.id.startsWith(prefix)) {
+    const revision = entry.id.slice(prefix.length);
+    return /^[1-9][0-9]*$/u.test(revision) && Number.isSafeInteger(Number(revision))
+      ? { kind: "restart" as const }
+      : undefined;
+  }
+  const run = /^update-run-(ack|activating|verifying|finished):(.+)$/u.exec(entry.id);
+  if (!run) {
+    return undefined;
+  }
+  const id = z.uuid().safeParse(run[2]);
+  return id.success ? { kind: "update" as const, milestone: run[1], runId: id.data } : undefined;
+}
 
 export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
   return {

@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type {
   ChannelMessageSendCommitContext,
   ChannelMessageUnknownSendReconciliationResult,
@@ -61,6 +60,7 @@ import {
   cancelDeliveryQueueMediaRetention,
   createDeliveryQueueMediaRetention,
 } from "./delivery-queue-media-staging.js";
+import { resolveUnownedLifecycleNotice } from "./delivery-queue-projection.js";
 import {
   buildReconciledSentResult,
   buildUnknownSendContext,
@@ -1024,26 +1024,6 @@ type QueuedRecoveryContext =
       selectEntry: (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
     };
 
-// v2026.12.16 retained notices permanently under these stable IDs.
-// Null is an attested public endpoint. Only a missing owner lacks evidence.
-function isUnownedLifecycleNotice(entry: QueuedDelivery): boolean {
-  if (
-    entry.completionRetention !== "permanent" ||
-    entry.preparedBatch.threadOwnerId !== undefined ||
-    entry.preparedBatch.deliveryThreadOwnerId !== undefined
-  ) {
-    return false;
-  }
-  const key = entry.session?.key;
-  const prefix = key && "restart-sentinel-notice:" + key + ":";
-  if (prefix && entry.id.startsWith(prefix)) {
-    const revision = entry.id.slice(prefix.length);
-    return /^[1-9][0-9]*$/u.test(revision) && Number.isSafeInteger(Number(revision));
-  }
-  const run = /^update-run-(?:ack|activating|verifying|finished):(.+)$/u.exec(entry.id);
-  return run !== null && z.uuid().safeParse(run[1]).success;
-}
-
 async function processQueuedRecovery(
   opts: EntryRecoveryOptions,
   context: QueuedRecoveryContext,
@@ -1066,6 +1046,7 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
+  const notice = resolveUnownedLifecycleNotice(entry);
   const resolveAdmission = await prepareDeferredDeliveryAdmission(
     {
       cfg: opts.cfg,
@@ -1078,7 +1059,7 @@ async function processQueuedRecovery(
         sessionKey: entry.session?.key,
         conversationType: entry.session?.conversationType,
         deliveryBindingsApplied: entry.preparedBatch.deliveryBindingsApplied === true,
-        ...(isUnownedLifecycleNotice(entry) ? { unownedLifecycleNotice: true } : {}),
+        ...(notice ? { unownedLifecycleNotice: true } : {}),
         hasRequester: Boolean(
           entry.session?.requesterSenderId ||
           (entry.session?.requesterAccountId &&
@@ -1185,7 +1166,19 @@ async function processQueuedRecovery(
     }
   }
   if (admission.status !== "allowed") {
-    const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
+    const settled = await settleQueuedFailure(
+      {
+        ...opts,
+        error: admission.reason,
+        ...(notice?.kind === "update" &&
+        notice.milestone === "finished" &&
+        !needsReconciliation &&
+        !entry.deliveryCompletion
+          ? { rejectionError: admission.reason }
+          : {}),
+      },
+      stateContext,
+    );
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;
     if (settled === "already-gone") {
       log.info(

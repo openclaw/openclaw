@@ -58,6 +58,7 @@ import {
   decodeOutboundDeliverySnapshot,
   encodeOutboundDeliverySnapshot,
   projectOutboundDelivery,
+  resolveUnownedLifecycleNotice,
 } from "./outbound/delivery-queue-projection.js";
 import type { AckDeliveryOptions } from "./outbound/delivery-queue-settlement.types.js";
 import {
@@ -74,6 +75,7 @@ import {
   type QueuedDelivery,
   type DeliveryFailureSettlement,
 } from "./outbound/delivery-queue-types.js";
+import { recordRejectedUpdateNoticeInTransaction } from "./update-run-write.js";
 
 type OutboundDeliveryMutation = {
   id: string;
@@ -289,14 +291,21 @@ function stageFailure(
 
 function writeOperation<Input, Output>(
   operationLabel: string,
-  operation: (database: OpenClawStateDatabase, input: Input) => Output,
+  operation: (
+    database: OpenClawStateDatabase,
+    input: Input,
+    options: ReturnType<WorkerOperationContext["stateOptions"]>,
+  ) => Output,
 ) {
-  return (input: Input, { open, stateOptions }: WorkerOperationContext): Output =>
-    runOpenClawStateWriteTransaction(
-      (database) => operation(database, input),
-      { database: open(), ...stateOptions() },
+  return (input: Input, { open, stateOptions }: WorkerOperationContext): Output => {
+    const database = open();
+    const options = stateOptions();
+    return runOpenClawStateWriteTransaction(
+      (current) => operation(current, input, options),
+      { database, ...options },
       { operationLabel },
     );
+  };
 }
 
 function readOperation<Input, Output>(
@@ -403,9 +412,9 @@ export const deliveryQueueOperations = {
   ),
   "deliveryQueue.finalizeFailure": writeOperation(
     "deliveryQueue.finalizeFailure",
-    (database, input: { entry: OutboundDeliverySnapshot }) => {
+    (database, input: { entry: OutboundDeliverySnapshot }, options) => {
       const entry = decodeOutboundDeliverySnapshot(input.entry);
-      return (
+      const terminalized =
         terminalizePendingDeliveryQueueEntryInDatabase(
           database,
           prepareDeliveryQueueTerminalEntry({
@@ -414,8 +423,21 @@ export const deliveryQueueOperations = {
             entry,
             expectedStatus: "failed",
           }),
-        ).status === "terminalized"
-      );
+        ).status === "terminalized";
+      const failure = entry.settlement;
+      if (
+        terminalized &&
+        failure?.outcome === "failed" &&
+        failure.rejectionError !== undefined &&
+        !failure.unknownSendCleanup &&
+        !entry.deliveryCompletion
+      ) {
+        const notice = resolveUnownedLifecycleNotice(entry);
+        if (notice?.kind === "update" && notice.milestone === "finished") {
+          recordRejectedUpdateNoticeInTransaction(database.db, notice.runId, entry, options);
+        }
+      }
+      return terminalized;
     },
   ),
   "deliveryQueue.retireUnsent": writeOperation(
