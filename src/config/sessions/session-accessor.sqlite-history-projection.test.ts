@@ -152,10 +152,10 @@ function readProjection<T>(
     (database) => readCurrentProjectionSnapshot(database, resolved, read),
     toDatabaseOptions(resolved),
   );
-  if (result.kind !== "value") {
+  if (!result.found || result.value.kind !== "value") {
     throw new Error("projection unavailable");
   }
-  return result.value;
+  return result.value.value;
 }
 
 function projectedSequence(projection: CurrentTranscriptProjection, messagePosition: number) {
@@ -187,6 +187,7 @@ it("stamps each committed append with the seq the visible history projection ass
             : { role, content: `${role} ${step}` };
         const appended = await appendTranscriptMessage(target, { eventId: id, parentId, message });
         const anchor = appended.anchor!;
+        await waitForSessionTranscriptProjection(target);
         const expected = readProjection(target, (projection) =>
           projectedSequence(projection, anchor.activeMessagePosition),
         );
