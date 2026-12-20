@@ -713,6 +713,18 @@ describe("CronService failure alerts", () => {
       ),
   );
 
+  it("does not retry a failed Telegram topic or start cooldown for its other spelling", () =>
+    withAlerts(async ({ cron, addJob, runJob }) => {
+      const job = await addJob("Topic report", {
+        delivery: { ...createTelegramDelivery(), to: "-100123:topic:42", accountId: "bot" },
+        failureAlert: { channel: "telegram", to: "-100123", threadId: 42 },
+      });
+      await runJob(job, 0, { status: "ok", delivered: false, deliveryError: "topic closed" });
+      const state = cron.getJob(job.id)?.state;
+      expect(state?.lastDeliveryStatus).toBe("not-delivered");
+      expect(state?.lastFailureAlertAtMs).toBeUndefined();
+    }));
+
   it("groups delivery failures with the job cooldown without an after gate", () =>
     withAlerts(
       async ({ cron, addJob, runJob }) => {
