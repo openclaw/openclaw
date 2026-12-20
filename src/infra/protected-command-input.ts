@@ -4,6 +4,16 @@ import { pipeline } from "node:stream/promises";
 const MAX_INPUT_BYTES = 4096;
 const LINE_END = Buffer.from("\n");
 
+export function isValidProtectedCommandInput(input: Buffer): boolean {
+  return (
+    input.length > 0 &&
+    input.length <= MAX_INPUT_BYTES &&
+    !input.includes(0) &&
+    !input.includes(10) &&
+    !input.includes(13)
+  );
+}
+
 export type ProtectedCommandInputResult = "written" | "invalid" | "unconfirmed";
 
 /**
@@ -18,13 +28,7 @@ export async function writeProtectedCommandInput(
   signal: AbortSignal,
 ): Promise<ProtectedCommandInputResult> {
   try {
-    if (
-      input.length === 0 ||
-      input.length > MAX_INPUT_BYTES ||
-      input.includes(0) ||
-      input.includes(10) ||
-      input.includes(13)
-    ) {
+    if (!isValidProtectedCommandInput(input)) {
       stdin.destroy();
       return "invalid";
     }
