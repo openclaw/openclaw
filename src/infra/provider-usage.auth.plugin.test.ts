@@ -369,11 +369,13 @@ describe("provider usage auth boundary", () => {
     "selected binding",
     "env first",
     "rotation fallback",
-  ])("keeps saved accounts in separate provider rotations (%s)", async (mode) => {
+    "literal first",
+  ] as const)("keeps saved accounts in separate provider rotations (%s)", async (mode) => {
     const fallback = mode === "rotation fallback";
     const backup = "billing:default";
     const cooling = mode === "cooling";
-    const literal = mode !== "two bindings" && !cooling;
+    const directFirst = mode === "literal first";
+    const literal = mode !== "two bindings" && !cooling && !directFirst;
     const selected = mode === "selected binding" || mode === "env first";
     const first = "minimax:api";
     const bound = "minimax-portal:manual";
@@ -384,7 +386,7 @@ describe("provider usage auth boundary", () => {
         [first]: {
           type: "api_key",
           provider: "minimax",
-          ...(!cooling && !selected
+          ...(!cooling && !selected && !directFirst
             ? { keyRef: { source: "env", provider: "default", id: "MINIMAX_TEST_KEY" } }
             : { key: "first-key" }),
         },
@@ -426,7 +428,13 @@ describe("provider usage auth boundary", () => {
         models: {
           providers: {
             ...(!cooling
-              ? { minimax: { baseUrl: "https://api.minimaxi.com", apiKey: first, models: [] } }
+              ? {
+                  minimax: {
+                    baseUrl: "https://api.minimaxi.com",
+                    apiKey: directFirst ? "direct-key" : first,
+                    models: [],
+                  },
+                }
               : {}),
             "minimax-portal": {
               baseUrl: "https://api.minimaxi.com",
@@ -438,26 +446,27 @@ describe("provider usage auth boundary", () => {
       },
       store,
     });
-    expect(candidates).toEqual(
-      fallback
-        ? ["portal-key", "rotation-key", "active-key"]
-        : mode === "env first"
-          ? ["explicit-key", "first-key", "active-key"]
-          : selected
-            ? ["first-key", "portal-key", "active-key"]
-            : cooling
-              ? ["first-key", "active-key", "bound-key"]
-              : [literal ? "portal-key" : "bound-key", "active-key"],
-    );
+    const expected = {
+      "literal first": ["direct-key", "bound-key", "first-key", "active-key"],
+      "rotation fallback": ["portal-key", "rotation-key", "active-key"],
+      "env first": ["explicit-key", "first-key", "active-key"],
+      "selected binding": ["first-key", "portal-key", "active-key"],
+      "literal fallback": ["portal-key", "active-key"],
+      "two bindings": ["bound-key", "active-key"],
+      cooling: ["first-key", "active-key", "bound-key"],
+    };
+    expect(candidates).toEqual(expected[mode]);
     expect(legacy).toBe(candidates?.[0]);
     expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual(
-      fallback
-        ? [first, backup, active]
-        : literal
-          ? [first, active]
-          : cooling
-            ? [first, active, bound]
-            : [first, bound, active],
+      directFirst
+        ? [bound, first, active]
+        : fallback
+          ? [first, backup, active]
+          : literal
+            ? [first, active]
+            : cooling
+              ? [first, active, bound]
+              : [first, bound, active],
     );
   });
 

@@ -88,6 +88,7 @@ function prepareProviderApiKeyCandidates(
   const store = allowAuthProfileStore ? params.state.store : undefined;
   const selected = new Set<string>();
   const rotation: string[] = [];
+  let directIndex: number | undefined;
   let direct = params.envDirect?.map(normalizeSecretInput).find(Boolean);
   for (const providerId of params.providerIds) {
     direct ??= resolveEnvApiKey(providerId, env)?.apiKey;
@@ -95,6 +96,11 @@ function prepareProviderApiKeyCandidates(
       store && resolveProviderEntryApiKeyProfileReference({ cfg, provider: providerId, store });
     if (reference?.kind !== "profile" && reference?.kind !== "profile-incompatible") {
       direct ??= resolveUsableCustomProviderApiKey({ cfg, provider: providerId, env })?.apiKey;
+    }
+    // Preserve provider order between explicit choices. Ordinary rotation
+    // only starts once every selected account has been considered.
+    if (direct) {
+      directIndex ??= selected.size;
     }
     if (!store) {
       if (direct) {
@@ -119,11 +125,7 @@ function prepareProviderApiKeyCandidates(
         // Keep cooling accounts in recovery order within their own provider.
         const index = order.findIndex((id) => unavailableUntil(id) >= until);
         order = order.toSpliced(index < 0 ? order.length : index, 0, profileId);
-      } else if (direct) {
-        rotation.push(profileId);
       } else {
-        // Only earlier usable bindings precede a direct key. A missing binding
-        // cannot promote an unrelated rotation fallback over that key.
         selected.add(profileId);
       }
     }
@@ -133,7 +135,7 @@ function prepareProviderApiKeyCandidates(
     ? dedupeProfileIds([...selected, ...rotation]).map((profileId) => ({ profileId, store }))
     : [];
   if (direct) {
-    candidates.splice(selected.size, 0, direct);
+    candidates.splice(directIndex ?? 0, 0, direct);
   }
   return candidates;
 }
