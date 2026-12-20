@@ -32,6 +32,16 @@ import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
 
+internal fun Request.rotation(status: Int) =
+  okhttp3.Response
+    .Builder()
+    .request(this)
+    .protocol(okhttp3.Protocol.HTTP_1_1)
+    .code(status)
+    .message("OK")
+    .addHeader("Set-Cookie", "session=rotated; Secure")
+    .build()
+
 internal fun NodeApp.browserTestPrefs(): SecurePrefs =
   prefs.also {
     ReflectionHelpers.setField(it, "securePrefsOverride", getSharedPreferences("browser-${UUID.randomUUID()}", Context.MODE_PRIVATE))
@@ -368,6 +378,30 @@ class BrowserSessionLifecycleTest {
   }
 
   @Test
+  fun upgradingASavedDirectMountToHttpsDoesNotJoinTheSiblingBrowserAccount() {
+    val http = GatewayEndpoint.manual("127.0.0.1", 18789, false, "/direct")
+    val https = http.copy(tlsEnabled = true)
+    val sibling = GatewayEndpoint.manual(http.host, http.port, true, "/browser")
+    for (route in listOf(http, sibling)) prefs.gatewayRegistry.upsert(gatewayRegistryEntry(route, null))
+    withBrowserRuntime(prefs, owner) { runtime ->
+      val login = owner.begin(gatewayProxyDestination(sibling), sibling, existingGateways = prefs.gatewayRegistry.entries.value)
+      runBlocking { owner.admitBrowserOperator(login, sibling) }
+      owner.cancel(login)
+      drainWithMainLooper {
+        val operation = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+        assertTrue(
+          runtime.configureGatewayAndConnect(https, null, operation, replaceAuth = false, clearComposer = {}) {
+            prefs.gatewayRegistry.upsert(gatewayRegistryEntry(https, null))
+          },
+        )
+      }
+      assertNull(owner.authorization(https))
+      assertNull(openSessions().authorization(https))
+      assertTrue(owner.hasSession(gatewayProxyDestination(sibling)))
+    }
+  }
+
+  @Test
   fun operatorAdmissionRetiresOnlyOldDataAndPreservesFreshSetupRoles() {
     val store = DeviceAuthStore(prefs)
     val cleared = mutableListOf<String>()
@@ -425,14 +459,16 @@ class BrowserSessionLifecycleTest {
   fun forgettingOneMountKeepsTheRoleGrantsOfItsDottedSibling() {
     val store = DeviceAuthStore(prefs)
     val mount = GatewayEndpoint.manual(target.host, target.port, true, "/team").stableId
-    val sibling = GatewayEndpoint.manual(target.host, target.port, true, "/team.dev").stableId
+    val siblings = listOf("/team.dev", "/team.browser.openclaw-proxy-archive").map { GatewayEndpoint.manual(target.host, target.port, true, it) }
+    siblings.forEach { prefs.gatewayRegistry.upsert(gatewayRegistryEntry(it, null)) }
     val epoch = ".browser.openclaw-proxy-profile.epoch"
-    for (scope in listOf(mount, mount + epoch, sibling, sibling + epoch)) {
+    val retained = siblings.flatMap { listOf(it.stableId, it.stableId + epoch) }
+    for (scope in listOf(mount, mount + epoch) + retained) {
       assertTrue(store.saveToken(scope, "device", "operator", "synthetic", listOf("operator.read")))
     }
     store.clearGateway(mount)
     for (scope in listOf(mount, mount + epoch)) assertEquals(null, store.loadEntry(scope, "device", "operator"))
-    for (scope in listOf(sibling, sibling + epoch)) assertEquals(listOf("operator.read"), store.loadEntry(scope, "device", "operator")?.scopes)
+    for (scope in retained) assertEquals(listOf("operator.read"), store.loadEntry(scope, "device", "operator")?.scopes)
   }
 
   @Test
@@ -516,16 +552,6 @@ class BrowserSessionLifecycleTest {
       assertTrue(runCatching { signedOut.authorizeUpgrade(request) }.exceptionOrNull() is GatewayExternalAuthorizationException)
     }
 
-  private fun rotation(status: Int) =
-    okhttp3.Response
-      .Builder()
-      .request(request)
-      .protocol(okhttp3.Protocol.HTTP_1_1)
-      .code(status)
-      .message("OK")
-      .addHeader("Set-Cookie", "session=rotated; Secure")
-      .build()
-
   @Test fun nodeCookieRotationStaysProvisionalUntilTheOperatorUsesIt() =
     runBlocking {
       val login = owner.begin(target)
@@ -533,7 +559,7 @@ class BrowserSessionLifecycleTest {
       val node = checkNotNull(owner.authorization(endpoint))
       val stale = checkNotNull(owner.authorization(endpoint))
       assertEquals("session=initial", node.authorizeUpgrade(request).header("Cookie"))
-      node.receiveResponse(rotation(101))
+      node.receiveResponse(request.rotation(101))
       assertTrue(node.admitGatewayRole("node") { true })
       node.onBootstrapPairing { true }
       assertFalse(owner.hasSession(target))
@@ -553,7 +579,7 @@ class BrowserSessionLifecycleTest {
     val grant = checkNotNull(openSessions().authorization(endpoint))
     val legacyScope = endpoint.stableId + ".browser." + name
     assertEquals(legacyScope, grant.deviceCredentialScope(endpoint.stableId))
-    grant.receiveResponse(rotation(200))
+    grant.receiveResponse(request.rotation(200))
     val restored = openSessions()
     val afterRestart = checkNotNull(restored.authorization(endpoint))
     assertEquals(legacyScope, afterRestart.deviceCredentialScope(endpoint.stableId))

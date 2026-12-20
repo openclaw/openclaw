@@ -1083,6 +1083,7 @@ class GatewaySession(
         }
       }
     val hasBasicProxyAuthorization: Boolean get() = ingressAuthorization?.isProxyBasic == true
+    val retryRotatedCookie: Boolean get() = ingressAuthorization?.retryRotatedCookie == true
     val deviceCredentialScope = ingressAuthorization?.deviceCredentialScope(target.endpoint.stableId) ?: target.endpoint.stableId
 
     @Volatile
@@ -2503,7 +2504,7 @@ class GatewaySession(
             }
 
             is GatewayExternalAuthorizationException -> {
-              ErrorShape(err.code, err.message.orEmpty())
+              if (err.code == "EXTERNAL_AUTH_REQUIRED" && conn?.retryRotatedCookie == true) null else ErrorShape(err.code, err.message.orEmpty())
             }
 
             is javax.net.ssl.SSLException,

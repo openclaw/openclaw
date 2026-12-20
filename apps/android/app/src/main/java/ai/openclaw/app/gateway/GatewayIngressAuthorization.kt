@@ -8,6 +8,7 @@ import java.io.IOException
 interface GatewayIngressAuthorization {
   val isProxyBasic: Boolean get() = false
   val pendingBrowserProfile: String? get() = null
+  val retryRotatedCookie: Boolean get() = false
 
   /** Internal same-request upgrade retries retain this grant; its owner cancels and drains the socket on retirement. */
   suspend fun authorizeUpgrade(request: Request): Request

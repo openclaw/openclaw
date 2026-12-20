@@ -134,13 +134,22 @@ internal class ReverseProxyBrowserSessions(
   }
 
   private val configuredOrigins = ConcurrentHashMap.newKeySet<String>()
+  private val interruptedProxyOrigins = mutableSetOf<String>()
   private val attempts = ConcurrentHashMap<String, Attempt>()
   private val pendingByOrigin = ConcurrentHashMap<String, Attempt>()
 
   init {
     checkMainThread()
     val saved = prefs.loadBrowserSessionProfiles()
-    if (saved.isNotEmpty()) prefs.discardInterruptedProxyEdits()
+    if (saved.isNotEmpty()) {
+      for (id in prefs.stagedProxyEdits()) {
+        val origin =
+          prefs.gatewayRegistry.entries.value
+            .firstOrNull { it.stableId == id }
+            ?.browserOrigin()
+        if (origin != null && origin in saved) interruptedProxyOrigins.add(origin) else prefs.finishBrowserProxyEdit(id, activate = false)
+      }
+    }
     configuredOrigins.addAll(saved.keys)
     if (isSupported()) {
       for ((origin, profileName) in saved) {
@@ -158,7 +167,7 @@ internal class ReverseProxyBrowserSessions(
 
   fun hasSession(target: HttpUrl): Boolean = sessions[target.browserSessionOrigin()]?.live == true
 
-  fun interruptedCleanups(): Set<String> = pendingSignOuts.value + sessions.filterValues { !it.live }.keys
+  fun interruptedCleanups(): Set<String> = pendingSignOuts.value + sessions.filterValues { !it.live }.keys + interruptedProxyOrigins
 
   suspend fun resumeAdmission(
     target: HttpUrl,
@@ -345,7 +354,7 @@ internal class ReverseProxyBrowserSessions(
     val attempt = pendingByOrigin[origin]
     if (attempt?.endpoint?.stableId == endpoint.stableId && attempt.matches(url)) return pendingGrant(url, attempt)
     if (prefs.usesDirectGatewayLogin(endpoint.stableId)) return null
-    val session = sessions[origin]
+    val session = sessions[origin]?.takeUnless { prefs.hasStagedProxyEdit(endpoint.stableId) }
     return BrowserSessionAuthorization(
       origin = url,
       credentialEpoch = session?.let { if (it.credentialEpoch == it.profileName) it.profileName else it.profileName + "." + it.credentialEpoch },
@@ -380,6 +389,8 @@ internal class ReverseProxyBrowserSessions(
       )
     return object : GatewayIngressAuthorization by browser {
       override val pendingBrowserProfile = attempt.profileName
+      override val retryRotatedCookie: Boolean
+        get() = attempt.credentialEpoch?.let { it !== epoch && it.id == epoch.id && isCurrent(attempt) } == true
 
       override fun authorizeHttp(request: Request): Request {
         if (!attempt.admitted(epoch)) throw GatewayExternalAuthorizationException()

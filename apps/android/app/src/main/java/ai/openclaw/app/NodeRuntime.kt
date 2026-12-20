@@ -3567,12 +3567,14 @@ class NodeRuntime internal constructor(
       val stableId = endpoint.stableId
       val leavingBrowser = (changeProxy || !endpoint.tlsEnabled) && hasBrowserAccount(stableId)
       val retirePending = !endpoint.tlsEnabled || (replaceAuth && operation.browserTarget == null)
-      val changingProxy = changeProxy || leavingBrowser || (retirePending && browserSessions?.isPending(stableId) == true)
+      val keepDirect = endpoint.tlsEnabled && operation.browserTarget == null && pairedGateways.value.any { it.stableId == stableId && !it.tls }
+      val saveProxy = changeProxy || leavingBrowser || keepDirect
+      val changingProxy = saveProxy || (retirePending && browserSessions?.isPending(stableId) == true)
       if (changingProxy && (connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId)) {
         drainPrimaryGatewaySessions()
       }
       if (!intent()) return@connectGateway false
-      if (changeProxy || leavingBrowser) {
+      if (saveProxy) {
         val saved = saveProxyChange(endpoint, proxyCredentials, leavingBrowser, replaceAuth, { clearComposer() }, operation)
         if (!operation() || !persistGatewayConfigOrReportFailure { check(saved == GatewayProxySaveResult.SAVED) }) return@connectGateway false
       } else if (changingProxy) {
@@ -5373,8 +5375,18 @@ class NodeRuntime internal constructor(
   ) {
     val owner = checkNotNull(browserSessions)
     gatewaySwitchMutex.withLock {
-      if (retry && owner.resumeAdmission(target) { id, scope -> browserAccountCleanup(target, id, scope, clearComposer).invoke() }) return@withLock
-      if (target.browserSessionOrigin() !in owner.pendingSignOuts.value) {
+      val origin = target.browserSessionOrigin()
+      if (retry) {
+        for (entry in prefs.gatewayRegistry.entries.value) {
+          val id = entry.stableId
+          if (entry.browserOrigin() != origin || !prefs.hasStagedProxyEdit(id)) continue
+          clearBrowserGatewayData(id, null, clearComposer)
+          check(prefs.finishBrowserProxyEdit(id, activate = true))
+          owner.forgetGateway(id, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
+        }
+        if (owner.resumeAdmission(target) { id, scope -> browserAccountCleanup(target, id, scope, clearComposer).invoke() }) return@withLock
+      }
+      if (origin !in owner.pendingSignOuts.value) {
         if (retry) return@withLock
         withContext(Dispatchers.Main.immediate) { owner.signOut(target, pendingCleanup = true) }
       }
@@ -5469,6 +5481,7 @@ class NodeRuntime internal constructor(
     isCurrent: () -> Boolean,
   ): GatewayProxySaveResult {
     val stableId = endpoint.stableId
+    var rollback = false
     return try {
       val saved =
         synchronized(gatewayLifecycleIntentLock) {
@@ -5476,6 +5489,7 @@ class NodeRuntime internal constructor(
           prefs.saveGatewayProxyCredentials(endpoint, credentials, stageBrowserExit = leavingBrowser)
         }
       if (saved != GatewayProxySaveResult.SAVED) return saved
+      rollback = leavingBrowser
       cancelPendingBrowserLogin(stableId)
       if (!leavingBrowser) return saved
       if (!isCurrent()) return GatewayProxySaveResult.FAILED
@@ -5485,8 +5499,11 @@ class NodeRuntime internal constructor(
       } else {
         clearBrowserGatewayData(stableId, null, clearComposer)
       }
-      val activated = synchronized(gatewayLifecycleIntentLock) { isCurrent() && prefs.finishBrowserProxyEdit(stableId, activate = true) }
-      if (!activated) return GatewayProxySaveResult.FAILED
+      synchronized(gatewayLifecycleIntentLock) {
+        if (!isCurrent()) return GatewayProxySaveResult.FAILED
+        rollback = false
+        if (!prefs.finishBrowserProxyEdit(stableId, activate = true)) return GatewayProxySaveResult.FAILED
+      }
       browserSessions?.forgetGateway(stableId, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
       GatewayProxySaveResult.SAVED
     } catch (cancelled: CancellationException) {
@@ -5494,7 +5511,7 @@ class NodeRuntime internal constructor(
     } catch (_: Exception) {
       GatewayProxySaveResult.FAILED
     } finally {
-      if (leavingBrowser) prefs.finishBrowserProxyEdit(stableId, activate = false)
+      if (rollback) prefs.finishBrowserProxyEdit(stableId, activate = false)
     }
   }
 

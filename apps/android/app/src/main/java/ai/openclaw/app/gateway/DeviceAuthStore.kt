@@ -61,18 +61,21 @@ interface DeviceAuthTokenStore {
 private const val DEVICE_TOKEN_KEY_PREFIX = "gateway.deviceToken."
 private const val DEVICE_TOKEN_META_KEY_PREFIX = "gateway.deviceTokenMeta."
 
-private fun String.isGatewayRoleKey(
+private fun SecurePrefs.isGatewayRoleKey(
+  key: String,
   prefix: String,
   gatewayId: String,
 ): Boolean {
   val start = "$prefix${gatewayId.trim()}."
-  if (!startsWith(start)) return false
-  val suffix = removePrefix(start)
-  return suffix.count { it == '.' } == 1 || suffix.startsWith("browser.openclaw-proxy-")
+  if (!key.startsWith(start)) return false
+  val suffix = key.removePrefix(start)
+  if (suffix.count { it == '.' } == 1) return true
+  return suffix.startsWith("browser.openclaw-proxy-") &&
+    gatewayRegistry.entries.value.none { it.stableId.startsWith(gatewayId.trim() + ".") && key.startsWith(prefix + it.stableId + ".") }
 }
 
 /** Whether any role token for [gatewayId] is stored, under any device identity. */
-internal fun SecurePrefs.hasGatewayDeviceTokens(gatewayId: String): Boolean = secureKeys().any { it.isGatewayRoleKey(DEVICE_TOKEN_KEY_PREFIX, gatewayId) }
+internal fun SecurePrefs.hasGatewayDeviceTokens(gatewayId: String): Boolean = secureKeys().any { isGatewayRoleKey(it, DEVICE_TOKEN_KEY_PREFIX, gatewayId) }
 
 /** SecurePrefs-backed implementation of Android gateway device-token storage. */
 class DeviceAuthStore(
@@ -159,7 +162,7 @@ class DeviceAuthStore(
       val keys =
         prefs.secureKeys().filter { key ->
           val prefix = if (key.startsWith(DEVICE_TOKEN_META_KEY_PREFIX)) DEVICE_TOKEN_META_KEY_PREFIX else DEVICE_TOKEN_KEY_PREFIX
-          key.isGatewayRoleKey(prefix, gatewayId) && (keepScope == null || !key.isGatewayRoleKey(prefix, keepScope))
+          prefs.isGatewayRoleKey(key, prefix, gatewayId) && (keepScope == null || !prefs.isGatewayRoleKey(key, prefix, keepScope))
         }
       prefs.removeSecureKeys(keys)
     }

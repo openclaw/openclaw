@@ -568,13 +568,12 @@ class SecurePrefs(
     pending: Boolean = false,
   ): Boolean = (pending || !usesDirectGatewayLogin(stableId)) && gatewayProxyPrincipal(stableId) == null
 
-  private fun hasStagedProxyEdit(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "pending"
+  internal fun hasStagedProxyEdit(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "pending"
 
-  internal fun discardInterruptedProxyEdits() {
-    for ((key, value) in securePrefs.all) {
-      if (key.startsWith("gateway.browserDirect.") && value == "pending") finishBrowserProxyEdit(key.removePrefix("gateway.browserDirect."), activate = false)
+  internal fun stagedProxyEdits(): List<String> =
+    securePrefs.all.mapNotNull { (key, value) ->
+      if (key.startsWith("gateway.browserDirect.") && value == "pending") key.removePrefix("gateway.browserDirect.") else null
     }
-  }
 
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
@@ -671,7 +670,7 @@ class SecurePrefs(
   ): GatewayProxySaveResult =
     synchronized(gatewayProxyLock) {
       val id = endpoint.stableId
-      if (hasStagedProxyEdit(id)) return@synchronized GatewayProxySaveResult.FAILED
+      if (hasStagedProxyEdit(id) && (!stageBrowserExit || !finishBrowserProxyEdit(id, activate = false))) return@synchronized GatewayProxySaveResult.FAILED
       if (stageBrowserExit && (usesDirectGatewayLogin(id) || securePrefs.contains(gatewayProxyKey(id)))) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
       if (gatewayProxyPrincipal(endpoint.stableId)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
       val record =

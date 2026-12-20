@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,6 +73,21 @@ class GatewayBrowserAdmissionTest {
       assertFalse(owner.isAdmitted(login))
       assertEquals(0, accepts.get())
       assertNull(peer.store.loadEntry(credentialScope, request.deviceId, "operator"))
+    }
+
+  @Test fun parallelOperatorRetriesWithTheVerifiedNodeRotation() =
+    peer.exchange(owner) { old ->
+      val request = Request.Builder().url(login.target).build()
+      val node = checkNotNull(owner.authorization(peer.endpoint))
+      node.authorizeUpgrade(request)
+      node.receiveResponse(request.rotation(101))
+      assertTrue(node.admitGatewayRole("node") { true })
+      old.accept()
+      val fresh = withTimeout(5_000) { peer.requests.receive() }
+      assertEquals("session=rotated", fresh.upgrade.getHeader("Cookie"))
+      assertFalse(owner.isAdmitted(login))
+      fresh.accept()
+      assertTrue(withTimeout(5_000) { login.admission.await() })
     }
 
   @Test fun acceptedRoleGrantPrecedesReadyAndSurvivesSameEpochCookieRotation() {
@@ -146,8 +162,7 @@ internal class BrowserAdmissionPeer(
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val terminal = CompletableDeferred<String>()
     private val rejected = CompletableDeferred<String>()
-    private val grant = checkNotNull(owner.authorization(endpoint))
-    val credentialScope = grant.deviceCredentialScope(endpoint.stableId)
+    val credentialScope = checkNotNull(owner.authorization(endpoint)).deviceCredentialScope(endpoint.stableId)
     val session =
       GatewaySession(
         scope = scope,
@@ -160,7 +175,7 @@ internal class BrowserAdmissionPeer(
         onDisconnected = { if (it != "Connecting…") terminal.complete("disconnected") },
         onConnectFailure = { error, _ -> rejected.complete(error.code) },
         onEvent = { _, _ -> },
-        ingressAuthorizationProvider = { grant },
+        ingressAuthorizationProvider = owner::authorization,
       )
 
     fun connect(

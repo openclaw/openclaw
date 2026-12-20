@@ -12,7 +12,9 @@ import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.gateway.withBrowserRuntime
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Credentials
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -233,6 +235,34 @@ class SecurePrefsCommitTest {
     assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
     assertNull(prefs.loadGatewayProxyCredentials(endpoint))
     assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, basic))
+  }
+
+  @Test
+  fun confirmedProxyChangeRecoversIfActivationFailsAfterCleanup() {
+    val (prefs, backing) = fixture()
+    val id = endpoint.stableId
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val login = owner.begin(target, endpoint)
+    runBlocking { owner.admitBrowserOperator(login, endpoint) }
+    owner.cancel(login)
+    val basic = GatewayProxyCredentials("synthetic", "replacement")
+    withBrowserRuntime(prefs, owner) { runtime ->
+      drainWithMainLooper {
+        val result = runtime.updateGatewayProxyCredentials(endpoint, basic, clearComposer = { backing.failNextCommit = true })
+        assertEquals(GatewayProxySaveResult.FAILED, result)
+      }
+      assertFalse(prefs.hasGatewayProxyCredentials(id))
+    }
+    val restored = SecurePrefs(RuntimeEnvironment.getApplication(), backing)
+    val reopened = ReverseProxyBrowserSessions(restored, backend)
+    assertFalse(restored.hasGatewayProxyCredentials(id))
+    withBrowserRuntime(restored, reopened) {
+      drainWithMainLooper {
+        withTimeout(5_000) { reopened.signedInOrigins.first { it.isEmpty() } }
+      }
+      assertEquals(basic.username, restored.loadGatewayProxyCredentials(endpoint)?.username)
+    }
   }
 
   @Test
