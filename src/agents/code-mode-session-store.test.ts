@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { withPreparedTranscriptCorrection } from "../config/sessions/session-transcript-correction.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import * as codeModeJson from "./code-mode-json.js";
 import {
@@ -81,6 +82,8 @@ it("reuses committed encodings across admitted turns while isolating loads and b
     expect(JSON.stringify(first.value)).toBe('{"z":"🦞\\n","a":[1,null]}');
     assert(isRecord(first.value));
     first.value.z = "caller mutation";
+    sessionChanges.emit({ all: true, scope: "worker-environments" });
+    sessionChanges.emit({ all: true, scope: "subagent-runs" });
 
     await admitted(async () => {
       const source = await SessionManager.openAsync(scope);
@@ -91,6 +94,16 @@ it("reuses committed encodings across admitted turns while isolating loads and b
     expect(stringify).not.toHaveBeenCalled();
     expect(second).toEqual({ value: { z: "🦞\n", a: [1, null] }, networkContent: false });
     expect(second.value).not.toBe(first.value);
+
+    sessionChanges.invalidate({ all: true, scope: "worker-environments", factsInvalidated: true });
+    stringify.mockClear();
+    await expect(loadDurableStore(scope)).resolves.toEqual(second);
+    expect(stringify).toHaveBeenCalledTimes(1);
+
+    sessionChanges.emit({ all: true, scope: "stores" });
+    stringify.mockClear();
+    await expect(loadDurableStore(scope)).resolves.toEqual(second);
+    expect(stringify).toHaveBeenCalledTimes(1);
 
     await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
     stringify.mockClear();

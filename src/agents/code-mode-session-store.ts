@@ -9,7 +9,10 @@ import {
   getOwnedSessionTranscriptActor,
 } from "../config/sessions/transcript-write-context.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
-import { sessionChanges } from "../sessions/session-row-changes.js";
+import {
+  sessionChangeScopeAffectsStoredRows,
+  sessionChanges,
+} from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerOpenClawAgentDatabaseSyncResource } from "../state/openclaw-agent-db-resources.js";
 import { stringifyCodeModeJsonSafe } from "./code-mode-json.js";
@@ -110,6 +113,13 @@ function replayAdmitted(
     return projection;
   }
   replaySnapshots.unsubscribe ??= sessionChanges.subscribeFacts((change) => {
+    if (
+      "all" in change &&
+      !change.factsInvalidated &&
+      !sessionChangeScopeAffectsStoredRows(change)
+    ) {
+      return;
+    }
     if ("all" in change || change.facts?.kind === "removed") {
       for (const [scope, snapshot] of replaySnapshots.entries) {
         if ("all" in change || snapshot.sessionKey === change.sessionKey) {
