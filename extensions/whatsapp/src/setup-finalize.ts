@@ -33,11 +33,15 @@ const t = createSetupTranslator();
 type SetupPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
 type SetupRuntime = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["runtime"];
 
+function senderKey(entry: string) {
+  return resolveWhatsAppCommandOwnerKey(entry) ?? entry.trim();
+}
+
 function senderSet(entries: string[] = []) {
   if (entries.some(isWildcardSender)) {
     return new Set(["*"]);
   }
-  return new Set(entries.map((entry) => resolveWhatsAppCommandOwnerKey(entry) ?? entry.trim()));
+  return new Set(entries.map(senderKey));
 }
 
 function resolveAccountAccess(cfg: OpenClawConfig, accountId: string) {
@@ -207,19 +211,38 @@ export async function finalizeWhatsAppSetup(params: {
   const needsOwner =
     access.selfChatMode && !access.allowFrom?.length && (wasDisabled || hasInheritedSenders());
   const unset = !access.selfChatMode && "allowFrom" in access && access.allowFrom === undefined;
+
+  function applyAccess(proposed: WhatsAppDmAccess) {
+    const patch =
+      accountKey !== undefined && !isDefault
+        ? { ...proposed, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
+        : { ...proposed };
+    if (wasDisabled && account.groupPolicy === "open" && account.groupAllowFrom?.length) {
+      const retained = senderSet([...account.groupAllowFrom, ...(proposed.allowFrom ?? [])]);
+      const missing: string[] = [];
+      for (const sender of account.allowFrom ?? []) {
+        const key = senderKey(sender);
+        if (!retained.has("*") && !retained.has(key)) {
+          missing.push(sender);
+          retained.add(key);
+        }
+      }
+      if (missing.length) {
+        patch.groupAllowFrom = [...account.groupAllowFrom, ...missing];
+      }
+    }
+    return mergeWhatsAppConfig(cfg, accountKey, patch);
+  }
+
   if (needsOwner) {
     if (isDefault && removesWildcard) {
-      checkDefaultAccess(mergeWhatsAppConfig(cfg, accountKey, { ...access, allowFrom: [] }));
+      checkDefaultAccess(applyAccess({ ...access, allowFrom: [] }));
     }
     access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true });
   } else if (unset && hasInheritedSenders()) {
     access = { ...access, ...clearWhatsAppDmSenders(account) };
   }
-  const patch =
-    accountKey !== undefined && !isDefault
-      ? { ...access, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
-      : access;
-  const next = mergeWhatsAppConfig(cfg, accountKey, patch);
+  const next = applyAccess(access);
   if (isDefault && (wasDisabled || removesWildcard || needsOwner || unset)) {
     checkDefaultAccess(next);
   }

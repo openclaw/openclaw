@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { withRegisteredChannelIngress } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { validateTestChannelConfig } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { loadJsonFile, saveJsonFile } from "openclaw/plugin-sdk/json-store";
@@ -12,8 +13,10 @@ import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { assert, expect, it } from "vitest";
 import { WhatsAppConfigSchema } from "../config-api.js";
 import type { WhatsAppAccountConfig } from "./account-types.js";
+import { whatsappPlugin } from "./channel.js";
 import { whatsappSetupPlugin } from "./channel.setup.js";
-import { resolveWhatsAppInboundPolicy } from "./inbound-policy.js";
+import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "./inbound-policy.js";
+import { setWhatsAppRuntime } from "./runtime.js";
 import { addWhatsAppLinkedOwner } from "./setup-finalize.js";
 
 const ownerNumber = "+15550101001";
@@ -89,6 +92,66 @@ it.each([
     expect(addWhatsAppLinkedOwner(reloaded, "work", ownerNumber)).toBeUndefined();
   },
 );
+
+it.each([
+  { key: "work", deferDeviceLinkToClient: false },
+  { key: "Work", deferDeviceLinkToClient: true },
+])(
+  "keeps open group commands when enabling Personal DMs on $key",
+  async ({ key, deferDeviceLinkToClient }) => {
+    const otherSender = "+15550101003";
+    const unlisted = "+15550101004";
+    const account: WhatsAppAccountConfig = {
+      dmPolicy: "disabled",
+      allowFrom: [groupSender],
+      groupPolicy: "open",
+      groupAllowFrom: [otherSender],
+    };
+    const input = { channels: { whatsapp: { accounts: { [key]: account } } } };
+    const result = await configurePhone(input, key, personalPhone(ownerNumber), {
+      deferDeviceLinkToClient,
+    });
+    const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
+    const cfg = await validateTestChannelConfig("whatsapp", saved);
+    const policy = resolveWhatsAppInboundPolicy({ cfg, accountId: "work", selfE164: ownerNumber });
+    expect(policy.dmPolicy).toBe("allowlist");
+    expect(policy.configuredAllowFrom).toEqual(["15550101001"]);
+    await withRegisteredChannelIngress(
+      { plugin: whatsappPlugin, config: cfg, setRuntime: setWhatsAppRuntime },
+      async () => {
+        for (const senderId of [groupSender, otherSender, unlisted]) {
+          const access = await resolveWhatsAppIngressAccess({
+            cfg,
+            policy,
+            senderId,
+            isGroup: true,
+            conversationId: "120363424282127706@g.us",
+            includeCommand: true,
+          });
+          expect(access.senderAccess.decision).toBe("allow");
+          expect(access.commandAccess.authorized).toBe(senderId !== unlisted);
+        }
+      },
+    );
+  },
+);
+
+it("keeps the inherited open group list when Personal retains every command sender", async () => {
+  const whatsapp = {
+    groupPolicy: "open" as const,
+    groupAllowFrom: [groupSender],
+    accounts: { Work: { dmPolicy: "disabled" as const, allowFrom: ["15550101002", ownerNumber] } },
+  };
+  const { cfg } = await configurePhone(
+    { channels: { whatsapp } },
+    "Work",
+    personalPhone(ownerNumber),
+  );
+  const saved = WhatsAppConfigSchema.parse(cfg.channels?.whatsapp);
+  expect(saved.accounts?.Work?.allowFrom).toEqual(["15550101001"]);
+  expect(saved.accounts?.Work?.groupAllowFrom).toBeUndefined();
+  expect(saved.groupAllowFrom).toEqual([groupSender]);
+});
 
 it("removes a padded wildcard from Work before adding the linked owner", async () => {
   const whatsapp = { accounts: { Work: { allowFrom: [" * "] } } };
