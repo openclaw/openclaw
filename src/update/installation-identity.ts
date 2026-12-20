@@ -126,19 +126,12 @@ export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const gateway = resolveGatewayService();
-  if (
-    (await gateway.hasInstalledDefinition?.({ env }).catch(ignoreNonCleanupCommandError)) !== false
-  ) {
-    return false;
-  }
-  if (
+  return (
+    (await gateway.hasInstalledDefinition?.({ env }).catch(ignoreNonCleanupCommandError)) ===
+      false &&
     (await resolveNodeService()
       .hasInstalledDefinition?.({ env })
-      .catch(ignoreNonCleanupCommandError)) !== true
-  ) {
-    return false;
-  }
-  return (
+      .catch(ignoreNonCleanupCommandError)) === true &&
     (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
       .then((owner) => !owner)
       .catch(ignoreNonCleanupCommandError)) === true
