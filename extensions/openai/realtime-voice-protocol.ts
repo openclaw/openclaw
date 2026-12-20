@@ -71,7 +71,7 @@ export abstract class OpenAIRealtimeProtocol {
 
   protected completedToolCallIds = new Set<string>();
 
-  protected pendingPassage?: { signal: AbortSignal; send: () => void };
+  protected pendingPassage?: { signal: AbortSignal; retry?: boolean; send: () => void };
   protected currentPassage?: Parameters<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>[1];
 
   protected playbackGuard?: AbortSignal;
@@ -235,6 +235,9 @@ export abstract class OpenAIRealtimeProtocol {
       return;
     }
     const passage = this.pendingPassage;
+    if (passage?.retry && !passage.signal.aborted && this.pendingToolCallIds.size > 0) {
+      return;
+    }
     this.pendingPassage = undefined;
     if (passage && !passage.signal.aborted) {
       passage.send();
@@ -346,9 +349,11 @@ export abstract class OpenAIRealtimeProtocol {
     this.sendEvent({
       type: "response.create",
       event_id: eventId,
-      ...(options?.toolChoice
-        ? { response: { output_modalities: ["audio"], tool_choice: options.toolChoice } }
-        : {}),
+      ...(this.currentPassage
+        ? { response: { metadata: { openclaw_passage: eventId } } }
+        : options?.toolChoice
+          ? { response: { output_modalities: ["audio"], tool_choice: options.toolChoice } }
+          : {}),
     });
   }
 
@@ -368,6 +373,7 @@ export abstract class OpenAIRealtimeProtocol {
       event_id: eventId,
       response: {
         conversation: "none",
+        ...(this.currentPassage ? { metadata: { openclaw_passage: eventId } } : {}),
         output_modalities: ["audio"],
         input: [
           {
@@ -394,11 +400,10 @@ export abstract class OpenAIRealtimeProtocol {
           return;
         }
         this.playbackGuard = undefined;
-        if (this.responseBusy) {
+        if (this.responseBusy || this.responseCreatePending) {
           this.sendAutoResponseSessionUpdate(false);
-        } else {
-          this.drainResponseQueue();
         }
+        this.drainResponseQueue();
       },
       { once: true },
     );

@@ -215,8 +215,9 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     }
     this.continuingToolCallIds.delete(callId);
     this.pendingToolCallIds.delete(callId);
-    if (this.playbackGuard) {
+    if (this.playbackGuard || this.pendingPassage?.retry) {
       this.responseCreatePending ||= options?.suppressResponse !== true;
+      this.drainResponseQueue();
       return;
     }
     if (options?.suppressResponse === true) {
@@ -419,14 +420,22 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       try {
         emitServerEvent();
       } finally {
-        this.releaseResponseState();
+        this.finishProviderResponse(true);
       }
       return;
     }
     if (event.type === "response.created") {
       this.outputAudioGeneration += 1;
       this.responseActive = true;
-      this.responseCreateState = "idle";
+      if (
+        this.currentPassage &&
+        event.response?.metadata?.openclaw_passage !==
+          (this.manualResponseCreateEventId ?? this.standaloneSpeechEventId)
+      ) {
+        this.currentPassage.onDispatch("queued");
+      } else {
+        this.responseCreateState = "idle";
+      }
     }
     const audioGeneration = this.outputAudioGeneration;
     emitServerEvent();
@@ -565,6 +574,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
             passage.onDispatch("queued");
             this.pendingPassage = {
               signal: passage.signal,
+              retry: true,
               send: () => {
                 this.currentPassage = passage;
                 passage.onDispatch("requested");
@@ -583,10 +593,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
           if (!rejectsManualResponseCancel) {
             return;
           }
-          this.responseActive = false;
-          this.responseCancelInFlight = false;
-          this.manualResponseCancelEventId = null;
-          this.drainResponseQueue();
+          this.releaseResponseState();
           return;
         }
         if (rejectsManualResponseCreate || rejectsStandaloneSpeech) {
@@ -704,8 +711,23 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     } finally {
       const canDrain =
         !providerTerminated && this.acceptsEvent(connection) && this.isTransportOpen();
-      this.releaseResponseState({ drain: canDrain });
+      this.finishProviderResponse(canDrain);
     }
+  }
+
+  private finishProviderResponse(drain: boolean): void {
+    if (
+      drain &&
+      this.currentPassage &&
+      !this.currentPassage.signal.aborted &&
+      this.responseCreateState === "in-flight" &&
+      this.responseActive
+    ) {
+      this.responseActive = false;
+      this.currentPassage.onDispatch("requested");
+      return;
+    }
+    this.releaseResponseState({ drain });
   }
 
   private describeServerEvent(event: RealtimeEvent): string | undefined {

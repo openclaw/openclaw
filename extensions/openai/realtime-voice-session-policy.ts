@@ -169,6 +169,7 @@ export type RealtimeEvent = {
   };
   response?: {
     id?: string;
+    metadata?: { openclaw_passage?: string } | null;
     status?: string;
     status_details?: unknown;
     output?: unknown[];

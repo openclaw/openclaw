@@ -329,14 +329,22 @@ it.each(["prompt", "statement"] as const)("finishes the opening before a new %s"
   completePassage(request, "first");
   expect(handler.speak(call.callId, "New instructions.", kind)).toEqual({ success: true });
   expect(handler.speak(call.callId, "Next request.", "statement")).toEqual({ success: true });
+  expect(handler.speak(call.callId, "Final request.", "statement")).toEqual({ success: true });
   await sendFrames(ws, 4);
   expect(sendAudio).not.toHaveBeenCalled();
   await acknowledgePlayback();
   expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
   completePassage(request, "last");
   await acknowledgePlayback();
-  expect(triggerGreeting.mock.calls[2]).toEqual(["New instructions."]);
-  expect(triggerGreeting.mock.calls[3]).toEqual(["Next request."]);
+  expect(triggerGreeting).toHaveBeenCalledTimes(3);
+  expect(triggerGreeting.mock.calls[2]?.[0]).toBe("New instructions.");
+  completePassage(request, "first-command");
+  await acknowledgePlayback();
+  expect(triggerGreeting).toHaveBeenCalledTimes(4);
+  expect(triggerGreeting.mock.calls[3]?.[0]).toBe("Next request.");
+  completePassage(request, "second-command");
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[4]?.[0]).toBe("Final request.");
 });
 
 it("waits for the deferred response.create when an earlier prompt is still in flight", async () => {
@@ -441,9 +449,10 @@ it("drains accepted host requests after rejected and interrupted readings", asyn
 
 it("protects buffered greeting audio when the provider never reports completion", async () => {
   const sendAudio = vi.fn();
+  const handleBargeIn = vi.fn();
   const { request, ws, triggerGreeting } = await connectCall("CA-audio-timeout", {
     call: makeCall("CA-audio-timeout", { metadata: { initialMessage: twoPassages } }),
-    bridge: { sendAudio },
+    bridge: { sendAudio, handleBargeIn },
   });
   request.onReady?.();
   request.onEvent?.({ direction: "server", type: "response.created", responseId: "stalled" });
@@ -454,6 +463,7 @@ it("protects buffered greeting audio when the provider never reports completion"
   }
   expect(sendAudio).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(14000);
+  expect(handleBargeIn).toHaveBeenCalledWith({ force: true });
   await sendFrames(ws, 1);
   expect(sendAudio).toHaveBeenCalledOnce();
   expect(triggerGreeting).toHaveBeenCalledOnce();

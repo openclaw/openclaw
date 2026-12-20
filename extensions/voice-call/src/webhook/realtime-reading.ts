@@ -73,11 +73,8 @@ export function createRealtimeReading(params: {
     if (discardQueued || !session || !queued.length || !session.bridge.isConnected()) {
       return;
     }
-    for (const [index, next] of queued.entries()) {
-      if (start(next.text, next.kind)) {
-        afterOpening = queued.slice(index + 1);
-        break;
-      }
+    const [next, ...rest] = queued;
+    if (next && !start(next.text, next.kind, rest)) {
       session.triggerGreeting(next.text);
     }
   };
@@ -87,14 +84,25 @@ export function createRealtimeReading(params: {
       deadline = setTimeout(onDeadline, 250).unref();
       return;
     }
-    cancel();
+    const current = active;
+    if (current?.phase === "generating" || current?.phase === "requested") {
+      params.getSession()?.handleBargeIn({ force: true });
+    }
+    if (active === current) {
+      cancel();
+    }
   };
   const armDeadline = () => {
     clearTimeout(deadline);
     deadline = setTimeout(onDeadline, REALTIME_HOST_SPEECH_TIMEOUT_MS).unref();
   };
-  const speak = (session: RealtimeVoiceBridgeSession, text: string, opening: boolean) => {
-    const passage = takePassage(text);
+  const speak = (
+    session: RealtimeVoiceBridgeSession,
+    text: string,
+    opening: boolean,
+    raw = false,
+  ) => {
+    const passage = raw ? text : takePassage(text);
     active = {
       remaining: text.slice(passage.length),
       opening,
@@ -105,10 +113,12 @@ export function createRealtimeReading(params: {
     armDeadline();
     try {
       session.triggerGreeting(
-        [
-          "Read only this passage verbatim in its original language. Do not add an introduction or closing. Stop after this passage. The host will supply the next one after playback.",
-          buildRealtimeVoiceSpeakExactMessage({ text: passage, surfaceLabel: "the callee" }),
-        ].join("\n\n"),
+        raw
+          ? text
+          : [
+              "Read only this passage verbatim in its original language. Do not add an introduction or closing. Stop after this passage. The host will supply the next one after playback.",
+              buildRealtimeVoiceSpeakExactMessage({ text: passage, surfaceLabel: "the callee" }),
+            ].join("\n\n"),
         {
           signal: playback.signal,
           interruptible: !opening && params.canInterrupt(),
@@ -128,28 +138,29 @@ export function createRealtimeReading(params: {
     }
   };
 
-  const start = (text: string, kind: "opening" | "prompt" | "statement") => {
+  const start = (
+    text: string,
+    kind: "opening" | "prompt" | "statement",
+    following: typeof afterOpening = [],
+  ) => {
     if (active && (active.opening || afterOpening.length > 0) && kind !== "opening") {
       afterOpening.push({ text, kind });
       return true;
     }
     cancel();
     const session = params.getSession();
-    if (
-      kind === "prompt" ||
-      text.length <= PASSAGE_CHARACTERS ||
-      !session ||
-      session.bridge.outputAudioMode === "continuous"
-    ) {
+    const raw = kind === "prompt" || text.length <= PASSAGE_CHARACTERS;
+    if ((raw && !following.length) || !session || session.bridge.outputAudioMode === "continuous") {
       return false;
     }
     const opening = kind === "opening";
     if (opening) {
       protectingOpening = false;
     }
+    afterOpening = following;
     playback = new AbortController();
     completion = createDeferred();
-    speak(session, text, opening);
+    speak(session, text, opening, raw);
     params.onActivityChange();
     return true;
   };

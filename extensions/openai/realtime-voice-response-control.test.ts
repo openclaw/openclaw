@@ -238,6 +238,87 @@ describe("OpenAI realtime voice response control", () => {
     expectTurnDetection(socket);
   });
 
+  function emitPassageAudio(socket: Socket, id: string) {
+    const request = sentOfType(socket, "response.create").at(-1);
+    const metadata = requireNestedRecord(request, ["response", "metadata"]);
+    expect(metadata.openclaw_passage).toBe(request?.event_id);
+    emitServerEvent(socket, { type: "response.created", response: { id, metadata } });
+    emitServerEvent(socket, {
+      type: "response.audio.delta",
+      item_id: id,
+      delta: Buffer.alloc(160).toString("base64"),
+    });
+  }
+
+  it("ignores an earlier automatic response that finishes without a create rejection", async () => {
+    const { bridge, socket } = await ready();
+    const onDispatch = vi.fn();
+    bridge.triggerGreeting?.("passage", {
+      signal: new AbortController().signal,
+      interruptible: true,
+      onDispatch,
+    });
+    emitAssistantPlayback(socket, { responseId: "automatic" });
+    expect(onDispatch).toHaveBeenLastCalledWith("queued");
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "automatic", status: "completed" },
+    });
+    emitPassageAudio(socket, "passage");
+    expect(onDispatch).toHaveBeenLastCalledWith("requested");
+    expect(sentOfType(socket, "response.create")).toHaveLength(1);
+  });
+
+  it("retries a protected passage after a competing response calls a tool", async () => {
+    const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+    const playback = new AbortController();
+    const onDispatch = vi.fn();
+    bridge.triggerGreeting?.("passage", {
+      signal: playback.signal,
+      interruptible: false,
+      onDispatch,
+    });
+    const event_id = eventId(socket, "response.create");
+    emitServerEvent(socket, {
+      type: "error",
+      error: {
+        event_id,
+        code: "conversation_already_has_active_response",
+        message: "Conversation already has an active response in progress: resp_1",
+      },
+    });
+    emitCompletedToolCalls(socket);
+    expect(onDispatch).toHaveBeenLastCalledWith("queued");
+    await bridge.submitToolResult("call_1", { text: "answer" });
+    expect(sentOfType(socket, "response.create")).toHaveLength(2);
+    emitPassageAudio(socket, "retried");
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "retried", status: "completed" },
+    });
+    playback.abort();
+    expectTurnDetection(socket, false, -2);
+    expect(sentOfType(socket, "response.create")).toHaveLength(3);
+  });
+
+  it("starts another response after cancelling a stalled passage", async () => {
+    const { bridge, socket } = await ready();
+    const playback = new AbortController();
+    bridge.triggerGreeting?.("passage", {
+      signal: playback.signal,
+      interruptible: false,
+      onDispatch: vi.fn(),
+    });
+    emitPassageAudio(socket, "stalled");
+    bridge.handleBargeIn?.({ force: true });
+    playback.abort();
+    const cancel = eventId(socket, "response.cancel");
+    emitError(socket, "Cancellation failed: no active response found", cancel);
+    expectTurnDetection(socket);
+    bridge.triggerGreeting?.("After timeout");
+    expect(sentOfType(socket, "response.create")).toHaveLength(2);
+  });
+
   it("holds automatic replies and delayed barge-in through the final playback acknowledgment", async () => {
     const onAudio = vi.fn();
     const onClearAudio = vi.fn();
@@ -254,7 +335,7 @@ describe("OpenAI realtime voice response control", () => {
         interruptible: false,
         onDispatch,
       });
-      emitAssistantPlayback(socket, { responseId: message });
+      emitPassageAudio(socket, message);
       emitServerEvent(socket, { type: "input_audio_buffer.speech_started" });
       emitServerEvent(socket, {
         type: "response.output_audio.delta",
@@ -363,7 +444,7 @@ describe("OpenAI realtime voice response control", () => {
       const playback = new AbortController();
       const options = { signal: playback.signal, interruptible: false, onDispatch: vi.fn() };
       bridge.triggerGreeting?.("first", options);
-      emitAssistantPlayback(socket, { responseId: "first" });
+      emitPassageAudio(socket, "first");
       if (phase === "generating") {
         await bridge.submitToolResult("call_1", { text: "answer" });
       }
@@ -376,13 +457,14 @@ describe("OpenAI realtime voice response control", () => {
       }
       expect(sentOfType(socket, "response.create")).toHaveLength(1);
       bridge.triggerGreeting?.("last", options);
-      emitAssistantPlayback(socket, { responseId: "last" });
+      emitPassageAudio(socket, "last");
       emitServerEvent(socket, {
         type: "response.done",
         response: { id: "last", status: "completed" },
       });
       expect(sentOfType(socket, "response.create")).toHaveLength(2);
       playback.abort();
+      expectTurnDetection(socket, false, -2);
       expect(sentOfType(socket, "response.create")).toHaveLength(3);
     },
   );
