@@ -13,6 +13,7 @@ import {
   type AiTransportHost,
 } from "../host.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
+import { getModelRequestPolicyGuard } from "../transports/model-request-body.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import {
@@ -282,6 +283,7 @@ export const streamOpenAICodexResponses: StreamFunction<
         stream.end();
       };
       const transport = options?.transport || "auto";
+      const runPolicyValidation = getModelRequestPolicyGuard(options);
       let websocketAuthority: CodexWebSocketAuthority | undefined;
       if (!transportHost.requiresManagedTransport(model, "fetch")) {
         try {
@@ -376,6 +378,8 @@ export const streamOpenAICodexResponses: StreamFunction<
             if (aborted || isCodexNonTransportError(transportError)) {
               throw transportError;
             }
+            const measureRequestBytes = () =>
+              new TextEncoder().encode(JSON.stringify(activeAttempt.request)).byteLength;
             appendAssistantMessageDiagnostic(
               output,
               createAssistantMessageDiagnostic("provider_transport_failure", transportError, {
@@ -385,8 +389,9 @@ export const streamOpenAICodexResponses: StreamFunction<
                 phase: websocketStarted
                   ? "after_message_stream_start"
                   : "before_message_stream_start",
-                requestBytes: new TextEncoder().encode(JSON.stringify(activeAttempt.request))
-                  .byteLength,
+                requestBytes: runPolicyValidation
+                  ? runPolicyValidation(measureRequestBytes)
+                  : measureRequestBytes(),
               }),
             );
             if (transport === "auto" && stateSessionId) {
@@ -412,7 +417,8 @@ export const streamOpenAICodexResponses: StreamFunction<
           apiKey,
           sessionId,
         );
-        const bodyJson = JSON.stringify(activeAttempt.request);
+        const encodeBody = () => JSON.stringify(activeAttempt.request);
+        const bodyJson = runPolicyValidation ? runPolicyValidation(encodeBody) : encodeBody();
         dispatchedServiceTier = readOpenAIRequestServiceTier(bodyJson);
         const canCompressSseBody =
           model.provider === "openai" && !sseHeaders.has("content-encoding");
@@ -645,6 +651,7 @@ function readCodexProviderRefusal(
 
 function isCodexNonTransportError(error: unknown): boolean {
   return (
+    extractErrorCodeOrErrno(error) === "model_request_policy_denied" ||
     error instanceof CodexApiError ||
     error instanceof CodexProtocolError ||
     error instanceof ResponsesStreamFailure
@@ -1062,8 +1069,7 @@ async function processWebSocketStream(
   let keepConnection = true;
   const useCachedContext =
     options?.transport === "websocket-cached" || options?.transport === "auto";
-  const requestBody =
-    useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, body) : body;
+  const runPolicyValidation = getModelRequestPolicyGuard(options);
   async function* acceptedEvents() {
     let started = false;
     for await (const event of mapCodexEvents(
@@ -1090,6 +1096,9 @@ async function processWebSocketStream(
     if (options?.signal?.aborted) {
       throw transportAbortError(options.signal);
     }
+    const prepareBody = () =>
+      useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, body) : body;
+    const requestBody = runPolicyValidation ? runPolicyValidation(prepareBody) : prepareBody();
     observePromptEgress?.(requestBody, {
       egress: "native-codex-websocket",
       payloadVariant,
@@ -1100,7 +1109,8 @@ async function processWebSocketStream(
       options?.signal?.throwIfAborted();
       lifecycle.assertCurrent();
     }
-    const bodyJson = JSON.stringify({ type: "response.create", ...requestBody });
+    const encodeBody = () => JSON.stringify({ type: "response.create", ...requestBody });
+    const bodyJson = runPolicyValidation ? runPolicyValidation(encodeBody) : encodeBody();
     const requestServiceTier = readOpenAIRequestServiceTier(bodyJson);
     socket.send(bodyJson);
     onRequestSent?.(requestBody);
