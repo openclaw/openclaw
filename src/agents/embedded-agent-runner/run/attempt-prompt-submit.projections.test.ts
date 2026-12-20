@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
@@ -15,6 +16,12 @@ import type { OpenClawConfig } from "../../../config/types.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { Context } from "../../../llm/types.js";
 import { finalizeRuntimePromptImages } from "../../../media/runtime-prompt-image-provenance.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../../plugins/hook-runner-global.js";
+import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
+import type { PluginHookBeforeMessageWriteEvent } from "../../../plugins/types.js";
 import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
 import type { UserTurnInput } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
@@ -27,6 +34,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
+import { readRuntimeContextFragments } from "../../internal-runtime-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../../restart-recovery-prompt.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
@@ -98,6 +106,7 @@ function normalizeSession(
 }
 
 afterEach(() => {
+  resetGlobalHookRunner();
   clearEmbeddedSessionPromptStates([toolProjectionSessionId, modelPromptSessionId]);
 });
 
@@ -120,8 +129,81 @@ function promptImages(buffer: Buffer) {
 }
 
 describe("durable model prompt projection at provider dispatch", () => {
-  it.each([false, true])("keeps input and context on reopen (%s)", async (precommitted) => {
+  it.each([
+    { precommitted: false, policy: "none" },
+    { precommitted: true, policy: "none" },
+    { precommitted: false, policy: "redact" },
+    { precommitted: false, policy: "replace" },
+    { precommitted: false, policy: "serialized" },
+    { precommitted: false, policy: "block" },
+  ] as const)("keeps filtered context (%j)", async ({ precommitted, policy }) => {
     await withOpenClawTestState({ label: "actor-prompt-projection" }, async (state) => {
+      const redacted = policy !== "none" && policy !== "block";
+      const identifiers = [
+        "private-chat",
+        "private-sender",
+        "Private Sender",
+        "private_username",
+        "private-topic",
+      ];
+      const redact = (text: string) =>
+        identifiers.reduce(
+          (result, identifier) => result.replaceAll(identifier, "[redacted]"),
+          text,
+        );
+      const registry = createEmptyPluginRegistry();
+      if (policy !== "none") {
+        registry.typedHooks.push({
+          pluginId: "transcript-redactor",
+          hookName: "before_message_write",
+          source: "test",
+          handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+            if (message.role !== "custom" || typeof message.content !== "string") {
+              return undefined;
+            }
+            message.content = redact(message.content);
+            for (const fragment of readRuntimeContextFragments(message)) {
+              fragment.text = redact(fragment.text);
+            }
+            if (policy === "replace") {
+              return {
+                message: {
+                  ...message,
+                  customType: "redacted-context",
+                  details: { fragments: readRuntimeContextFragments(message) },
+                },
+              };
+            }
+            if (policy === "serialized") {
+              const fragments = readRuntimeContextFragments(message);
+              class RedactedDetails {
+                raw = identifiers.join(" ");
+                toJSON() {
+                  return { fragments };
+                }
+              }
+              return { message: { ...message, details: new RedactedDetails() } };
+            }
+            return policy === "block" ? { block: true } : { message };
+          },
+        });
+      }
+      initializeGlobalHookRunner(registry);
+      const inbound = buildInboundUserContext({
+        ChatType: "group",
+        Provider: "telegram",
+        OriginatingTo: identifiers[0],
+        SenderId: identifiers[1],
+        SenderName: identifiers[2],
+        SenderUsername: identifiers[3],
+        MessageThreadId: identifiers[4],
+      });
+      const runtimeContext = expectDefined(
+        buildRuntimeContextCustomMessage(inbound.text, [
+          { kind: "conversation-data", text: inbound.text },
+        ]),
+        "inbound runtime context",
+      );
       const target = {
         agentId: "main",
         sessionId,
@@ -224,14 +306,16 @@ describe("durable model prompt projection at provider dispatch", () => {
             });
             await submit(session, {
               attempt: { sessionId, userTurnTranscriptRecorder: recorder },
-              runtimeContextMessage: buildRuntimeContextCustomMessage("Synthetic runtime"),
+              runtimeContextMessage: runtimeContext,
               transcriptPrompt: "original",
               modelPrompt: "",
               prependContext: "before",
               appendContext: "after",
               getUserTranscriptContexts: () => contexts.list(),
             });
-            expect(rewrite).not.toHaveBeenCalled();
+            if (policy !== "block") {
+              expect(rewrite).not.toHaveBeenCalled();
+            }
             expect(session.getLastAssistantText()).toBe("done");
             const expected = precommitted
               ? "before\n\noriginal\n\nafter"
@@ -239,7 +323,10 @@ describe("durable model prompt projection at provider dispatch", () => {
             expect(requests).toHaveLength(1);
             expect(requests[0]).toEqual([
               expect.objectContaining({ runtimeContext: {} }),
-              expect.objectContaining({ role: "user", content: expect.stringContaining(expected) }),
+              expect.objectContaining({
+                role: "user",
+                content: expect.stringContaining(expected),
+              }),
             ]);
             expect(JSON.stringify(requests[0])).toContain(expected.replaceAll("\n", "\\n"));
             expect(readModelPromptProjection(recorder.getPersistedMessage?.())).toBe(expected);
@@ -260,17 +347,21 @@ describe("durable model prompt projection at provider dispatch", () => {
                 : user,
               "context append parent",
             );
-            expect(entries).toContainEqual(
-              expect.objectContaining({
-                type: "custom_message",
-                customType: "openclaw.runtime-context",
-                parentId: contextParent.id,
-                content: "Synthetic runtime",
-                details: expect.objectContaining({
-                  beforeUserIdempotencyKey: "actor-projection:user",
+            if (policy === "block") {
+              expect(entries.some((entry) => entry.type === "custom_message")).toBe(false);
+            } else {
+              expect(entries).toContainEqual(
+                expect.objectContaining({
+                  type: "custom_message",
+                  customType: "openclaw.runtime-context",
+                  parentId: contextParent.id,
+                  content: redacted ? redact(runtimeContext.content) : runtimeContext.content,
+                  details: expect.objectContaining({
+                    beforeUserIdempotencyKey: "actor-projection:user",
+                  }),
                 }),
-              }),
-            );
+              );
+            }
             session.dispose();
             const reopened = await SessionManager.openAsync(target, state.workspaceDir);
             expect(reopened.getEntries()).toEqual(entries);
@@ -280,7 +371,22 @@ describe("durable model prompt projection at provider dispatch", () => {
                 timezone: "UTC",
               }),
             );
-            expect(replayed.slice(0, requests[0]?.length)).toEqual(requests[0]);
+            const originalPrefix = policy === "none" ? requests[0] : requests[0]?.slice(1);
+            const start = redacted ? 1 : 0;
+            expect(replayed.slice(start, start + (originalPrefix?.length ?? 0))).toEqual(
+              originalPrefix,
+            );
+            if (redacted) {
+              expect(replayed[0]).toMatchObject({ role: "user", runtimeContext: {} });
+              expect(JSON.stringify(replayed[0])).toContain("[redacted]");
+            }
+            for (const identifier of identifiers) {
+              expect(JSON.stringify(requests[0])).toContain(identifier);
+              if (policy !== "none") {
+                expect(JSON.stringify(entries)).not.toContain(identifier);
+                expect(JSON.stringify(replayed)).not.toContain(identifier);
+              }
+            }
           },
         );
       } finally {
