@@ -3,6 +3,7 @@ import {
   DEFAULT_ACCOUNT_ID,
   createSetupTranslator,
   type ChannelSetupWizard,
+  type DmPolicy,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/setup";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
@@ -21,12 +22,16 @@ const t = createSetupTranslator();
 type SetupPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
 type SetupRuntime = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["runtime"];
 
+function isDefaultWhatsAppAccountKey(accountId: string): boolean {
+  return accountId.trim().toLowerCase() === DEFAULT_ACCOUNT_ID;
+}
+
 function resolveWhatsAppAccountWriteKey(
   cfg: OpenClawConfig,
   accountId: string,
 ): string | undefined {
   const accounts = cfg.channels?.whatsapp?.accounts;
-  if (accountId === DEFAULT_ACCOUNT_ID && Object.keys(accounts ?? {}).length === 0) {
+  if (isDefaultWhatsAppAccountKey(accountId) && Object.keys(accounts ?? {}).length === 0) {
     return undefined;
   }
   return resolveAccountKey(accounts, accountId) ?? accountId;
@@ -138,11 +143,49 @@ export async function finalizeWhatsAppSetup(params: {
 
   const { forceAllowFrom, prompter } = params;
   const accountKey = resolveWhatsAppAccountWriteKey(cfg, accountId);
+  const isDefault = isDefaultWhatsAppAccountKey(accountId);
+  const accessPrompt = {
+    account,
+    configPathPrefix:
+      accountKey === undefined ? "channels.whatsapp" : `channels.whatsapp.accounts.${accountKey}`,
+    prompter,
+  };
+
+  function hasInheritedSenders(): boolean {
+    if (accountKey === undefined) {
+      return false;
+    }
+    const inherited = isDefault
+      ? cfg.channels?.whatsapp
+      : resolveMergedWhatsAppAccountConfig({ cfg, accountId: DEFAULT_ACCOUNT_ID });
+    return Boolean(inherited?.allowFrom?.length);
+  }
+
+  function checkDefaultAccess(change: { dmPolicy: DmPolicy; changesSenders: boolean }) {
+    if (!isDefault) {
+      return;
+    }
+    const changesPolicy = (account.dmPolicy ?? "pairing") !== change.dmPolicy;
+    const dependents = Object.entries(cfg.channels?.whatsapp?.accounts ?? {})
+      .filter(
+        ([key, entry]) =>
+          !isDefaultWhatsAppAccountKey(key) &&
+          ((change.changesSenders && entry?.allowFrom === undefined) ||
+            (changesPolicy && entry?.dmPolicy === undefined)),
+      )
+      .map(([key]) => key);
+    if (dependents.length) {
+      throw new Error(
+        `Cannot save WhatsApp setup. Changing Default would also change access for ${dependents.join(", ")}. Set their inherited allowFrom or dmPolicy explicitly first.`,
+      );
+    }
+  }
+
   function saveAccess(
     access: Pick<WhatsAppAccountConfig, "selfChatMode" | "dmPolicy" | "allowFrom">,
   ) {
     const patch =
-      accountKey !== undefined && accountId !== DEFAULT_ACCOUNT_ID
+      accountKey !== undefined && !isDefault
         ? { ...access, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
         : access;
     return mergeWhatsAppConfig(cfg, accountKey, patch);
@@ -175,6 +218,10 @@ export async function finalizeWhatsAppSetup(params: {
         dmPolicy: keepsPolicy ? account.dmPolicy : "pairing",
       });
     }
+    if (!allowFrom?.length && hasInheritedSenders()) {
+      checkDefaultAccess({ dmPolicy: "allowlist", changesSenders: true });
+      return saveAccess(await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true }));
+    }
     return saveAccess({
       selfChatMode: true,
       dmPolicy: "allowlist",
@@ -185,19 +232,13 @@ export async function finalizeWhatsAppSetup(params: {
     return { cfg: await promptWhatsAppLinkedPhone() };
   }
 
-  const access = await promptWhatsAppDmAccess({
-    account,
-    configPathPrefix:
-      accountKey === undefined ? "channels.whatsapp" : `channels.whatsapp.accounts.${accountKey}`,
-    forceAllowFrom,
-    prompter,
-  });
-  if (accountKey !== undefined && "allowFrom" in access && access.allowFrom === undefined) {
-    const inherited =
-      accountId === DEFAULT_ACCOUNT_ID
-        ? cfg.channels?.whatsapp
-        : resolveMergedWhatsAppAccountConfig({ cfg, accountId: DEFAULT_ACCOUNT_ID });
-    if (inherited?.allowFrom?.length) {
+  const access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom });
+  if ("allowFrom" in access && access.allowFrom === undefined) {
+    checkDefaultAccess({
+      dmPolicy: access.dmPolicy,
+      changesSenders: Boolean(account.allowFrom?.length),
+    });
+    if (hasInheritedSenders()) {
       access.allowFrom = [];
     }
   }

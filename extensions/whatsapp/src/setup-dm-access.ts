@@ -24,6 +24,11 @@ function trimPromptText(value: string | null | undefined): string {
   return value?.trim() ?? "";
 }
 
+function normalizeOwnerNumber(value: string): string | null {
+  const number = normalizeWhatsAppAllowFromEntry(value);
+  return number === "*" ? null : number;
+}
+
 function parseWhatsAppAllowFromEntries(raw: string) {
   return parseAllowFromEntries(raw, (entry) => {
     const value = normalizeWhatsAppAllowFromEntry(entry);
@@ -49,31 +54,28 @@ export async function promptWhatsAppDmAccess(params: {
     messageLines: string[],
   ): Promise<WhatsAppDmAccess> {
     await prompter.note(t("wizard.whatsapp.ownerNumberNote"), t("wizard.whatsapp.numberTitle"));
+    const numbers = existingAllowFrom.filter((item) => item !== "*");
     const entry = await prompter.text({
       message: t("wizard.whatsapp.personalNumberPrompt"),
       placeholder: "+15555550123",
-      initialValue: existingAllowFrom[0],
+      initialValue: numbers[0],
       validate: (value) => {
         const raw = trimPromptText(value);
         if (!raw) {
           return t("common.required");
         }
-        const normalized = normalizeWhatsAppAllowFromEntry(raw);
-        if (!normalized) {
+        if (!normalizeOwnerNumber(raw)) {
           return `Invalid number: ${raw}`;
         }
         return undefined;
       },
     });
 
-    const normalized = normalizeWhatsAppAllowFromEntry(trimPromptText(entry));
+    const normalized = normalizeOwnerNumber(trimPromptText(entry));
     if (!normalized) {
       throw new Error("Invalid WhatsApp owner number (expected E.164 after validation).");
     }
-    const allowFrom = normalizeWhatsAppAllowFromEntries([
-      ...existingAllowFrom.filter((item) => item !== "*"),
-      normalized,
-    ]);
+    const allowFrom = normalizeWhatsAppAllowFromEntries([...numbers, normalized]);
     await prompter.note([...messageLines, `- allowFrom includes ${normalized}`].join("\n"), title);
     return { selfChatMode: true, dmPolicy: "allowlist", allowFrom };
   }
