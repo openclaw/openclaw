@@ -126,8 +126,12 @@ export function readTranscriptMirrorFacts(
         return facts;
       }
       if (!projection.current) {
-        if (!params.activeBranchOnly && !params.sourceRunId) {
-          readSelectedMirrorFactsWithoutProjection(
+        if (
+          params.maxMessageBytes !== undefined &&
+          !params.activeBranchOnly &&
+          !params.sourceRunId
+        ) {
+          readBoundedMirrorFactsWithoutProjection(
             database,
             resolved.sessionId,
             idempotencyKeys,
@@ -297,11 +301,11 @@ export function readTranscriptMirrorFacts(
   );
 }
 
-function readSelectedMirrorFactsWithoutProjection(
+function readBoundedMirrorFactsWithoutProjection(
   database: OpenClawAgentDatabase,
   sessionId: string,
   idempotencyKeys: readonly string[],
-  maxBytes: number | undefined,
+  maxBytes: number,
   facts: TranscriptMirrorFacts,
 ): void {
   const db = getSessionKysely(database.db);
@@ -311,7 +315,7 @@ function readSelectedMirrorFactsWithoutProjection(
     jsonLastStringValue(database.db, payload, ["message", "idempotencyKey"]),
     sql.val(IDEMPOTENCY_KEY_TRIM_CHARACTERS),
   ]);
-  const accountBytes = createMirrorReadBudget(maxBytes);
+  let remainingBytes = maxBytes;
   const matching = db
     .selectFrom("transcript_events")
     .select([
@@ -334,9 +338,8 @@ function readSelectedMirrorFactsWithoutProjection(
     );
     for (const row of rows) {
       let idempotencyKey = row.idempotency_key;
-      const exceedsBudget = maxBytes !== undefined && row.payload_bytes > maxBytes;
       if (!row.native_valid) {
-        if (exceedsBudget) {
+        if (row.payload_bytes > maxBytes) {
           throw new SessionTranscriptProjectionUnavailableError(sessionId);
         }
         idempotencyKey = readMessageIdempotencyKey(readMessage(row.seq));
@@ -344,11 +347,14 @@ function readSelectedMirrorFactsWithoutProjection(
       if (!idempotencyKey || !batch.includes(idempotencyKey)) {
         continue;
       }
-      if (exceedsBudget) {
+      if (row.payload_bytes > maxBytes) {
         matches.push({ seq: row.seq, oversizedKey: idempotencyKey });
         continue;
       }
-      accountBytes(row.payload_bytes);
+      if (row.payload_bytes > remainingBytes) {
+        throw createMirrorReadCapacityError();
+      }
+      remainingBytes -= row.payload_bytes;
       matches.push({ seq: row.seq });
     }
   }
