@@ -3,7 +3,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  asFiniteNumber,
+  asNonNegativeFiniteNumber,
   parseDateStringTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -105,10 +105,10 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   if (!raw || typeof raw !== "object") {
     return undefined;
   }
-  const input = asFiniteNumber(raw.input_tokens);
-  const output = asFiniteNumber(raw.output_tokens);
-  const cacheRead = asFiniteNumber(raw.cache_read_input_tokens);
-  const cacheWrite = asFiniteNumber(raw.cache_creation_input_tokens);
+  const input = asNonNegativeFiniteNumber(raw.input_tokens);
+  const output = asNonNegativeFiniteNumber(raw.output_tokens);
+  const cacheRead = asNonNegativeFiniteNumber(raw.cache_read_input_tokens);
+  const cacheWrite = asNonNegativeFiniteNumber(raw.cache_creation_input_tokens);
   if (
     input === undefined &&
     output === undefined &&
@@ -120,7 +120,11 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   return {
     ...(input !== undefined ? { input } : {}),
     ...(output !== undefined ? { output } : {}),
-    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    // Imported sessions bypass the live CLI recorder. Keep missing telemetry
+    // distinct from a measured miss when history is projected again.
+    ...(cacheRead !== undefined
+      ? { cacheRead }
+      : { cacheTelemetry: { state: "unavailable" as const } }),
     ...(cacheWrite !== undefined ? { cacheWrite } : {}),
   };
 }

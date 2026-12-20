@@ -422,16 +422,18 @@ export function createSessionPrefetch(
   }
 
   function handleNavigationIntent(event: Event): void {
-    const row = event
-      .composedPath()
-      .find(
-        (target): target is HTMLElement =>
-          target instanceof HTMLElement && target.hasAttribute("data-session-key"),
-      );
+    const path = event.composedPath();
+    const row = path.find(
+      (target): target is HTMLElement =>
+        target instanceof HTMLElement && target.hasAttribute("data-session-key"),
+    );
     if (row && row.closest("openclaw-app-shell") !== paneRoot.closest("openclaw-app-shell")) {
       return;
     }
-    const sessionKey = row?.dataset.sessionKey ?? null;
+    const sidebarAction =
+      row?.classList.contains("sidebar-recent-session") &&
+      !path.some((target) => target instanceof HTMLAnchorElement && target.parentElement === row);
+    const sessionKey = sidebarAction ? null : (row?.dataset.sessionKey ?? null);
     if (sessionKey !== intentSessionKey) {
       intentSessionKey = sessionKey;
       syncSnapshot();

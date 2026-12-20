@@ -12,6 +12,7 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import { drainWorkerRoutes, enableWorkerRouteDrain } from "../infra/worker-route-drain.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import type { Model } from "../llm/types.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
@@ -213,9 +214,13 @@ async function runCatalogRequest(
         { agentDir: value.input.agentDir, store: authStore },
       ]);
     }
+    const selectedProfileIds = new Map<string, string>();
     const credentials = {
       ...resolveSyntheticCredentials(request.providerIds ?? value.providerIds),
-      ...resolveAgentCredentialMapFromStore(authStore, { config: value.input.config }),
+      ...resolveAgentCredentialMapFromStore(authStore, {
+        config: value.input.config,
+        selectedProfileIds,
+      }),
     };
     if (request.kind === "auth-refresh") {
       return {
@@ -244,6 +249,7 @@ async function runCatalogRequest(
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
+      selectedProfileIds,
       credentials,
       providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
@@ -545,6 +551,7 @@ async function runCatalogRequest(
 }
 
 if (parentPort) {
+  enableWorkerRouteDrain();
   const data = workerData as PreparedModelCatalogWorkerData;
   if (data.directoryWatchPort) {
     installDirectoryWatchPort(data.directoryWatchPort);
@@ -566,6 +573,7 @@ if (parentPort) {
     async (input, channel) => {
       if (input === "retire") {
         await closeDefaultRetainedNativeWorkerSource();
+        await drainWorkerRoutes();
         return "retired";
       }
       // SAFETY: The typed catalog host is the sole producer of this private task envelope.

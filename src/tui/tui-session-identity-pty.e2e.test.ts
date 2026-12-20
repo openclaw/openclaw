@@ -371,7 +371,7 @@ it("keeps an explicit launch session authoritative over remembered state", async
     expect(markerSends(entries, marker)).toHaveLength(1);
   });
 }, 65_000);
-it("clears the provisional label after a remembered lookup error and retries without reseeding", async ({
+it("retries the original remembered chat after another terminal selects Home", async ({
   signal,
 }) => {
   const stateDir = tempDirs.make("openclaw-tui-restore-failure-");
@@ -409,12 +409,16 @@ it("clears the provisional label after a remembered lookup error and retries wit
     const draft = "only for the main chat";
     await fixture.write(draft);
     await fixture.containing("session main", draft);
+    const otherTerminal = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_SESSION: "main" });
+    await withFixture(otherTerminal, async () => {
+      await otherTerminal.containing("local ready", "session main");
+    });
     await fixture.releaseReconnect();
+    const launch = await fixture.call("sendChat", signal, "message", initialMessage);
+    expect(launch.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
     const restored = await fixture.containing("local ready", "session picker-target", previewDraft);
     expect(restored.join("\n")).not.toContain(draft);
     expect(restored.join("\n")).not.toContain("PTY_SIDE_OK");
-    const launch = await fixture.call("sendChat", signal, "message", initialMessage);
-    expect(launch.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
     await fixture.output(`PTY_RESPONSE: ${initialMessage}`);
     await fixture.write("\r");
     await fixture.output(`PTY_RESPONSE: ${previewDraft}`);

@@ -218,6 +218,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       runInContext: captureWorkerTaskContext(),
       controller: undefined,
       inputConsumed: false,
+      progressNotified: false,
       executionNotified: false,
       exchangeSequence: 0,
       input,
@@ -560,6 +561,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       return;
     }
     if (message.status === "notification") {
+      task.progressNotified = true;
       task.options.onNotification?.(message.value);
       return;
     }
@@ -670,7 +672,11 @@ export class WorkerTaskPoolCore<Input, Output> {
     if (slot.retiring) {
       return;
     }
-    if (nativeFailure && slot.ready === false) {
+    if (
+      nativeFailure &&
+      slot.ready === false &&
+      !(slot.worker && this.host.stoppedByCoTenant?.(slot.worker))
+    ) {
       this.bootstrap.fail(error);
     }
     if (slot.worker) {

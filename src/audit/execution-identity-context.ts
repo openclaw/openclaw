@@ -20,6 +20,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
 import { clearAuditIdentityKeyCacheForDatabase } from "./audit-identity.js";
+import { createAuditRetentionPruner } from "./audit-retention-cache.js";
 import { hasExecutionDecisionFactsForRunInDatabase } from "./execution-decision-facts.js";
 import {
   ExecutionDecisionCursorError,
@@ -158,37 +159,49 @@ function deleteExpiredExecutionIdentityContexts(db: EngineConnection, now: numbe
   );
 }
 
-function pruneExecutionIdentityContextsAfterInsert(
-  db: EngineConnection,
-  now: number,
-  limits: { maxRows: number; pruneBatchRows: number },
-): void {
-  const kysely = executionIdentityDb(db);
-  const expired = deleteExpiredExecutionIdentityContexts(db, now, limits.pruneBatchRows);
-  const expiredCount = Number(expired.numAffectedRows ?? 0n);
-  const remainingPruneBudget = Math.max(0, limits.pruneBatchRows - expiredCount);
-  if (remainingPruneBudget > 0) {
-    const rowCount =
-      normalizeSqliteNumber(
-        executeSqliteQueryTakeFirstSync(
-          db,
-          kysely
-            .selectFrom("execution_identity_contexts")
-            .select((eb) => eb.fn.countAll<number>().as("count")),
-        )?.count ?? null,
-      ) ?? 0;
-    const oldestOverflowIds = kysely
+function readExecutionIdentityContextCount(db: EngineConnection): number {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    executionIdentityDb(db)
       .selectFrom("execution_identity_contexts")
-      .select("context_id")
-      .orderBy("created_at", "asc")
-      .orderBy("context_id", "asc")
-      .limit(Math.min(remainingPruneBudget, Math.max(0, rowCount - limits.maxRows)));
-    executeSqliteQuerySync(
-      db,
-      kysely.deleteFrom("execution_identity_contexts").where("context_id", "in", oldestOverflowIds),
-    );
-  }
+      .select((eb) => eb.fn.countAll<number>().as("count")),
+  );
+  return normalizeSqliteNumber(row?.count ?? null) ?? 0;
 }
+
+function readOldestExecutionIdentityContextCreatedAt(db: EngineConnection): number | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    executionIdentityDb(db)
+      .selectFrom("execution_identity_contexts")
+      .select((eb) => eb.fn.min<number | null>("created_at").as("oldest")),
+  );
+  return normalizeSqliteNumber(row?.oldest ?? null);
+}
+
+function deleteOverflowExecutionIdentityContexts(db: EngineConnection, limit: number) {
+  const kysely = executionIdentityDb(db);
+  const oldestOverflowIds = kysely
+    .selectFrom("execution_identity_contexts")
+    .select("context_id")
+    .orderBy("created_at", "asc")
+    .orderBy("context_id", "asc")
+    .limit(limit);
+  return executeSqliteQuerySync(
+    db,
+    kysely.deleteFrom("execution_identity_contexts").where("context_id", "in", oldestOverflowIds),
+  );
+}
+
+const executionIdentityContextRetentionPruner = createAuditRetentionPruner({
+  retentionMs: EXECUTION_IDENTITY_CONTEXT_RETENTION_MS,
+  readRowCount: readExecutionIdentityContextCount,
+  readOldestTimestamp: readOldestExecutionIdentityContextCreatedAt,
+  deleteExpired: (db, now, limit) =>
+    Number(deleteExpiredExecutionIdentityContexts(db, now, limit).numAffectedRows ?? 0n),
+  deleteOverflow: (db, limit) =>
+    Number(deleteOverflowExecutionIdentityContexts(db, limit).numAffectedRows ?? 0n),
+});
 
 export function pruneExpiredExecutionIdentityContextsInDatabase(params: {
   now?: number;
@@ -201,6 +214,7 @@ export function pruneExpiredExecutionIdentityContextsInDatabase(params: {
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      executionIdentityContextRetentionPruner.invalidate(db);
       const deleted = deleteExpiredExecutionIdentityContexts(
         db,
         params.now ?? Date.now(),
@@ -229,6 +243,7 @@ function persistExecutionIdentityAdmissionEnvelope(
   if (plannedContextBytes > EXECUTION_IDENTITY_CONTEXT_MAX_BYTES) {
     throw new Error("prepared execution identity context exceeds 16 KiB");
   }
+  executionIdentityContextRetentionPruner.prepare(opened.db);
   let transactionDatabase: EngineConnection | undefined;
   try {
     return runOpenClawStateWriteTransaction(
@@ -254,9 +269,10 @@ function persistExecutionIdentityAdmissionEnvelope(
             context_json: plannedContextJson,
           }),
         );
-        pruneExecutionIdentityContextsAfterInsert(
+        executionIdentityContextRetentionPruner.pruneAfterInsert(
           db,
           options.now ?? Date.now(),
+          plannedContext.createdAt,
           options.limits ?? {
             maxRows: EXECUTION_IDENTITY_CONTEXT_MAX_ROWS,
             pruneBatchRows: EXECUTION_IDENTITY_CONTEXT_PRUNE_BATCH_ROWS,

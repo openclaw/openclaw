@@ -17,6 +17,7 @@ import {
   createEmbeddedRunHandle,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "../agents/worktrees/capacity-contract.js";
+import { retiredCheckoutRecordId } from "../agents/worktrees/orphan-paths.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
@@ -965,10 +966,19 @@ test.each(["expired", "source-missing"] as const)(
       skipMaintenance: true,
     });
     if (failure === "expired") {
+      // Model completed physical cleanup: GC correctly defers expiry while the
+      // retired checkout remains, which depends on host load and process visibility.
+      const parent = path.dirname(worktree.path);
+      for (const name of await fs.readdir(parent)) {
+        if (retiredCheckoutRecordId(name) === worktree.id) {
+          await fs.rm(path.join(parent, name), { recursive: true, force: true });
+        }
+      }
       await updateRegistryWorktree(process.env, worktree.id, {
         removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
       });
       await new ManagedWorktreeService().gc();
+      expect(fixture.registry()).toBeUndefined();
     } else if (failure === "source-missing") {
       await fs.rename(workspace, `${workspace}-offline`);
     }

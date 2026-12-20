@@ -1037,7 +1037,7 @@ describe("talk realtime gateway relay", () => {
   }
 
   async function createRunRelay(
-    overrides: Partial<RealtimeVoiceBridge> = {},
+    overrides: Partial<RealtimeVoiceBridge>,
     options: Parameters<typeof createAbortableRelayRunFixture>[1] = {},
   ) {
     const bridge = makeRelayTransport(overrides);
@@ -1945,6 +1945,11 @@ describe("talk realtime gateway relay", () => {
       resetContinuity(captured.request);
     } else {
       captured.request.onClearAudio("barge-in");
+    }
+    if (resetting && !activeTurnId) {
+      expect(mockEventPayloads(broadcastToConnIds, "clear").at(-1)).toMatchObject({
+        reason: "session.continuity.reset",
+      });
     }
     const expectedClears: Array<{ turnId?: string; type: string; reason: string }> = [];
     if (!resetting || !activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {

@@ -98,9 +98,9 @@ export function createLocalWorkspaceManifestReader(params: {
   return {
     repair,
     probeUnchanged,
-    read: async (action: LocalWorkspaceManifestAction) => {
+    read: async (action: LocalWorkspaceManifestAction, assertCurrent?: () => void) => {
       try {
-        return await params.store.manifest(params.current(), action);
+        return await params.store.manifest(params.current(), action, assertCurrent);
       } catch (error) {
         if (
           !(error instanceof Error) ||
@@ -109,7 +109,7 @@ export function createLocalWorkspaceManifestReader(params: {
           throw error;
         }
         await repair();
-        return await params.store.manifest(params.current(), action);
+        return await params.store.manifest(params.current(), action, assertCurrent);
       }
     },
   };
@@ -208,7 +208,7 @@ export async function selectLocalWorkspaceCanonicalPaths(params: {
 export async function prepareLocalWorkspaceBuildInputs(params: {
   worktree: Pick<ManagedWorktreeRecord, "path" | "repoRoot" | "removedAt" | "snapshotRef">;
   projection: Pick<LocalWorkspaceProjection, "source_paths_json" | "baseline_ref">;
-  signal: AbortSignal;
+  signal?: AbortSignal;
   assertCurrent: () => void;
   retainSourcePaths: (sourcePaths: string) => Promise<void>;
 }) {
@@ -307,6 +307,14 @@ export function localWorkspaceManifestDocument(
   retained?: string[],
   pathPolicy: WorkspaceManifestPathPolicy = "current",
 ) {
+  return archiveDocument(localWorkspaceManifestFromNodes(nodes, baseCommit, retained), pathPolicy);
+}
+
+export function localWorkspaceManifestFromNodes(
+  nodes: Iterable<LocalWorkspaceManifestNode>,
+  baseCommit: string,
+  retained?: string[],
+): WorkerWorkspaceManifest {
   const manifest: WorkerWorkspaceManifest = {
     version: 1,
     baseCommit,
@@ -321,7 +329,7 @@ export function localWorkspaceManifestDocument(
       manifest.entries.push(node);
     }
   }
-  return archiveDocument(manifest, pathPolicy);
+  return manifest;
 }
 
 function archiveDocument(

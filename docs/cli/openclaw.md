@@ -238,7 +238,7 @@ Plugin uninstall refuses a
 plugin that backs the active inference route; exit OpenClaw and run
 `openclaw plugins uninstall <id>` from a terminal.
 
-Approval is given in your own words: unambiguous replies ("yes", "sure", "go ahead", "not now") resolve from a fixed list. When the configured route supports a separate completion call, other replies can be classified from only your message and the pending proposal — never by the conversation model itself, which cannot self-approve. Unclassified or ambiguous replies keep the proposal pending and the conversation asks again.
+The host resolves approval and decline phrases from a fixed list, such as "yes", "sure", "go ahead", "no", and "not now". A reply such as "No, use Europe/Rome instead" declines the pending change and continues with the new request. Other replies can ask questions or propose a replacement, but no model completion can authorize a write. While a proposal remains pending, OpenClaw shows its current host-owned description and Yes/No question again.
 
 ### Change history
 
@@ -257,9 +257,17 @@ the history write fails after the role committed, the role change still
 succeeds and the Gateway logs a warning, so a missing entry does not prove the
 role is unchanged. Check `users.list` for the current role.
 
-History is stored in the `diagnostic_events` table of the shared
-`~/.openclaw/state/openclaw.sqlite` database, under the `system-agent-audit`
-and `config-audit` scopes. Each scope retains its latest 50,000 records.
+Set `logging.audit.profileChanges` to `true` to include committed Gateway
+display-name changes, including clears. This is off by default and requires
+`logging.audit.enabled`. Entries identify the affected profile and, when
+known, the authenticated requester profile. Neither the old nor new name is
+stored. Unchanged and refused edits are not recorded. Recording is best
+effort and does not backfill earlier edits.
+
+History is stored in the `diagnostic_events` table of the shared state database
+under the `system-agent-audit`, `config-audit`, and `profile-change-audit`
+scopes. Each scope retains its latest 50,000 records, so display-name changes
+do not displace role assignments or configuration history.
 Discovery and read-only operations are not included. Secrets never appear in
 change history; config journal records contain changed paths rather than config
 values, and value comparison uses protected fingerprints.
@@ -373,10 +381,10 @@ messages — including command-looking text and questions such as "why did my
 gateway stop?" — go to the AI, which can map the request to a typed operation
 through the `openclaw` tool.
 
-When a mutation is pending, only unambiguous approval or decline phrases from a
-closed list are resolved without inference. Ambiguous consent goes to a
-separate configured completion call; if that call cannot resolve it, the
-mutation remains unapproved. Structured
+When a mutation is pending, the host accepts approval or decline only from a
+fixed list of phrases. Other replies return to the conversation without
+authorizing the mutation; any pending proposal keeps its current Yes/No
+question. Structured
 wizard fields and exact host navigation are UI controls, not natural-language
 operation parsing. One secret-hygiene exception is especially important: an
 exact `config set` on a sensitive path (tokens, keys, passwords) never reaches

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs, { fstatSync, renameSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -15,7 +14,6 @@ import { PostgresSyncConnection } from "./postgres-sync/connection.js";
 import { runPostgresTransactionSync } from "./postgres-sync/transaction.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
 import type { PostgresSqlConnection } from "./sql-connection.js";
-import { readSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
 import { sqliteDatabaseAdmissionState } from "./sqlite-database-admission-context.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
 import {
@@ -45,9 +43,7 @@ import {
   readSqliteDatabasePendingScopedWriteToken as pendingScopedToken,
   retainSqliteDatabaseWriteScopesForPath as retainScopes,
   retireSqliteDatabaseWriteScopes as retireScopes,
-  prepareSqliteDatabaseCleanClose as prepareCleanClose,
   prepareSqliteDatabaseAdmissionAsync as prepareAdmission,
-  invalidateSqliteDatabaseCleanClose as invalidateCleanClose,
   readSqliteDatabaseIntegrityVerification as readIntegrity,
   recordSqliteDatabaseIntegrity as recordIntegrity,
   readSqliteDatabaseWriteTokenForPath as pathToken,
@@ -306,21 +302,6 @@ it("bounds cold session receipts by bytes without evicting hot receipts or reviv
   expect(recordsFor(location)).toEqual([]);
 });
 
-it("does not seal an old catalog over a table committed by a peer", () => {
-  using fixture = databaseFixture("sqlite-admission-peer-ddl-");
-  const { database, location } = fixture;
-  recordIntegrity(database);
-  using seal = prepareCleanClose(database);
-  execFileSync(process.execPath, [
-    "-e",
-    'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("CREATE TABLE update_runs(run_id TEXT)"); db.close();',
-    location,
-  ]);
-  database.close();
-  expect(seal.publish()).toBe(false);
-  expect(fs.existsSync(`${location}.seal`)).toBe(false);
-});
-
 it("retires the final closed handle's facts while preserving open siblings and descriptor custody", async () => {
   using fixture = databaseFixture("sqlite-admission-retention-");
   const { database: first, location } = fixture;
@@ -351,13 +332,8 @@ it("retires the final closed handle's facts while preserving open siblings and d
   const admittedSchema = schemaFacts(second);
   const verifiedAt = Date.now();
   recordIntegrity(second, verifiedAt);
-  {
-    using seal = prepareCleanClose(second);
-    second.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    second.close();
-    expect(recordsFor(location)).toHaveLength(1);
-    expect(seal.publish()).toBe(true);
-  }
+  second.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  second.close();
   expect(recordsFor(location)).toEqual([]);
   expect(fstatSync(original.descriptor).isFile()).toBe(true);
 
@@ -375,23 +351,8 @@ it("retires the final closed handle's facts while preserving open siblings and d
   expect(reopened.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
   const reverifiedAt = verifiedAt + 1;
   recordIntegrity(reopened, reverifiedAt);
-  const unlinkFailure = Object.assign(new Error("seal invalidation denied"), { code: "EACCES" });
-  const unlink = fs.unlinkSync;
-  {
-    using _ = vi.spyOn(fs, "unlinkSync").mockImplementation((pathname) => {
-      if (String(pathname) === `${location}.seal`) {
-        throw unlinkFailure;
-      }
-      return unlink(pathname);
-    });
-    expect(() => invalidateCleanClose(location)).toThrow(unlinkFailure);
-  }
   reopened.close();
   expect(recordsFor(location)).toEqual([]);
-  expect(
-    readSqliteCleanCloseSeal(location, fstatSync(original.descriptor, { bigint: true }))
-      ?.verifiedAt,
-  ).toBe(verifiedAt);
   await prepareAdmission({
     location,
     expectedIdentity: original.physicalIdentity,

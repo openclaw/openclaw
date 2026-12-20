@@ -1,14 +1,14 @@
 import { Type, type Static } from "typebox";
 import { ConnectionsInput, DirectedRow } from "./connections-contract.js";
 import { RecordInput, RecordOutput } from "./inspection-contract.js";
+import { COMPACT_SNIPPET_CHARS } from "./limits.js";
 import { Definition, Evidence, Field, text } from "./model.js";
-import { Receipt } from "./mutation-contract.js";
+import { CorrectionRef, Receipt } from "./mutation-contract.js";
 import { PageBudget } from "./page-budget.js";
 import { RememberOutput, RememberResult } from "./remember-contract.js";
+import { SearchOutput } from "./retrieval-contract.js";
 import { StoreState } from "./stores-contract.js";
 import { PageRow, Ref, Row } from "./tool-rows.js";
-
-export const COMPACT_SNIPPET_CHARS = 200;
 
 const Incomplete = Type.Optional(
   Type.Object(
@@ -162,12 +162,14 @@ export const LeanHit = Type.Object(
     lifecycle: Type.Optional(text(20)),
     snippet: Type.Optional(text(COMPACT_SNIPPET_CHARS)),
     via: Type.Optional(Via),
+    correctionRef: Type.Optional(CorrectionRef),
   },
   { additionalProperties: false },
 );
 export type LeanHit = Static<typeof LeanHit>;
 export const LeanSearchOutput = Type.Object(
   {
+    writeFences: SearchOutput.properties.writeFences,
     queryMode: Type.Optional(Type.Literal("any")),
     hits: Type.Array(LeanHit, { maxItems: 50 }),
     resultCount: Type.Integer(),

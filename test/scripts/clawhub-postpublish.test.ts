@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { crc32 } from "node:zlib";
 import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -30,6 +29,7 @@ import {
 import { releaseExecutionPlanSha256 } from "../../scripts/full-release-validation-policy.mjs";
 import { waitForClawHubPublicVersion } from "../../scripts/lib/clawhub-publication-state.mjs";
 import { createReleaseEvidenceClient } from "../../scripts/release-ci-summary.mjs";
+import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
 function requestUrl(input: Parameters<typeof fetch>[0]) {
@@ -107,29 +107,7 @@ function sealParent(f: ReturnType<typeof fixture>, conclusion = "success") {
 }
 
 function zip(name: string, bytes: Buffer) {
-  const fileName = Buffer.from(name);
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(20, 4);
-  local.writeUInt32LE(crc32(bytes), 14);
-  local.writeUInt32LE(bytes.length, 18);
-  local.writeUInt32LE(bytes.length, 22);
-  local.writeUInt16LE(fileName.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0);
-  central.writeUInt16LE(20, 4);
-  central.writeUInt16LE(20, 6);
-  central.writeUInt32LE(crc32(bytes), 16);
-  central.writeUInt32LE(bytes.length, 20);
-  central.writeUInt32LE(bytes.length, 24);
-  central.writeUInt16LE(fileName.length, 28);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + fileName.length, 12);
-  end.writeUInt32LE(local.length + fileName.length + bytes.length, 16);
-  return Buffer.concat([local, fileName, bytes, central, fileName, end]);
+  return makeStoredZip({ [name]: bytes });
 }
 
 function fixture(
@@ -2251,6 +2229,53 @@ describe("ClawHub detached postpublish verification", () => {
         }),
       ).rejects.toThrow(/producer (job|step)/u);
       expect(f.registryReads).toEqual([]);
+    },
+  );
+
+  it.each(["published", "pending"])(
+    "retains a %s sibling after an incomplete first batch without claiming completion",
+    async (state) => {
+      const f = fixture();
+      f.transactions.packages.unshift(
+        ...Array.from({ length: 8 }, (_, index) => ({
+          ...f.entry,
+          name: `@openclaw/absent-${index}`,
+          artifactName: `package-absent-${index}`,
+        })),
+      );
+      replaceJsonArtifact(f, f.transactionsArtifact, "transactions.json", f.transactions);
+      sealParent(f);
+      replaceJsonArtifact(f, f.recoveryArtifact, "recovery-manifest.json", {
+        ...f.transactions,
+        kind: "openclaw-clawhub-recovery-manifest",
+        packages: f.transactions.packages.map((entry) => ({
+          ...entry,
+          publicationStatus: "unavailable",
+        })),
+      });
+      const publication = state === "published" ? { state } : { state, stage: "staging" };
+      const observe = vi.fn(() =>
+        Response.json({ name: f.entry.name, version: f.entry.version, ...publication }),
+      );
+      f.respond("/publication", observe);
+      await expect(verifyClawHubPostpublish(f.options)).rejects.toThrow(
+        "Expected one package artifact for @openclaw/absent-0",
+      );
+      const evidence = JSON.parse(readFileSync(join(f.options.outputDir, "evidence.json"), "utf8"));
+      expect(evidence).toMatchObject({
+        complete: false,
+        packages:
+          state === "published"
+            ? [{ artifactId: f.packageArtifact.id, inventoryDigest: f.entry.inventoryDigest }]
+            : [],
+      });
+      expect(evidence.publicationAttempts).toHaveLength(9);
+      expect(evidence.publicationAttempts[8]).toMatchObject({
+        name: f.entry.name,
+        publication,
+      });
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
     },
   );
 

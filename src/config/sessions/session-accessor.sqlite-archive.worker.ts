@@ -595,6 +595,7 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         await embedSessionColdArchivesInSnapshotInWorker({
           database,
           sourceStorePath: data.sourceStorePath,
+          trajectoryDirectory: data.trajectoryDirectory,
         });
       }
       port.postMessage({ type: "done", results: [] }, []);

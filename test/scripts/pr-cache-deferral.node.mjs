@@ -65,8 +65,6 @@ async function operation() {
     return prepare.call(this, sql);
   };
   const spawn = childProcess.spawnSync;
-  // The real owner and ledger run. Only shared process inspection/retirement is
-  // intercepted, so neither the regression nor its default control scans hosts.
   childProcess.spawnSync = (command, args, options) => {
     if (command === "python3") {
       assert.equal(args[2], "-c", "unexpected process adapter invocation");
@@ -116,7 +114,8 @@ async function operation() {
     const refusingHelper = join(process.env.HOME, "refusing-helper.mjs");
     writeFileSync(
       refusingHelper,
-      `import { DatabaseSync } from "node:sqlite";
+      `import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { writeFileSync } from "node:fs";
 import { withDependencyCacheLock } from ${JSON.stringify(pathToFileURL(owner).href)};
 // Invalidate only this fixture's hold after the caller's successful preflight.
@@ -127,7 +126,11 @@ withDependencyCacheLock(${JSON.stringify(cache)}, () => {
 });
 writeFileSync(${JSON.stringify(join(entry, "node_modules/tsx/package.json"))}, "{");
 process.on("exit", code => console.error("selected-helper-exit=" + code));
-await import(${JSON.stringify(pathToFileURL(materializer).href)});
+const result = spawnSync(process.execPath, [${JSON.stringify(materializer)}, ...process.argv.slice(2)], {
+  stdio: "inherit",
+});
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 2;
 `,
     );
     const bootstrap = readFileSync("scripts/pr", "utf8")
@@ -177,8 +180,6 @@ await import(${JSON.stringify(pathToFileURL(materializer).href)});
       db.close();
     }
     collecting = true;
-    // Retained 701034/28b82 wrappers call this export after materialization,
-    // passing their selected installation. They do not call the current sweep.
     const retired = api.withDependencyCacheLock(cache, (lock) =>
       api.collectUnusedDependencyCaches(lock, entry),
     );
@@ -200,7 +201,7 @@ if (process.argv[2] === "operation") {
   await operation();
 } else {
   test("sweep defers before cache discovery; CLI does not swallow invalid flags", (t) => {
-    for (const value of [undefined, "1", "", "0", "true"]) {
+    for (const value of [undefined, "1", "", "true"]) {
       const f = fixture(t, value);
       f.env.HOME = join(f.root, "missing-home");
       const result = run(

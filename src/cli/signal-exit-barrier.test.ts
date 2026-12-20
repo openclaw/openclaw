@@ -122,6 +122,41 @@ it.each([
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "aborts opted-in work on SIGHUP and exits after it settles",
+  () => {
+    const root = directories.make("cli-signal-hangup-");
+    const result = spawnSync(
+      process.execPath,
+      createNodeEvalArgs(
+        `import { once } from 'node:events';
+         import { installCliSignalExitHandlers, runWithSignalExitAbort } from ${JSON.stringify(new URL("./signal-exit-barrier.ts", import.meta.url).href)};
+         installCliSignalExitHandlers();
+         const backstop = setTimeout(() => process.exit(99), 5000);
+         await runWithSignalExitAbort({ hangup: true }, async (signal) => {
+           process.kill(process.pid, 'SIGHUP');
+           await once(signal, 'abort');
+           process.stdout.write('aborted');
+         });
+         clearTimeout(backstop);
+         process.stdout.write('|listeners=' + process.listenerCount('SIGHUP'));`,
+        { imports: [import.meta.resolve("tsx")], evalFlag: "-e" },
+      ),
+      {
+        encoding: "utf8",
+        timeout: 30_000,
+        env: { ...process.env, HOME: root, OPENCLAW_STATE_DIR: root, XDG_CACHE_HOME: root },
+      },
+    );
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result, result.stderr).toMatchObject({
+      status: 129,
+      signal: null,
+      stdout: "aborted|listeners=0",
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32").each([
   { kind: "owner", signal: "SIGTERM" },
   { kind: "once-owner", signal: "SIGTERM" },

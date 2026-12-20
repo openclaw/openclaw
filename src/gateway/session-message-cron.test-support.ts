@@ -134,7 +134,7 @@ export function registerCronSessionCompletionEventTests({
           content: [
             {
               type: "text",
-              text: "[Current WebChat completion]\nThe detached cron finished without another user message.",
+              text: "The detached cron finished without another user message.",
             },
           ],
           openclawAutomation: {

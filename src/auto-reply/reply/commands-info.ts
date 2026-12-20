@@ -195,6 +195,7 @@ export const handleToolsCommand: CommandHandler = async (params, allowTextComman
           sessionKey: params.sessionKey,
           sessionEntry: targetSessionEntry,
           context: gateway,
+          agentRuntime,
         }),
         modelApi: runtimeModelContext.modelApi,
         runtimeModel: runtimeModelContext.runtimeModel,

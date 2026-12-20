@@ -17,7 +17,7 @@ import type { SessionColdMutationResult } from "../../src/config/sessions/sessio
 import { isPostgresSqlConnection, type SqlConnection } from "../../src/infra/sql-connection.js";
 import type { DB } from "../../src/state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../src/state/openclaw-agent-db.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const MiB = 1024 * 1024;
 const { values } = parseArgs({
@@ -561,8 +561,7 @@ async function measureWorker() {
   observer.disconnect();
   let sampledAllocationBytes: number | undefined;
   if (values.allocation) {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledAllocationBytes = profile.samples.reduce((sum, item) => sum + item.size, 0);
+    sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   const after = process.memoryUsage();

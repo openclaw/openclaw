@@ -16,10 +16,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isHistoricalSessionSqliteMigrationIssue } from "../infra/session-sqlite-migration-issues.js";
-import {
-  listExistingAgentDatabaseTargets,
-  projectExistingAgentDatabaseTargets,
-} from "../infra/session-sqlite-migration-readers.js";
+import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
 import { createLegacyStateMigrationStepReceipt } from "../infra/state-migrations.messages.js";
 import { runPostSessionPluginDoctorStateRepairs } from "../infra/state-migrations.plugin-doctor.js";
 import type {
@@ -187,6 +184,7 @@ export async function noteSessionTranscriptHealth(options?: {
   shouldRepair?: boolean;
   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   integrityCheck?: "quick" | "full";
+  retainedRecoveryIntegrityCheck?: "quick";
   postSessionPluginMigration?: PreparedPostSessionPluginMigration;
   postSessionPluginMigrationPlanBound?: boolean;
   onStepReceipt?: (receipt: LegacyStateMigrationStepReceipt) => void;
@@ -265,48 +263,12 @@ export async function noteSessionTranscriptHealth(options?: {
       worktreeWorkspaceReport,
     };
   };
-  const runSessionSqlite = async (maintenanceAuthority?: DoctorSqliteMaintenanceAuthority) => {
-    const previewTargets = params.shouldRepair
-      ? undefined
-      : listExistingAgentDatabaseTargets(params.cfg ?? {}, params.env);
-    if (!params.shouldRepair) {
-      const entryStateReport = await repairLegacySessionEntryStates({
-        apply: false,
-        cfg: params.cfg ?? {},
-        env: params.env,
-        targets: previewTargets,
-      });
-      if (entryStateReport.found > 0) {
-        return { entryStateReport };
-      }
-    }
-    const report = await runDoctorSessionSqlite(
-      {
-        allAgents: true,
-        ...(params.cfg ? { cfg: params.cfg } : {}),
-        env: params.env,
-        mode: params.shouldRepair ? "import" : "dry-run",
-        ...(params.invocationPurpose ? { invocationPurpose: params.invocationPurpose } : {}),
-        integrityCheck: params.integrityCheck,
-      },
-      maintenanceAuthority,
-    );
-    let repairs: Awaited<ReturnType<typeof repairSessionRows>> | undefined;
-    if (params.invocationPurpose !== "startup") {
-      repairs = await repairSessionRows(previewTargets, maintenanceAuthority);
-    } else if (params.shouldRepair && report.targets.length > 0) {
-      const cfg = params.cfg ?? {};
-      await repairLegacyDashboardChatTypes({
-        apply: true,
-        cfg,
-        env: params.env,
-        targets: projectExistingAgentDatabaseTargets(report.targets, params.env, cfg),
-        integrityCheck: params.integrityCheck,
-      });
-    }
-    const results = { entryStateReport: undefined, report, repairs };
+  const settlePlugins = async (
+    reports: readonly DoctorSessionSqliteReport[],
+    maintenanceAuthority?: DoctorSqliteMaintenanceAuthority,
+  ) => {
     if (params.postSessionPluginMigrationPlanBound && !params.postSessionPluginMigration) {
-      return results;
+      return;
     }
     if (params.postSessionPluginMigration?.step.requiredness === "not-required") {
       postSessionPluginReceipt = createLegacyStateMigrationStepReceipt(
@@ -314,14 +276,14 @@ export async function noteSessionTranscriptHealth(options?: {
         { changes: [], warnings: [] },
       );
       params.onStepReceipt?.(postSessionPluginReceipt);
-      return results;
+      return;
     }
     if (!params.shouldRepair && params.postSessionPluginMigration) {
       recordPostSessionRefusal({
         code: "repair-not-authorized",
         message: "Post-session plugin repair was planned but Doctor repair was not authorized.",
       });
-      return results;
+      return;
     }
     let pluginRepair: MigrationMessages;
     let receiptStep = params.postSessionPluginMigration?.step;
@@ -330,7 +292,8 @@ export async function noteSessionTranscriptHealth(options?: {
         config: params.cfg ?? {},
         env: params.env,
         maintenanceAuthority,
-        ...(maintenanceAuthority && hasRetainedDoctorSessionSources(report)
+        ...(maintenanceAuthority &&
+        reports.some((report) => hasRetainedDoctorSessionSources(report))
           ? {
               beforeCompletion: async (
                 completedPluginIds: readonly string[],
@@ -338,12 +301,14 @@ export async function noteSessionTranscriptHealth(options?: {
               ) => {
                 const { settleRetainedDoctorSessionSources } =
                   await import("./doctor-session-sqlite.js");
-                await settleRetainedDoctorSessionSources(
-                  report,
-                  completedPluginIds,
-                  maintenanceAuthority,
-                  assertCurrent,
-                );
+                for (const report of reports) {
+                  await settleRetainedDoctorSessionSources(
+                    report,
+                    completedPluginIds,
+                    maintenanceAuthority,
+                    assertCurrent,
+                  );
+                }
               },
             }
           : {}),
@@ -369,7 +334,40 @@ export async function noteSessionTranscriptHealth(options?: {
     if (pluginMessages.length > 0) {
       note(pluginMessages.join("\n"), "Plugin session repair");
     }
-    return results;
+  };
+  const runSessionSqlite = async (maintenanceAuthority?: DoctorSqliteMaintenanceAuthority) => {
+    const previewTargets = params.shouldRepair
+      ? undefined
+      : listExistingAgentDatabaseTargets(params.cfg ?? {}, params.env);
+    if (!params.shouldRepair) {
+      const entryStateReport = await repairLegacySessionEntryStates({
+        apply: false,
+        cfg: params.cfg ?? {},
+        env: params.env,
+        targets: previewTargets,
+      });
+      if (entryStateReport.found > 0) {
+        return { entryStateReport };
+      }
+    }
+    const report = await runDoctorSessionSqlite(
+      {
+        allAgents: true,
+        ...(params.cfg ? { cfg: params.cfg } : {}),
+        env: params.env,
+        mode: params.shouldRepair ? "import" : "dry-run",
+        ...(params.invocationPurpose ? { invocationPurpose: params.invocationPurpose } : {}),
+        integrityCheck: params.integrityCheck,
+        retainedRecoveryIntegrityCheck: params.retainedRecoveryIntegrityCheck,
+      },
+      maintenanceAuthority,
+    );
+    const repairs =
+      params.invocationPurpose === "startup"
+        ? undefined
+        : await repairSessionRows(previewTargets, maintenanceAuthority);
+    await settlePlugins([report], maintenanceAuthority);
+    return { entryStateReport: undefined, report, repairs };
   };
   let result: Awaited<ReturnType<typeof runSessionSqlite>>;
   try {

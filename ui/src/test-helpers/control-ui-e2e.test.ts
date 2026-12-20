@@ -9,6 +9,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.ts"
 import type { ControlUiReadiness } from "../app/control-ui-readiness.ts";
 import { captureSidebarUiProof } from "../e2e/sidebar-customization.test-support.ts";
 import { createControlUiE2eArtifactDir } from "./control-ui-e2e-artifacts.ts";
+import { createMockGatewayControls } from "./control-ui-e2e-controls.ts";
 import {
   installControlUiE2ePageDiagnosticRing,
   recordControlUiE2eFailureFacts,
@@ -58,6 +59,54 @@ describe("shared proof capture", () => {
     vi.restoreAllMocks();
     document.body.replaceChildren();
   });
+
+  it.each([
+    { after: undefined, selected: "request-2", reset: false },
+    { after: 0, selected: "request-0", reset: false },
+    { after: 1, selected: "request-1", reset: false },
+    { after: 1, selected: "request-1", reset: true },
+  ])(
+    "transfers only the selected mock request after $after (context reset: $reset)",
+    async ({ after, selected, reset }) => {
+      const requests = Array.from({ length: 3 }, (_, index) => ({
+        id: `request-${index}`,
+        method: "fixture.request",
+        params: { target: "selected", index },
+      }));
+      const findRequests = vi.fn(() => requests);
+      vi.stubGlobal("window", { openclawControlUiE2eGateway: { findRequests } });
+      let transferred = 0;
+      let contextReset = reset;
+      const page = pageFixture({
+        waitForFunction: async (fn: (args: unknown) => unknown, args: unknown) => {
+          expect(fn(args)).toBe(true);
+        },
+        evaluate: async (fn: (args: unknown) => unknown, args: unknown) => {
+          if (contextReset) {
+            contextReset = false;
+            throw new Error("Execution context was destroyed");
+          }
+          const value = fn(args);
+          transferred += Array.isArray(value) ? value.length : value ? 1 : 0;
+          return structuredClone(value);
+        },
+      });
+      const controls = createMockGatewayControls(page, "fixture", [], {});
+      expect(
+        await controls.waitForRequest("fixture.request", {
+          after,
+          match: { target: "selected" },
+          exactParams: true,
+        }),
+      ).toEqual(requests.find(({ id }) => id === selected));
+      expect(findRequests).toHaveBeenCalledWith(
+        "fixture.request",
+        { target: "selected" },
+        { exactParams: true },
+      );
+      expect(transferred).toBe(1);
+    },
+  );
 
   it.each(["resolve", "reject", "throw", "late resolve", "late reject"] as const)(
     "preserves the original failure and bounded facts when a scenario read will %s",

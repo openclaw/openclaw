@@ -5,12 +5,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { resolveNodeRuntimeExecutable } from "../src/infra/node-runtime-executable.ts";
 import { collectSourceCheckoutPluginBuildEntries } from "./lib/bundled-plugin-build-entries.mjs";
-import {
-  createNativeTypeScriptParser,
-  type NativeTypeScriptParser,
-} from "./lib/native-typescript.mts";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { isRecord } from "./lib/record-shared.mjs";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
@@ -64,13 +62,31 @@ for (const target of targets) {
 process.stdout.write("\n${PROBE_RESULT_MARKER}" + JSON.stringify({ failures }));
 `;
 
+function createSyntaxParser(rootDir: string) {
+  let api: API | undefined;
+  return {
+    parseSourceFile(filePath: string, source: string) {
+      return (api ??= new API({
+        cwd: rootDir,
+        tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+      })).createSourceFile(filePath, source);
+    },
+    [Symbol.dispose]() {
+      api?.close();
+    },
+  };
+}
+
+type SyntaxParser = ReturnType<typeof createSyntaxParser>;
+
 function propertyNameText(name: ts.PropertyName) {
   return ts.isIdentifier(name) || ts.isStringLiteralLikeNode(name) ? name.text : "";
 }
 
-function listLegacySetupModuleSpecifiers(setupEntryPath: string, parser: NativeTypeScriptParser) {
+function listLegacySetupModuleSpecifiers(setupEntryPath: string, parser: SyntaxParser) {
   const source = fs.readFileSync(setupEntryPath, "utf8");
-  const sourceFile = parser.parseSourceFile(setupEntryPath, source);
+  using parsed = parser.parseSourceFile(setupEntryPath, source);
+  const sourceFile = parsed.sourceFile;
   const specifiers: Array<{ kind: string; specifier: string }> = [];
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAssignment(node) && ts.isObjectLiteralExpression(node.initializer)) {
@@ -99,7 +115,7 @@ export function listBuiltPluginControlPlaneModules(
   params: Pick<ProbeParams, "rootDir" | "env"> = {},
 ) {
   const rootDir = path.resolve(params.rootDir ?? ROOT);
-  using parser = createNativeTypeScriptParser({ cwd: rootDir });
+  using parser = createSyntaxParser(rootDir);
   const extensionsDir = path.join(rootDir, "dist", "extensions");
   if (!fs.existsSync(extensionsDir)) {
     return [];
@@ -225,7 +241,7 @@ function resolveBuiltChunkPath(importerPath: string, specifier: string): string 
 
 function collectBuiltModuleStaticDependencies(
   entryPath: string,
-  parser: NativeTypeScriptParser,
+  parser: SyntaxParser,
   moduleSpecifiers: Map<string, string[]>,
 ): Map<string, string> {
   const dependencies = new Map<string, string>();
@@ -245,7 +261,8 @@ function collectBuiltModuleStaticDependencies(
       } catch {
         continue;
       }
-      specifiers = parseStaticModuleSpecifiers(parser.parseSourceFile(filePath, source));
+      using parsed = parser.parseSourceFile(filePath, source);
+      specifiers = parseStaticModuleSpecifiers(parsed.sourceFile);
       moduleSpecifiers.set(filePath, specifiers);
     }
     for (const reference of specifiers) {
@@ -269,7 +286,7 @@ export function collectBuiltDoctorContractClosureViolations(
   params: { rootDir?: string } = {},
 ): BuiltDoctorContractClosureViolation[] {
   const rootDir = path.resolve(params.rootDir ?? ROOT);
-  using parser = createNativeTypeScriptParser({ cwd: rootDir });
+  using parser = createSyntaxParser(rootDir);
   const violations: BuiltDoctorContractClosureViolation[] = [];
   const moduleSpecifiers = new Map<string, string[]>();
   for (const module of modules.filter((candidate) => candidate.kind === "doctor-contract")) {

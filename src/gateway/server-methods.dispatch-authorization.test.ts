@@ -9,6 +9,7 @@ import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { WRITE_SCOPE } from "./operator-scopes.js";
 import { sendAuthorizationRequest as send } from "./server-methods.authorization.test-support.js";
+import { createLazyCoreHandlers } from "./server-methods/lazy-core-handlers.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 
 const METHOD = "workboard.cards.dispatch";
@@ -91,19 +92,57 @@ describe("gateway method authorization", () => {
     });
   });
 
-  it("dispatches plugin methods registered after the startup method registry snapshot", async () => {
+  it("resolves a missing core handler only while its service is available", async () => {
+    const method = "environments.create";
+    const handler: GatewayRequestHandler = ({ respond }) => respond(true, { ok: true });
+    const loadHandlers = vi.fn(async () => ({ [method]: handler }));
+    const extraHandlers = createLazyCoreHandlers({ methods: [method], loadHandlers });
+    for (const workerEnvironmentService of [false, true, false]) {
+      const methodRegistry = createGatewayMethodRegistry([], undefined, {
+        workerEnvironmentService,
+        workerPlacementDispatchService: true,
+      });
+      const options = { methodRegistry, extraHandlers };
+      const denied = await send(method, {}, { ...options, scopes: ["operator.read"] });
+      expect(denied).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "FORBIDDEN", message: "missing scope: operator.admin" }),
+      );
+      const respond = await send(method, {}, { ...options, scopes: ["operator.admin"] });
+      if (workerEnvironmentService) {
+        expect(respond).toHaveBeenCalledWith(true, { ok: true });
+      } else {
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: `unknown method: ${method}`,
+          }),
+        );
+      }
+    }
+    expect(loadHandlers).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches late plugin methods that share a disabled core method prefix", async () => {
+    const method = "environments.session.snapshot";
     const handler = vi.fn<GatewayRequestHandler>(({ respond }) =>
       respond(true, { ok: true, ts: 42 }),
     );
-    const activeRegistry = pluginRegistry("demo.ping", handler, "demo");
-    activeRegistry.gatewayHandlers["demo.ping"] = handler;
+    const activeRegistry = pluginRegistry(method, handler, "demo");
+    activeRegistry.gatewayHandlers[method] = handler;
     setActivePluginRegistry(activeRegistry);
 
     const respond = await send(
-      "demo.ping",
+      method,
       { hello: "world" },
       {
-        methodRegistry: createGatewayMethodRegistry([]),
+        methodRegistry: createGatewayMethodRegistry([], undefined, {
+          workerEnvironmentService: false,
+          workerPlacementDispatchService: false,
+        }),
       },
     );
 

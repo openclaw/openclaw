@@ -46,11 +46,13 @@ export async function importLegacySessionRecords(
   {
     target,
     env,
+    assertCurrent,
     expectedIndexIdentity,
     recoveryInventory,
   }: {
     target: SessionStoreTarget;
     env: NodeJS.ProcessEnv;
+    assertCurrent?: () => void;
     expectedIndexIdentity?: MigrationArtifactIdentity;
     recoveryInventory?: ReturnType<typeof collectRecoveryInventory>;
   },
@@ -94,10 +96,15 @@ export async function importLegacySessionRecords(
       return;
     }
     for (let offset = 0; offset < records.length; offset += SESSION_IMPORT_BATCH_SIZE) {
+      assertCurrent?.();
       const batch = records.slice(offset, offset + SESSION_IMPORT_BATCH_SIZE);
+      const assertSourceCurrent = () => {
+        assertCurrent?.();
+        assertRestoredIndexCurrent?.();
+      };
       await restoreColdSessionTranscriptsForImport({
         agentId: target.agentId,
-        ...(assertRestoredIndexCurrent ? { assertCurrent: assertRestoredIndexCurrent } : {}),
+        assertCurrent: assertSourceCurrent,
         env,
         sessionIds: batch.map((record) => record.entry.sessionId),
         storePath: target.sqlitePath ?? target.storePath,
@@ -128,9 +135,7 @@ export async function importLegacySessionRecords(
       const imported = await importSqliteSessionRowsBatch(
         pending.map((entry, index) => ({
           ...entry.params,
-          ...(index === 0 && assertRestoredIndexCurrent
-            ? { beforePersistentApply: assertRestoredIndexCurrent }
-            : {}),
+          ...(index === 0 ? { beforePersistentApply: assertSourceCurrent } : {}),
         })),
       );
       for (const [index, result] of imported.entries()) {

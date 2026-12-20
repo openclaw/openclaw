@@ -11,13 +11,17 @@ import {
   preserveDeferredPluginMigrationConfig,
   setDeferredPluginMigrationConfigFacts,
 } from "../../../config/deferred-plugin-migration-config.js";
+import { resolveFutureConfigActionBlock } from "../../../config/future-version-guard.js";
 import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era.js";
+import { isConfigReadFailure } from "../../../config/io.invalid-config.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
 import { createConfigValidationFailedError } from "../../../config/io.write-errors.js";
 import { prepareConfigWriteTopology } from "../../../config/io.write-topology.js";
 import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agent-owner.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
+import { configRepairMountRefusal } from "../../../config/mutate.js";
+import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.js";
 import {
@@ -52,6 +56,8 @@ export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): bool
   return (
     snapshot.exists &&
     snapshot.raw !== null &&
+    !isConfigReadFailure(snapshot) &&
+    !snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID") &&
     !findRetiredConfigUpgradeRequirement(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
     ) &&
@@ -312,4 +318,23 @@ export async function commitAutomaticConfigRepair(
       persistCanonicalAgentRoster: true,
     },
   });
+}
+
+export async function repairNodeStartupConfig(
+  snapshot: ConfigFileSnapshot,
+): Promise<AutomaticConfigRepairPlan | null> {
+  if (
+    snapshot.sourceConfig.gateway?.mode === "local" ||
+    resolveIsConfigReadOnly() ||
+    configRepairMountRefusal(snapshot.path) ||
+    resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot })
+  ) {
+    return null;
+  }
+  // Startup policy without writer evidence: never pin a model the user did not choose.
+  const plan = await planAutomaticConfigRepair(snapshot, undefined, undefined, {});
+  if (plan) {
+    await commitAutomaticConfigRepair(plan, snapshot);
+  }
+  return plan;
 }

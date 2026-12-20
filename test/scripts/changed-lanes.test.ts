@@ -29,7 +29,6 @@ import {
   createChangedCheckPlan,
   createPnpmManagedCommand,
   createTargetedCoreLintCommands,
-  createTargetedExtensionLintCommand,
   shouldDelegateChangedCheckToCrabbox,
   shouldRunNpmLockGuard,
   createNpmLockGuardCommand,
@@ -975,16 +974,6 @@ describe("scripts/changed-lanes", () => {
     ).toThrow("Targeted lint target exceeds the command-line budget");
   });
 
-  it("falls back to full extension lint for broad extension diffs", () => {
-    const targets = Array.from(
-      { length: 9 },
-      (_, index) => `extensions/discord/src/file-${index}.ts`,
-    );
-    const command = createTargetedExtensionLintCommand(targets, { PATH: "/usr/bin" });
-
-    expect(command).toBeNull();
-  });
-
   it("reuses, cleans, and recreates CI Corepack pnpm shims", () => {
     const spec = { name: "conflict markers", args: ["check:no-conflict-markers"] };
     const env = { CI: "1", PATH: "/usr/bin" };
@@ -1168,6 +1157,11 @@ describe("scripts/changed-lanes", () => {
       "release-metadata:check",
       "--staged",
     ]);
+  });
+
+  it("treats the update recovery guide as release metadata", () => {
+    const result = detectChangedLanes(["docs/cli/update/repair-and-recovery.md"]);
+    expectLanes(result.lanes, { docs: true, releaseMetadata: true });
   });
 
   it("passes release metadata base and head refs as options", () => {

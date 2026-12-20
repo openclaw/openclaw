@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
@@ -81,6 +81,7 @@ describe("plugin background completion transport", () => {
     }) => Promise<void>,
   ) {
     const roots = createSyncSuiteTempRootTracker("plugin-complete-transport");
+    onTestFinished(roots.cleanup);
     const root = fs.realpathSync(roots.makeTempDir());
     const providerDir = path.join(root, "provider");
     fs.mkdirSync(providerDir);
@@ -170,7 +171,6 @@ describe("plugin background completion transport", () => {
       }
     } finally {
       await closeHttpServer(server);
-      roots.cleanup();
     }
   }
 

@@ -4,18 +4,11 @@ import { runWithSessionActorStorage } from "../config/sessions/session-actor-sto
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { ensureClientVoiceAgentSessionEntry } from "./client-voice-session-write.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory voice entry opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory voice entry allocated a database worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory voice entry opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory voice entry allocated a database worker"));
 
 afterEach(() => memorySessionActorOwners.reset());
 

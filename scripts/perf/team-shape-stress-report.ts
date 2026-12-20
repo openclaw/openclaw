@@ -26,6 +26,8 @@ type Telemetry = {
   lastSample: { memory: NodeJS.MemoryUsage; heapSpaces?: HeapSpaces };
 };
 type SoakResult = {
+  measurementStartedAt?: number;
+  workloadCutoffAt?: number;
   completedTurns: number;
   worktreeToolChurn?: boolean;
   teamStress: {
@@ -49,6 +51,7 @@ type RunOptions = {
   control?: boolean;
 };
 export type StressRun = RunOptions & {
+  workloadWindow?: { start: number; end: number };
   durationMs: number;
   metrics: Record<string, number | null>;
   rpc: Record<string, RpcSummary>;
@@ -177,6 +180,10 @@ export function summarizeStressRun(options: RunOptions): StressRun {
   const nativeOldGeneration = nativeOldGenerationSamples.at(-1)?.bytes;
   return {
     ...options,
+    ...(typeof result.measurementStartedAt === "number" &&
+    typeof result.workloadCutoffAt === "number"
+      ? { workloadWindow: { start: result.measurementStartedAt, end: result.workloadCutoffAt } }
+      : {}),
     durationMs: telemetry.durationMs,
     rpc,
     gc: telemetry.gc,

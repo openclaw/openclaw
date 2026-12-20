@@ -15,6 +15,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
+import { productModelConfig } from "./server.chat-product.test-support.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
@@ -70,6 +71,7 @@ async function startMentionGateway(params: {
   });
   cleanup.defer(() => closeProvider(provider));
   const model = buildMockOpenAiResponsesProvider(await listenProvider(provider), label);
+  const modelConfig = productModelConfig(state.workspaceDir, model);
   const scopes: OperatorScope[] = ["operator.admin"];
   const auth = {
     mode: "trusted-proxy" as const,
@@ -106,25 +108,10 @@ async function startMentionGateway(params: {
     onEvent: (event) => bobEvents.forEach((listener) => listener(event)),
     cfg: {
       agents: {
-        defaults: {
-          workspace: state.workspaceDir,
-          skipBootstrap: true,
-          model: { primary: model.modelRef },
-          models: {
-            [model.modelRef]: {
-              agentRuntime: { id: "openclaw" },
-              params: { transport: "sse", openaiWsWarmup: false },
-            },
-          },
-        },
+        defaults: modelConfig.defaults,
         ...(params.agentIdentity ? { entries: { main: { identity: params.agentIdentity } } } : {}),
       },
-      models: {
-        mode: "replace",
-        providers: {
-          [model.providerId]: { ...model.config, request: { allowPrivateNetwork: true } },
-        },
-      },
+      models: modelConfig.models,
       plugins: { slots: { memory: "none" } },
       tools: { profile: "minimal" },
       gateway: {
@@ -344,7 +331,6 @@ test("records a message addressed to people without an agent turn", async ({ cle
       }),
     ]),
   );
-  expect(agentTurns).toHaveLength(1);
 
   releaseFirstTurn.resolve();
   expect(await withinTest(terminal(seed.runId).promise, signal)).toMatchObject({

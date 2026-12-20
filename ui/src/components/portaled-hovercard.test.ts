@@ -32,7 +32,6 @@ function fixture(shadow = false) {
 function keydown(target: EventTarget, key: string, cancelable = true) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable });
   target.dispatchEvent(event);
-  return event;
 }
 
 it("allocates presentation observation only once a hovercard has an active trigger", async () => {

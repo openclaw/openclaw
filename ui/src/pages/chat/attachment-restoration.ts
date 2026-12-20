@@ -1,9 +1,17 @@
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { HEADERLESS_CSV_MIME_TYPE } from "@openclaw/media-core/mime";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 
-export const RESTORED_ATTACHMENT_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
+const RESTORED_ATTACHMENT_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
+
+export function restoreRecordingIntent(
+  type: unknown,
+  mimeType: string,
+): Pick<ChatAttachment, "recordedAudio"> {
+  return type === "native-audio" && isNativeAudioMime(mimeType) ? { recordedAudio: true } : {};
+}
 
 export function restoreChatApiAttachments(attachments?: readonly unknown[]): ChatAttachment[] {
   return (attachments ?? []).flatMap((value) => {
@@ -25,6 +33,7 @@ export function restoreChatApiAttachments(attachments?: readonly unknown[]): Cha
         id: generateUUID(),
         dataUrl: `data:${mimeType};base64,${content}`,
         mimeType,
+        ...restoreRecordingIntent(attachment.type, mimeType),
         ...(attachment.origin === "paste" || attachment.origin === "file"
           ? { origin: attachment.origin }
           : {}),

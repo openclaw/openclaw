@@ -20,6 +20,8 @@ import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
+import { resolveProviderFailure } from "../../../shared/provider-failure-notice.js";
+import { stripProviderErrorDetails } from "../../../shared/provider-run-failure-presentation.js";
 import { sanitizeAssistantVisibleText } from "../../../shared/text/assistant-visible-text.js";
 import { trimTextPreservingCode } from "../../../shared/text/text-projection.js";
 import { extractTtsDirectiveFacts } from "../../../tts/directive-facts.js";
@@ -29,7 +31,7 @@ import {
 } from "../../agent-run-terminal-reply.js";
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import { classifyOAuthRefreshFailure } from "../../auth-profiles/oauth-refresh-failure.js";
-import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
@@ -50,6 +52,7 @@ import {
   extractAssistantVisibleText,
 } from "../../embedded-agent-utils.js";
 import { isTimeoutErrorMessage } from "../../failover/classify.js";
+import { classifySpecificProviderAccessFailure } from "../../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { renderRateLimitRetryExhaustion } from "../../failover/user-copy.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
@@ -265,14 +268,38 @@ export function buildEmbeddedRunPayloads(params: {
       params.deferAssistantTimeoutError === true &&
       rawErrorMessage !== undefined &&
       isTimeoutErrorMessage(rawErrorMessage) &&
-      errorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
+      stripProviderErrorDetails(errorText ?? "") === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
     if (errorText && !deferAssistantTimeoutError) {
+      const failureFacts = resolveAssistantFailoverFacts(assistantForPayload, errorContext);
+      const selectedError =
+        !runAborted && lastAssistantErrored && assistantForPayload === params.currentAssistant;
+      const isAuth = failureFacts?.reason === "auth" || failureFacts?.reason === "auth_permanent";
+      const failure =
+        selectedError &&
+        assistantForPayload &&
+        failureFacts &&
+        !(isAuth && params.authMode === "api-key") &&
+        !classifySpecificProviderAccessFailure({
+          message: rawErrorMessage,
+          body: assistantForPayload.errorBody,
+          code: assistantForPayload.errorCode,
+          errorType: assistantForPayload.errorType,
+          status: failureFacts.status,
+        })
+          ? resolveProviderFailure({
+              provider: params.provider ?? assistantForPayload.provider,
+              model: params.model ?? assistantForPayload.model,
+              failoverReason: failureFacts.reason,
+              rateLimitResetAt: failureFacts.rateLimitResetAt,
+            })
+          : undefined;
       const errorPayload = {
         text: errorText,
         isError: true,
+        ...(failure ? { failure } : {}),
         ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
       };
-      if (!runAborted && lastAssistantErrored && assistantForPayload === params.currentAssistant) {
+      if (selectedError) {
         selectedProviderErrorPayload = errorPayload;
       }
       replyItems.push(
@@ -285,7 +312,7 @@ export function buildEmbeddedRunPayloads(params: {
             assistantForPayload.errorBody)
             ? {
                 providerFailure: {
-                  reason: classifyAssistantFailoverReason(assistantForPayload, errorContext),
+                  reason: failureFacts?.reason ?? null,
                   rawError: rawErrorMessage,
                   ...(typeof assistantForPayload.retryAfterMs === "number" &&
                   Number.isFinite(assistantForPayload.retryAfterMs) &&

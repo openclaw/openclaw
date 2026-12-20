@@ -117,6 +117,7 @@ function fixture(
     path: databasePath,
   });
   const archiveName = resolveRegisteredSqliteTranscriptArchiveName({
+    archiveDirectory,
     sessionId,
     generation,
     reason: "deleted",

@@ -5,7 +5,7 @@ import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
-import { resolveKnownUpdateGuidance } from "./update-overlay-helpers.ts";
+import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
 
 export function bindUpdateToast(
   gateway: ApplicationGateway,

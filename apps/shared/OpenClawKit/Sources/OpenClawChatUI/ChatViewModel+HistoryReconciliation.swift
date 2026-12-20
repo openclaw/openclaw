@@ -168,6 +168,11 @@ extension OpenClawChatViewModel {
         // chat.final and session.message can serialize the same final row with
         // different timestamps/content ids. Reconciliation prefers the durable
         // gateway run key, with user-turn scope as a legacy fallback.
+        #if os(iOS)
+        if message.isInterruptedReply, message.content.isEmpty, let run = message.workRunID {
+            return "interrupted:\(run)"
+        }
+        #endif
         let contentFingerprint = Self.finalMessageContentFingerprint(for: message)
         let toolCallId = (message.toolCallId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let toolName = (message.toolName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,6 +233,25 @@ extension OpenClawChatViewModel {
             adopted.privateCommandRedactedContent = incoming.content
             adopted.content = existing.content
         }
+        #if os(iOS)
+        if existing.isInterruptedReply, incoming.role.lowercased() == "assistant" {
+            // The saved row has no blocks that only the live stop carried, such as an inline widget. An older
+            // Gateway saves the whole buffer, starting with the text the live stop already left out.
+            adopted.isOwnerAborted = true
+            if let removed = existing.removedSavedText,
+               let content = Self.removingSavedText(removed, from: adopted.content)
+            {
+                adopted.content = content
+                adopted.removedSavedText = removed
+            }
+            for block in existing.content
+                where !ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant") &&
+                !adopted.content.contains(block)
+            {
+                adopted.content.append(block)
+            }
+        }
+        #endif
         adopted.timestamp = incoming.timestamp ?? existing.timestamp
         adopted.transcriptMessageID = incoming.transcriptMessageID ?? existing.transcriptMessageID
         adopted.transcriptRunID = incoming.transcriptRunID ?? existing.transcriptRunID
@@ -743,7 +767,13 @@ extension OpenClawChatViewModel {
         seen: inout Set<String>) -> Bool
     {
         guard let key = dedupeKey(for: message) else { return true }
-        return seen.insert(key).inserted
+        let first = seen.insert(key).inserted
+        if message.modelFallback != nil,
+           let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID)
+        {
+            return seen.insert("model-fallback|\(id)").inserted && first
+        }
+        return first
     }
 
     nonisolated static func dedupeKey(for message: OpenClawChatMessage) -> String? {
@@ -819,6 +849,10 @@ extension OpenClawChatViewModel {
         self.historyDeltaCursor = nil
         if replacingCanonicalHistory { self.historyRouteLocalUserEchoIDs = [] }
         self.historyRequiresCanonicalReplacement = self.historyRequiresCanonicalReplacement || replacingCanonicalHistory
+        #if os(iOS)
+        self.pendingRewind?.historyRevision = nil
+        self.appliedRewindRevision = nil
+        #endif
         self.historyCursorGeneration &+= 1
     }
 
@@ -827,6 +861,9 @@ extension OpenClawChatViewModel {
         self.pendingCachedSelection = nil
         self.cancelHistoryInvalidationRefresh()
         self.cancelTranscriptCacheRead()
+        #if os(iOS)
+        self.pendingRewind = nil
+        #endif
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -954,6 +991,9 @@ extension OpenClawChatViewModel {
             }
             self.historyDeltaCursor = payload.deltaCursor
         }
+        #if os(iOS)
+        if replacingCanonicalHistory { self.pendingRewind?.historyRevision = payload.sessionRow?.lifecycleRevision }
+        #endif
         self.historyRequiresCanonicalReplacement = false
         self.historyDeltaMessageIDs = (isDelta || retainsAnsweredTurn ? self.historyDeltaMessageIDs : [])
             .union(canonical.map(\.id)).intersection(nextMessages.map(\.id))
@@ -1018,10 +1058,14 @@ extension OpenClawChatViewModel {
         if isCompletePage {
             // The cache store writes only gateway-derived rows. It filters
             // locally retained outbox bubbles until history proves their keys.
+            // A stop the Gateway has not saved stays in the open chat only.
             persistTranscriptToCache(
                 session: request.session,
-                messages: self.provisionalOlderHistoryIDs.isEmpty
-                    ? nextMessages : nextMessages.filter { !self.isProvisionalHistoryRow($0.id) },
+                messages: self.provisionalOlderHistoryIDs.isEmpty && self.provisionalFinalMessagesByID.isEmpty
+                    ? nextMessages : nextMessages.filter {
+                        !self.isProvisionalHistoryRow($0.id) &&
+                            !($0.isInterruptedReply && self.provisionalFinalMessagesByID[$0.id] != nil)
+                    },
                 canonicalMessageIdempotencyKeys: isDelta
                     ? self.canonicalDeltaKeys(in: nextMessages)
                     : Set(incoming.compactMap(\.idempotencyKey)))
