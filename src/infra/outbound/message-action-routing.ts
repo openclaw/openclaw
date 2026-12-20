@@ -227,7 +227,7 @@ export async function prepareMessageAgentBinding(params: {
 }
 
 type PreparedMessageRoute = {
-  requestedThreadId?: string | number;
+  scopedThreadId?: string;
   preparedThreadTarget?: ResolvedMessagingTarget;
   threadRecipient?: ReturnType<typeof normalizeMessageActionInput>["threadRecipient"];
   telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
@@ -511,7 +511,7 @@ export async function prepareMessageRoute(params: {
     params: actionParams,
     preparedThreadTarget,
     threadRecipient: normalized.threadRecipient,
-    requestedThreadId: normalized.requestedThreadId,
+    scopedThreadId: normalized.scopedThreadId,
     channel,
     channelPlugin,
     telegramPostingRestrictions,
@@ -632,7 +632,7 @@ export async function resolveMessageTarget(params: {
     resolvedTarget &&
     (params.threadRecipient ||
       restrictions?.length ||
-      resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
+      resolveActionThreadTarget(params.action, params.plugin?.threading).mode === "explicit")
   ) {
     params.args.target = resolvedTarget.to;
   }
@@ -653,6 +653,7 @@ export async function resolveMessageTarget(params: {
       to: nativeTarget ?? resolvedTarget.to,
       toolContext,
       autoThreadPlugin: params.plugin,
+      delivery: params.threadRecipient.delivery,
     });
   }
 

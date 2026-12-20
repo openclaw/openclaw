@@ -17,6 +17,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { SessionTranscriptAppendResult } from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { resolveOutboundTargetWithPlugin } from "../../infra/outbound/targets-resolve-shared.js";
 import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
@@ -26,6 +27,7 @@ import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../../sessions/agent
 import { chatRef } from "../../sessions/chat-ref.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -230,6 +232,12 @@ async function withTempOpenClawStateDir<T>(test: (stateDir: string) => Promise<T
     envSnapshot.restore();
     await fs.rm(stateDir, { recursive: true, force: true });
   }
+}
+
+async function stagedOutboundFiles(stateDir: string) {
+  return (
+    (await fs.readdir(path.join(stateDir, "media", "outbound")).catch(ignoreMissingPath)) ?? []
+  );
 }
 
 function mockArgument(calls: unknown[][], index = 0): Record<string, any> | undefined {
@@ -594,6 +602,123 @@ describe("gateway send conversation ownership", () => {
     });
   });
 
+  it.each(["malformed", "wrong recipient", "revoked upload", "default limit"] as const)(
+    "validates an unbound delivery before staging the buffer for %s",
+    async (reason) => {
+      const plugin = registerTopicSendPlugin();
+      let enabled = true;
+      const selected = vi.fn(({ threadId }: Readonly<Record<string, unknown>>) => {
+        if (reason === "malformed") {
+          throw new Error("Expected a root event");
+        }
+        if (reason === "revoked upload") {
+          enabled = false;
+        }
+        if (reason === "wrong recipient") {
+          return (to: string) => {
+            if (threadId !== to + ":topic:77") {
+              throw new Error("Wrong thread recipient");
+            }
+            return "77";
+          };
+        }
+        return "77";
+      });
+      plugin.threading!.deliveryThreadIds!.send = selected;
+      const cfg = topicRoutingContext(reason === "default limit").getRuntimeConfig();
+      await withTempOpenClawStateDir(async (stateDir) => {
+        const request = await runMessageActionRequest(
+          {
+            channel: "telegram",
+            params: {
+              target: "-1001",
+              threadId: reason === "wrong recipient" ? "-1002:topic:77" : "77",
+              message: "hi",
+              buffer: Buffer.from("abcdef").toString("base64"),
+              filename: "note.txt",
+            },
+          },
+          directCliClient(),
+          makeContext(() => ({ ...cfg, gateway: { uploads: { enabled } } })),
+        );
+        const [ok, , error] = firstRespondCall(request.respond);
+        expect(ok).toBe(false);
+        expect(error?.message).toContain(
+          {
+            malformed: "Expected a root event",
+            "wrong recipient": "Wrong thread recipient",
+            "revoked upload": "uploads are disabled",
+            "default limit": "Media too large: 6 bytes (limit: 5 bytes)",
+          }[reason],
+        );
+        expect(selected).toHaveBeenCalledOnce();
+        expect(await stagedOutboundFiles(stateDir)).toEqual([]);
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+        expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.each(["send", "message.action"] as const)(
+    "checks the selected account before staging a scoped %s upload",
+    async (method) => {
+      let enabled = true;
+      const prepareThreadUpload = vi.fn<
+        NonNullable<NonNullable<ChannelPlugin["threading"]>["prepareThreadUpload"]>
+      >(async () => {
+        throw new Error("Wrong thread recipient");
+      });
+      registerTopicSendPlugin({ prepareThreadUpload });
+      mocks.resolveOutboundTarget.mockResolvedValue({ ok: true, to: "-1001" });
+      const cfg = topicRoutingContext(true).getRuntimeConfig();
+      const context = makeContext(() => ({ ...cfg, gateway: { uploads: { enabled } } }));
+      const client = { connect: { ...directCliClient().connect, scopes: ["operator.write"] } };
+      const attempt = async (key: string, buffer: string) => {
+        const request = {
+          channel: "telegram",
+          accountId: "builds",
+          agentId: "qa",
+          idempotencyKey: key,
+        };
+        const upload = { threadId: "-1001:topic:77", buffer, filename: "note.txt", message: "hi" };
+        const { respond } =
+          method === "send"
+            ? await runSend({ ...request, to: "-1001", ...upload }, client, context)
+            : await runMessageActionRequest(
+                { ...request, params: { target: "-1001", ...upload } },
+                client,
+                context,
+              );
+        const [ok, , error] = firstRespondCall(respond);
+        expect(ok).toBe(false);
+        return error?.message;
+      };
+      await withTempOpenClawStateDir(async (stateDir) => {
+        expect(await attempt("large", Buffer.from("12345678").toString("base64"))).toContain(
+          "Media too large",
+        );
+        expect(await attempt("invalid", "!!")).toContain("invalid base64");
+        expect(prepareThreadUpload).not.toHaveBeenCalled();
+        const buffer = Buffer.from("123456").toString("base64");
+        expect(await attempt("wrong", buffer)).toContain("Wrong thread recipient");
+        expect(prepareThreadUpload).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ accountId: "builds", to: "-1001", threadId: "77" }),
+        );
+        prepareThreadUpload.mockImplementationOnce(async () => {
+          enabled = false;
+          return undefined;
+        });
+        expect(await attempt("revoked", buffer)).toContain("uploads are disabled");
+        expect(prepareThreadUpload).toHaveBeenCalledTimes(2);
+        expect(await stagedOutboundFiles(stateDir)).toEqual([]);
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+        expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("checks the same buffer against the topic and parent account limits before dispatch", async () => {
     registerTopicSendPlugin();
     const context = topicRoutingContext(true);
@@ -650,7 +775,7 @@ describe("gateway send conversation ownership", () => {
     });
   });
 
-  it.each([undefined, "77"])(
+  it.each([undefined, "", "77"])(
     "keeps the automatic thread decision %s from account reservation through Gateway dispatch",
     async (initial) => {
       const resolveAutoThreadId = vi.fn(({ accountId }: { accountId?: string | null }) =>
@@ -674,7 +799,7 @@ describe("gateway send conversation ownership", () => {
       expect(resolveAutoThreadId.mock.calls[0]?.[0].accountId).toBeUndefined();
       const dispatched = lastDispatchChannelMessageActionCall();
       expect(dispatched?.accountId).toBe(initial ? "builds" : "default");
-      expect(dispatched?.params.threadId).toBe(initial);
+      expect(dispatched?.params.threadId).toBe(initial || undefined);
       if (!initial) {
         expect(dispatched?.params.replyTo).toBe("123");
       }
@@ -906,6 +1031,84 @@ describe("gateway send conversation ownership", () => {
         expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
       }
       expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.for([
+    { destination: { target: "-1001" }, to: "-1001" },
+    { destination: { channelId: -1001, to: "-1002", target: "-1003" }, to: "-1001" },
+    { destination: { chatId: "-1001", target: "-1003" }, to: "-1003" },
+  ])(
+    "selects the Telegram topic once after normalizing direct edits to $destination",
+    async ({ destination, to }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const select = vi.fn(
+        expectDefined(
+          telegramPlugin.threading?.deliveryThreadIds?.["topic-edit"],
+          "Telegram topic edit selector",
+        ),
+      );
+      const plugin = routePlugin("telegram");
+      mocks.getChannelPlugin.mockReturnValue({
+        ...plugin,
+        messaging: { ...plugin.messaging, inferTargetChatType: () => "group" },
+        actions: {
+          ...plugin.actions,
+          messageActionTargetAliases: telegramPlugin.actions?.messageActionTargetAliases,
+        },
+        threading: { deliveryThreadIds: { "topic-edit": select }, resolveCurrentChannelId },
+      });
+      const context = topicRoutingContext();
+      const edit = (
+        key: string,
+        accountId?: string,
+        address: Record<string, unknown> = destination,
+        messageThreadId: string | number = 77,
+      ) =>
+        runMessageActionRequest(
+          {
+            channel: "telegram",
+            action: "topic-edit",
+            agentId: "qa",
+            idempotencyKey: key,
+            conversationReadOrigin: "direct-operator",
+            ...(accountId ? { accountId } : {}),
+            params: { ...address, messageThreadId, threadId: "78", name: "Deploys" },
+          },
+          directCliClient(),
+          context,
+        );
+
+      expect(firstRespondCall((await edit("edit")).respond)[0]).toBe(true);
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }), "action");
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to, threadId: "77" },
+      });
+      expect(firstRespondCall((await edit("edit", "builds")).respond)[3]?.cached).toBe(true);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+      select.mockClear();
+      expect(firstRespondCall((await edit("explicit", "default")).respond)[0]).toBe(true);
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }), "action");
+      expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
+      expectFailure((await edit("inbox", "default", { target: "-1001:direct-topic:77" })).respond, {
+        code: ErrorCodes.INVALID_REQUEST,
+        message: expect.stringContaining("channel inbox"),
+      });
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
+      select.mockClear();
+      expect(
+        firstRespondCall((await edit("decimal", undefined, destination, "77.0")).respond)[0],
+      ).toBe(true);
+      expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }), "action");
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to, threadId: "77" },
+      });
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(3);
     },
   );
 
@@ -1466,6 +1669,44 @@ describe("gateway send conversation ownership", () => {
     runMessageActionRequest,
   });
 
+  it("mirrors the single file staged for a buffer-only Gateway source reply", async () => {
+    registerMessageActionPlugin();
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
+      jsonResult({ ok: true, messageId: "tg-buffer" }),
+    );
+    const request = createTelegramSourceSendRequest("chat-123", "", "source-buffer-only");
+    await withTempOpenClawStateDir(async (stateDir) => {
+      const { respond } = await runMessageActionRequest(
+        {
+          ...request,
+          params: {
+            to: "chat-123",
+            buffer: Buffer.from("hello").toString("base64"),
+            filename: "note.txt",
+            contentType: "text/plain",
+          },
+        },
+        agentRuntimeClient(request.sessionKey),
+      );
+      expect(firstRespondCall(respond)[0]).toBe(true);
+      const files = await stagedOutboundFiles(stateDir);
+      expect(files).toHaveLength(1);
+      const file = path.join(
+        stateDir,
+        "media",
+        "outbound",
+        expectDefined(files[0], "source reply attachment"),
+      );
+      expect(await fs.readFile(file, "utf8")).toBe("hello");
+      const params = lastDispatchChannelMessageActionCall()?.params;
+      expect(params).not.toHaveProperty("buffer");
+      expect(params).toMatchObject({ media: file, mediaUrls: [file] });
+      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionKey: request.sessionKey, mediaUrls: [file] }),
+      );
+    });
+  });
+
   it("uses the signed run session for gateway-owned source reply transcript mirrors", async () => {
     registerMessageActionPlugin();
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
@@ -1704,6 +1945,50 @@ describe("gateway send conversation ownership", () => {
       ]);
     });
 
+    it.each([
+      ["send", undefined],
+      ["send", ""],
+      ["send", "  "],
+      ["poll", undefined],
+      ["poll", ""],
+      ["poll", "  "],
+    ] as const)(
+      "treats an omitted or blank thread on the %s RPC as a parent request (%j)",
+      async (action, threadId) => {
+        plugin.capabilities.threads = false;
+        plugin.outbound!.sendPoll = mocks.sendPoll;
+        const select = vi.fn(() => "77");
+        plugin.threading = { deliveryThreadIds: { [action]: select } };
+        mocks.resolveOutboundTarget.mockResolvedValue({ ok: true, to: "room" });
+        const base = {
+          channel: "twitch",
+          to: "room",
+          ...(threadId === undefined ? {} : { threadId }),
+          idempotencyKey: "parent-" + action,
+        };
+        const { respond } =
+          action === "send"
+            ? await runSend(base)
+            : await runPoll({ ...base, question: "Ship it?", options: ["Yes", "No"] });
+        expect(firstRespondCall(respond)[0]).toBe(true);
+        expect(select).not.toHaveBeenCalled();
+        if (action === "send") {
+          expect(mocks.resolveOutboundSessionRoute).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ threadId: undefined }),
+          );
+          expect(mocks.deliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ to: "room", threadId: null }),
+            undefined,
+            undefined,
+          );
+        } else {
+          expect(mocks.sendPoll).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ to: "room", threadId: undefined }),
+          );
+        }
+      },
+    );
+
     it("rejects a thread on a flat channel before preparing a Gateway delivery", async () => {
       plugin.capabilities.threads = false;
       const response = await expectRejectedSend(
@@ -1737,10 +2022,16 @@ describe("gateway send conversation ownership", () => {
     it.each([
       ["poll", { to: "room", pollQuestion: "Ship it?", pollOption: ["Yes", "No"] }, "threadId"],
       ["upload-file", { chatJid: "room", media: "https://example.org/file.txt" }, "thread_id"],
+      ["sendWithEffect", { chatGuid: "room", text: "hello", effect: "echo" }, "threadId"],
+      ["sendAttachment", { chatGuid: "room", filename: "file.txt", buffer: "-_8=" }, "thread_id"],
     ] as const)(
       "checks the thread before direct %s dispatch without rewriting native fields",
       async (action, params, field) => {
-        plugin.capabilities.threads = false;
+        const nativeReplies = action === "sendWithEffect" || action === "sendAttachment";
+        plugin.capabilities.threads = nativeReplies;
+        if (nativeReplies) {
+          plugin.threading = { acceptsThreadId: false };
+        }
         plugin.actions = {
           describeMessageTool: () => ({ actions: [action] }),
           supportsAction: (ctx) => ctx.action === action,
@@ -1772,22 +2063,66 @@ describe("gateway send conversation ownership", () => {
       },
     );
 
-    it.each(["send", "poll"] as const)(
-      "checks the resolved recipient on the standalone %s RPC",
-      async (action) => {
+    it("rejects a malformed standalone thread before staging or deriving a session", async () => {
+      plugin.capabilities.threads = true;
+      plugin.threading = {
+        deliveryThreadIds: {
+          send: () => {
+            throw new Error("Expected a root event");
+          },
+        },
+      };
+      await withTempOpenClawStateDir(async (stateDir) => {
+        const { respond } = await runSend(
+          {
+            channel: "twitch",
+            to: "room",
+            threadId: "!room:example.org",
+            buffer: Buffer.from("note").toString("base64"),
+            filename: "note.txt",
+          },
+          { connect: { ...directCliClient().connect, scopes: ["operator.write"] } },
+        );
+        expect(firstRespondCall(respond)[2]).toMatchObject({
+          code: ErrorCodes.INVALID_REQUEST,
+          message: expect.stringContaining("Expected a root event"),
+        });
+        expect(await stagedOutboundFiles(stateDir)).toEqual([]);
+        expect(mocks.resolveOutboundSessionRoute).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each([
+      ["send", "room:77", "77"],
+      ["poll", "room:77", "77"],
+      ["send", "88", "88"],
+      ["poll", "88", "88"],
+    ] as const)(
+      "checks the resolved recipient on the standalone %s RPC with selected ID %s",
+      async (action, wireId, effectiveId) => {
         plugin.capabilities.threads = true;
         plugin.outbound!.sendPoll = mocks.sendPoll;
         plugin.threading = {
           resolveCurrentChannelId: ({ to }) => to,
           deliveryThreadIds: {
-            [action]:
-              ({ threadId }: Readonly<Record<string, unknown>>) =>
-              (to: string) => {
+            [action]: ({ threadId }: Readonly<Record<string, unknown>>) => {
+              if (threadId === "88") {
+                return (to: string) => {
+                  if (to !== "room") {
+                    throw new Error("Wrong thread recipient");
+                  }
+                  return 88;
+                };
+              }
+              const select = (to: string) => {
                 if (threadId !== to + ":77") {
                   throw new Error("Wrong thread recipient");
                 }
                 return 77;
-              },
+              };
+              return Object.assign(select, { scopedThreadId: String(threadId) });
+            },
           },
         };
         mocks.resolveOutboundTarget.mockResolvedValue({ ok: true, to: "room" });
@@ -1811,9 +2146,9 @@ describe("gateway send conversation ownership", () => {
         }
         expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
         expect(mocks.sendPoll).not.toHaveBeenCalled();
-        const { respond } = await call("room:77");
+        const { respond } = await call(wireId);
         expect(firstRespondCall(respond)[0]).toBe(true);
-        const expected = expect.objectContaining({ to: "room", threadId: "77" });
+        const expected = expect.objectContaining({ to: "room", threadId: effectiveId });
         if (action === "send") {
           expect(mocks.deliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
             expected,
@@ -1826,50 +2161,72 @@ describe("gateway send conversation ownership", () => {
       },
     );
 
-    it("checks the scoped thread against the native poll recipient", async () => {
-      const select = vi.fn((to: string) => {
-        if (to !== "room") {
-          throw new Error("Wrong thread recipient");
-        }
-        return 77;
-      });
-      plugin.capabilities.threads = true;
-      plugin.threading = {
-        resolveCurrentChannelId: ({ to }) => to,
-        deliveryThreadIds: { poll: () => select },
-      };
-      plugin.actions = {
-        describeMessageTool: () => ({ actions: ["poll"] }),
-        handleAction: async () => jsonResult({ ok: true }),
-      };
-      mocks.dispatchChannelMessageAction.mockResolvedValue(jsonResult({ ok: true }));
-      const call = (to: string) =>
-        runMessageActionRequest(
-          {
-            channel: "twitch",
-            action: "poll",
-            params: {
-              to,
-              pollQuestion: "Ship it?",
-              pollOption: ["Yes", "No"],
-              threadId: "room:77",
+    it.each(["to", "roomName"])(
+      "checks the scoped thread against the native poll recipient (%s)",
+      async (field) => {
+        const select = vi.fn((to: string) => {
+          if (to !== "room") {
+            throw new Error("Wrong thread recipient");
+          }
+          return 77;
+        });
+        plugin.capabilities.threads = true;
+        plugin.threading = {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: {
+            poll: ({ threadId }) => {
+              if (threadId !== "room:77") {
+                throw new Error("Missing qualified poll target");
+              }
+              return Object.assign(select, { scopedThreadId: threadId });
             },
-            idempotencyKey: "scoped-poll-" + to,
           },
-          directCliClient(),
+        };
+        plugin.actions = {
+          messageActionTargetAliases: {
+            poll: {
+              aliases: ["roomName"],
+              resolveDeliveryTarget: ({ args }) =>
+                args.roomName === "Builds"
+                  ? "room"
+                  : typeof args.roomName === "string"
+                    ? args.roomName
+                    : undefined,
+            },
+          },
+          describeMessageTool: () => ({ actions: ["poll"] }),
+          handleAction: async () => jsonResult({ ok: true }),
+        };
+        mocks.dispatchChannelMessageAction.mockResolvedValue(jsonResult({ ok: true }));
+        const call = (to: string) =>
+          runMessageActionRequest(
+            {
+              channel: "twitch",
+              action: "poll",
+              params: {
+                [field]: to,
+                pollQuestion: "Ship it?",
+                pollOption: ["Yes", "No"],
+                threadId: "room:77",
+              },
+              idempotencyKey: "scoped-poll-" + to,
+            },
+            directCliClient(),
+          );
+        const mismatch = await call("other");
+        expect(firstRespondCall(mismatch.respond)[2]?.message).toContain("Wrong thread recipient");
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+        const native = field === "to" ? "room" : "Builds";
+        const accepted = await call(native);
+        expect(firstRespondCall(accepted.respond)[0]).toBe(true);
+        expect(select.mock.calls).toEqual([["other"], ["room"]]);
+        expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ [field]: native, threadId: "77" }),
+          }),
         );
-      const mismatch = await call("other");
-      expect(firstRespondCall(mismatch.respond)[2]?.message).toContain("Wrong thread recipient");
-      expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
-      const accepted = await call("room");
-      expect(firstRespondCall(accepted.respond)[0]).toBe(true);
-      expect(select.mock.calls).toEqual([["other"], ["room"]]);
-      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          params: expect.objectContaining({ to: "room", threadId: "77" }),
-        }),
-      );
-    });
+      },
+    );
 
     it.each(["sendText", "sendPayload"] as const)(
       "routes the account default through one canonical gateway send with %s",

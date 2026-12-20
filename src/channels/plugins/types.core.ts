@@ -273,12 +273,29 @@ export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
   };
 };
 
+type ChannelThreadIdResolver = {
+  (to: string): string | number;
+  readonly scopedThreadId?: string;
+};
+
 export type ChannelThreadingAdapter = {
   operations?: ChannelThreadOperations;
   discovery?: { source: "native" | "known"; scope: "parent" | "guild" | "current" };
   threadAddressing?: "address" | "message";
   acceptsThreadId?: boolean;
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
+  getThreadPreviewWarning?: (params: {
+    to: string;
+    threadId: string | number;
+  }) => string | undefined;
+  prepareThreadUpload?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string;
+    to: string;
+    threadId: string | number;
+    signal?: AbortSignal;
+    assertCurrent?: () => void;
+  }) => Promise<(<T>(deliver: () => Promise<T>) => Promise<T>) | undefined>;
   matchesToolContextTarget?: (params: {
     target: string;
     toolContext: ChannelThreadingToolContext;
@@ -308,7 +325,8 @@ export type ChannelThreadingAdapter = {
       ChannelMessageActionName,
       (
         args: Readonly<Record<string, unknown>>,
-      ) => string | number | undefined | ((to: string) => string | number)
+        source?: "action" | "transport",
+      ) => string | number | undefined | ChannelThreadIdResolver
     >
   >;
   resolveAutoThreadId?: (params: {

@@ -90,8 +90,9 @@ advertise thread support.
 
 Set `capabilities.threads` to `false` when a send can only address a conversation.
 OpenClaw rejects an explicit `threadId` for these channels before delivery,
-including previews. The message tool omits the field when no selected channel
-accepts it. A native `reply` action takes a message ID and can coexist with
+including previews. A channel can still use `threadId` for actions such as
+closing or reopening a topic. The message tool keeps the field when a permitted
+action needs it. A native `reply` takes a message ID and can coexist with
 threaded sends. Set `threading.acceptsThreadId: false` when the channel
 supports native replies but cannot deliver a send or poll with a separate
 thread ID. Keep account partitions and chat IDs out of thread receipts.
@@ -144,29 +145,64 @@ Use `actions.describeOperatorThreadActions` to report enabled administrator oper
 
 ### Selecting the thread account
 
-Use `threading.deliveryThreadIds` for delivery actions and explicit thread
-controls. A parser implies delivery unless a built-in policy takes precedence.
-OpenClaw skips parsers for `thread-create` and `topic-create` (parent chat)
-and for `thread-list` and `download-file` (no inheritance).
+Use `threading.deliveryThreadIds` for delivery actions and thread controls.
+A parser implies delivery unless a built-in policy takes precedence.
+`topic-edit` can use the current topic even when `acceptsThreadId` is false.
+Closing and reopening require an explicit selection. OpenClaw skips parsers
+for `thread-create` and `topic-create` (parent chat) and for `thread-list` and
+`download-file` (no inheritance).
+
+Standalone sends and polls omit blank IDs. Action parsers see explicit
+input first. Reject invalid native parents to prevent accidental posts.
+Returning `undefined` drops blank input before inheritance. Returning a
+blank ID fails.
 
 Return the effective ID or `undefined`. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
-IDs for explicit controls.
+control IDs. A parser's second argument identifies a native action
+(`"action"`, the default) or a standalone send or poll (`"transport"`).
+Return a canonical ID that the transport accepts.
 
-Chat-scoped parsers can return a function that validates the resolved
-recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
-and a single `to` target. Return a nonempty string or a safe integer.
-Standalone sends and polls check the supplied thread ID against the resolved
-recipient too. Core delivery reuses the selected ID for that recipient.
-The Gateway validates the selected ID. For a recipient callback, it validates
-the original scoped ID against its own resolved destination.
-An invalid selection cannot fall through to an inherited thread.
-Direct Gateway actions also check the ID against the native recipient.
-They preserve plugin-specific addresses and implicit destinations.
+Telegram requires positive safe integers. Standalone sends and polls accept
+digits with an optional leading plus. Chat-qualified topic IDs require digits.
+Native action fields also accept exact integers written as decimals or in
+scientific notation, such as `77.0` and `7.7e1`. Fractional values fail even
+if rounding would hide the fraction. Deletion always requires the exact
+confirmation shown by the Gateway.
+
+With `threading.resolveCurrentChannelId` and one `to` target, return a
+callback to validate the resolved recipient. Return a nonempty string
+or safe integer. Standalone sends and polls also check the recipient.
+Delivery reuses the selected ID. Recipient or thread changes stop dispatch.
+If the adapter rewrites directory IDs, use `messaging.normalizeTarget`
+to map both forms to the same nonempty address.
+
+`threading.getThreadPreviewWarning({ to, threadId })` receives the resolved
+recipient and selected ID, even without a parser. Return offline guidance
+for send and poll previews in `payload.warning` and CLI output. Telegram
+warns when matching a username requires a lookup. Use numeric chat IDs
+for offline verification.
+
+`threading.prepareThreadUpload` checks the recipient on the sending host
+after account and input validation. Previews and forwarding skip it.
+Throw before staging to reject the upload. Return `undefined` or a function
+that runs delivery once with the verified recipient. Preserve authorization
+and session scope. Never reuse lookups across requests or retries.
+
+The Gateway revalidates the selected ID against its own destination. If
+your parser requires `room:7`, set the callback's `scopedThreadId` to that
+address. Otherwise accept the callback's returned ID. Discarded hints stay
+discarded. Invalid selections block inheritance.
+
+Direct Gateway actions preserve native and implicit destinations. For
+directory names, use the message runner or pass the resolved recipient to
+`message.action`. Map native address fields before selection with
+`messageActionTargetAliases.poll.resolveDeliveryTarget`.
 
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.
-The account ID can be unset. The inherited thread determines binding,
+Return `undefined` or the empty string for no automatic selection. A whitespace-only
+ID is invalid. The account ID can be unset. The inherited thread determines binding,
 policy and delivery, including scheduled posts. The directory lookup uses
 the original account. Posting limits apply to the selected sender and topic.
 Set `topLevel: true` or `threadId: null` to suppress inheritance.

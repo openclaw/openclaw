@@ -1,7 +1,7 @@
 import { readToolStringParam } from "../../agents/tools/common.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import {
-  assertDeliveryThreadId,
+  applyMessageThreadId,
   type DeliveryChannel,
 } from "../../channels/plugins/thread-actions.js";
 import type {
@@ -27,11 +27,12 @@ export function resolveAndApplyOutboundThreadId(
     accountId?: string | null;
     toolContext?: ChannelThreadingToolContext;
     autoThreadPlugin?: DeliveryChannel;
+    delivery?: boolean;
     resolveReplyTransport?: ResolveReplyTransport;
     replyToIsExplicit?: boolean;
   },
 ): string | undefined {
-  const threadId = readToolStringParam(actionParams, "threadId");
+  let threadId = readToolStringParam(actionParams, "threadId");
   if (!threadId && suppressesImplicitThreading(actionParams)) {
     return undefined;
   }
@@ -44,18 +45,16 @@ export function resolveAndApplyOutboundThreadId(
     toolContext: context.toolContext,
     replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
   });
-  if (plugin && inherited !== undefined) {
+  if (plugin && inherited !== undefined && inherited !== "") {
     // Inheritance can run after explicit input validation. Check it before
     // the resolved ID can select another account or reach a preview or send.
-    assertDeliveryThreadId(plugin, inherited);
-    actionParams.threadId = inherited;
+    threadId = applyMessageThreadId(actionParams, inherited, context.delivery !== false, plugin);
   }
-  const resolvedThreadId = threadId ?? inherited;
-  if (replyToId && resolvedThreadId) {
+  if (replyToId && threadId) {
     const canonicalReplyToId = context.resolveReplyTransport?.({
       cfg: context.cfg,
       accountId: context.accountId,
-      threadId: resolvedThreadId,
+      threadId,
       replyToId,
       replyToIsExplicit: context.replyToIsExplicit,
     })?.replyToId;
@@ -63,13 +62,14 @@ export function resolveAndApplyOutboundThreadId(
       actionParams.replyTo = canonicalReplyToId;
     }
   }
-  return resolvedThreadId ?? undefined;
+  return threadId;
 }
 
 export function resolveActionDeliveryThread(
   ctx: ResolvedActionContext,
   to: string,
   replyToIsExplicit?: boolean,
+  delivery = true,
 ) {
   const { threading } = ctx.channelPlugin;
   // Retrying an empty lookup with the newly selected account could move a
@@ -80,6 +80,7 @@ export function resolveActionDeliveryThread(
     accountId: ctx.accountId,
     toolContext: ctx.input.toolContext,
     autoThreadPlugin: ctx.input.preparedThreadTarget ? undefined : ctx.channelPlugin,
+    delivery,
     resolveReplyTransport:
       replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
     replyToIsExplicit,

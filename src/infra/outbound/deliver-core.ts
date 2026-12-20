@@ -453,7 +453,7 @@ export async function deliverOutboundPayloadsCore(
       const beforeCount = results.length;
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
-      let mediaMessageIds: { first?: string; last?: string } | undefined;
+      let mediaResults: { first?: OutboundDeliveryResult; lastMessageId?: string } | undefined;
       if (
         deliveryHandler.sendPayload &&
         ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
@@ -505,7 +505,7 @@ export async function deliverOutboundPayloadsCore(
         deliveredPayload = { text: fallbackText };
         deliveredSummary = { ...payloadSummary, text: fallbackText, mediaUrls: [] };
       } else {
-        mediaMessageIds = {};
+        mediaResults = {};
         const mediaUnits = planOutboundMediaMessageUnits({
           mediaUrls: payloadSummary.mediaUrls,
           caption: payloadSummary.text,
@@ -524,8 +524,8 @@ export async function deliverOutboundPayloadsCore(
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
           if (recorded) {
-            mediaMessageIds.first ??= delivery.messageId;
-            mediaMessageIds.last = delivery.messageId;
+            mediaResults.first ??= delivery;
+            mediaResults.lastMessageId = delivery.messageId;
           }
         }
       }
@@ -552,11 +552,13 @@ export async function deliverOutboundPayloadsCore(
           continue;
         }
       }
-      const firstMessageId = mediaMessageIds
-        ? mediaMessageIds.first
-        : deliveredResults.find((entry) => entry.messageId)?.messageId;
-      const lastMessageId = mediaMessageIds
-        ? mediaMessageIds.last
+      // A message ID is scoped to its recipient. Keep the first accepted destination
+      // with the pin, even when a later chunk determines the sent event.
+      const firstResult = mediaResults
+        ? mediaResults.first
+        : deliveredResults.find((entry) => entry.messageId);
+      const lastMessageId = mediaResults
+        ? mediaResults.lastMessageId
         : deliveredResults.at(-1)?.messageId;
       recordMessageSentEvent({
         success: deliveredResults.length > 0,
@@ -567,7 +569,7 @@ export async function deliverOutboundPayloadsCore(
         handler: deliveryHandler,
         payload: effectivePayload,
         target: deliveryTarget(),
-        messageId: firstMessageId,
+        result: firstResult,
         gatewayClientScopes: params.gatewayClientScopes,
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       });

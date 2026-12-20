@@ -33,6 +33,22 @@ it("skips auto-threading for an explicit null threadId", () => {
   expect(resolveAutoThreadId).not.toHaveBeenCalled();
 });
 
+it("rejects a whitespace-only automatic delivery ID before selecting the parent", () => {
+  const params = { to: "room" };
+  expect(() =>
+    applyThread(params, {
+      cfg: {},
+      to: params.to,
+      autoThreadPlugin: {
+        id: "forum",
+        capabilities: { chatTypes: ["group"] },
+        threading: { resolveAutoThreadId: () => "   " },
+      },
+    }),
+  ).toThrow(/nonempty string/);
+  expect(params).not.toHaveProperty("threadId");
+});
+
 it("inherits replies for routable target aliases", () => {
   const params: Record<string, unknown> = { to: "user:U123" };
   expect(applyReply(params, slackContext)).toEqual({

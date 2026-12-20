@@ -60,7 +60,8 @@ export function normalizeDirectActionThread(
   args: Record<string, unknown>,
   plugin: DeliveryChannel & Pick<ChannelPlugin, "actions">,
 ) {
-  if (resolveActionThreadTarget(action, plugin.threading) !== "delivery") {
+  const thread = resolveActionThreadTarget(action, plugin.threading);
+  if (!thread.inherit) {
     return args;
   }
   // Direct Gateway actions already carry plugin-native destinations. Keep
@@ -71,7 +72,7 @@ export function normalizeDirectActionThread(
     params.threadId = readSnakeCaseParamRaw(params, "threadId");
     delete params.thread_id;
   }
-  const select = prepareActionThreadId(action, params, plugin, true);
+  const select = prepareActionThreadId(action, params, plugin, thread.delivery);
   if (select) {
     const to =
       resolveNativeActionTarget(action, params, { channel: plugin.id, aliasSpec }) ??
@@ -83,7 +84,7 @@ export function normalizeDirectActionThread(
     if (!to) {
       throw new Error("A scoped thread ID requires a resolvable recipient.");
     }
-    applyMessageThreadId(params, select(to), true, plugin);
+    applyMessageThreadId(params, select(to), thread.delivery, plugin);
   }
   return params;
 }
@@ -102,7 +103,7 @@ export function normalizeMessageActionInput(params: {
   const facts = resolveChannelMessageActionFacts(params.action);
   const threading = params.plugin?.threading;
   const threadTarget = resolveActionThreadTarget(params.action, threading);
-  const explicitThread = threadTarget === "explicit";
+  const explicitThread = threadTarget.mode === "explicit";
   if (explicitThread || facts?.preferChannelId) {
     // Keep numeric destinations in the same precedence and conflict checks as
     // strings. A lossy conversion here could select another chat or binding.
@@ -273,10 +274,9 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
-  const requestedThreadId = normalizedArgs.threadId;
   const selected =
-    !params.threadAlreadySelected && (explicitThread || threadTarget === "delivery")
-      ? prepareActionThreadId(action, normalizedArgs, params.plugin, !explicitThread)
+    !params.threadAlreadySelected && threadTarget.select
+      ? prepareActionThreadId(action, normalizedArgs, params.plugin, threadTarget.delivery)
       : undefined;
   if (selected && !target) {
     throw new Error("A scoped thread ID requires a resolvable recipient.");
@@ -286,24 +286,19 @@ export function normalizeMessageActionInput(params: {
   const threadRecipient =
     target &&
     threading?.resolveCurrentChannelId &&
-    (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
+    (threadTarget.select || threadTarget.mode === "parent")
       ? {
           target,
           toolContext,
           selectAfterLookup: selected,
-          delivery: threadTarget === "delivery",
-          inherit: threadTarget === "delivery" && Boolean(threading.resolveAutoThreadId),
+          delivery: threadTarget.delivery,
+          inherit: threadTarget.inherit && Boolean(threading.resolveAutoThreadId),
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
         }
       : undefined;
   return {
     args: normalizedArgs,
     threadRecipient,
-    requestedThreadId:
-      selected &&
-      ((typeof requestedThreadId === "string" && requestedThreadId.trim()) ||
-        typeof requestedThreadId === "number")
-        ? requestedThreadId
-        : undefined,
+    scopedThreadId: selected?.scopedThreadId,
   };
 }

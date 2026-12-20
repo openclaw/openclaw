@@ -2993,9 +2993,10 @@ describe("deliverOutboundPayloads", () => {
     hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
     const order: string[] = [];
     const sendText = vi.fn().mockResolvedValue({ channel: "matrix", messageId: "mx-text" });
+    const destination = { kind: "room", id: "!room:1" };
     const sendMedia = vi
       .fn()
-      .mockResolvedValueOnce({ channel: "matrix", messageId: "mx-1" })
+      .mockResolvedValueOnce({ channel: "matrix", messageId: "mx-1", target: destination })
       .mockResolvedValueOnce({ channel: "matrix", messageId: "mx-2" });
     const pinDeliveredMessage = vi.fn<OutboundPinDeliveredMessage>(async () => {
       order.push("pin");
@@ -3023,9 +3024,10 @@ describe("deliverOutboundPayloads", () => {
     expect(sendMedia).toHaveBeenCalledTimes(2);
     const pinOptions = requireMockCallArg(pinDeliveredMessage, "pin delivered message");
     expect(pinOptions?.messageId).toBe("mx-1");
+    expect(pinOptions.deliveredTarget).toEqual(destination);
     expect(order).toEqual(["delivered", "message-sent-staged", "pin", "after-delivery"]);
     expect(requireMockCallArg(afterDeliverPayload, "after delivered payload").results).toEqual([
-      { channel: "matrix", messageId: "mx-1" },
+      { channel: "matrix", messageId: "mx-1", target: destination },
       { channel: "matrix", messageId: "mx-2" },
     ]);
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(

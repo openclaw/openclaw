@@ -27,13 +27,13 @@ import { TELEGRAM_MESSAGE_ACTION_MAP, isTelegramThreadControl } from "./action-n
 import {
   normalizeTelegramDeliveryPin,
   readTelegramChatId,
+  readTelegramDeliveryThreadId,
   readTelegramForumTopicIconColor,
   readTelegramMessageEffectId,
   readTelegramPositiveIntegerParam,
   readTelegramReplyToMessageId,
   readTelegramSendMediaUrls,
   readTelegramThreadId,
-  resolveTelegramActionThread,
   readTelegramTopicEditThreadId,
   readTelegramThreadControlTarget,
 } from "./action-params.js";
@@ -418,7 +418,7 @@ export async function handleTelegramAction(
       }
     }
     const replyToMessageId = readTelegramReplyToMessageId(params);
-    const threadId = resolveTelegramActionThread(params, to);
+    const threadId = readTelegramDeliveryThreadId(params)?.(to);
     const quoteText = readStringParam(params, "quoteText", { trim: false });
     const messageEffectId = readTelegramMessageEffectId(params, to);
     requireToken();
@@ -532,7 +532,7 @@ export async function handleTelegramAction(
       readTelegramPositiveIntegerParam(params, "durationHours") ??
       readTelegramPositiveIntegerParam(params, "pollDurationHours");
     const replyToMessageId = readTelegramReplyToMessageId(params);
-    const thread = parseTelegramOutboundThread(resolveTelegramActionThread(params, to));
+    const thread = parseTelegramOutboundThread(readTelegramDeliveryThreadId(params)?.(to));
     const isAnonymous =
       readBooleanParam(params, "isAnonymous") ??
       resolveTelegramPollVisibility({

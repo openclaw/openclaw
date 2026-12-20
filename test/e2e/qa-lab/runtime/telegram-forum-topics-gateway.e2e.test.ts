@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
+import { buffer as readRequest } from "node:stream/consumers";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, test } from "vitest";
 import {
@@ -7,11 +9,13 @@ import {
   startQaMockOpenAiServer,
 } from "../../../../extensions/qa-lab/api.js";
 import type { SessionsListResult } from "../../../../src/gateway/session-utils.types.js";
+import { ignoreMissingPath } from "../../../../src/infra/errno.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import {
   bindTelegramProof,
   createTelegramApi,
   settleTelegramCleanup,
+  succeedTelegram,
   telegramGatewayOptions,
   telegramProofChannel,
   telegramRequestHandler,
@@ -24,6 +28,8 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const archive = { ...chat, id: -1002, title: "Archive forum" };
   const archiveParent = String(archive.id);
   const alias = "@archive_forum";
+  const inbox = { id: -1006, type: "supergroup", title: "QA inbox", is_direct_messages: true };
+  const inboxTarget = String(inbox.id) + ":direct-topic:42";
   const archiveTopic = `${archiveParent}:topic:77`;
   const api = createTelegramApi({
     token,
@@ -31,6 +37,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
     chat,
     topicId: 77,
     getChat(chatId) {
+      if (chatId === String(inbox.id)) {
+        return inbox;
+      }
       if (chatId === archiveParent || chatId === alias) {
         return archive;
       }
@@ -40,7 +49,70 @@ test("a Telegram topic keeps its address through operator actions and a General 
       return { ...chat, id: Number(chatId), is_forum: chatId === String(chat.id) };
     },
   });
-  await withServer(telegramRequestHandler(api.handle), async (apiRoot) =>
+  const methods: string[] = [];
+  const documents: Array<{ chatId: string; threadId: string; content: string }> = [];
+  const handle = telegramRequestHandler(async (req, res) => {
+    const method = req.url?.split("/").at(-1) ?? "";
+    if (method !== "getUpdates") {
+      methods.push(method);
+    }
+    if (req.url === "/bot" + token + "/sendPoll") {
+      const body = JSON.parse((await readRequest(req)).toString("utf8")) as Record<string, unknown>;
+      api.calls.push({ method, body });
+      succeedTelegram(res, {
+        message_id: 21_000,
+        date: 1_754_000_000,
+        chat: archive,
+        message_thread_id: body.message_thread_id,
+        is_topic_message: true,
+        poll: {
+          id: "archive-poll",
+          question: "Ship?",
+          type: "regular",
+          options: ["Yes", "No"].map((text) => ({ text, voter_count: 0 })),
+          total_voter_count: 0,
+          is_closed: false,
+          is_anonymous: true,
+          allows_multiple_answers: false,
+          allows_revoting: true,
+          members_only: false,
+        },
+      });
+      return;
+    }
+    if (req.url !== "/bot" + token + "/sendDocument") {
+      return api.handle(req, res);
+    }
+    const form = await new Response(new Uint8Array(await readRequest(req)), {
+      headers: { "content-type": String(req.headers["content-type"]) },
+    }).formData();
+    const reference = form.get("document");
+    const file =
+      typeof reference === "string" && reference.startsWith("attach://")
+        ? form.get(reference.slice("attach://".length))
+        : undefined;
+    const [chatId, ...otherChats] = form.getAll("chat_id");
+    const [threadId, ...otherThreads] = form.getAll("message_thread_id");
+    if (
+      !(file instanceof File) ||
+      typeof chatId !== "string" ||
+      typeof threadId !== "string" ||
+      otherChats.length ||
+      otherThreads.length
+    ) {
+      throw new Error("Expected one multipart document with a single chat and thread");
+    }
+    documents.push({ chatId, threadId, content: await file.text() });
+    succeedTelegram(res, {
+      message_id: 20_000 + documents.length,
+      date: 1_754_000_000,
+      chat: archive,
+      message_thread_id: 77,
+      is_topic_message: true,
+      document: { file_id: "qa-file", file_unique_id: "qa-file", file_name: file.name },
+    });
+  });
+  await withServer(handle, async (apiRoot) =>
     withTempDir("openclaw-telegram-forum-", async (workspace) => {
       const mock = await startQaMockOpenAiServer();
       const owner = createQaGatewayChild();
@@ -58,7 +130,12 @@ test("a Telegram topic keeps its address through operator actions and a General 
             telegram: telegramProofChannel(apiRoot, token, {
               commands: { native: false },
               actions: { manageForumTopics: true, deleteForumTopic: true },
-              groups: { "-1001": {}, [archiveParent]: {}, "-1005": { enabled: false } },
+              groups: {
+                "-1001": {},
+                [archiveParent]: {},
+                [inbox.id]: {},
+                "-1005": { enabled: false },
+              },
             }),
             mutateConfig: (cfg) => {
               bindTelegramProof(cfg);
@@ -175,7 +252,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
         }
 
         const topic = { to: `${to}:topic:77` };
-        await act("topic-edit", { to, threadId: 77, name: "Deploys" });
+        await act("topic-edit", { target: to, threadId: 77, name: "Deploys" });
         await act("send", { ...topic, message: "Ready" });
         const send = (target: string, threadId: string, message: string, sessionKey?: string) =>
           gateway.call("send", {
@@ -214,6 +291,8 @@ test("a Telegram topic keeps its address through operator actions and a General 
           }),
         );
         expect(await savedTopic()).toBe(sessionKey);
+        await send(alias, "77", "Bare alias", sessionKey);
+        expect(await savedTopic()).toBe(sessionKey);
         const { runId } = (await gateway.call("agent", {
           sessionKey,
           deliver: true,
@@ -235,9 +314,37 @@ test("a Telegram topic keeps its address through operator actions and a General 
           )
           .toEqual([
             ["Alias", archiveParent, 77],
+            ["Bare alias", archiveParent, 77],
             ["FORUM-REPLY", archiveParent, 77],
           ]);
         expect(await savedTopic()).toBe(sessionKey);
+        const inboxStart = api.calls.length;
+        await send(inboxTarget, "77", "Inbox");
+        await act("send", { to: inboxTarget, messageThreadId: 77, message: "Native inbox" });
+        await expect(
+          gateway.call("poll", {
+            channel: "telegram",
+            accountId: "proof",
+            to: inboxTarget,
+            threadId: "77",
+            question: "Ship?",
+            options: ["Yes", "No"],
+            idempotencyKey: "inbox-poll",
+          }),
+        ).rejects.toThrow(/polls are not supported in channel Direct Messages/);
+        const inboxWrites = api.calls
+          .slice(inboxStart)
+          .filter(({ method }) => method === "sendMessage" || method === "sendPoll");
+        expect(inboxWrites).toMatchObject(
+          ["Inbox", "Native inbox"].map((text) => ({
+            method: "sendMessage",
+            body: { text, direct_messages_topic_id: 42 },
+          })),
+        );
+        for (const { body } of inboxWrites) {
+          expect(String(body.chat_id)).toBe(String(inbox.id));
+          expect(body).not.toHaveProperty("message_thread_id");
+        }
         await act("thread-close", topic);
         expect(await list()).toMatchObject({
           conversations: [{ target: "-1001:topic:77", label: "Deploys", thread: { closed: true } }],
@@ -339,12 +446,87 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["sendMessage", archiveParent, 77],
           ["sendMessage", archiveParent, 77],
           ["sendMessage", archiveParent, 77],
+          ["sendMessage", archiveParent, 77],
+          ["sendMessage", String(inbox.id), undefined],
+          ["sendMessage", String(inbox.id), undefined],
           ["closeForumTopic", to, 77],
           ["reopenForumTopic", to, 77],
           ["hideGeneralForumTopic", to, undefined],
           ["unhideGeneralForumTopic", to, undefined],
           ["deleteForumTopic", to, 77],
         ]);
+        const upload = (method: "send" | "message.action", threadId: string) => {
+          const params = {
+            to: alias,
+            threadId,
+            buffer: Buffer.from("Build report").toString("base64"),
+            filename: "build.txt",
+            contentType: "text/plain",
+            forceDocument: true,
+          };
+          return method === "send"
+            ? gateway.call("send", {
+                channel: "telegram",
+                accountId: "proof",
+                agentId: "qa",
+                ...params,
+                idempotencyKey: "document-" + threadId,
+              })
+            : act("send", params);
+        };
+        const files = () =>
+          fs
+            .readdir(path.join(gateway.tempRoot, "state", "media", "outbound"))
+            .catch(ignoreMissingPath);
+        const before = (await files()) ?? [];
+        for (const method of ["send", "message.action"] as const) {
+          const startMethod = methods.length;
+          await expect(upload(method, to + ":topic:77")).rejects.toMatchObject({
+            cause: { message: expect.stringContaining("belongs to another chat") },
+          });
+          expect(methods.slice(startMethod)).toEqual(["getChat"]);
+          expect((await files()) ?? []).toEqual(before);
+        }
+        for (const method of ["send", "message.action"] as const) {
+          const startMethod = methods.length;
+          await upload(method, archiveTopic);
+          expect(methods.slice(startMethod)).toEqual(["getChat", "sendDocument"]);
+        }
+        const delivered = { chatId: archiveParent, threadId: "77", content: "Build report" };
+        expect(documents).toEqual([delivered, delivered]);
+
+        const pollStart = api.calls.length;
+        const poll = { to: archiveParent, question: "Ship?", answers: ["Yes", "No"] };
+        const invalid = { cause: { gatewayCode: "INVALID_REQUEST" } };
+        await expect(send(archiveParent, "7.7e1", "Invalid transport")).rejects.toMatchObject(
+          invalid,
+        );
+        await expect(
+          gateway.call("poll", {
+            channel: "telegram",
+            accountId: "proof",
+            to: archiveParent,
+            threadId: "77.0",
+            question: poll.question,
+            options: poll.answers,
+            idempotencyKey: "invalid-poll",
+          }),
+        ).rejects.toMatchObject(invalid);
+        await expect(
+          act("poll", { ...poll, messageThreadId: "77.000000000000001", threadId: "78" }),
+        ).rejects.toThrow(/positive integer/);
+        const writes = () =>
+          api.calls.slice(pollStart).filter(({ method }) => method.startsWith("send"));
+        expect(writes()).toEqual([]);
+        await act("poll", { ...poll, messageThreadId: "77.0", threadId: "78" });
+        expect(
+          writes().map(({ method, body }) => [
+            method,
+            String(body.chat_id),
+            body.message_thread_id,
+            body.question,
+          ]),
+        ).toEqual([["sendPoll", archiveParent, 77, poll.question]]);
       } finally {
         await settleTelegramCleanup(
           () => stopQaGatewayFixture(owner),

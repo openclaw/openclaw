@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { normalizeMessageActionInput } from "./message-action-normalization.js";
+import {
+  normalizeDirectActionThread,
+  normalizeMessageActionInput,
+} from "./message-action-normalization.js";
 
 vi.mock("../../channels/plugins/bootstrap-registry.js", async () => ({
   getBootstrapChannelPlugin: (
@@ -125,6 +128,25 @@ describe("normalizeMessageActionInput", () => {
     expect(canonical).not.toHaveProperty("channelId");
     expect(canonical).not.toHaveProperty("channel_id");
     expect(canonical).not.toHaveProperty("thread_id");
+  });
+
+  it("selects the direct topic edit without enabling threaded sends", () => {
+    const plugin = {
+      ...forum,
+      threading: {
+        acceptsThreadId: false,
+        deliveryThreadIds: { "topic-edit": () => 88 },
+      },
+    };
+    const args = { to: "room", thread_id: 77, messageThreadId: 88 };
+    expect(normalizeDirectActionThread("topic-edit", args, plugin)).toEqual({
+      to: "room",
+      threadId: "88",
+      messageThreadId: 88,
+    });
+    expect(() => normalizeDirectActionThread("send", args, plugin)).toThrow(
+      /does not support thread delivery/,
+    );
   });
 
   it.each(["thread-create", "topic-create", "topic-edit"] as const)(

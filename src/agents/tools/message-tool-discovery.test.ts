@@ -228,8 +228,8 @@ describe("session-derived message destinations", () => {
 
 describe("message tool discovery cache stability", () => {
   it("shows threadId only for bindings that can use it and separates the cached schemas", () => {
-    const flat = { ...channel("flat", ["read", "send"]), acceptsThreadId: false };
-    const root = { ...channel("topic", ["read", "send"]), acceptsThreadId: true };
+    const flat = { ...channel("flat", ["send"]), acceptsThreadId: false };
+    const root = { ...channel("topic", ["send"]), acceptsThreadId: true };
     const fields = (channels: DiscoveryChannel[]) =>
       discover({
         cfg: {},
@@ -240,6 +240,337 @@ describe("message tool discovery cache stability", () => {
     expect(fields([flat])).not.toHaveProperty("threadId");
     expect(fields([channel("external", ["send"])])).toHaveProperty("threadId");
     expect(buildMessageToolDescription(["read"], false)).not.toContain("threadId");
+  });
+
+  it.each(["current", "bound", "scheduled"])(
+    "keeps threadId for a permitted read without threaded delivery (%s)",
+    (scope) => {
+      const current = { ...channel("whatsapp", ["send"]), acceptsThreadId: false };
+      const reader = {
+        id: "discord",
+        reconcilesUnknownSend: false,
+        acceptsThreadId: false,
+        actions: {
+          describeMessageTool: ({
+            accountId,
+          }: ChannelMessageActionDiscoveryContext): ChannelMessageToolDiscovery => ({
+            actions: accountId ? [] : ["read"],
+          }),
+        },
+      };
+      const fields = (allow: string[], enabled = true) =>
+        discover({
+          cfg: {
+            channels: { discord: { enabled } },
+            bindings: [
+              { agentId: "main", match: { channel: scope === "bound" ? reader.id : current.id } },
+            ],
+            tools: {
+              message: { actions: { allow }, crossContext: { allowAcrossProviders: false } },
+            },
+          },
+          currentChannelProvider: scope === "current" ? reader.id : current.id,
+          agentId: "main",
+          ...(scope === "scheduled" && {
+            isScheduledRun: true,
+            scheduledAccountScope: { accountId: "ops", discoverDiscordRead: true },
+          }),
+          preparedMessageToolCatalog: catalog([reader, current]),
+        });
+      const allowed = fields(["read"]);
+      expect(allowed.actions).toEqual(["read"]);
+      expect(allowed.properties).toHaveProperty("threadId");
+      expect(fields(["send"]).properties).not.toHaveProperty("threadId");
+      expect(fields(["read"], false).properties).not.toHaveProperty("threadId");
+    },
+  );
+
+  it("exposes threadId for allowed controls independently of delivery support", () => {
+    const controls = {
+      ...channel("slack", [
+        "thread-close",
+        "thread-reopen",
+        "topic-edit",
+        "topic-create",
+        "thread-list",
+        "send",
+      ]),
+      acceptsThreadId: false,
+    };
+    const other = { ...channel("whatsapp", ["send"]), acceptsThreadId: false };
+    const fields = (
+      allow: string[],
+      currentChannelProvider = controls.id,
+      allowAcrossProviders = true,
+    ) =>
+      discover({
+        cfg: {
+          bindings: [{ agentId: "main", match: { channel: controls.id } }],
+          tools: { message: { actions: { allow }, crossContext: { allowAcrossProviders } } },
+        },
+        currentChannelProvider,
+        agentId: "main",
+        preparedMessageToolCatalog: catalog([controls, other]),
+      }).properties;
+    for (const action of ["thread-close", "thread-reopen", "topic-edit"]) {
+      expect(fields([action])).toHaveProperty("threadId");
+      expect(fields([action], other.id)).toHaveProperty("threadId");
+      expect(fields([action], other.id, false)).not.toHaveProperty("threadId");
+    }
+    expect(fields(["topic-create", "thread-list", "send"])).not.toHaveProperty("threadId");
+    expect(fields(["send"], other.id)).not.toHaveProperty("threadId");
+  });
+
+  it("keeps threadId for permitted cross-channel sends without importing foreign fields", async () => {
+    const flat = { ...channel("whatsapp", ["send", "react"]), acceptsThreadId: false };
+    const slack = {
+      ...channel("slack", ["send", "poll"], { foreignField: Type.Optional(Type.String()) }),
+      acceptsThreadId: true,
+      outboundDiscovery: channel("slack", ["send"]).actions,
+    };
+    const foreign = vi.spyOn(slack.actions, "describeMessageTool");
+    const sender = vi.spyOn(slack.outboundDiscovery, "describeMessageTool");
+    const params = {
+      currentChannelProvider: flat.id,
+      agentId: "main",
+      preparedMessageToolCatalog: catalog([flat, slack]),
+    };
+    const cfg = { channels: { slack: { enabled: true } } };
+    const blocked = { message: { crossContext: { allowAcrossProviders: false } } };
+    const denied = { ...cfg, tools: blocked };
+    const discoverFields = (config: OpenClawConfig) =>
+      discover({ ...params, cfg: config }).properties;
+    expect(discoverFields({ channels: { slack: { enabled: false } } })).not.toHaveProperty(
+      "threadId",
+    );
+    expect(discoverFields(denied)).not.toHaveProperty("threadId");
+    expect(
+      discoverFields({ ...cfg, agents: { entries: { main: { tools: blocked } } } }),
+    ).not.toHaveProperty("threadId");
+    expect(
+      discoverFields({ ...cfg, tools: { message: { actions: { allow: ["react"] } } } }),
+    ).not.toHaveProperty("threadId");
+    expect(sender).not.toHaveBeenCalled();
+    const result = await resolveMessageToolDiscoveryAsync({ ...params, cfg });
+    expect(result.actions).toEqual(["react", "send"]);
+    expect(result.schema.properties).not.toHaveProperty("foreignField");
+    expect(result.schema.properties).toHaveProperty("threadId");
+    expect(
+      discoverFields({
+        ...denied,
+        agents: {
+          entries: {
+            main: { tools: { message: { crossContext: { allowAcrossProviders: true } } } },
+          },
+        },
+      }),
+    ).toHaveProperty("threadId");
+    expect(discoverFields(denied)).not.toHaveProperty("threadId");
+    expect(foreign).not.toHaveBeenCalled();
+    expect(getBootstrapChannelPluginMock).not.toHaveBeenCalled();
+    const bindings = [{ agentId: "main", match: { channel: "slack" } }];
+    expect(discoverFields({ ...denied, bindings })).not.toHaveProperty("threadId");
+    expect(discoverFields({ ...cfg, bindings })).toHaveProperty("threadId");
+    expect(discoverFields({ ...denied, bindings })).not.toHaveProperty("threadId");
+  });
+
+  it.each([
+    "poll",
+    "thread-reply",
+    "upload-file",
+    "sendAttachment",
+    "sendWithEffect",
+    "send",
+  ] as const)(
+    "allows an unbound native %s destination without requiring a text sender",
+    async (action) => {
+      const flat = { ...channel("signal", ["send"]), acceptsThreadId: false };
+      const native = {
+        ...channel("workchat", [action], { foreignField: Type.Optional(Type.String()) }),
+        acceptsThreadId: true,
+      };
+      const params = {
+        currentChannelProvider: flat.id,
+        currentAccountId: "personal",
+        preparedMessageToolCatalog: catalog([flat, native]),
+        cfg: { tools: { message: { actions: { allow: [action] } } } },
+      };
+      const result = discover(params);
+      expect(result.actions).toEqual([action]);
+      expect(result.properties).toHaveProperty("threadId");
+      expect(result.properties).not.toHaveProperty("foreignField");
+      expect((await resolveMessageToolDiscoveryAsync(params)).schema.properties).toHaveProperty(
+        "threadId",
+      );
+      for (const cfg of [
+        { ...params.cfg, channels: { workchat: { enabled: false } } },
+        {
+          tools: {
+            message: { ...params.cfg.tools.message, crossContext: { allowAcrossProviders: false } },
+          },
+        },
+      ]) {
+        expect(discover({ ...params, cfg }).properties).not.toHaveProperty("threadId");
+      }
+    },
+  );
+
+  it.each([
+    "poll",
+    "thread-reply",
+    "upload-file",
+    "sendAttachment",
+    "sendWithEffect",
+    "sticker",
+  ] as const)(
+    "does not infer threaded %s from an unbound sender that only supports text",
+    (action) => {
+      const current = { ...channel("signal", ["send"]), acceptsThreadId: false };
+      const sender = {
+        ...channel("workchat", ["send"]),
+        acceptsThreadId: true,
+        outboundDiscovery: channel("workchat", ["send"]).actions,
+      };
+      const result = discover({
+        currentChannelProvider: current.id,
+        preparedMessageToolCatalog: catalog([current, sender]),
+        cfg: { tools: { message: { actions: { allow: [action] } } } },
+      });
+      expect(result.actions).toEqual([action]);
+      expect(result.properties).not.toHaveProperty("threadId");
+    },
+  );
+
+  it("discovers an unbound poll through the active plugin registry", () => {
+    const current = {
+      ...createChannelTestPluginBase({
+        id: "signal",
+        capabilities: { chatTypes: ["direct"], threads: false },
+      }),
+      actions: channel("signal", ["send"]).actions,
+    };
+    const native = {
+      ...createChannelTestPluginBase({
+        id: "workchat",
+        capabilities: { chatTypes: ["group"], threads: true },
+      }),
+      actions: channel("workchat", ["poll"]).actions,
+    };
+    const registry = createTestRegistry(
+      [current, native].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
+    );
+    setActivePluginRegistry(registry);
+    const unprepared = vi
+      .spyOn(preparedCatalogModule, "getPreparedMessageToolCatalog")
+      .mockReturnValue(undefined);
+    try {
+      expect(
+        discover({
+          currentChannelProvider: current.id,
+          cfg: { tools: { message: { actions: { allow: ["poll"] } } } },
+        }).properties,
+      ).toHaveProperty("threadId");
+    } finally {
+      unprepared.mockRestore();
+      resetPluginRuntimeStateForTest();
+    }
+  });
+
+  it("keeps threadId only for permitted cross-channel sticker destinations", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.js",
+    });
+    const signal = {
+      ...createChannelTestPluginBase({
+        id: "signal",
+        capabilities: { chatTypes: ["direct"], threads: false },
+      }),
+      actions: channel("signal", ["send", "react"]).actions,
+    };
+    const registry = createTestRegistry(
+      [signal, telegramPlugin].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
+    );
+    const preparedMessageToolCatalog = expectDefined(
+      settlePreparedMessageToolCatalog(registry),
+      "prepared channels",
+    );
+    const account = {
+      botToken: "test-telegram-token",
+      actions: { sticker: true, sendMessage: false },
+    };
+    const telegram = {
+      accounts: {
+        work: account,
+        off: { ...account, botToken: "test-disabled-bot", enabled: false },
+      },
+    };
+    const message = { actions: { allow: ["sticker"] } };
+    const params = {
+      currentChannelProvider: signal.id,
+      currentAccountId: "personal",
+      preparedMessageToolCatalog,
+      cfg: { channels: { telegram }, tools: { message } },
+    };
+    const result = discover(params);
+    expect(result.actions).toEqual(["sticker"]);
+    expect(result.properties).toHaveProperty("threadId");
+    expect(result.properties).not.toHaveProperty("iconColor");
+    expect((await resolveMessageToolDiscoveryAsync(params)).schema.properties).toHaveProperty(
+      "threadId",
+    );
+    const fields = (overrides: Partial<MessageToolDiscoveryParams>) =>
+      discover({ ...params, ...overrides }).properties;
+    expect(
+      fields({ scheduledAccountScope: { channels: ["telegram"], accountId: "off" } }),
+    ).not.toHaveProperty("threadId");
+    expect(
+      fields({ scheduledAccountScope: { channels: ["telegram"], accountId: "work" } }),
+    ).toHaveProperty("threadId");
+    const excluded: OpenClawConfig[] = [
+      {
+        ...params.cfg,
+        channels: {
+          telegram: { accounts: { work: account, off: { ...account, enabled: false } } },
+        },
+      },
+      { ...params.cfg, channels: { telegram: { ...telegram, enabled: false } } },
+      {
+        ...params.cfg,
+        channels: { telegram: { accounts: { work: { ...account, actions: { sticker: false } } } } },
+      },
+      {
+        ...params.cfg,
+        tools: { message: { ...message, crossContext: { allowAcrossProviders: false } } },
+      },
+      { ...params.cfg, tools: { message: { actions: { allow: ["sticker-search"] } } } },
+    ];
+    for (const cfg of excluded) {
+      expect(fields({ cfg })).not.toHaveProperty("threadId");
+    }
+    const other = {
+      ...channel("slack", ["send", "sticker"]),
+      acceptsThreadId: true,
+      outboundDiscovery: channel("slack", ["send"]).actions,
+    };
+    expect(
+      fields({
+        preparedMessageToolCatalog: catalog([
+          expectDefined(preparedMessageToolCatalog.getChannel(signal.id), "signal"),
+          other,
+        ]),
+      }),
+    ).not.toHaveProperty("threadId");
+    setActivePluginRegistry(registry);
+    const unprepared = vi
+      .spyOn(preparedCatalogModule, "getPreparedMessageToolCatalog")
+      .mockReturnValue(undefined);
+    try {
+      expect(fields({ preparedMessageToolCatalog: undefined })).toHaveProperty("threadId");
+    } finally {
+      unprepared.mockRestore();
+      resetPluginRuntimeStateForTest();
+    }
   });
 
   it("keeps the Zalo Personal reaction recipient without enabling threaded delivery", async () => {
@@ -524,6 +855,44 @@ describe("scheduled account discovery", () => {
       ).toBe(true);
     },
   );
+});
+
+it("checks the configured threaded sender of an unbound loaded plugin", () => {
+  let configured = true;
+  const flat = {
+    ...createChannelTestPluginBase({
+      id: "flat",
+      capabilities: { chatTypes: ["direct"], threads: false },
+    }),
+    actions: channel("flat", ["send"]).actions,
+  };
+  const topic = {
+    ...createChannelTestPluginBase({
+      id: "topic",
+      capabilities: { chatTypes: ["group"], threads: true },
+      config: { isConfigured: () => configured },
+    }),
+    message: {
+      send: { text: async () => ({ receipt: { platformMessageIds: [], parts: [], sentAt: 1 } }) },
+    },
+  };
+  setActivePluginRegistry(
+    createTestRegistry(
+      [flat, topic].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
+    ),
+  );
+  const unprepared = vi
+    .spyOn(preparedCatalogModule, "getPreparedMessageToolCatalog")
+    .mockReturnValue(undefined);
+  try {
+    const fields = () => discover({ cfg: {}, currentChannelProvider: "flat" }).properties;
+    expect(fields()).toHaveProperty("threadId");
+    configured = false;
+    expect(fields()).not.toHaveProperty("threadId");
+  } finally {
+    unprepared.mockRestore();
+    resetPluginRuntimeStateForTest();
+  }
 });
 
 it("uses modern raw-plugin fallback and current configuration facts", () => {

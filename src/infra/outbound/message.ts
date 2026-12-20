@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
@@ -151,6 +152,7 @@ export type MessageSendResult = {
   sentBeforeError?: boolean;
   payloadOutcomes?: SerializedDurableMessagePayloadOutcome[];
   dryRun?: boolean;
+  warning?: string;
 };
 
 type MessagePollParams = Pick<
@@ -192,6 +194,7 @@ export type MessagePollResult = {
   via: "direct" | "gateway";
   result?: Pick<OutboundDeliveryResult, "messageId" | "target" | "toJid" | "pollId" | "receipt">;
   dryRun?: boolean;
+  warning?: string;
 };
 
 function normalizeMessagePollDeliveryResult(
@@ -283,6 +286,14 @@ async function resolveDirectMessageTarget(
   return target;
 }
 
+function normalizeStandaloneThread<T extends MessageSendParams | MessagePollParams>(params: T): T {
+  if (typeof params.threadId !== "string" || params.preparedThread) {
+    return params;
+  }
+  const threadId = normalizeOptionalString(params.threadId);
+  return threadId === params.threadId ? params : { ...params, threadId };
+}
+
 async function resolveSendChannel(
   action: "send" | "poll",
   params: MessageSendParams | MessagePollParams,
@@ -307,27 +318,35 @@ async function resolveSendChannel(
     ? { channel: plugin.id, plugin }
     : await resolveMessageChannelSelection({ cfg, channel: params.channel });
   assertDeliveryThreadId(selected.plugin, params.threadId);
+  let warning: string | undefined;
   if (
     params.dryRun &&
     params.threadId != null &&
-    selected.plugin.threading?.deliveryThreadIds?.[action]
+    (selected.plugin.threading?.deliveryThreadIds?.[action] ||
+      selected.plugin.threading?.getThreadPreviewWarning)
   ) {
     const target = await resolveDirectMessageTarget(params, cfg, selected.channel, selected.plugin);
-    resolveTransportThreadId(
+    const threadId = resolveTransportThreadId(
       selected.plugin,
       action,
       target.to,
       params.threadId,
       params.preparedThread,
     );
+    if (threadId != null) {
+      warning = normalizeOptionalString(
+        selected.plugin.threading.getThreadPreviewWarning?.({ to: target.to, threadId }),
+      )?.slice(0, 768);
+    }
   }
-  return selected;
+  return { ...selected, preview: warning ? { warning } : undefined };
 }
 
-export async function sendMessage(params: MessageSendParams): Promise<MessageSendResult> {
+export async function sendMessage(input: MessageSendParams): Promise<MessageSendResult> {
+  const params = normalizeStandaloneThread(input);
   const cfg = await resolveMessageConfig(params.cfg);
   const reply = normalizeOutboundReplyFacts({ reply: params.reply, replyToId: params.replyToId });
-  const { channel, plugin } = await resolveSendChannel("send", params, cfg);
+  const { channel, plugin, preview } = await resolveSendChannel("send", params, cfg);
   const deliveryMode = plugin.outbound?.deliveryMode ?? "direct";
   const mediaSources = [params.mediaUrl, ...(params.mediaUrls ?? [])].filter(
     (source): source is string => Boolean(source),
@@ -362,7 +381,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
   };
 
   if (params.dryRun) {
-    return { ...baseResult, dryRun: true };
+    return { ...baseResult, dryRun: true, ...preview };
   }
 
   if (deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true) {
@@ -527,7 +546,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       replyToId: reply?.replyToId,
       threadId:
         params.threadId != null
-          ? String(params.preparedThread?.requestedThreadId ?? params.threadId)
+          ? String(params.preparedThread?.scopedThreadId ?? params.threadId)
           : undefined,
       forceDocument: params.forceDocument,
       silent: params.silent,
@@ -557,9 +576,10 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
   );
 }
 
-export async function sendPoll(params: MessagePollParams): Promise<MessagePollResult> {
+export async function sendPoll(input: MessagePollParams): Promise<MessagePollResult> {
+  const params = normalizeStandaloneThread(input);
   const cfg = await resolveMessageConfig(params.cfg);
-  const { channel, plugin } = await resolveSendChannel("poll", params, cfg);
+  const { channel, plugin, preview } = await resolveSendChannel("poll", params, cfg);
 
   const outbound = plugin.outbound;
   if (!outbound?.sendPoll) {
@@ -571,7 +591,7 @@ export async function sendPoll(params: MessagePollParams): Promise<MessagePollRe
     outbound.pollMaxOptions ? { maxOptions: outbound.pollMaxOptions } : undefined,
   );
   const buildResult = (
-    delivery: Pick<MessagePollResult, "result" | "dryRun">,
+    delivery: Pick<MessagePollResult, "result" | "dryRun" | "warning">,
   ): MessagePollResult => ({
     channel,
     to: params.to,
@@ -585,7 +605,7 @@ export async function sendPoll(params: MessagePollParams): Promise<MessagePollRe
   });
 
   if (params.dryRun) {
-    return buildResult({ dryRun: true });
+    return buildResult({ dryRun: true, ...preview });
   }
 
   if (typeof params.durationSeconds === "number" && outbound.supportsPollDurationSeconds !== true) {
@@ -632,10 +652,7 @@ export async function sendPoll(params: MessagePollParams): Promise<MessagePollRe
     params: {
       ...normalized,
       to: params.to,
-      threadId:
-        params.preparedThread?.requestedThreadId != null
-          ? String(params.preparedThread.requestedThreadId)
-          : params.threadId,
+      threadId: params.preparedThread?.scopedThreadId ?? params.threadId,
       silent: params.silent,
       isAnonymous: params.isAnonymous,
       channel,

@@ -577,6 +577,7 @@ export async function runMessageAction(
   return await withChannelReadAuthority(
     route.assertReadAuthorityCurrent,
     async () => {
+      let runInThread: Awaited<ReturnType<typeof hydrateAttachmentParamsForAction>>;
       const context = await withMessageTargetPreparation(
         route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
         async (): Promise<ResolvedActionContext> => {
@@ -662,6 +663,19 @@ export async function runMessageAction(
                   ? "defer-account"
                   : "check-account"
                 : undefined,
+              assertClientUploadAllowed:
+                route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
+              threadUpload:
+                action === "send" &&
+                typeof params.to === "string" &&
+                typeof params.threadId === "string"
+                  ? {
+                      prepare: channelPlugin.threading?.prepareThreadUpload,
+                      to: params.to,
+                      threadId: params.threadId,
+                      signal: input.abortSignal,
+                    }
+                  : undefined,
               mediaPolicy,
               extraParamKeys: extraActionMediaSourceParamKeys,
             });
@@ -692,7 +706,7 @@ export async function runMessageAction(
           }
 
           if (stagesBuffer) {
-            await hydrateActionAttachmentParams();
+            runInThread = await hydrateActionAttachmentParams();
           }
 
           return {
@@ -718,7 +732,7 @@ export async function runMessageAction(
                 ? {
                     to: resolvedTarget?.to ?? params.to,
                     threadId: params.threadId,
-                    requestedThreadId: route.requestedThreadId,
+                    scopedThreadId: route.scopedThreadId,
                   }
                 : undefined,
             abortSignal: input.abortSignal,
@@ -740,7 +754,8 @@ export async function runMessageAction(
         }
       }
       if (action === "send") {
-        return executeMessageSend(context, route.gatewaySelectsAccount);
+        const deliver = () => executeMessageSend(context, route.gatewaySelectsAccount);
+        return runInThread ? runInThread(deliver) : deliver();
       }
       if (action === "poll") {
         return executeMessagePoll(context);

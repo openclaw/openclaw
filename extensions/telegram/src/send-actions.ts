@@ -1,4 +1,3 @@
-import { AbortController as TelegramAbortController } from "abort-controller";
 import type { ReactionType, ReactionTypeEmoji } from "grammy/types";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -8,6 +7,7 @@ import {
   isTelegramMessageAlreadyDeletedError,
   isTelegramMessageDeleteNoopError,
   withTelegramApiContext,
+  withTelegramApiSignal,
   type TelegramApi,
 } from "./send-context.js";
 import type {
@@ -23,9 +23,10 @@ import {
 import { parseTelegramTarget } from "./targets.js";
 import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
-type TelegramReactionOpts = Omit<TelegramMessageActionOpts, "notify"> & {
-  remove?: boolean;
-};
+type TelegramReactionOpts = Omit<TelegramMessageActionOpts, "notify"> &
+  Pick<TelegramSendOpts, "onPlatformSendDispatch"> & {
+    remove?: boolean;
+  };
 
 type TelegramTypingOpts = Omit<TelegramApiCallOpts, "gatewayClientScopes"> &
   Pick<
@@ -65,23 +66,13 @@ export async function sendTypingTelegram(
     chatType: target.chatType,
   });
   const threadSpec = targetThread ?? optionThread;
-  const apiAbort = opts.signal ? new TelegramAbortController() : undefined;
-  const abort = () => apiAbort?.abort();
-  if (opts.signal?.aborted) {
-    abort();
-  } else {
-    opts.signal?.addEventListener("abort", abort, { once: true });
-  }
-  try {
-    return await withTelegramMessageAction(
+  return withTelegramApiSignal(opts.signal, (...signalArgs) =>
+    withTelegramMessageAction(
       to,
       undefined,
       opts,
       async ({ api, chatId, request }): Promise<{ ok: true }> => {
         const threadParams = buildTypingThreadParams(threadSpec?.id);
-        const signalArgs: [Parameters<TelegramApi["sendChatAction"]>[3]?] = apiAbort
-          ? [apiAbort.signal]
-          : [];
         await request(
           () =>
             api.sendChatAction(
@@ -96,10 +87,8 @@ export async function sendTypingTelegram(
       },
       isRecoverableTelegramNetworkError,
       "internal",
-    );
-  } finally {
-    opts.signal?.removeEventListener("abort", abort);
-  }
+    ),
+  );
 }
 
 export async function reactMessageTelegram(
@@ -126,8 +115,13 @@ export async function reactMessageTelegram(
       if (typeof api.setMessageReaction !== "function") {
         throw new Error("Telegram reactions are unavailable in this bot API.");
       }
+      await opts.onPlatformSendDispatch?.();
       try {
-        await request(() => api.setMessageReaction(chatId, messageId, reactions), "reaction");
+        await request(() => {
+          opts.signal?.throwIfAborted();
+          opts.assertPlatformSendAuthorized?.();
+          return api.setMessageReaction(chatId, messageId, reactions);
+        }, "reaction");
       } catch (err: unknown) {
         const msg = formatErrorMessage(err);
         if (/REACTION_INVALID/i.test(msg)) {

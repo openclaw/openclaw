@@ -18,13 +18,17 @@ export function resolveActionThreadTarget(
   action: ChannelMessageActionName,
   threading?: ChannelThreadingAdapter,
 ) {
-  return (
+  const mode =
     resolveChannelMessageActionFacts(action)?.threadTarget ??
     (threading?.deliveryThreadIds?.[action] ||
     (action === "sticker" && threading?.isThreadAddressedByTarget)
       ? "delivery"
-      : undefined)
-  );
+      : undefined);
+  const delivery = mode === "delivery";
+  // An edit can select the current topic before account binding without
+  // requiring support for content delivery into that topic.
+  const inherit = delivery || mode === "contextual";
+  return { mode, delivery, inherit, select: inherit || mode === "explicit" };
 }
 
 export function readActionDestinationFields(
