@@ -218,13 +218,17 @@ export function installEmbeddedAttemptStreamGuards(
     toolCallIdMode: transcriptPolicy.toolCallIdMode,
     isOpenAIResponsesApi,
   };
+  const replayToolCallIdMode = shouldApplyReplayToolCallIdSanitizer(
+    replayToolCallIdSanitizerDecision,
+  )
+    ? replayToolCallIdSanitizerDecision.toolCallIdMode
+    : undefined;
   let normalizeToolCallIds: Parameters<typeof wrapStreamFnWithMessageTransform>[1] | undefined;
-  if (shouldApplyReplayToolCallIdSanitizer(replayToolCallIdSanitizerDecision)) {
-    const mode = replayToolCallIdSanitizerDecision.toolCallIdMode;
+  if (replayToolCallIdMode) {
     normalizeToolCallIds = (messages, model) =>
       sanitizeReplayToolCallIdsForStream({
         messages,
-        mode,
+        mode: replayToolCallIdMode,
         allowedToolNames: replayAllowedToolNames,
         preserveNativeAnthropicToolUseIds: transcriptPolicy.preserveNativeAnthropicToolUseIds,
         duplicateToolCallIdStyle: transcriptPolicy.duplicateToolCallIdStyle,
@@ -280,7 +284,12 @@ export function installEmbeddedAttemptStreamGuards(
     },
     toolCallGuard,
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, toolCallGuard);
+  installStreamWrapper(
+    wrapStreamFnTrimToolCallNames,
+    liveAllowedToolNames,
+    toolCallGuard,
+    replayToolCallIdMode,
+  );
 
   if (
     shouldRepairMalformedToolCallArguments({
