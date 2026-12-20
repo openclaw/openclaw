@@ -494,11 +494,23 @@ export function migrateGoogleAdaptiveConfig(params: {
 
     if (isAdaptiveValue(entry.thinkingDefault)) {
       if (defaultsAdaptive) {
-        const hasRemovedRef = effectiveRefs.some((rawRef) =>
+        const allKnownKeys = new Set<string>([
+          ...Object.keys(currentDefaultModels ?? {}),
+          ...Object.keys(currentEntryModels ?? {}),
+        ]);
+        const rawAllow = asObjectRecord(entry.modelPolicy)?.allow;
+        const allowedRefs = Array.isArray(rawAllow)
+          ? rawAllow.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
+        const collapseCandidates = [...effectiveRefs, ...allKnownKeys, ...allowedRefs];
+        const hasRemovedRef = collapseCandidates.some((rawRef) =>
           Boolean(
             resolveReplacementForRef({
               rawRef,
               aliases,
+              configuredPins: entryConfiguredPins,
               agentId: effectiveAgentId,
               resolveRoute,
             }),
@@ -506,22 +518,11 @@ export function migrateGoogleAdaptiveConfig(params: {
         );
         if (hasRemovedRef) {
           const nextEntryModels: Record<string, unknown> = { ...currentEntryModels };
-          const allKnownKeys = new Set<string>([
-            ...Object.keys(currentDefaultModels ?? {}),
-            ...Object.keys(currentEntryModels ?? {}),
-          ]);
           for (const key of allKnownKeys) {
             const existingAgentEntry = asObjectRecord(nextEntryModels[key]);
             const existingAgentParams = asObjectRecord(existingAgentEntry?.params);
             const existingDefaultEntry = asObjectRecord(currentDefaultModels?.[key]);
             const existingDefaultParams = asObjectRecord(existingDefaultEntry?.params);
-            const priorModelThinking =
-              existingAgentParams?.thinking !== undefined
-                ? existingAgentParams.thinking
-                : existingDefaultParams?.thinking;
-            if (priorModelThinking === undefined) {
-              continue;
-            }
             const resolved = resolveReplacementForRef({
               rawRef: key,
               aliases,
@@ -529,10 +530,36 @@ export function migrateGoogleAdaptiveConfig(params: {
               agentId: effectiveAgentId,
               resolveRoute,
             });
-            const targetThinking = resolved ? resolved.level : "adaptive";
+            if (resolved) {
+              if (
+                existingAgentParams?.thinking === resolved.level ||
+                (existingAgentParams?.thinking === undefined &&
+                  existingDefaultParams?.thinking === resolved.level)
+              ) {
+                continue;
+              }
+              nextEntryModels[key] = {
+                ...existingAgentEntry,
+                params: {
+                  ...existingAgentParams,
+                  thinking: resolved.level,
+                },
+              };
+              changes.push(
+                `Pinned ${scopePrefix}.models.${key}.params.thinking to "${resolved.level}" to preserve prior effective agent thinkingDefault="adaptive" precedence.`,
+              );
+              continue;
+            }
+            const priorModelThinking =
+              existingAgentParams?.thinking !== undefined
+                ? existingAgentParams.thinking
+                : existingDefaultParams?.thinking;
+            if (priorModelThinking === undefined) {
+              continue;
+            }
             if (
-              existingAgentParams?.thinking === targetThinking ||
-              (targetThinking === "adaptive" && isAdaptiveValue(priorModelThinking))
+              existingAgentParams?.thinking === "adaptive" ||
+              isAdaptiveValue(priorModelThinking)
             ) {
               continue;
             }
@@ -540,11 +567,11 @@ export function migrateGoogleAdaptiveConfig(params: {
               ...existingAgentEntry,
               params: {
                 ...existingAgentParams,
-                thinking: targetThinking,
+                thinking: "adaptive",
               },
             };
             changes.push(
-              `Pinned ${scopePrefix}.models.${key}.params.thinking to "${targetThinking}" to preserve prior effective agent thinkingDefault="adaptive" precedence.`,
+              `Pinned ${scopePrefix}.models.${key}.params.thinking to "adaptive" to preserve prior effective agent thinkingDefault="adaptive" precedence.`,
             );
           }
           delete nextEntry.thinkingDefault;
@@ -552,9 +579,10 @@ export function migrateGoogleAdaptiveConfig(params: {
             `Replaced ${scopePrefix}.thinkingDefault="adaptive" with per-model pins so unaffected models preserve prior effective "adaptive" behavior.`,
           );
           const pinned = pinRemovedGoogleRefsInModelsMap({
-            rawRefs: effectiveRefs,
+            rawRefs: [...effectiveRefs, ...allowedRefs],
             targetModels: nextEntryModels,
             aliases,
+            configuredPins: entryConfiguredPins,
             scopeLabel: `${scopePrefix}.models`,
             reason:
               'to preserve prior "adaptive" behavior without affecting other models in this agent',
@@ -562,7 +590,10 @@ export function migrateGoogleAdaptiveConfig(params: {
             resolveRoute,
             changes,
           });
-          nextEntry.models = pinned ?? nextEntryModels;
+          const finalEntryModels = pinned ?? nextEntryModels;
+          if (Object.keys(finalEntryModels).length > 0 || entry.models !== undefined) {
+            nextEntry.models = finalEntryModels;
+          }
           changed = true;
         }
       } else {

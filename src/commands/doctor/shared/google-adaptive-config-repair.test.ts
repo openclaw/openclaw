@@ -185,14 +185,40 @@ describe("google adaptive config migration", () => {
       result.config.agents?.defaults?.models?.["google-vertex/gemini-4-neon"]?.params?.thinking,
     ).toBe("high");
     expect(result.config.agents?.entries?.inheritedFixedLow?.models).toBeUndefined();
-    expect(result.config.agents?.entries?.claude?.thinkingDefault).toBe("adaptive");
-    expect(result.config.agents?.entries?.flash25?.thinkingDefault).toBe("adaptive");
+    expect(result.config.agents?.entries?.claude?.thinkingDefault).toBeUndefined();
+    expect(
+      result.config.agents?.entries?.claude?.models?.["google/gemini-4-carbon"]?.params?.thinking,
+    ).toBe("high");
+    expect(result.config.agents?.entries?.flash25?.thinkingDefault).toBeUndefined();
     expect(result.config.agents?.entries?.lite?.thinkingDefault).toBeUndefined();
     expect(
       result.config.agents?.entries?.lite?.models?.["google-vertex/gemini-3.5-flash-lite"]?.params
         ?.thinking,
     ).toBe("minimal");
     expect((await repairGoogleAdaptiveConfig(result.config, { env })).changes).toEqual([]);
+
+    const cfgWithOnlyNonRemovedModels: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/claude-opus-4-7" },
+          thinkingDefault: "adaptive",
+        },
+        entries: {
+          claude: {
+            model: "anthropic/claude-opus-4-7",
+            thinkingDefault: "adaptive",
+          },
+          flash25: {
+            model: "google/gemini-2.5-flash",
+            thinkingDefault: "adaptive",
+          },
+        },
+      },
+    };
+    const untouchedResult = await repairGoogleAdaptiveConfig(cfgWithOnlyNonRemovedModels, { env });
+    expect(untouchedResult.changes).toEqual([]);
+    expect(untouchedResult.config.agents?.entries?.claude?.thinkingDefault).toBe("adaptive");
+    expect(untouchedResult.config.agents?.entries?.flash25?.thinkingDefault).toBe("adaptive");
 
     const cfgWithoutGlobalAdaptive: OpenClawConfig = {
       agents: {

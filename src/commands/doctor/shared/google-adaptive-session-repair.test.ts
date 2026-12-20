@@ -454,7 +454,31 @@ describe("google adaptive session and persisted config migration", () => {
         agentId: "lite",
       }),
     ).toBe("adaptive");
-    expect(after.config.agents?.entries?.claude?.thinkingDefault).toBe("adaptive");
+    expect(after.config.agents?.entries?.claude?.thinkingDefault).toBeUndefined();
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "anthropic",
+        model: "claude-opus-4-7",
+        agentId: "claude",
+      }),
+    ).toBe("adaptive");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google",
+        model: "gemini-4-neon",
+        agentId: "claude",
+      }),
+    ).toBe("high");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google",
+        model: "gemini-2.5-flash",
+        agentId: "claude",
+      }),
+    ).toBe("adaptive");
     expect(
       resolveConfiguredThinkingDefaultCore({
         cfg: after.config,
