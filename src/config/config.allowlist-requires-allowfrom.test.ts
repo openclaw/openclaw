@@ -44,6 +44,23 @@ describe("WhatsApp DM policy and effective allowFrom", () => {
     },
   );
 
+  it("suggests adding a wildcard only to the named account that wants open DMs", () => {
+    const warnings = whatsAppWarnings({
+      accounts: {
+        Default: { dmPolicy: "allowlist", allowFrom: ["+15550001111"] },
+        work: { dmPolicy: "open" },
+        other: { dmPolicy: "allowlist" },
+      },
+    });
+    const work = "channels.whatsapp.accounts.work";
+    expect(warnings).toEqual([
+      {
+        path: `${work}.allowFrom`,
+        message: expect.stringContaining(`Add "*" to ${work}.allowFrom or set ${work}.dmPolicy`),
+      },
+    ]);
+  });
+
   it("checks the inherited DM policy and empty list before the channel defaults", () => {
     const warnings = whatsAppWarnings({
       allowFrom: ["+15550001111"],

@@ -136,7 +136,7 @@ export function collectChannelDmPolicyDependencyWarnings(
         const allowFromSubject = inherited
           ? `${allowFromPath} is unset and ${parentAllowFromPath}`
           : allowFromPath;
-        const accountInheritedTarget = inherited ? ` or ${parentAllowFromPath}` : "";
+        const accountInheritedTarget = inherited && !defaults ? ` or ${parentAllowFromPath}` : "";
         const canInherit =
           !defaults ||
           evaluateDmPolicyAllowFromDependency({ policy, allowFrom: defaults.allowFrom }) === null;
