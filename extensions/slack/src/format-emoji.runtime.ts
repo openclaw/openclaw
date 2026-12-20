@@ -49,9 +49,22 @@ export function createSlackEmojiNormalizer(): (text: string) => string {
         return sequence ? unicodeSequence(sequence.unified) : match;
       },
     );
-    return Array.from(
-      graphemes.segment(expanded),
-      ({ segment }) => presentations.get(segment) ?? segment,
-    ).join("");
+    return Array.from(graphemes.segment(expanded), ({ segment }) => {
+      const canonical = presentations.get(segment.replaceAll("\uFE0F", ""));
+      if (!canonical) {
+        return segment;
+      }
+      let cursor = 0;
+      for (const point of canonical) {
+        if (point === "\uFE0F" && segment[cursor] !== point) {
+          continue;
+        }
+        if (!segment.startsWith(point, cursor)) {
+          return segment;
+        }
+        cursor += point.length;
+      }
+      return cursor === segment.length ? canonical : segment;
+    }).join("");
   };
 }

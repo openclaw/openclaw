@@ -1602,6 +1602,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       phase: undefined,
     },
     {
+      name: "minimally qualified emoji",
+      authoredRoot: "Confirmed \u{1F575}\uFE0F\u200D\u2640",
+      slackRoot: "Confirmed :female-detective:",
+      phase: undefined,
+    },
+    {
       name: "commentary",
       authoredRoot: "Checking Saturday 12:30pm meeting with Alice",
       slackRoot: "Checking Saturday 12:30pm meeting with Alice",

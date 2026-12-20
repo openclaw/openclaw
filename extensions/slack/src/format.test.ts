@@ -24,6 +24,8 @@ it("normalizes retrieved links and known emoji without losing literal text", asy
     ["🤖", ":robot_face:"],
     ["👩‍💻", ":female-technologist:"],
     ["👩🏽‍💻", ":female-technologist::skin-tone-4:"],
+    ["\u{1F575}\uFE0F\u200D\u2640", ":female-detective:"],
+    ["\u{1F575}\u200D\u2640\uFE0F", ":female-detective:"],
   ]) {
     expect(normalize(`Confirmed ${shortcode}`)).toBe(normalize(`Confirmed ${unicode}`));
   }
@@ -33,6 +35,10 @@ it("normalizes retrieved links and known emoji without losing literal text", asy
   expect(normalize(":point_up:")).toBe(normalize("☝"));
   expect(normalize(":point_up:")).toBe(normalize("☝️"));
   expect(normalize("A\uFE0F")).not.toBe(normalize("A"));
+  expect(normalize("\u{1F575}\u200D\uFE0F\u2640")).not.toBe(normalize(":female-detective:"));
+  expect(normalize("\u{1F575}\uFE0F\uFE0F\u200D\u2640\uFE0F")).not.toBe(
+    normalize(":female-detective:"),
+  );
   expect(normalize(":workspace_party: :constructor:")).toBe(":workspace_party: :constructor:");
   expect(normalize("`:tada:` ```:tada:``` ")).toBe("`:tada:` ```:tada:```");
   expect(normalize("`:tada:`")).not.toBe(normalize("`🎉`"));
