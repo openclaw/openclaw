@@ -289,11 +289,7 @@ describe("triageCommand", () => {
   it.each([true])("preserves manual non-TTY semantics (run=%s)", async (run) => {
     await withTriageTerminal(false, async () => {
       const invocation = triageCommand(createTriageRuntime(), { noExport: true, run });
-      if (run) {
-        await expect(invocation).rejects.toThrow("requires an interactive terminal");
-      } else {
-        await invocation;
-      }
+      await expect(invocation).rejects.toThrow("requires an interactive terminal");
     });
     expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
     expect(mocks.runUpdateRepairTurn).not.toHaveBeenCalled();
