@@ -228,7 +228,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         wrapperPath: opts.wrapper ?? installEnv[OPENCLAW_WRAPPER_ENV_KEY],
       });
   if (containerBlock) {
-    fail(containerBlock.message, containerBlock.hints, "container-wrapper-required");
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
     return;
   }
   const readForInstall = async <T extends object>(

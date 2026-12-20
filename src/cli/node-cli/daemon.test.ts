@@ -224,10 +224,10 @@ describe("runNodeDaemonInstall", () => {
       expect(mocks.service.install).not.toHaveBeenCalled();
     });
 
-    it("names the wrapper refusal in JSON output", async () => {
+    it("names the container refusal in JSON output", async () => {
       await runNodeDaemonInstall({ json: true });
 
-      expectJson({ ok: false, result: "container-wrapper-required" });
+      expectJson({ ok: false, result: "container-shares-host-manager" });
       expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
       expect(mocks.service.install).not.toHaveBeenCalled();
     });

@@ -699,12 +699,12 @@ describe("runDaemonInstall inside a distrobox container", () => {
     setHostUserRuntime("absent");
   });
 
-  it("refuses a new service before writing it and names the wrapper route", async () => {
+  it("refuses a new service before writing it and offers the foreground route", async () => {
     await runDaemonInstall({ json: true });
 
     expectFailure('OpenClaw is running inside the distrobox container "dev-box"');
-    expect(actionState.failed[0]?.hints?.[0]).toContain("/usr/bin/distrobox-enter -n dev-box --");
-    expect(actionState.failed[0]?.result).toBe("container-wrapper-required");
+    expect(actionState.failed[0]?.hints?.[0]).toContain("openclaw gateway run");
+    expect(actionState.failed[0]?.result).toBe("container-shares-host-manager");
     expectNoCalls(
       pinMigrationMock,
       readConfigFileSnapshotMock,

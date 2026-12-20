@@ -21,7 +21,7 @@ const UPGRADE: &str = "Update the installed OpenClaw CLI before selecting the bu
 const UNHEALTHY: &str = "The Gateway did not become healthy on the bundled runtime.";
 
 enum ActivationError {
-    WrapperRequired(String),
+    ContainerRefused(String),
     Failed(String),
 }
 
@@ -474,7 +474,7 @@ fn perform(
         }
     });
     result.map_err(|error| match error {
-        ActivationError::WrapperRequired(guidance) => {
+        ActivationError::ContainerRefused(guidance) => {
             format!("Bundled runtime activation failed: {guidance}")
         }
         ActivationError::Failed(error) => {
@@ -600,8 +600,8 @@ fn install(
         command.arg("--allow-unconfigured");
     }
     let output = run_output(command, "Gateway runtime installation")?;
-    if let Some(guidance) = wrapper_required(&output.stdout) {
-        return Err(ActivationError::WrapperRequired(guidance));
+    if let Some(guidance) = container_refusal(&output.stdout) {
+        return Err(ActivationError::ContainerRefused(guidance));
     }
     let output = require_success(output, "Gateway runtime installation")?;
     let result: Value = serde_json::from_slice(&output.stdout)
@@ -612,10 +612,10 @@ fn install(
     Ok(())
 }
 
-fn wrapper_required(stdout: &[u8]) -> Option<String> {
+fn container_refusal(stdout: &[u8]) -> Option<String> {
     let result: Value = serde_json::from_slice(stdout).ok()?;
     if result.get("ok").and_then(Value::as_bool) == Some(true)
-        || result.get("result").and_then(Value::as_str) != Some("container-wrapper-required")
+        || result.get("result").and_then(Value::as_str) != Some("container-shares-host-manager")
     {
         return None;
     }

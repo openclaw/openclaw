@@ -76,14 +76,12 @@ describe("resolveContainerHostServiceBlock", () => {
 
     expect(result?.message).toBe(
       'Gateway install blocked: OpenClaw is running inside the distrobox container "dev-box". ' +
-        "This container shares the host's systemd user manager, so the service would run on the host, outside the container. " +
-        "Install it with a wrapper that enters the container, or run the install on the host.",
+        "This container shares the host's systemd user manager, so the service would run on the host, outside the container.",
     );
     expect(result?.hints).toEqual([
-      "Create an executable wrapper in your home folder that enters the container with /usr/bin/distrobox-enter -n dev-box -- and runs the CLI's absolute path inside it. " +
-        "Follow the docs recipe, which hands the service's environment over on standard input so credentials stay off command lines.",
-      "Then run: openclaw gateway install --wrapper <wrapper>",
-      "See https://docs.openclaw.ai/cli/gateway/service#install-inside-distrobox-or-toolbx",
+      "Run the Gateway in the container instead: openclaw gateway run",
+      "To run it as a service, install OpenClaw on the host and install the service there.",
+      "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
     ]);
   });
 
@@ -93,20 +91,16 @@ describe("resolveContainerHostServiceBlock", () => {
     const result = await block(toolboxEnv, { service: "node" });
 
     expect(result?.message).toMatch(/^Node install blocked: .* Toolbx container "dev-box"\./u);
-    expect(result?.hints[0]).toMatch(
-      /^Create an executable wrapper in your home folder that enters the container with \/usr\/bin\/toolbox run --container dev-box and /u,
+    expect(result?.hints[0]).toBe(
+      "Run the node in the container instead, with the same options: openclaw node run",
     );
-    expect(result?.hints[0]).toMatch(
-      / Toolbx's toolbox run keeps Podman as a child process, so stopping the service may leave OpenClaw running in the container\.$/u,
-    );
-    expect(result?.hints[1]).toBe("Then run: OPENCLAW_WRAPPER=<wrapper> openclaw node install");
   });
 
-  it("keeps the active profile in the suggested install command", async () => {
+  it("keeps the active profile in the suggested run command", async () => {
     const result = await block({ ...distroboxTestEnv, OPENCLAW_PROFILE: "work" });
 
-    expect(result?.hints[1]).toBe(
-      "Then run: openclaw --profile work gateway install --wrapper <wrapper>",
+    expect(result?.hints[0]).toBe(
+      "Run the Gateway in the container instead: openclaw --profile work gateway run",
     );
   });
 

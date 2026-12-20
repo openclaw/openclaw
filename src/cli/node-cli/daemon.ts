@@ -175,7 +175,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         wrapperPath: installEnv.OPENCLAW_WRAPPER,
       });
   if (containerBlock) {
-    fail(containerBlock.message, containerBlock.hints, "container-wrapper-required");
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
     return;
   }
   let pinSnapshot;

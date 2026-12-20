@@ -348,22 +348,9 @@ OPENCLAW_WRAPPER= openclaw gateway install --force
 openclaw gateway restart
 ```
 
-### Install inside distrobox or Toolbx
+### Inside distrobox or Toolbx
 
-Inside a distrobox or Toolbx container sharing the host's systemd user manager, installs need a wrapper; `--json` refusals report `result: "container-wrapper-required"`. This wrapper passes the environment on standard input, keeping credentials off command lines:
-
-```bash
-#!/bin/sh
-settings=$(export -p) || exit 1
-exec env -i HOME="$HOME" USER="$USER" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-  /usr/bin/distrobox-enter -n mybox -- \
-  sh -ec 'settings=$(cat); eval "$settings"; test "$handoff" = complete; exec /usr/bin/openclaw "$@"' sh "$@" <<EOF
-$settings
-handoff=complete
-EOF
-```
-
-Replace `/usr/bin/openclaw` with the CLI's in-container path. For Toolbx, substitute `/usr/bin/toolbox run --container mybox` (untested); stops may leave OpenClaw running.
+In a distrobox or Toolbx container that shares the host's systemd user manager, a service installed there would run on the host, outside the container. `gateway install` and `node install` refuse it; `--json` refusals report `result: "container-shares-host-manager"`. Run `openclaw gateway run` in the container instead, or install OpenClaw on the host and install the service there.
 
 <AccordionGroup>
   <Accordion title="Command options">

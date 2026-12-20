@@ -259,22 +259,22 @@ fn fresh_setup_failure_does_not_install_or_publish_the_launcher() {
 }
 
 #[test]
-fn fresh_install_inside_a_shared_container_shows_the_wrapper_route_instead_of_a_retry() {
+fn fresh_install_inside_a_shared_container_shows_the_refusal_guidance_instead_of_a_retry() {
     let fixture = Fixture::new();
     let wrapper = fixture.canonical_launcher();
     let original = fs::read(&wrapper).unwrap();
     fixture.write_state(&fixture.absent());
-    let refusal = "Gateway install blocked: OpenClaw is running inside the distrobox container \"dev-box\". This container shares the host's systemd user manager, so the service would run on the host, outside the container. Install it with a wrapper that enters the container, or run the install on the host.";
+    let refusal = "Gateway install blocked: OpenClaw is running inside the distrobox container \"dev-box\". This container shares the host's systemd user manager, so the service would run on the host, outside the container.";
     let hints = [
-        "Create an executable wrapper in your home folder that enters the container with /usr/bin/distrobox-enter -n dev-box -- and runs the CLI's absolute path inside it. Follow the docs recipe, which hands the service's environment over on standard input so credentials stay off command lines.",
-        "Then run: openclaw gateway install --wrapper <wrapper>",
-        "See https://docs.openclaw.ai/cli/gateway/service#install-inside-distrobox-or-toolbx",
+        "Run the Gateway in the container instead: openclaw gateway run",
+        "To run it as a service, install OpenClaw on the host and install the service there.",
+        "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
     ];
     fs::write(
         fixture.0.join("install-refusal"),
         serde_json::to_vec_pretty(&serde_json::json!({
             "action": "install", "ok": false, "error": refusal, "hints": hints,
-            "result": "container-wrapper-required"
+            "result": "container-shares-host-manager"
         }))
         .unwrap(),
     )
@@ -294,7 +294,7 @@ fn fresh_install_inside_a_shared_container_shows_the_wrapper_route_instead_of_a_
 }
 
 #[test]
-fn install_refusals_without_the_wrapper_result_keep_the_manual_runtime_command() {
+fn install_refusals_without_the_container_result_keep_the_manual_runtime_command() {
     let fixture = Fixture::new();
     let cli = fixture.cli();
     let confirmed = inspect(&cli).unwrap();

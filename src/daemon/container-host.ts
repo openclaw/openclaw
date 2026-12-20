@@ -5,7 +5,6 @@ import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 type ContainerHost = {
   tool: "distrobox" | "Toolbx";
   name: string;
-  enter: string[];
 };
 
 const PODMAN_CONTAINER_ENV = "/run/.containerenv";
@@ -88,10 +87,10 @@ async function resolveContainerHost(env: NodeJS.ProcessEnv): Promise<ContainerHo
   const toolboxPath = env.TOOLBOX_PATH?.trim();
   let host: ContainerHost | null = null;
   if (enterPath?.startsWith("/") && containerId) {
-    host = { tool: "distrobox", name: containerId, enter: [enterPath, "-n", containerId, "--"] };
+    host = { tool: "distrobox", name: containerId };
   } else if (toolboxPath?.startsWith("/")) {
     const name = readToolboxName();
-    host = name ? { tool: "Toolbx", name, enter: [toolboxPath, "run", "--container", name] } : null;
+    host = name ? { tool: "Toolbx", name } : null;
   }
   return host && (await reachesHostUserManager(env)) ? host : null;
 }
@@ -113,18 +112,13 @@ export async function resolveContainerHostServiceBlock(params: {
   return {
     message:
       `${noun} install blocked: OpenClaw is running inside the ${host.tool} container "${host.name}". ` +
-      "This container shares the host's systemd user manager, so the service would run on the host, outside the container. " +
-      "Install it with a wrapper that enters the container, or run the install on the host.",
+      "This container shares the host's systemd user manager, so the service would run on the host, outside the container.",
     hints: [
-      `Create an executable wrapper in your home folder that enters the container with ${host.enter.join(" ")} and runs the CLI's absolute path inside it. ` +
-        "Follow the docs recipe, which hands the service's environment over on standard input so credentials stay off command lines." +
-        (host.tool === "Toolbx"
-          ? " Toolbx's toolbox run keeps Podman as a child process, so stopping the service may leave OpenClaw running in the container."
-          : ""),
       params.service === "gateway"
-        ? `Then run: ${formatCliCommand("openclaw gateway install --wrapper <wrapper>", env)}`
-        : `Then run: OPENCLAW_WRAPPER=<wrapper> ${formatCliCommand("openclaw node install", env)}`,
-      "See https://docs.openclaw.ai/cli/gateway/service#install-inside-distrobox-or-toolbx",
+        ? `Run the Gateway in the container instead: ${formatCliCommand("openclaw gateway run", env)}`
+        : `Run the node in the container instead, with the same options: ${formatCliCommand("openclaw node run", env)}`,
+      "To run it as a service, install OpenClaw on the host and install the service there.",
+      "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
     ],
   };
 }

@@ -82,7 +82,7 @@ describe("ensureGatewayServiceForOnboarding", () => {
         },
       ],
     ] as const)(
-      "shows the wrapper route without touching the host when installDaemon is %s",
+      "shows the foreground route without touching the host when installDaemon is %s",
       async (installDaemon, gateway) => {
         service.hasInstalledDefinition.mockResolvedValue(false);
         const prompter = createWizardPrompter();
@@ -93,7 +93,7 @@ describe("ensureGatewayServiceForOnboarding", () => {
 
         expect(result.gateway).toEqual(gateway);
         expect(prompter.note).toHaveBeenCalledWith(
-          expect.stringContaining("/usr/bin/distrobox-enter -n dev-box --"),
+          expect.stringContaining("openclaw gateway run"),
           "Gateway service",
         );
         expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
