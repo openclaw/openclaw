@@ -1,4 +1,4 @@
-import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isSessionPermissionMode } from "../protocol-validators.generated/session-input.js";
 import { isStoredAttachmentData, type StoredAttachment } from "./attachment-storage.ts";
 import type {
@@ -23,14 +23,12 @@ export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" |
   };
 
 function isStoredAttachment(value: unknown): value is StoredAttachment {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  // SAFETY: IDB data is untrusted; every consumed field is validated below.
-  const attachment = value as Partial<StoredAttachment>;
+  const attachment = asOptionalObjectRecord(value);
   return (
+    attachment !== undefined &&
     isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
+    (attachment.recordedAudio === undefined || attachment.recordedAudio === true) &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
       attachment.origin === "file")

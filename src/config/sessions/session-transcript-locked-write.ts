@@ -431,6 +431,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                         input: {
                           ...target,
                           idempotencyKeys: params.idempotencyKeys,
+                          maxMessageBytes: params.maxMessageBytes,
                           activeBranchOnly: params.activeBranchOnly,
                           sourceRunId: params.sourceRunId,
                         },

@@ -1,6 +1,7 @@
 import type { EnvironmentsListResult, ToolsInvokeResult } from "@openclaw/gateway-protocol";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { scalar, leaseView, record, type Machine } from "../console-shared.js";
+import { compareGeneration } from "./session-generation.js";
 
 export type Target = { sessionKey: string; agentId?: string };
 export type Request = ControlUiHost["request"];
@@ -17,22 +18,21 @@ export function boundTarget(host: ControlUiHost, bound?: Target): Target {
 
 async function attachedEnvironment(request: Request, target: Target, sessionId?: string) {
   const status = await request("environments.session.status", target).catch(() => undefined);
-  if (
-    !record(status) ||
-    status.closed !== false ||
-    !record(status.attachment) ||
-    !record(status.environment)
-  ) {
+  if (!record(status) || status.closed !== false) {
     return undefined;
   }
   const { attachment, environment } = status;
-  return typeof attachment.sessionId === "string" &&
-    attachment.sessionId &&
-    (!sessionId || attachment.sessionId === sessionId) &&
-    attachment.environmentId === environment.id &&
+  if (!record(attachment) || !record(environment)) {
+    return undefined;
+  }
+  const { sessionId: attachedId, environmentId } = attachment;
+  return typeof attachedId === "string" &&
+    attachedId &&
+    compareGeneration({ sessionId }, { sessionId: attachedId }) === "match" &&
+    environmentId === environment.id &&
     record(environment.worker) &&
     environment.worker.providerId === "crabbox"
-    ? attachment.environmentId
+    ? environmentId
     : undefined;
 }
 

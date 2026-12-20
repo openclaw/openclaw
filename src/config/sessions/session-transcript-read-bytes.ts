@@ -19,6 +19,18 @@ export function transcriptEventReadBytesSql(
   return /* kysely-allow-raw: recorded uncompressed bytes or native identity column metadata preserve existing byte budgets. */ sql<number>`coalesce(${transcriptEventUtf8BytesSql(alias)}, octet_length(${identity}))`;
 }
 
+// For queries that already read other event columns. Stats aggregates keep
+// transcriptEventReadBytesSql, whose exact text an expression index can match.
+export function transcriptEventHeaderReadBytesSql(
+  alias: TranscriptPayloadAlias = "transcript_events",
+): RawBuilder<number> {
+  const identity =
+    /* kysely-allow-raw: closed transcript aliases select the canonical identity column. */ sql.ref(
+      `${alias}.event_json`,
+    );
+  return /* kysely-allow-raw: SQLite reads an identity payload's length from the record header; a later column would need the payload's overflow pages. */ sql<number>`CASE WHEN ${identity} IS NOT NULL THEN octet_length(${identity}) ELSE ${transcriptEventUtf8BytesSql(alias)} END`;
+}
+
 function selectTranscriptPayloadPage(
   database: EngineConnection,
   sessionId: string,

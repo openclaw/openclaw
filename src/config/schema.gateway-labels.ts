@@ -34,6 +34,7 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.controlUi.experimental.customPlugins": "Custom Plugin UI",
   "gateway.controlUi.experimental.templates": "Templates",
   "gateway.controlUi.experimental.chatBubbles": "Speech Bubbles",
+  "gateway.controlUi.experimental.audioRecordings": "Audio Recordings",
   "gateway.controlUi.environment": "Web App Environment",
   "gateway.controlUi.environment.label": "Web App Environment Label",
   "gateway.controlUi.environment.color": "Web App Environment Color",

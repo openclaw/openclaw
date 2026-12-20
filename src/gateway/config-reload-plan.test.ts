@@ -308,6 +308,7 @@ describe("Gateway core reload policy", () => {
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "gateway.controlUi.experimental.audioRecordings",
       "env.vars.OPENROUTER_API_KEY",
       "env.vars.OPENAI_API_KEY",
       "env.OPENROUTER_API_KEY",
