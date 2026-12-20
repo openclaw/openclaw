@@ -1,18 +1,16 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../../../src/shared/transcript-only-openclaw-assistant.js";
+import {
+  hasCompletedTaskReply,
+  readSavedTaskResults,
+} from "../../../../../src/shared/subagent-saved-results.js";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { registerChatNoticeContentEnglish } from "../../../i18n/locales/en-chat-notice-content.ts";
-import {
-  readChatThreadMessageIdentity,
-  userTurnRunId,
-} from "../../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { canOpenModelProviderSettings } from "../../model-providers/settings-action-access.ts";
-import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import { normalizeChatSendAck } from "../chat-send-ack.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatSubagentCompletion } from "./chat-subagent-completion.tsx";
@@ -38,8 +36,8 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
   const saved = () => props.item.savedTaskResults!;
   const agentId = () => props.recovery?.fullMessageAgentId ?? props.recovery?.currentAgentId;
   const names = () =>
-    saved()
-      .tasks.map((task) => task.label)
+    tasks()
+      .map((task) => task.label)
       .join(", ");
   const continued = createMemo(() => {
     if (accepted()) {
@@ -47,36 +45,46 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     }
     const messages = props.recovery?.messages ?? [];
     const reportId = props.item.savedTaskMessageId;
-    const directReplies = new Set<string>();
-    if (reportId) {
-      for (const message of messages) {
-        const raw = asOptionalRecord(message);
-        if (asOptionalRecord(raw?.["__openclaw"])?.replyToId !== reportId) {
-          continue;
-        }
-        const runId = userTurnRunId(message);
-        if (runId) {
-          directReplies.add(runId);
-        }
-      }
+    if (reportId && hasCompletedTaskReply(reportId, messages)) {
+      return true;
     }
     return messages.some((message) => {
       const raw = asOptionalRecord(message);
       const provenance = asOptionalRecord(raw?.provenance);
-      if (raw?.role === "user" && provenance?.kind === "internal_system") {
-        return (
-          provenance.sourceTool === "subagent_results_resume" && provenance.runId === saved().id
-        );
-      }
       return (
-        raw?.role === "assistant" &&
-        directReplies.has(readChatThreadMessageIdentity(message)?.runId ?? "") &&
-        assistantMessageCanOwnTurnActions(message, true) &&
-        !isTranscriptOnlyOpenClawAssistantMessage(message) &&
-        typeof raw.timestamp === "number" &&
-        raw.timestamp > props.item.timestamp
+        raw?.role === "user" &&
+        provenance?.kind === "internal_system" &&
+        provenance.sourceTool === "subagent_results_resume" &&
+        provenance.runId === saved().id
       );
     });
+  });
+  const tasks = createMemo(() => {
+    const report = saved();
+    if (!report.tasks.some((task) => task.question)) {
+      return report.tasks;
+    }
+    const stopped = new Set<string>();
+    for (const message of props.recovery?.messages ?? []) {
+      const raw = asOptionalRecord(message);
+      if (
+        raw?.role !== "custom" ||
+        raw.customType !== "subagent-completion-notice" ||
+        typeof raw.timestamp !== "number" ||
+        raw.timestamp < props.item.timestamp
+      ) {
+        continue;
+      }
+      const newer = readSavedTaskResults(asOptionalRecord(raw.details)?.savedResults);
+      if (newer?.sessionId === report.sessionId && newer.id !== report.id) {
+        for (const task of newer.tasks) {
+          if (task.stopped) {
+            stopped.add(task.runId);
+          }
+        }
+      }
+    }
+    return report.tasks.filter((task) => !task.question || !stopped.has(task.runId));
   });
   const current = () =>
     Boolean(
@@ -88,7 +96,7 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
       (props.recovery.historyState?.currentSessionId ??
         props.recovery.selectedSession?.sessionId) === saved().sessionId,
     );
-  const hasPendingResults = () => saved().tasks.some((task) => !task.stopped);
+  const hasPendingResults = () => tasks().some((task) => !task.stopped);
   const canContinue = () =>
     current() &&
     hasPendingResults() &&
@@ -145,9 +153,9 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     }
   };
   return (
-    <Show when={!continued()}>
+    <Show when={!continued() && tasks().length > 0}>
       <div class="chat-saved-task-results" data-chat-row-key={props.item.key} role="status">
-        <For each={saved().tasks} keyed={(task) => task.runId}>
+        <For each={tasks()} keyed={(task) => task.runId}>
           {(task) => (
             <div class="chat-saved-task-results__task">
               <ChatSubagentCompletion

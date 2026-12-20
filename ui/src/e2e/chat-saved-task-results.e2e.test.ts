@@ -323,6 +323,29 @@ suite.define(() => {
     });
   });
 
+  it("retires a stopped question without losing a sibling result", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const question = "Should the parser accept trailing commas?";
+      const waiting = notice("unknown", question);
+      const stopped = notice("unknown");
+      stopped.timestamp = now + 1;
+      stopped.details.runId = stopped.details.savedResults.id = "stopped-report";
+      stopped["__openclaw"].id = "stopped-notice";
+      stopped.details.savedResults.tasks = stopped.details.savedResults.tasks.slice(0, 1);
+      stopped.details.savedResults.tasks[0]!.stopped = true;
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [request, waiting, stopped],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      await task.getByLabel("Review parser changes stopped", { exact: true }).waitFor();
+      expect(await task.getByText(question, { exact: true }).count()).toBe(0);
+      await task.getByText("Check documentation", { exact: true }).waitFor();
+    });
+  });
+
   it("shows stopped tasks without offering continuation", async () => {
     await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
       const saved = notice("unknown");

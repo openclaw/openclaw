@@ -1,4 +1,34 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { extractAssistantPhaseText, resolveAssistantMessagePhase } from "./chat-message-content.js";
+import { isTranscriptOnlyOpenClawAssistantMessage } from "./transcript-only-openclaw-assistant.js";
+
+export function hasCompletedTaskReply(reportId: string, messages: Iterable<unknown>): boolean {
+  const replies = new Set<string>();
+  for (const value of messages) {
+    const message = asOptionalRecord(value);
+    const meta = asOptionalRecord(message?.["__openclaw"]);
+    const runId = meta?.runId;
+    if (typeof runId !== "string" || !runId) {
+      continue;
+    }
+    if (message?.role === "user" && meta?.replyToId === reportId) {
+      replies.add(runId);
+    }
+    if (
+      message?.role === "assistant" &&
+      replies.has(runId) &&
+      (message.stopReason === "stop" ||
+        (message.stopReason === undefined &&
+          resolveAssistantMessagePhase(message) === "final_answer")) &&
+      !asOptionalRecord(message.openclawAbort)?.aborted &&
+      !isTranscriptOnlyOpenClawAssistantMessage(message) &&
+      extractAssistantPhaseText(message)?.trim()
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const REASONS = ["usage_limit", "billing", "busy", "sign_in", "unknown"] as const;
 export type SavedTaskResults = {

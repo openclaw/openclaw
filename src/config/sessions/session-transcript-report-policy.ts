@@ -7,6 +7,7 @@ import {
 } from "../../sessions/transcript-events.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
+import { hasCompletedTaskReply } from "../../shared/subagent-saved-results.js";
 import {
   isOpenClawMessageToolMirrorAssistantMessage,
   isTranscriptOnlyOpenClawAssistantMessage,
@@ -163,7 +164,21 @@ function latestCustomReport(
       (selection.customRunId === undefined ||
         asOptionalRecord(record.details)?.runId === selection.customRunId)
     ) {
+      const answered =
+        selection.customRunId !== undefined &&
+        entry.customType === "subagent-completion-notice" &&
+        hasCompletedTaskReply(
+          entry.id,
+          (function* () {
+            for (const later of branch.path) {
+              if (later.seq > entry.seq && later.type === "message") {
+                yield readEvent(later.seq)?.message;
+              }
+            }
+          })(),
+        );
       return {
+        ...(answered ? { answered: true as const } : {}),
         customType: entry.customType,
         content: record.content,
         details: record.details,

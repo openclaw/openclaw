@@ -28,6 +28,7 @@ export type CustomMessageReport = {
   content: unknown;
   details?: unknown;
   entryId?: string;
+  answered?: true;
 };
 export type CustomMessageReportAppend = {
   customType: string;

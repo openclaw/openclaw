@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
+import {
+  appendSessionTranscriptReport,
+  appendTranscriptMessage,
+  readLatestSessionTranscriptReport,
+} from "../../config/sessions/session-accessor.js";
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
@@ -133,6 +137,47 @@ it.each([
   expect(response.mock.calls[0]?.[0]).toBe(false);
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
+
+it.each(["stop", "error"])(
+  "checks a direct reply before continuing from a stale tab (%s)",
+  async (stopReason) => {
+    await using f = await createFixture({ active: false });
+    await seed(f);
+    const notice = await readLatestSessionTranscriptReport(
+      f.scope,
+      ["subagent-completion-notice"],
+      "saved-parser",
+    );
+    const replyToId = notice.ok && notice.value?.entryId;
+    expect(replyToId).toBeTruthy();
+    await appendTranscriptMessage(f.scope, {
+      message: {
+        role: "user",
+        content: "Finish this review.",
+        timestamp: 2,
+        __openclaw: { runId: "direct-turn", replyToId },
+      },
+    });
+    await appendTranscriptMessage(f.scope, {
+      message: {
+        role: "assistant",
+        content: "The review is ready.",
+        timestamp: 3,
+        stopReason,
+        __openclaw: { runId: "direct-turn" },
+      },
+    });
+    const response = await resume(f);
+    if (stopReason === "stop") {
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    } else {
+      expect(response.mock.calls[0]?.[0]).toBe(true);
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      await f.finishDispatch();
+    }
+  },
+);
 
 it("refuses continuation of stopped-only work", async () => {
   await using f = await createFixture({ active: false });

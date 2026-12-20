@@ -129,6 +129,17 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      if (notice.value?.answered) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "These saved task results have already been answered.",
+          ),
+        );
+        return;
+      }
       if (results.tasks.every((task) => task.stopped)) {
         respond(
           false,
