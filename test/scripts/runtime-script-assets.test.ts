@@ -32,10 +32,13 @@ it("generates identical executable assets across dependency store locations", as
       "src/gateway/worker-environments/repository-node-requirement.ts",
       "resolveRepositoryNodeRequirement",
     ],
-    ["src/update/launcher-config.ts", "resolveLauncherConfig"],
   ] as const) {
     put(path.join(checkout, entry), `${source} export function ${exportName}() { return value; }`);
   }
+  put(
+    path.join(checkout, "src/update/launcher-config.ts"),
+    'import { value } from "fixture-dependency/commonjs.cjs"; export function resolveLauncherConfig() { return value; }',
+  );
   put(path.join(checkout, "src/cli/update-cli/update-command-native-gate.worker.ts"), source);
   for (const entry of Object.values(runtimeProcessScriptEntrypoints)) {
     if (("materialize" in entry && entry.materialize) || entry.kind === "data-url") {
@@ -69,6 +72,10 @@ export async function materializeRuntimeProcessScriptFileAsync() { return value;
     put(
       path.join(dependency, "index.js"),
       'export const value = "// keep this /node_modules/path";',
+    );
+    put(
+      path.join(dependency, "commonjs.cjs"),
+      'exports.value = require("node:path").basename("shared/value");',
     );
     fs.symlinkSync(dependency, link, "junction");
     const outputs = await writeRuntimeScriptAssets({ rootDir: checkout });

@@ -31,7 +31,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FORMAT_OPTIONS = JSON5.parse(
   fs.readFileSync(new URL("../.oxfmtrc.jsonc", import.meta.url), "utf8"),
 );
-/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url"} & ({program: true, exportName?: string} | {program?: false, exportName: string}))[]} */
+/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url", minifyIdentifiers?: boolean} & ({program: true, exportName?: string} | {program?: false, exportName: string}))[]} */
 const ASSETS = [
   {
     entry: "src/shared/provider-rejection-text.ts",
@@ -74,6 +74,7 @@ const ASSETS = [
     constant: "LAUNCHER_CONFIG_URL",
     platform: "node",
     encoding: "data-url",
+    minifyIdentifiers: true,
     program: true,
     exportName: "resolveLauncherConfig",
   },
@@ -124,6 +125,7 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       globalName: asset.program || browserScript ? undefined : "__openclawRuntimeScript",
       legalComments: "none",
       minifyWhitespace: true,
+      minifyIdentifiers: asset.minifyIdentifiers,
       logLevel: "silent",
       metafile: true,
       platform: asset.platform,
