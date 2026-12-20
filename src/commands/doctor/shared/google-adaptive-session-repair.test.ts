@@ -468,7 +468,6 @@ describe("google adaptive session and persisted config migration", () => {
     state.applyEnv();
 
     const configPath = path.join(state.stateDir, "openclaw.json");
-    const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
     const legacyConfig: OpenClawConfig = {
       models: {
         providers: {
@@ -529,9 +528,9 @@ describe("google adaptive session and persisted config migration", () => {
       agentDir: resolveAgentDir(legacyConfig, "pinned-api", state.env),
     });
 
-    const scope = (key: string) => ({
-      storePath,
-      sessionKey: `agent:main:${key}`,
+    const scope = (key: string, agentId = "main") => ({
+      storePath: path.join(state.stateDir, "agents", agentId, "sessions", "sessions.json"),
+      sessionKey: `agent:${agentId}:${key}`,
       env: state.env,
     });
     await replaceSessionEntry(scope("sub-route"), {
@@ -548,6 +547,16 @@ describe("google adaptive session and persisted config migration", () => {
       providerOverride: "google",
       modelOverride: "gemini-3.5-flash-lite",
       authProfileOverride: "google:api",
+    });
+    await replaceSessionEntry(scope("inherited-pinned-api"), {
+      sessionId: "inherited-pinned-api",
+      updatedAt: 1_700_000_000_000,
+      authProfileOverride: "google:api",
+    });
+    await replaceSessionEntry(scope("primary-pin-session", "pinned-api"), {
+      sessionId: "primary-pin-session",
+      updatedAt: 1_700_000_000_000,
+      thinkingLevel: "adaptive",
     });
 
     try {
@@ -575,9 +584,13 @@ describe("google adaptive session and persisted config migration", () => {
         after.config.agents?.entries?.["pinned-api"]?.models?.["google/gemini-3.5-flash-lite"]
           ?.params?.thinking,
       ).toBe("minimal");
+      expect(loadSessionEntryReadOnly(scope("inherited-pinned-api"))?.thinkingLevel).toBe(
+        "minimal",
+      );
 
       const repairSummary = await maybeRepairCodexSessionRoutes({
         cfg: after.config,
+        preMigrationCfg: before.config,
         env: state.env,
         shouldRepair: true,
       });
@@ -585,6 +598,20 @@ describe("google adaptive session and persisted config migration", () => {
       await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
       expect(loadSessionEntryReadOnly(scope("sub-route"))?.thinkingLevel).toBe("high");
       expect(loadSessionEntryReadOnly(scope("pinned-api-route"))?.thinkingLevel).toBe("minimal");
+      expect(loadSessionEntryReadOnly(scope("inherited-pinned-api"))?.thinkingLevel).toBe(
+        "minimal",
+      );
+      expect(
+        loadSessionEntryReadOnly(scope("primary-pin-session", "pinned-api"))?.thinkingLevel,
+      ).toBe("minimal");
+
+      const rerun = await maybeRepairCodexSessionRoutes({
+        cfg: after.config,
+        preMigrationCfg: before.config,
+        env: state.env,
+        shouldRepair: true,
+      });
+      expect(rerun.changes).toEqual([]);
     } finally {
       await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
     }

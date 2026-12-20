@@ -2,6 +2,7 @@ import { resolveRemovedGoogleAdaptiveThinkingLevel } from "@openclaw/ai/internal
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { parseModelRef } from "../../../agents/model-selection-normalize.js";
+import { resolveConfiguredThinkingDefaultCore } from "../../../agents/model-thinking-default-core.js";
 import { normalizeThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -16,6 +17,7 @@ export type GoogleAdaptiveSessionDefaultModel =
   | {
       provider?: string;
       model?: string;
+      profile?: string;
     };
 
 function normalizeDefaultModel(defaultModelRef?: GoogleAdaptiveSessionDefaultModel): {
@@ -43,7 +45,7 @@ function normalizeDefaultModel(defaultModelRef?: GoogleAdaptiveSessionDefaultMod
   return {
     provider: defaultModelRef.provider ? normalizeProviderId(defaultModelRef.provider) : undefined,
     model: modelParts?.model,
-    profile: modelParts?.profile,
+    profile: defaultModelRef.profile?.trim() || modelParts?.profile,
   };
 }
 
@@ -80,12 +82,24 @@ export function repairGoogleAdaptiveSessionEntry(
     agentId?: string;
     defaultModelRef?: GoogleAdaptiveSessionDefaultModel;
     cfg?: OpenClawConfig;
+    preMigrationCfg?: OpenClawConfig;
     env?: NodeJS.ProcessEnv;
+    inheritedOnly?: boolean;
     resolveRoute?: GoogleAdaptiveRouteResolver;
     loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
   },
 ): boolean {
-  if (normalizeThinkLevel(entry.thinkingLevel) !== "adaptive") {
+  const hasExplicitThinking = entry.thinkingLevel !== undefined;
+  const isExplicitAdaptive =
+    hasExplicitThinking && normalizeThinkLevel(entry.thinkingLevel) === "adaptive";
+  if (options?.inheritedOnly && hasExplicitThinking) {
+    return false;
+  }
+  if (hasExplicitThinking && !isExplicitAdaptive) {
+    return false;
+  }
+  const sessionAuthProfile = entry.authProfileOverride?.trim() || undefined;
+  if (!hasExplicitThinking && !sessionAuthProfile) {
     return false;
   }
   const selected = resolveSelectedSessionModel({
@@ -103,23 +117,92 @@ export function repairGoogleAdaptiveSessionEntry(
       cfg: options?.cfg,
       env: options?.env,
     });
-  const pinnedProfileId = entry.authProfileOverride?.trim() || selected.profile;
-  const route = resolveRoute({
+
+  if (isExplicitAdaptive) {
+    const pinnedProfileId = sessionAuthProfile ?? selected.profile;
+    const route = resolveRoute({
+      provider: selected.provider,
+      modelId: selected.model,
+      agentId: options?.agentId,
+      pinnedProfileId,
+    });
+    const replacement = resolveRemovedGoogleAdaptiveThinkingLevel({
+      provider: selected.provider,
+      modelId: selected.model,
+      api: route.api,
+      baseUrl: route.baseUrl,
+      thinkingLevelMap: route.thinkingLevelMap,
+    });
+    if (!replacement) {
+      return false;
+    }
+    entry.thinkingLevel = replacement;
+    return true;
+  }
+
+  if (selected.provider !== "google" || !sessionAuthProfile) {
+    return false;
+  }
+  const sourceCfg = options?.preMigrationCfg ?? options?.cfg;
+  if (!sourceCfg) {
+    return false;
+  }
+  const priorInherited = resolveConfiguredThinkingDefaultCore({
+    cfg: sourceCfg,
+    provider: selected.provider,
+    model: selected.model,
+    agentId: options?.agentId,
+  });
+  if (normalizeThinkLevel(priorInherited) !== "adaptive") {
+    return false;
+  }
+  const sessionRoute = resolveRoute({
     provider: selected.provider,
     modelId: selected.model,
     agentId: options?.agentId,
-    pinnedProfileId,
+    pinnedProfileId: sessionAuthProfile,
   });
-  const replacement = resolveRemovedGoogleAdaptiveThinkingLevel({
+  const sessionReplacement = resolveRemovedGoogleAdaptiveThinkingLevel({
     provider: selected.provider,
     modelId: selected.model,
-    api: route.api,
-    baseUrl: route.baseUrl,
-    thinkingLevelMap: route.thinkingLevelMap,
+    api: sessionRoute.api,
+    baseUrl: sessionRoute.baseUrl,
+    thinkingLevelMap: sessionRoute.thinkingLevelMap,
   });
-  if (!replacement) {
+  if (!sessionReplacement) {
     return false;
   }
-  entry.thinkingLevel = replacement;
+  const postCfg = options?.cfg;
+  const postInherited = postCfg
+    ? normalizeThinkLevel(
+        resolveConfiguredThinkingDefaultCore({
+          cfg: postCfg,
+          provider: selected.provider,
+          model: selected.model,
+          agentId: options?.agentId,
+        }),
+      )
+    : undefined;
+  let effectivePostLevel: string | undefined =
+    postInherited && postInherited !== "adaptive" ? postInherited : undefined;
+  if (!effectivePostLevel) {
+    const agentRoute = resolveRoute({
+      provider: selected.provider,
+      modelId: selected.model,
+      agentId: options?.agentId,
+      pinnedProfileId: selected.profile,
+    });
+    effectivePostLevel = resolveRemovedGoogleAdaptiveThinkingLevel({
+      provider: selected.provider,
+      modelId: selected.model,
+      api: agentRoute.api,
+      baseUrl: agentRoute.baseUrl,
+      thinkingLevelMap: agentRoute.thinkingLevelMap,
+    });
+  }
+  if (!effectivePostLevel || effectivePostLevel === sessionReplacement) {
+    return false;
+  }
+  entry.thinkingLevel = sessionReplacement;
   return true;
 }

@@ -51,6 +51,8 @@ export type AutomaticConfigRepairPlan = {
   snapshot: ConfigFileSnapshot;
   changes: string[];
   writeConfig: OpenClawConfig;
+  googleAdaptiveConfigMigrated?: boolean;
+  env?: NodeJS.ProcessEnv;
 };
 
 export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): boolean {
@@ -212,6 +214,8 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
+    ...(googleAdaptive.changes.length > 0 ? { googleAdaptiveConfigMigrated: true } : {}),
+    ...(env ? { env } : {}),
     changes: [
       ...(additionalMigration?.changes ?? []),
       ...migration.changes,
@@ -309,6 +313,17 @@ export async function commitAutomaticConfigRepair(
         snapshot: currentSnapshot,
         nextConfig: plan.writeConfig,
       });
+      if (plan.googleAdaptiveConfigMigrated) {
+        const { maybeRepairCodexSessionRoutes } = await import("./codex-route-session-repair.js");
+        const sessionRepair = await maybeRepairCodexSessionRoutes({
+          cfg: plan.config,
+          preMigrationCfg: currentSnapshot.sourceConfig,
+          env: plan.env,
+          shouldRepair: true,
+          googleAdaptiveInheritedOnly: true,
+        });
+        changes.push(...sessionRepair.changes);
+      }
       if (changes.length > 0) {
         const { note } = await import("../../../../packages/terminal-core/src/note.js");
         note(changes.join("\n"), "Doctor changes");
