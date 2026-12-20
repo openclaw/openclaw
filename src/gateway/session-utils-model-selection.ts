@@ -6,6 +6,8 @@ import {
 } from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { resolveFallbackCandidatesUncached } from "../agents/model-fallback-routes.js";
+import { peekRateLimitFallback } from "../agents/model-fallback-sticky.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
 import {
@@ -225,7 +227,20 @@ export function resolveSessionSelectedModelRef(
       primaryProvider: primary.provider,
       primaryModel: primary.model,
     });
-    if (probe) {
+    const sticky =
+      probe &&
+      peekRateLimitFallback(entry.sessionId, () =>
+        resolveFallbackCandidatesUncached({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          provider: probe.provider,
+          model: probe.model,
+          requestedRouteResolution: "resolved",
+          manifestPlugins: params.manifestPlugins,
+          allowPluginNormalization: false,
+        }),
+      );
+    if (probe && !(sticky?.provider === stored.provider && sticky.model === stored.model)) {
       return {
         ...primary,
         ...channel,

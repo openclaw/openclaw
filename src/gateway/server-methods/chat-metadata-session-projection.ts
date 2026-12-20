@@ -23,6 +23,7 @@ import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-r
 import { resolveStoredSelection } from "../../agents/stored-model-decision.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -360,7 +361,8 @@ export function retainSessionModelChoice(
   if (
     !turn ||
     turn.unsupportedChat ||
-    (!turn.inherited && (turn.replacedOverride || !session.sessionEntry?.modelOverride)) ||
+    (!turn.inherited &&
+      (turn.replacedOverride || !resolveSessionModelOverrideSource(session.sessionEntry))) ||
     rows.some((row) => row.provider === turn.provider && row.id === turn.model)
   ) {
     return rows;
