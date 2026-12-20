@@ -1338,16 +1338,37 @@ async function runTuiUnlocked(
     setActivityStatus("idle");
   }
 
+  const restoreQueuedEntryToEditor = (
+    entry: { text: string; sessionKey: string; agentId: string },
+    notice?: string,
+  ) => {
+    const targetKey = editorKey(entry.agentId, entry.sessionKey);
+    const activeKey = visibleEditorKey ?? editorKey(state.currentAgentId, state.currentSessionKey);
+    let targetEditor: CustomEditor;
+    if (targetKey === activeKey) {
+      targetEditor = editor;
+    } else {
+      const existing = sessionEditors.get(targetKey);
+      if (existing) {
+        targetEditor = existing;
+      } else {
+        targetEditor = new CustomEditor(tui, editorTheme);
+        sessionEditors.set(targetKey, targetEditor);
+      }
+    }
+    const newerDraft = targetEditor.getExpandedText();
+    targetEditor.setText(newerDraft ? `${entry.text}\n${newerDraft}` : entry.text);
+    if (notice) {
+      chatLog.addSystem(notice);
+    }
+  };
+
   const restoreQueuedStartupSubmit = (notice?: string): boolean => {
     const cancelled = startupSubmitQueue.cancel();
     if (!cancelled) {
       return false;
     }
-    const newerDraft = editor.getExpandedText();
-    editor.setText(newerDraft ? `${cancelled.text}\n${newerDraft}` : cancelled.text);
-    if (notice) {
-      chatLog.addSystem(notice);
-    }
+    restoreQueuedEntryToEditor(cancelled, notice);
     return true;
   };
 
@@ -1738,11 +1759,10 @@ async function runTuiUnlocked(
               return;
             }
           } else if (pending.kind === "mismatch") {
-            const newerDraft = editor.getExpandedText();
-            editor.setText(
-              newerDraft ? `${pending.entry.text}\n${newerDraft}` : pending.entry.text,
+            restoreQueuedEntryToEditor(
+              pending.entry,
+              "session changed during startup — queued message restored to editor",
             );
-            chatLog.addSystem("session changed during startup — queued message restored to editor");
           }
         }
       }

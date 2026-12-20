@@ -4,6 +4,7 @@ import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/in
 import { modelKey } from "../agents/model-ref-shared.js";
 import { shouldForwardModelCommandToServer } from "../auto-reply/commands-registry.shared.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
+import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { parseSoftResetCommand } from "../auto-reply/reply/commands-reset-mode.js";
 import {
   isSessionDefaultDirectiveValue,
@@ -46,7 +47,6 @@ import {
   beginPendingSubmit,
   clearPendingSubmit,
   hasPendingSubmit,
-  isTuiAbortRequestText,
   resolveTuiChatSubmitAdmission,
   resolveTuiSessionActionAdmission,
   tuiSessionActionBlockedMessage,
@@ -864,7 +864,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     }
     const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
-    if (isTuiAbortRequestText(text)) {
+    if (isAbortRequestText(text)) {
       await abortActive({ wholeSession: true });
       return;
     }

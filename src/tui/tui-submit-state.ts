@@ -1,9 +1,4 @@
-const TUI_ABORT_REQUEST_RE = /^\/stop(?:\s*:)?\s*[.!?！？…,，。;；:：'"’”`)\]}]*$/iu;
-
-export function isTuiAbortRequestText(text?: string): boolean {
-  const trimmed = text?.trim();
-  return Boolean(trimmed && TUI_ABORT_REQUEST_RE.test(trimmed));
-}
+import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 
 export type TuiPendingSubmit =
   | { phase: "sending"; runId: string; draftText: string }
@@ -162,7 +157,7 @@ export function resolveTuiChatSubmitAdmission(params: {
     return sessionAdmission;
   }
   if (
-    isTuiAbortRequestText(params.message) &&
+    isAbortRequestText(params.message) &&
     (params.activeChatRunId || params.pendingSubmit?.phase === "accepted")
   ) {
     return { status: "allowed" };
