@@ -2,13 +2,10 @@ import { serialize } from "node:v8";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
@@ -421,7 +418,7 @@ it("retains cancellation custody while completion waits", ({ signal }) =>
   withFixture(async ({ stage }) => {
     const receipt = await stage("cancelling", () => {}, true);
     await listSessionPendingInputs(scope);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const spy = interceptPendingInputWorker((worker) => ({
       execute: async (command, options) => {
@@ -442,10 +439,7 @@ it("retains cancellation custody while completion waits", ({ signal }) =>
     });
     const completion = expectDefined(receipt.completeAsync?.(outcome), "Expected async completion");
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, completion, "Completion skipped its worker"),
-        signal,
-      );
+      await entered.waitBefore(completion, "Completion skipped its worker", signal);
       receipt.finish("cancelled", "failed");
       expect(() => receipt.run(() => {})).toThrow(SessionPendingInputCustodyError);
       expect(await withinTest(listSessionPendingInputs(scope), signal)).toMatchObject({

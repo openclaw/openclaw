@@ -63,6 +63,7 @@ export type SessionListTargetLookup = (key: string) =>
       agentId: string;
       entry: SessionEntry;
       selection: ReturnType<typeof readSessionListSelectionFacts>;
+      selectionFactsRevision?: object;
       storeKey?: string;
       hasBoard?: boolean;
     }

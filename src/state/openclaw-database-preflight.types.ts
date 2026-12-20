@@ -87,6 +87,7 @@ export type StartupStateSchemaReader = () =>
 export type OpenClawDatabasePreflightOptions = {
   takeStateSchemaReader?: StartupStateSchemaReader;
   env: NodeJS.ProcessEnv;
+  onAgentDatabaseChecked?: (candidates: number) => Promise<void>;
   onAgentDatabaseDiscovery?: (prepared: PreparedAgentDatabaseMigrationDiscovery) => void;
   onAgentInspection?: (stats: AgentDatabasePreflightStats) => void;
   onRegisteredAgentDatabases?: (targets: readonly { agentId: string; path: string }[]) => void;
@@ -106,6 +107,7 @@ export type OpenClawDatabasePreflightOptions = {
         registeredDatabases: readonly { agentId: string; path: string }[],
       ) => readonly { agentId: string; path: string }[]);
   configuredAgentDatabaseCandidatePaths?: readonly string[];
+  nativeAgentDatabaseOwners?: ReadonlyMap<string, string | undefined>;
   inspectHeldAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
   agentAdmissionConfig?: OpenClawConfig;
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;

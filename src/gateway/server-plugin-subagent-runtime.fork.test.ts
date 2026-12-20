@@ -17,6 +17,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
   withPluginRuntimePluginScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getBackgroundOwnerLane } from "../process/background-work.js";
 import * as commandQueue from "../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../process/command-queue.test-support.js";
 import { CommandLane } from "../process/lanes.js";
@@ -180,6 +181,29 @@ describe("plugin session forks", () => {
         expect.stringContaining("lane task error:"),
         expect.objectContaining({ taskKind: "plugin-session-fork" }),
       );
+    });
+  });
+
+  it("reports a fork failure from its background owner lane once", async () => {
+    await withSession(async (client) => {
+      const logError = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
+      const failure = new Error("The operation was aborted due to timeout");
+      sideQuestion.mockImplementationOnce((params) =>
+        commandQueue.enqueueCommandInLane(
+          getBackgroundOwnerLane(params.owner),
+          async () => {
+            throw failure;
+          },
+          { priority: "background" },
+        ),
+      );
+      await expect(fork(client)).rejects.toBe(failure);
+      const laneErrors = logError.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.startsWith("lane task error:"));
+      expect(laneErrors).toEqual([
+        expect.stringContaining(`lane task error: lane=background:plugin:${PLUGIN_ID} `),
+      ]);
     });
   });
 

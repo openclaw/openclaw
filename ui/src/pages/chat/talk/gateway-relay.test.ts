@@ -111,6 +111,19 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("schedules only the provider's target lead of digital silence on the browser clock", async () => {
+    const { transport } = await startRelay();
+    relayEvent({
+      type: "audio",
+      audioBase64: zeroPcmBase64(24000),
+      outputAudioTargetMs: 250,
+      talkEvent: { turnId: "turn-1" },
+    });
+    expect(createdSources).toHaveLength(1);
+    expect(createdSources[0]?.buffer).toMatchObject({ duration: 0.25 });
+    await transport.stop();
+  });
+
   it("detaches without playing or cancelling audio missing a reply ID", async () => {
     const onStatus = vi.fn();
     const { client } = await startRelay(createClient(), { onStatus });
@@ -422,6 +435,26 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toEqual([
       ["talk.session.acknowledgeMark", { sessionId: "relay-1", markName: "mark-1" }],
     ]);
+    void transport.stop();
+  });
+
+  it("releases marks and a final consult result as their audio finishes during continuous playback", async () => {
+    vi.useFakeTimers();
+    const { client, transport } = await startRelay(createConsultClient());
+    emitAudio(zeroPcmBase64(24000));
+    relayEvent({ type: "mark", markName: "first" });
+    await emitConsultAndWait(client);
+    emitFinal("ready");
+    await vi.advanceTimersByTimeAsync(0);
+    audioClock.currentTime = 0.5;
+    emitAudio(zeroPcmBase64(24000));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(0);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+    audioClock.currentTime = 1;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toHaveLength(1);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toEqual([readyResultCall]);
     void transport.stop();
   });
 

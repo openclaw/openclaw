@@ -49,7 +49,7 @@ describe("createInboundDebouncer", () => {
   type FlushOptions = Parameters<Parameters<KeyedOptions["onFlush"]>[1]>[0];
   function lifecycleDebouncer(
     dispatch: (id: string, lifecycle: Parameters<FlushOptions["dispatch"]>[0]) => Promise<void>,
-    options: Omit<KeyedOptions, "onFlush"> & Pick<FlushOptions, "lifecycle"> = {},
+    options: Omit<KeyedOptions, "onFlush"> & Pick<FlushOptions, "lifecycle">,
   ) {
     const { lifecycle, ...debounce } = options;
     return keyedDebouncer({

@@ -391,18 +391,14 @@ function ChatQueueItem(rowProps: {
   const editable = () =>
     Boolean(edit()?.onEdit) && isMovableChatQueueItem(item()) && !item().localCommandName;
   const canEdit = () => editable() && !edit()?.editingId;
-  const text = () => {
-    const attachments = item().attachments ?? [];
-    return (
-      item().text.trim() ||
-      describeChatQueueAttachmentLabels(
-        attachments.some((attachment) => attachment.selectionAnnotation)
-          ? attachments.map(({ fileName }) => fileName)
-          : [],
-        attachments.length,
-      )
+  const text = () =>
+    item().text.trim() ||
+    describeChatQueueAttachmentLabels(
+      item().attachments?.map(({ fileName, mimeType }) =>
+        mimeType.startsWith("image/") ? undefined : fileName,
+      ) ?? [],
+      images()?.length,
     );
-  };
   const renderDeliveryAction = (action: "retry" | "steer", disabled = false) => (
     <button
       class={["chat-queue__action", `chat-queue__${action}`]}

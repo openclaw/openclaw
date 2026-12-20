@@ -11,7 +11,11 @@ vi.mock("@grafana/faro-web-sdk", async (importOriginal) => {
   return {
     ...actual,
     initializeFaro: vi.fn(),
-    faro: { api: { getOTEL: vi.fn() }, pause: vi.fn() },
+    faro: {
+      api: { getOTEL: vi.fn() },
+      pause: vi.fn(),
+      instrumentations: { instrumentations: [], remove: vi.fn() },
+    },
   };
 });
 
@@ -21,19 +25,28 @@ type FakeSpan = {
   endTime?: number;
   ended: number;
   parent?: unknown;
+  attributes: Record<string, unknown>;
 };
 
 function fakeOtel() {
   const spans: FakeSpan[] = [];
   const tracer = {
     startSpan: (name: string, options: { startTime?: number }, parent?: unknown) => {
-      const span: FakeSpan = { name, startTime: options.startTime, ended: 0, parent };
+      const span: FakeSpan = {
+        name,
+        startTime: options.startTime,
+        ended: 0,
+        parent,
+        attributes: {},
+      };
       spans.push(span);
       return {
         end: (endTime?: number) => {
           span.ended += 1;
           span.endTime = endTime;
         },
+        setAttributes: (attributes: Record<string, unknown>) =>
+          Object.assign(span.attributes, attributes),
         isRecording: () => true,
         spanContext: () => ({ traceId: "t", spanId: span.name }),
       };
@@ -58,6 +71,7 @@ afterEach(() => {
     stop();
   }
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function track() {
@@ -190,5 +204,42 @@ describe("Control UI interaction tracker", () => {
     vi.advanceTimersByTime(300);
     expect(beginRequest().context).toBeUndefined();
     expect(spans.filter(({ name }) => name.startsWith("ui."))).toEqual([]);
+  });
+
+  it("extends a click over the long tasks that render its result", () => {
+    const pending: PerformanceEntry[] = [];
+    vi.stubGlobal(
+      "PerformanceObserver",
+      class {
+        static supportedEntryTypes = ["longtask"];
+        observe() {}
+        disconnect() {}
+        takeRecords = () => pending.splice(0);
+      },
+    );
+    const longTask = (startTime: number, duration: number) =>
+      pending.push({ startTime: startTime - performance.timeOrigin, duration } as PerformanceEntry);
+    const { spans, beginRequest } = track();
+    longTask(Date.now() - 500, 100);
+    document.body.appendChild(document.createElement("button")).click();
+    const request = beginRequest();
+    vi.advanceTimersByTime(400);
+    request.release();
+    const responseEnd = Date.now();
+    longTask(responseEnd + 10, 120);
+    longTask(responseEnd + 140, 60);
+    longTask(responseEnd + 400, 150);
+    vi.advanceTimersByTime(300);
+
+    expect(spans[0]).toMatchObject({
+      name: "ui.click",
+      ended: 1,
+      endTime: responseEnd + 200,
+      attributes: {
+        "ui.longtask.count": 2,
+        "ui.longtask.total_ms": 180,
+        "ui.longtask.max_ms": 120,
+      },
+    });
   });
 });

@@ -10,7 +10,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { SessionTranscriptStats } from "./session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 
 type TranscriptStatsRow = Omit<
   SessionTranscriptStats,
@@ -60,7 +60,7 @@ const transcriptStatsQuery = createSqliteQueryCache((database: EngineConnection)
               eb.fn.countAll<number>().as("event_count"),
               eb.fn.max<number>("seq").as("max_seq"),
               // kysely-allow-raw: JSONL byte size includes newline separators without decoding payloads.
-              sql<number>`CAST(COALESCE(SUM(${transcriptEventReadBytesSql()}), 0) + COUNT(*) - 1 AS BIGINT)`.as(
+              sql<number>`CAST(COALESCE(SUM(${transcriptEventHeaderReadBytesSql()}), 0) + COUNT(*) - 1 AS BIGINT)`.as(
                 "size_bytes",
               ),
             ])

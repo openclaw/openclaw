@@ -23,7 +23,17 @@ const { values } = parseArgs({
 });
 assert(global.gc, "Use --expose-gc");
 assert(values["state-dir"], "Use a new isolated --state-dir");
-assert(["timing", "allocation", "contention", "rolling", "rolling-save"].includes(values.mode));
+assert(
+  [
+    "timing",
+    "allocation",
+    "contention",
+    "rolling",
+    "rolling-save",
+    "guarded-cold",
+    "guarded-warm",
+  ].includes(values.mode),
+);
 const turns = parseStrictIntegerOption({
   raw: values.turns,
   fallback: 30,
@@ -155,6 +165,95 @@ async function measureRolling(readEachTurn: boolean) {
   };
   fs.writeFileSync(path.join(root, "result.json"), JSON.stringify(result));
   console.log(JSON.stringify({ workMs, final }));
+}
+
+async function measureGuardedRoll(cold: boolean) {
+  assert.equal(process.platform, "linux", "Use Linux to count process writes");
+  const { setRuntimeConfigSnapshot } = await import("../../src/config/runtime-snapshot.js");
+  const { trajectoryLogPath } = await import("../../src/trajectory/runtime-log.js");
+  const target = {
+    agentId: "main",
+    sessionId: "long",
+    sessionKey: "agent:main:long",
+    storePath: path.join(root, "agents/main/agent/openclaw-agent.sqlite"),
+  };
+  const file = trajectoryLogPath(target.storePath, target.sessionId);
+  setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
+  await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+  const bytesWritten = () => {
+    const match = /^wchar:\s+(\d+)/m.exec(fs.readFileSync("/proc/self/io", "utf8"));
+    assert(match);
+    return Number(match[1]);
+  };
+  const payloads = Array.from({ length: 8 }, (_, index) =>
+    Array.from({ length: 2 }, (_pair, part) =>
+      Array.from({ length: 960 }, (_value, chunk) =>
+        hash("sha256", [index, part, chunk].join("-")),
+      ).join(""),
+    ),
+  );
+  // Each eight-event batch fills one window. Unacknowledged prior runs must survive.
+  const previous = 24;
+  const samples = [];
+  const load = loadavg();
+  for (let turn = -previous - 1; turn < turns; turn++) {
+    if (cold && turn >= 0) {
+      // A different session's lifecycle change invalidates the writer's window facts.
+      const sessionId = "sibling-" + turn;
+      await replaceSessionEntry(
+        { ...target, sessionKey: "agent:main:sibling" },
+        { sessionId, updatedAt: turn + 2 },
+      );
+    }
+    const recorder = await createTrajectoryRuntimeRecorder({
+      ...target,
+      sessionTarget: target,
+      maxRuntimeFileBytes: 1024 * 1024,
+      runId: turn < -1 ? "previous-" + Math.abs(turn) : "active",
+    });
+    assert(recorder);
+    for (const text of payloads) {
+      recorder.recordEvent("tool.result", { turn, text });
+    }
+    const before = turn >= 0 ? fs.statSync(file) : undefined;
+    const written = bytesWritten();
+    const cpu = process.cpuUsage();
+    const start = performance.now();
+    await recorder.flush();
+    const flushMs = performance.now() - start;
+    const delta = process.cpuUsage(cpu);
+    const bytes = bytesWritten() - written;
+    assert.equal(recorder.describeFlushState(), undefined);
+    if (before) {
+      const after = fs.statSync(file);
+      assert.notEqual(after.ino, before.ino);
+      samples.push({
+        bytes,
+        fileBytes: after.size,
+        flushMs,
+        cpuMs: (delta.user + delta.system) / 1000,
+        rss: process.memoryUsage.rss(),
+      });
+    }
+  }
+  const events = loadSqliteTrajectoryRuntimeEventRowsSync(target);
+  const count = payloads.length;
+  assert.equal(events.length, (previous + 1) * count);
+  assert.equal(events.at(-1)?.seq, (previous + 1 + turns) * count - 1);
+  const digest = createHash("sha256");
+  for (const [i, { seq, event }] of events.entries()) {
+    assert.equal(seq, i < previous * count ? i : i + turns * count);
+    assert.deepEqual(event.data?.text, payloads[i % count]);
+    digest.update(JSON.stringify([seq, { ...event, ts: "<time>" }]) + "\n");
+  }
+  const golden = digest.digest("hex");
+  if (values["compare-golden"]) {
+    assert.equal(golden, fs.readFileSync(values["compare-golden"], "utf8"));
+  }
+  fs.writeFileSync(path.join(root, "persisted.sha256"), golden);
+  const result = { variant: values.variant, mode: values.mode, turns, load, golden, samples };
+  fs.writeFileSync(path.join(root, "result.json"), JSON.stringify(result));
+  console.log(JSON.stringify(result));
 }
 
 type EventInput = { type: string; data: Record<string, unknown> };
@@ -398,6 +497,7 @@ async function measureIndependentTurns() {
       }
     }
     visit(profile.head);
+    assert("samples" in profile && Array.isArray(profile.samples));
     fs.writeFileSync(path.join(root, "allocation.heapprofile"), JSON.stringify(profile));
     allocation = {
       sampledBytes: bytes,
@@ -476,7 +576,9 @@ async function measureIndependentTurns() {
 }
 
 try {
-  if (values.mode === "rolling" || values.mode === "rolling-save") {
+  if (values.mode === "guarded-cold" || values.mode === "guarded-warm") {
+    await measureGuardedRoll(values.mode === "guarded-cold");
+  } else if (values.mode === "rolling" || values.mode === "rolling-save") {
     await measureRolling(values.mode === "rolling");
   } else {
     await measureIndependentTurns();

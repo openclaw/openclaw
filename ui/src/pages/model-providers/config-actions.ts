@@ -131,6 +131,9 @@ export function createModelProviderConfigActions(deps: {
       return null;
     }
     setProbeResult(params.provider, result);
+    if (result.status === "skipped") {
+      return null;
+    }
     if (result.status === "ok") {
       return {
         kind: "success",
