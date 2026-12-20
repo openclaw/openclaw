@@ -50,9 +50,15 @@ export function bindGatewayLifecycleRequest(
     if (!runtime) {
       throw lifecycleUnavailable(request.method);
     }
+    if (request.prepareDispatchCurrent) {
+      await request.prepareDispatchCurrent();
+      assertCurrent();
+    }
+    request.signal?.throwIfAborted();
     const timeoutMs = request.timeoutMs === null ? undefined : (request.timeoutMs ?? 10_000);
     let result: T;
     if (request.method === "agent.wait") {
+      request.onDispatch?.();
       result = await runtime.waitForAgent<T>(
         // SAFETY: the instance-owned wait facade validates AgentWaitParams before execution.
         request.params as import("../../packages/gateway-protocol/src/index.js").AgentWaitParams,
@@ -64,6 +70,7 @@ export function bindGatewayLifecycleRequest(
       request.method === "chat.abort" ||
       request.method === "sessions.delete"
     ) {
+      request.onDispatch?.();
       result = await runtime.dispatchSessionMethod<T>(request.method, request.params, {
         timeoutMs,
         signal: request.signal,

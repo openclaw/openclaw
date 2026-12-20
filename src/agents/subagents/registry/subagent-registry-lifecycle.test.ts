@@ -2686,6 +2686,7 @@ describe("subagent registry lifecycle hardening", () => {
         },
         timeoutMs: 10_000,
         prepareDispatchCurrent: expect.any(Function),
+        onDispatch: expect.any(Function),
         assertDispatchCurrent: expect.any(Function),
       }),
     );
@@ -2816,6 +2817,7 @@ describe("subagent registry lifecycle hardening", () => {
       },
       timeoutMs: 10_000,
       prepareDispatchCurrent: expect.any(Function),
+      onDispatch: expect.any(Function),
       assertDispatchCurrent: expect.any(Function),
     });
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();

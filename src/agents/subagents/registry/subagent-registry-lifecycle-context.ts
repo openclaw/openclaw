@@ -120,6 +120,12 @@ export type RequesterSettleWakeWait = {
 };
 
 export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonContext {
+  scheduleResume(
+    entry: SubagentRunRecord,
+    delayMs: number,
+    stateContext?: OpenClawStateWorkerContext,
+    options?: { waitForRegistryOutcome?: boolean },
+  ): void;
   readonly activeRequesterSettleWakes: Map<string, RequesterSettleWakeEvaluation>;
   readonly waitingRequesterSettleWakes: Map<string, RequesterSettleWakeWait>;
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;

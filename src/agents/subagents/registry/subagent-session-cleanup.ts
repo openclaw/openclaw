@@ -23,6 +23,7 @@ type CallGateway = (options: {
   timeoutMs: number;
   prepareDispatchCurrent?: () => Promise<void>;
   assertDispatchCurrent?: () => void;
+  onDispatch?: () => void;
 }) => Promise<unknown>;
 type SubagentSessionCleanupOutcome = "deleted" | "changed" | "deferred" | "failed";
 class SubagentSessionCleanupDeferredError extends Error {}
@@ -47,6 +48,7 @@ export async function deleteSubagentSessionForCleanup(params: {
     return "failed";
   }
   const { prepareCurrent, isCurrent } = params;
+  let dispatchStarted = false;
   const cleanupParams: SessionsDeleteParams = {
     key: params.childSessionKey,
     agentId: childAgentId,
@@ -57,21 +59,25 @@ export async function deleteSubagentSessionForCleanup(params: {
   };
   const assertCurrent = () => {
     if (isCurrent?.() === false) {
+      if (prepareCurrent && !dispatchStarted) {
+        throw new SubagentSessionCleanupDeferredError("subagent cleanup dispatch declined");
+      }
       throw new Error("subagent cleanup owner is no longer current");
     }
   };
   const prepareDispatchCurrent = prepareCurrent
     ? async () => {
         if (!(await prepareCurrent())) {
-          throw new SubagentSessionCleanupDeferredError("subagent cleanup preparation declined");
+          if (!dispatchStarted) {
+            throw new SubagentSessionCleanupDeferredError("subagent cleanup preparation declined");
+          }
+          throw new Error("subagent cleanup owner is no longer current");
         }
       }
     : undefined;
   try {
     const run = async () => {
-      if (prepareCurrent && isCurrent?.() === false) {
-        throw new SubagentSessionCleanupDeferredError("subagent cleanup dispatch declined");
-      }
+      assertCurrent();
       const resolver = params.gatewayBinding?.resolveGatewayContext;
       if (resolver && isCurrent) {
         const owner = getCanonicalGatewayContextResolver(resolver);
@@ -93,6 +99,7 @@ export async function deleteSubagentSessionForCleanup(params: {
             await prepareDispatchCurrent?.();
             const { deleteGatewaySession } = await loadSubagentSessionCleanupRuntime();
             assertOwner();
+            dispatchStarted = true;
             const result = await deleteGatewaySession({
               params: cleanupParams,
               client: null,
@@ -109,7 +116,14 @@ export async function deleteSubagentSessionForCleanup(params: {
         method: "sessions.delete",
         params: cleanupParams,
         timeoutMs: params.timeoutMs ?? 10_000,
-        ...(prepareDispatchCurrent ? { prepareDispatchCurrent } : {}),
+        ...(prepareDispatchCurrent
+          ? {
+              prepareDispatchCurrent,
+              onDispatch: () => {
+                dispatchStarted = true;
+              },
+            }
+          : {}),
         ...(isCurrent ? { assertDispatchCurrent: assertCurrent } : {}),
       });
     };

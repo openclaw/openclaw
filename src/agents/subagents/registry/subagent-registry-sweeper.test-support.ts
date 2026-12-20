@@ -38,6 +38,7 @@ export function createArchivedSubagentSweeperRun(
   return {
     ...createSubagentSweeperRun(),
     cleanup: "delete",
+    cleanupCompletedAt: Date.now() - 9_000,
     archiveAtMs: Date.now() - 1,
     execution: { status: "terminal", endedAt: Date.now() - 10_000, outcome: { status: "ok" } },
     ...overrides,

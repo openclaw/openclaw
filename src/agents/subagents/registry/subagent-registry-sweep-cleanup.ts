@@ -451,6 +451,7 @@ const sweptContext = (entry: SubagentRunRecord) => ({
 });
 
 const isSessionCleanupDeferred = (entry: SubagentRunRecord) =>
+  (!entry.collect && entry.cleanup === "delete" && entry.cleanupCompletedAt === undefined) ||
   isSubagentPausedByYield(entry) ||
   entry.delivery?.status === "in_progress" ||
   (entry.delivery?.status === "pending" &&

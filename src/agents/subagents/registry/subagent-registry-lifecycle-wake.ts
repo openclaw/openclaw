@@ -41,7 +41,7 @@ import type {
   SubagentLifecycleWakeContext,
 } from "./subagent-registry-lifecycle-context.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
@@ -140,8 +140,21 @@ export async function retireSubagentObligationsInContext(
     return false;
   }
   const workerContext = captureOpenClawStateWorkerContext();
+  const resumeRetiredDeliveryCleanup = () => {
+    const current = getCurrentSubagentRunOwner(context.options.runs, entry);
+    if (
+      current &&
+      current.execution.status === "terminal" &&
+      isSubagentDeliveryClosed(current) &&
+      !current.cleanupCompletedAt &&
+      !current.cleanupHandled
+    ) {
+      context.scheduleResume(current, 0, workerContext, { waitForRegistryOutcome: true });
+    }
+  };
   let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   let uncertain = false;
+  let retiredPendingDelivery = false;
   const retirement = await mutateSubagentRuns(
     [entry.runId],
     (rows) => {
@@ -198,6 +211,7 @@ export async function retireSubagentObligationsInContext(
           next.delivery?.disposition !== "delivered" &&
           Boolean(wake || pendingDelivery));
       if (pendingDelivery) {
+        retiredPendingDelivery = true;
         next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
       }
       if (options.retirePendingDelivery && continuationRetired && current.killReconciliation) {
@@ -268,9 +282,15 @@ export async function retireSubagentObligationsInContext(
         } finally {
           withdrawal = undefined;
         }
+        if (retiredPendingDelivery) {
+          resumeRetiredDeliveryCleanup();
+        }
       },
       onPublished: (postimages, retired) => {
         const published = postimages.get(entry.runId);
+        if (retired?.pendingDelivery) {
+          resumeRetiredDeliveryCleanup();
+        }
         if (!retired?.wake || !published) {
           return;
         }

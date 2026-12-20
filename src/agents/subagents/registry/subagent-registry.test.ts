@@ -1369,7 +1369,7 @@ describe("subagent registry seam flow", () => {
         cleanupHandled: true,
         ...(kind === "session"
           ? { cleanupCompletedAt: now - 6 * 60_000 }
-          : { cleanup: "delete", archiveAtMs: now - 1 }),
+          : { cleanup: "delete", cleanupCompletedAt: now - 7_000, archiveAtMs: now - 1 }),
       });
     }
 

@@ -113,6 +113,7 @@ function expectChildDeleted(
     },
     timeoutMs: 10_000,
     prepareDispatchCurrent: expect.any(Function),
+    onDispatch: expect.any(Function),
     assertDispatchCurrent: expect.any(Function),
   });
 }

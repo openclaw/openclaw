@@ -859,17 +859,15 @@ describe("killSubagentRunAdmin", () => {
       );
     }
     let faulted = false;
-    let recoveredPublications = 0;
+    const recoveredPublications: SubagentRunRecord[] = [];
     let persistenceNotified = false;
     const stopProjection = subscribeSubagentRunChanges("projection", () => {
-      if (
-        fault !== "readback publication" ||
-        subagentRuns.get(run.runId)?.delivery?.status !== "not_required"
-      ) {
+      const current = subagentRuns.get(run.runId);
+      if (fault !== "readback publication" || current?.delivery?.status !== "not_required") {
         return;
       }
-      recoveredPublications += 1;
-      if (recoveredPublications === 1) {
+      recoveredPublications.push(structuredClone(current));
+      if (recoveredPublications.length === 1) {
         throw new Error("readback projection failed");
       }
     });
@@ -1046,9 +1044,13 @@ describe("killSubagentRunAdmin", () => {
         }
         await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 10_000 });
         if (fault === "readback publication") {
-          await vi.waitFor(() => expect(recoveredPublications).toBe(1), {
+          await vi.waitFor(() => expect(recoveredPublications.length).toBeGreaterThan(0), {
             timeout: 15_000,
           });
+          // Cleanup can publish new state; an observer failure must not replay the retired row.
+          for (const published of recoveredPublications.slice(1)) {
+            expect(published).not.toEqual(recoveredPublications[0]);
+          }
           expect(persistenceNotified).toBe(true);
           await mutateSubagentRuns([run.runId], (rows) => ({
             value: undefined,

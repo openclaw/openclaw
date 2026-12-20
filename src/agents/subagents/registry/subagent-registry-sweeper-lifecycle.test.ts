@@ -62,6 +62,7 @@ it("keeps sweeping other runs when one requester transcript is cold", async () =
       runId: "cold-requester-run",
       childSessionKey: "agent:main:subagent:cold-requester",
       cleanup: "keep",
+      cleanupCompletedAt: undefined,
       archiveAtMs: undefined,
       expectsCompletionMessage: true,
       delivery: { status: "failed", lastError: "completion agent failed" },
@@ -74,6 +75,7 @@ it("keeps sweeping other runs when one requester transcript is cold", async () =
       .mockRejectedValue(new SessionTranscriptColdError("requester-session"));
     try {
       await sweeper.runTick();
+      expect(settle).toHaveBeenCalledWith(expect.objectContaining({ subagent: cold }));
       expect(runs.has(cold.runId)).toBe(true);
       expect(runs.has(archived.runId)).toBe(false);
       expect(callGateway).toHaveBeenCalledOnce();

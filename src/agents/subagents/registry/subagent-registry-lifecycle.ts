@@ -300,7 +300,8 @@ export class SubagentLifecycleController {
     entry: SubagentRunRecord,
     delayMs: number,
     stateContext?: OpenClawStateWorkerContext,
-  ) => scheduleResumeSubagentRun(this, entry, delayMs, undefined, stateContext);
+    resumeOptions?: { waitForRegistryOutcome?: boolean },
+  ) => scheduleResumeSubagentRun(this, entry, delayMs, undefined, stateContext, resumeOptions);
 
   clearRuntimeState = () => {
     for (const { timer } of this.scheduledResumeTimers.values()) {

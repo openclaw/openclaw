@@ -10,6 +10,7 @@ import {
   readLatestSessionTranscriptReport,
 } from "../../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
+import * as lifecycleDispatch from "../../../gateway/server-lifecycle-runtime-context.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as sessionControllerQueries from "../../../sessions/session-controller.queries.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
@@ -58,6 +59,7 @@ import {
   retireSubagentObligations,
 } from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
+import { testing } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
@@ -448,7 +450,13 @@ it.each([
   },
 );
 
-it.each(["idle", "active child", "pending descendant", "late descendant"] as const)(
+it.each([
+  "idle",
+  "active child",
+  "pending descendant",
+  "late descendant",
+  "expired descendant",
+] as const)(
   "recovers a delivered announcement after its committed native receipt is unreadable (%s)",
   async (mode) => {
     const run = await registerCompletion("uncertain-announcement-receipt", {
@@ -562,7 +570,7 @@ it.each(["idle", "active child", "pending descendant", "late descendant"] as con
       if (mode === "active child") {
         activeChild = createEmbeddedRunHandle();
         attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
-      } else if (mode === "pending descendant") {
+      } else if (mode === "pending descendant" || mode === "expired descendant") {
         descendant = await registerCompletion("pending-descendant", {
           requesterSessionKey: run.childSessionKey,
           expectsCompletionMessage: false,
@@ -572,6 +580,12 @@ it.each(["idle", "active child", "pending descendant", "late descendant"] as con
       await vi.waitFor(() => expect(currentRun(run.runId)?.delivery?.status).toBe("delivered"), {
         timeout: 10_000,
       });
+      if (mode === "expired descendant") {
+        await updateRun(run.runId, (entry) => {
+          entry.archiveAtMs = Date.now() - 1;
+        });
+        await testing.sweepOnceForTests();
+      }
       if (mode === "late descendant") {
         await withTestTimeout(
           deletePrepared.promise,
@@ -634,9 +648,106 @@ it.each(["idle", "active child", "pending descendant", "late descendant"] as con
   },
 );
 
-it.each([false, true])(
-  "preserves child yield after a pre-dispatch deletion deferral (prior marker=%s)",
-  async (priorMarker) => {
+it.each(["known", "lost"] as const)(
+  "finishes cleanup when Stop retires a suspended reply (%s receipt)",
+  async (receipt) => {
+    const run = await registerCompletion("suspended-stop-cleanup", { cleanup: "delete" });
+    const gateway = fixture.gateway.getMockImplementation()!;
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method === "sessions.delete") {
+        request.assertDispatchCurrent?.();
+        return {};
+      }
+      return gateway(request);
+    });
+    await updateRun(run.runId, (entry) => {
+      entry.execution = {
+        ...entry.execution,
+        status: "terminal",
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+      };
+      entry.delivery = { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" };
+      entry.completion = { required: true, resultText: "retained result", capturedAt: Date.now() };
+      entry.archiveAtMs = undefined;
+      entry.requesterSettleWake = undefined;
+    });
+    const readbackEntered = createDeferred();
+    const releaseReadback = createDeferred();
+    const restore = registryPersistence.restoreUncertainSubagentWrites;
+    using readback = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
+    readback.mockImplementation((runs, runReadback) =>
+      restore(runs, async (read) => {
+        const gated = async () => {
+          readbackEntered.resolve();
+          await releaseReadback.promise;
+          return read();
+        };
+        return runReadback ? runReadback(gated) : gated();
+      }),
+    );
+    let lost = false;
+    using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+    worker.mockImplementation((context, operation, options) =>
+      withUnreadableReceipt(
+        runWorker,
+        context,
+        operation,
+        options,
+        (command) =>
+          receipt === "lost" &&
+          !lost &&
+          isSubagentRegistryWriteCommand(command) &&
+          command.input.values.some(
+            (row) =>
+              row.run_id === run.runId &&
+              rowToSubagentRunRecord(row)?.delivery?.status === "not_required",
+          ),
+        () => {
+          lost = true;
+        },
+      ),
+    );
+    try {
+      const retirement = retireSubagentObligations(currentRun(run.runId)!, () => {}, {
+        requesterNotified: true,
+        retirePendingDelivery: true,
+      });
+      if (receipt === "lost") {
+        await expect(retirement).rejects.toMatchObject({ outcome: "committed" });
+        await withTestTimeout(
+          readbackEntered.promise,
+          10_000,
+          "suspended retirement did not request readback",
+        );
+        expect(
+          fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
+        ).toBe(false);
+      } else {
+        expect(await retirement).toBe(true);
+      }
+      releaseReadback.resolve();
+      await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), { timeout: 10_000 });
+      await fixture.settle();
+      expect(
+        fixture.gateway.mock.calls.filter(([request]) => request.method === "sessions.delete"),
+      ).toHaveLength(1);
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(turns.start).not.toHaveBeenCalled();
+    } finally {
+      releaseReadback.resolve();
+      await fixture.settle();
+    }
+  },
+);
+
+it.each([
+  { priorMarker: false, finalGuard: false },
+  { priorMarker: true, finalGuard: false },
+  { priorMarker: false, finalGuard: true },
+])(
+  "preserves child yield after a pre-dispatch deletion deferral (prior marker=$priorMarker, final guard=$finalGuard)",
+  async ({ priorMarker, finalGuard }) => {
     const run = await registerCompletion("deferred-child-delete", { cleanup: "delete" });
     const marker = priorMarker ? 123 : undefined;
     await updateRun(run.runId, (entry) => {
@@ -653,6 +764,7 @@ it.each([false, true])(
     const { ready, release, worker } = holdAnnouncementCommand(
       (command) =>
         !priorMarker &&
+        !finalGuard &&
         isSubagentRegistryWriteCommand(command) &&
         command.input.values.some(
           (row) =>
@@ -660,6 +772,26 @@ it.each([false, true])(
             rowToSubagentRunRecord(row)?.deleteCleanupDispatchedAt !== undefined,
         ),
     );
+    const dispatchPrepared = createDeferred();
+    const releaseDispatch = createDeferred();
+    const bind = lifecycleDispatch.bindGatewayLifecycleRequest;
+    using binding = vi.spyOn(lifecycleDispatch, "bindGatewayLifecycleRequest");
+    binding.mockImplementation((...args) => {
+      const call = bind(...args);
+      return <T>(request: Parameters<typeof call>[0]) => {
+        if (!finalGuard || request.method !== "sessions.delete") {
+          return call<T>(request);
+        }
+        return call<T>({
+          ...request,
+          prepareDispatchCurrent: async () => {
+            await request.prepareDispatchCurrent?.();
+            dispatchPrepared.resolve();
+            await releaseDispatch.promise;
+          },
+        });
+      };
+    });
     let attached = false;
     const gateway = fixture.gateway.getMockImplementation()!;
     fixture.gateway.mockImplementation(async (request) => {
@@ -676,7 +808,16 @@ it.each([false, true])(
         attached = true;
       }
       resumeSubagentRun(run.runId);
-      if (!priorMarker) {
+      if (finalGuard) {
+        await withTestTimeout(
+          dispatchPrepared.promise,
+          10_000,
+          "hosted dispatch preparation was not reached",
+        );
+        attachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey);
+        attached = true;
+        releaseDispatch.resolve();
+      } else if (!priorMarker) {
         await withTestTimeout(ready.promise, 10_000, "deletion marker did not reach the worker");
         attachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey);
         attached = true;
@@ -697,6 +838,7 @@ it.each([false, true])(
       expect(fixture.announce).not.toHaveBeenCalled();
     } finally {
       release.resolve();
+      releaseDispatch.resolve();
       worker.mockRestore();
       if (attached) {
         await detachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey);
