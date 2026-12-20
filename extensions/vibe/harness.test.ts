@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -359,6 +359,35 @@ describe("Vibe app-server harness", () => {
       });
     },
   );
+
+  it("skips catalog launches for a configured key until Vibe sign-in", async () => {
+    const state = await mkdtemp(join(workspace, "catalog-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    const { harness, requests } = setup();
+    const load = () =>
+      harness.loadModelCatalog?.({
+        config: {
+          models: {
+            providers: {
+              mistral: {
+                baseUrl: "https://api.mistral.ai/v1",
+                apiKey: { source: "file", provider: "test", id: "/key" },
+                models: [],
+              },
+            },
+          },
+        },
+        agentId: "main",
+        agentDir: workspace,
+        workspaceDir: workspace,
+      });
+    await expect(load()).resolves.toEqual([]);
+    await expect(requests()).rejects.toMatchObject({ code: "ENOENT" });
+    const login = join(state, "vibe", "login");
+    await mkdir(login, { recursive: true });
+    await writeFile(join(login, "oidc_tokens.json"), "{}");
+    await expect(load()).resolves.toMatchObject([{ id: "mistral-5-0-nano" }]);
+  });
 
   it("offers the signed-in model with its native thinking default instead of off", async () => {
     const { harness } = setup();

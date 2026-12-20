@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
+import { access, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import {
   buildCurrentInboundPrompt,
@@ -40,7 +40,7 @@ import {
   resolveSessionAgentIdsStrict,
 } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   loadExecApprovalsReadOnlyAsync,
   resolveExecApprovalsFromFile,
@@ -50,6 +50,7 @@ import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
+import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
@@ -1398,7 +1399,16 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         throw new Error(`${ctx.provider}/${ctx.modelId} is not available on this Vibe plan.`);
       }
     },
-    async loadModelCatalog() {
+    async loadModelCatalog({ config }) {
+      if (hasConfiguredSecretInput(config.models?.providers?.mistral?.apiKey)) {
+        try {
+          await access(join(resolveStateDir(), "vibe", "login", "oidc_tokens.json"));
+        } catch (error) {
+          if (extractErrorCode(error) === "ENOENT") {
+            return [];
+          }
+        }
+      }
       return track(
         readCatalog(AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30_000)])),
       );
