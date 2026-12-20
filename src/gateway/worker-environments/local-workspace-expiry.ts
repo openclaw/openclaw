@@ -16,8 +16,8 @@ import type {
 import { readActualWorkspaceManifestImpl } from "./workspace-actual-manifest.js";
 import {
   parseWorkerWorkspaceManifest,
+  prepareWorkerWorkspaceManifestDocument,
   serializeWorkerWorkspaceManifest,
-  serializeWorkerWorkspaceManifestDocument,
   type WorkerWorkspaceManifest,
 } from "./workspace-manifest.js";
 import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
@@ -109,9 +109,11 @@ export async function checkLocalWorkspaceExpiry(
     !row.baseline_json &&
     !row.pending_ref
   ) {
-    const { rawManifest, entries } = serializeWorkerWorkspaceManifestDocument(
+    // Check paths and sizes now. Only encode the full baseline if the scan reaches the comparison.
+    const expected = prepareWorkerWorkspaceManifestDocument(
       localWorkspaceManifestFromNodes(nodes, row.base_commit, retained),
     );
+    const { entries } = expected;
     let includedPaths: Set<string> | undefined;
     const actual = await capture(
       entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
@@ -131,7 +133,7 @@ export async function checkLocalWorkspaceExpiry(
         findNode: (path) => records.get(path)?.node,
       },
     );
-    assertUnchanged(actual.rawManifest === rawManifest);
+    assertUnchanged(actual.rawManifest === JSON.stringify(expected));
     return { kind: "expire" };
   }
 
@@ -181,7 +183,7 @@ export async function checkLocalWorkspaceExpiry(
           // be too large before a short inventory proves an edit.
           if (count < currentNodes.size) {
             assertUnchanged(
-              count >= serializeWorkerWorkspaceManifestDocument(receipt.current).entries.length,
+              count >= prepareWorkerWorkspaceManifestDocument(receipt.current).entries.length,
             );
           }
         },

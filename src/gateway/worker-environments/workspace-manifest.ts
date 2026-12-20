@@ -227,10 +227,10 @@ export function serializeWorkerWorkspaceManifest(
   manifest: WorkerWorkspaceManifest,
   pathPolicy: WorkspaceManifestPathPolicy = "current",
 ): string {
-  return serializeWorkerWorkspaceManifestDocument(manifest, pathPolicy).rawManifest;
+  return JSON.stringify(prepareWorkerWorkspaceManifestDocument(manifest, pathPolicy));
 }
 
-export function serializeWorkerWorkspaceManifestDocument(
+export function prepareWorkerWorkspaceManifestDocument(
   manifest: WorkerWorkspaceManifest,
   pathPolicy: WorkspaceManifestPathPolicy = "current",
 ) {
@@ -271,14 +271,7 @@ export function serializeWorkerWorkspaceManifestDocument(
       );
     }
   }
-  return {
-    rawManifest: JSON.stringify({
-      version: manifest.version,
-      baseCommit: manifest.baseCommit,
-      entries,
-    }),
-    entries,
-  };
+  return { version: manifest.version, baseCommit: manifest.baseCommit, entries };
 }
 
 export function parseWorkerWorkspaceManifest(
