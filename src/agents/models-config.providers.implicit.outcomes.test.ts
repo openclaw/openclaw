@@ -36,6 +36,37 @@ const plugin = (
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
 
+it("keeps the automatic chat key available to discovery when audio uses it too", async () => {
+  await withOpenClawTestState(
+    { label: "shared-audio", env: { OPENAI_API_KEY: undefined } },
+    async (state) => {
+      const profile = "openai:shared";
+      const run = vi.fn<Catalog["run"]>(async (ctx) => {
+        expect(ctx.resolveProviderAuth("openai")).toMatchObject({
+          profileId: profile,
+          discoveryApiKey: "synthetic-shared",
+        });
+        return { provider: catalog("Chat") };
+      });
+      fixture.providers = [plugin("openai", "simple", run)];
+      await resolveImplicitProviders({
+        agentDir: state.agentDir(),
+        env: state.env,
+        config: {
+          agents: { defaults: { model: "openai/gpt-5.5" } },
+          tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
+        },
+        authStore: {
+          version: 1,
+          profiles: { [profile]: createApiKeyCredential("openai", "synthetic-shared") },
+        },
+      });
+      expect(run).toHaveBeenCalledOnce();
+      await run.mock.results[0]!.value;
+    },
+  );
+});
+
 it("does not offer audio-only credentials to chat catalog hooks", async () => {
   await withOpenClawTestState(
     {

@@ -122,6 +122,36 @@ it("skips a private transcription profile with inferred audio capabilities", asy
   expect(mocks.runner).not.toHaveBeenCalled();
 });
 
+it("checks the automatic chat key unless chat or audio has a separate connection", async () => {
+  const profile = "openai:shared";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "api_key", provider: "openai", key: "synthetic-shared" } },
+  });
+  const input = probeInput(
+    {
+      agents: { defaults: { model: "openai/gpt-5.5" } },
+      tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
+    },
+    {},
+  );
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: profile, status: "ok" },
+  ]);
+  const separateChat = {
+    ...input,
+    cfg: { ...input.cfg, ...config(providerConfig({ auth: "api-key", apiKey: "synthetic-chat" })) },
+  };
+  expect((await probe.runAuthProbes(separateChat)).results).toMatchObject([
+    { profileId: profile, status: "skipped" },
+  ]);
+  input.cfg.tools!.media!.audio = { baseUrl: "https://transcription.example.test/v1" };
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: profile, status: "skipped" },
+  ]);
+  expect(mocks.runner).toHaveBeenCalledOnce();
+});
+
 it("checks a native subscription alongside a dedicated transcription key", async () => {
   await state.writeAuthProfiles({
     version: 1,

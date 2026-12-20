@@ -559,10 +559,12 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe(kind));
 
     const row = await expandProvider(page, "openai");
-    if (status !== "skipped") {
+    if (status === "skipped") {
+      expect(row.textContent?.match(/Not checked/g)).toHaveLength(1);
+    } else {
       expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
+      expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
     }
-    expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
     expect(row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent).toBe(
       label,
     );

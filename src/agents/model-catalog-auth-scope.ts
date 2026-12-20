@@ -4,7 +4,9 @@ import {
   resolveAgentModelPrimaryValue,
   resolveSelectedModelFallbacksOverride,
 } from "../config/model-input.js";
+import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import {
   resolveConfiguredMediaEntryCapabilities,
   resolveEffectiveMediaEntryCapabilities,
@@ -14,9 +16,11 @@ import { resolveProviderModelPolicySurface } from "../plugins/provider-model-rou
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { resolveAgentEntry, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
+import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
@@ -43,6 +47,11 @@ export function scopeModelCatalogAuth(params: {
   const agent = agentId ? resolveAgentEntry(config, agentId) : undefined;
   const defaults = config.agents?.defaults;
   const model = resolveAgentModelConfigForRuntime(agent);
+  const primary =
+    resolveAgentModelPrimaryValue(model) ?? resolveAgentModelPrimaryValue(defaults?.model);
+  const fallbacks =
+    resolveSelectedModelFallbacksOverride(model) ??
+    resolveAgentModelFallbackValues(defaults?.model);
   const utility = readUtilityModelSetting(config, agentId);
   const refs = collectConfiguredModelRefs({
     tools: { exec: { reviewer: agent?.tools?.exec?.reviewer ?? config.tools?.exec?.reviewer } },
@@ -59,13 +68,7 @@ export function scopeModelCatalogAuth(params: {
               },
         heartbeat: { ...defaults?.heartbeat, ...agent?.heartbeat },
         subagents: { ...defaults?.subagents, ...agent?.subagents },
-        model: {
-          primary:
-            resolveAgentModelPrimaryValue(model) ?? resolveAgentModelPrimaryValue(defaults?.model),
-          fallbacks:
-            resolveSelectedModelFallbacksOverride(model) ??
-            resolveAgentModelFallbackValues(defaults?.model),
-        },
+        model: { primary, fallbacks },
       },
     },
   });
@@ -150,7 +153,7 @@ export function scopeModelCatalogAuth(params: {
           return false;
         }
         const ref = splitTrailingAuthProfile(value);
-        if (ref.profile !== id) {
+        if (ref.profile ? ref.profile !== id : value !== primary && !fallbacks.includes(value)) {
           return false;
         }
         const resolved = resolveModelRefWithConfiguredAliases({
@@ -161,7 +164,37 @@ export function scopeModelCatalogAuth(params: {
           allowManifestNormalization: false,
           allowPluginNormalization: false,
         });
-        return resolved !== null && providerForAuth(resolved.ref.provider) === provider;
+        if (!resolved || providerForAuth(resolved.ref.provider) !== provider) {
+          return false;
+        }
+        if (ref.profile) {
+          return true;
+        }
+        const chat = resolved.ref;
+        const connection = resolveMergedModelProviderConfig(config, chat.provider);
+        if (hasConfiguredSecretInput(connection?.apiKey, config.secrets?.defaults)) {
+          return false;
+        }
+        if (
+          !uses.every((entry) =>
+            modelTransportRoutesPhysicallyMatch(
+              { baseUrl: connection?.baseUrl },
+              { baseUrl: entry.baseUrl ?? config.tools?.media?.audio?.baseUrl },
+            ),
+          )
+        ) {
+          return false;
+        }
+        const order = resolveAuthProfileOrderWithMetadata({
+          cfg: config,
+          store,
+          provider: chat.provider,
+          forModel: chat.model,
+          readinessMode: "read-only",
+        });
+        return (
+          !order.hasExplicitOrder && order.profileIds.length === 1 && order.profileIds[0] === id
+        );
       });
     }),
   );

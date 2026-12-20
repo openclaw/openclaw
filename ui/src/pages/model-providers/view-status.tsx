@@ -160,12 +160,9 @@ export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
   );
 }
 
-export function probeStatus(result: ModelsProbeResult): {
-  kind: "ok" | "warn" | "danger" | "muted";
-  label: string;
-} {
+export function probeStatus(result: ModelsProbeResult) {
   if (result.status === "skipped") {
-    return { kind: "muted", label: t("modelProviders.probe.status.skipped") };
+    return undefined;
   }
   const partial =
     result.status === "ok" &&
@@ -173,7 +170,7 @@ export function probeStatus(result: ModelsProbeResult): {
   return {
     kind: partial ? "warn" : result.status === "ok" ? "ok" : "danger",
     label: t(`modelProviders.probe.status.${partial ? "partial" : result.status}`),
-  };
+  } as const;
 }
 
 export function renderProviderStatus(card: ModelProviderCard, result?: ModelsProbeResult) {
@@ -186,8 +183,7 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   if (card.catalogStatus === "unavailable") {
     return <SettingsStatus kind={"warn"} label={t("modelProviders.status.modelsUnavailable")} />;
   }
-  const checked =
-    result && result.status !== "no_model" && result.status !== "skipped" && probeStatus(result);
+  const checked = result && result.status !== "no_model" && probeStatus(result);
   if (checked && checked.kind !== "ok") {
     return <SettingsStatus {...checked} />;
   }
