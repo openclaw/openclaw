@@ -146,3 +146,22 @@ it("scopes pending descendants to the selected child branches", () => {
     1, 0, 1,
   ]);
 });
+
+it("keeps raw requester descendant counts separate by owner", () => {
+  const now = 3_000_000;
+  const rows = ["main", "research"].map((requesterAgentId) =>
+    makeRun({
+      runId: `${requesterAgentId}-child`,
+      requesterSessionKey: "global",
+      requesterAgentId,
+      childSessionKey: `agent:${requesterAgentId}:subagent:child`,
+      childAgentId: requesterAgentId,
+      createdAt: now - 100,
+      startedAt: now - 50,
+    }),
+  );
+  const index = indexRuns({ runs: toRunMap(...rows), inMemoryRuns: rows, now });
+  const count = (requesterAgentId?: string) =>
+    index.countPendingDescendantRuns("global", { requesterAgentId });
+  expect([count("main"), count("research"), count(), count("main")]).toEqual([1, 1, 2, 1]);
+});

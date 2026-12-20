@@ -98,25 +98,6 @@ export function createSubagentChildSessionCleanup(
     }
     return childSessionEffectsAllowed();
   };
-  const deferChildDeletion = async (insertedMarker?: number) => {
-    await commit(
-      (draft) => {
-        draft.cleanupHandled = false;
-        if (insertedMarker !== undefined && draft.deleteCleanupDispatchedAt === insertedMarker) {
-          draft.deleteCleanupDispatchedAt = undefined;
-        }
-      },
-      () => params.resumedRuns.delete(runtimeKey),
-    );
-    scheduleResumeSubagentRun(
-      context,
-      entry,
-      resolveAnnounceRetryDelayMs(1),
-      cleanupGeneration,
-      stateContext,
-    );
-    return false;
-  };
   const cleanupChildSession = async () => {
     if (cleanup === "delete" && (await prepareChildSessionEffects())) {
       const childAgentId = resolveSubagentChildAgentId(entry);
@@ -130,6 +111,30 @@ export function createSubagentChildSessionCleanup(
           await suppressChildSessionEffects();
         } else {
           const sessionId = selected.sessionIdentity.sessionId;
+          let insertedMarker: number | undefined;
+          const deferChildDeletion = async () => {
+            const marker = selected.undispatchedMarker ?? insertedMarker;
+            await commit(
+              (draft) => {
+                draft.cleanupHandled = false;
+                if (marker !== undefined && draft.deleteCleanupDispatchedAt === marker) {
+                  draft.deleteCleanupDispatchedAt = undefined;
+                }
+              },
+              () => params.resumedRuns.delete(runtimeKey),
+            );
+            if (marker !== undefined) {
+              selected.clearUndispatchedMarker(marker);
+            }
+            scheduleResumeSubagentRun(
+              context,
+              entry,
+              resolveAnnounceRetryDelayMs(1),
+              cleanupGeneration,
+              stateContext,
+            );
+            return false;
+          };
           const deletionCurrent = () => {
             if (!childSessionEffectsAllowed()) {
               return false;
@@ -138,6 +143,7 @@ export function createSubagentChildSessionCleanup(
             return isSubagentSessionIdleForCleanup({
               sessionId,
               childSessionKey: entry.childSessionKey,
+              childAgentId: selected.childAgentId,
             });
           };
           const prepareDeletion = async () => {
@@ -147,6 +153,7 @@ export function createSubagentChildSessionCleanup(
             const pending = await params.countPendingDescendantRuns(
               entry.childSessionKey,
               assertCurrent,
+              { requesterAgentId: selected.childAgentId },
             );
             return deletionCurrent() && pending === 0;
           };
@@ -156,7 +163,6 @@ export function createSubagentChildSessionCleanup(
             }
             return true;
           }
-          let insertedMarker: number | undefined;
           await commit((draft) => {
             if (
               draft.completion?.required === true &&
@@ -172,6 +178,7 @@ export function createSubagentChildSessionCleanup(
             if (draft.deleteCleanupDispatchedAt === undefined) {
               insertedMarker = Date.now();
               draft.deleteCleanupDispatchedAt = insertedMarker;
+              selected.recordUndispatchedMarker(insertedMarker);
             }
           });
           let cleanupError: unknown;
@@ -181,6 +188,7 @@ export function createSubagentChildSessionCleanup(
             gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
             isCurrent: deletionCurrent,
             prepareCurrent: prepareDeletion,
+            onDispatch: () => selected.clearUndispatchedMarker(),
             childSessionKey: entry.childSessionKey,
             childAgentId: selected.childAgentId,
             spawnMode: entry.spawnMode,
@@ -200,17 +208,19 @@ export function createSubagentChildSessionCleanup(
             },
           });
           if (sessionCleanup === "deferred") {
-            return deferChildDeletion(insertedMarker);
+            return deferChildDeletion();
           }
           if (sessionCleanup === "failed") {
-            if (insertedMarker !== undefined && !cleanupDispatched) {
+            const marker = selected.undispatchedMarker ?? insertedMarker;
+            if (marker !== undefined && !cleanupDispatched) {
               await commit((draft) => {
-                if (draft.deleteCleanupDispatchedAt !== insertedMarker) {
+                if (draft.deleteCleanupDispatchedAt !== marker) {
                   return false;
                 }
                 draft.deleteCleanupDispatchedAt = undefined;
                 return undefined;
               });
+              selected.clearUndispatchedMarker(marker);
             }
             throw cleanupError instanceof Error
               ? cleanupError

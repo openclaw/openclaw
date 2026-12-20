@@ -40,7 +40,8 @@ import {
   detachActiveEmbeddedRun,
 } from "./subagent-control-native.test-support.js";
 import { prepareSubagentKillSession } from "./subagent-control-session.js";
-import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
+import { getSubagentRunsForChildSession, subagentRuns } from "./subagent-registry-memory.js";
+import { countPendingDescendantRuns } from "./subagent-registry-read.js";
 import { reconcileDurableSubagentKillIntent } from "./subagent-registry-sweep-kill.js";
 import { registerSubagentSweepKillCustodyTests } from "./subagent-registry-sweeper-kill-custody.test-support.js";
 import { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
@@ -205,6 +206,95 @@ describe("subagent registry cleanup scheduling", () => {
         expect(await finish()).toBeUndefined();
         expect(deleteSession).not.toHaveBeenCalled();
         expect(runs.get(entry.runId)).toBe(retained);
+      });
+    },
+  );
+
+  it.each(["research", "worker"] as const)(
+    "scopes raw child archive cleanup to requester owner %s",
+    async (requesterAgentId) => {
+      await withRealSessionReads(async (state) => {
+        const cfg = getRuntimeConfig();
+        setRuntimeConfigSnapshot({
+          ...cfg,
+          agents: { entries: { main: {}, worker: {}, research: {} } },
+        });
+        for (const agentId of ["worker", "research"]) {
+          replaceSessionEntrySync(
+            { sessionKey: "global", agentId, env: state.env },
+            makeSessionEntry(`${agentId}-global`, "original-revision"),
+          );
+        }
+        const previous = new Map(subagentRuns);
+        subagentRuns.clear();
+        const entry = archivedRun({
+          runId: "raw-owner-root",
+          childSessionKey: "global",
+          childAgentId: "worker",
+          childSessionIdentity: {
+            sessionId: "worker-global",
+            lifecycleRevision: "original-revision",
+          },
+        });
+        const descendant = createSubagentRunRecord({
+          runId: "raw-owner-descendant",
+          requesterSessionKey: "global",
+          requesterAgentId,
+          childSessionKey: "agent:research:subagent:raw-owner-descendant",
+          childAgentId: "research",
+          childSessionIdentity: {
+            sessionId: "raw-owner-descendant-session",
+            lifecycleRevision: "descendant-revision",
+          },
+          createdAt: Date.now(),
+          startedAt: Date.now(),
+          execution: { status: "running", startedAt: Date.now() },
+        });
+        subagentRuns.set(descendant.runId, descendant);
+        const active = createEmbeddedRunHandle();
+        attachActiveEmbeddedRun("raw-owner-descendant-session", active, descendant.childSessionKey);
+        const { sweeper, callGateway } = createHarness(entry, subagentRuns, {
+          countPendingDescendantRuns,
+        });
+        callGateway.mockImplementation(async ({ params: request }) =>
+          deleteSessionEntryLifecycle({
+            agentId: "worker",
+            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: "worker" }),
+            target: { canonicalKey: request.key, storeKeys: [request.key] },
+            expectedSessionId: request.expectedSessionId,
+            expectedLifecycleRevision: request.expectedLifecycleRevision,
+            archiveTranscript: false,
+            deleteTranscriptWithoutArchive: true,
+          }),
+        );
+        try {
+          await sweeper.sweepOnce();
+          const ownDescendant = requesterAgentId === "worker";
+          expect(callGateway).toHaveBeenCalledTimes(ownDescendant ? 0 : 1);
+          expect(subagentRuns.has(entry.runId)).toBe(ownDescendant);
+          expect(
+            loadSessionEntryReadOnly({
+              sessionKey: "global",
+              agentId: "worker",
+              env: state.env,
+            }) !== undefined,
+          ).toBe(ownDescendant);
+          expect(
+            loadSessionEntryReadOnly({ sessionKey: "global", agentId: "research", env: state.env }),
+          ).toMatchObject({ sessionId: "research-global" });
+          expect(subagentRuns.get(descendant.runId)?.execution.status).toBe("running");
+        } finally {
+          await detachActiveEmbeddedRun(
+            "raw-owner-descendant-session",
+            active,
+            descendant.childSessionKey,
+          );
+          await sweeper.reset();
+          subagentRuns.clear();
+          for (const [runId, retained] of previous) {
+            subagentRuns.set(runId, retained);
+          }
+        }
       });
     },
   );

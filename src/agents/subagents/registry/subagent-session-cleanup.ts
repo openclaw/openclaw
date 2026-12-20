@@ -27,10 +27,12 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 export type SubagentChildSessionCleanupSource = {
-  source: CapturedSessionEntryReadSource;
+  source?: CapturedSessionEntryReadSource;
+  agentId: string;
   sessionKey: string;
   sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
   deleted?: true;
+  undispatchedMarker?: number;
 };
 
 type ChildCleanupSelection =
@@ -43,6 +45,9 @@ type ChildCleanupSelection =
       expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
       assertSourceCurrent(): void;
       recordDeleted(): void;
+      readonly undispatchedMarker: number | undefined;
+      recordUndispatchedMarker(marker: number): void;
+      clearUndispatchedMarker(marker?: number): void;
     };
 
 export function captureSubagentChildCleanupSource(
@@ -57,18 +62,20 @@ export function captureSubagentChildCleanupSource(
   const key = getSubagentRunRuntimeKey(entry);
   let captured = sources.get(key);
   if (captured) {
-    if (!currentSession.source) {
+    if (captured.source && !currentSession.source) {
       throw new Error("Cannot verify the captured child cleanup database.");
     }
     if (
+      captured.agentId !== childAgentId ||
       captured.sessionKey !== currentSession.canonicalKey ||
-      captured.source.agentId !== currentSession.source.agentId ||
-      captured.source.databaseIdentity !== currentSession.source.databaseIdentity ||
-      captured.source.databaseBirthtime !== currentSession.source.databaseBirthtime
+      captured.source?.agentId !== currentSession.source?.agentId ||
+      captured.source?.databaseIdentity !== currentSession.source?.databaseIdentity ||
+      captured.source?.databaseBirthtime !== currentSession.source?.databaseBirthtime
     ) {
       return { status: "changed" };
     }
     if (
+      captured.source &&
       captured.deleted === true &&
       !currentSession.entry &&
       captured.sessionIdentity.sessionId === entry.childSessionIdentity?.sessionId &&
@@ -90,9 +97,10 @@ export function captureSubagentChildCleanupSource(
   ) {
     return { status: "changed" };
   }
-  if (!captured && currentSession.source) {
+  if (!captured) {
     captured = {
       source: currentSession.source,
+      agentId: authority.childAgentId,
       sessionKey: currentSession.canonicalKey,
       sessionIdentity: authority.sessionIdentity,
     };
@@ -103,7 +111,7 @@ export function captureSubagentChildCleanupSource(
     status: "ready",
     childAgentId: authority.childAgentId,
     sessionIdentity: authority.sessionIdentity,
-    ...(selected
+    ...(selected.source
       ? {
           expectedSessionMutationTarget: {
             agentId: authority.childAgentId,
@@ -114,13 +122,29 @@ export function captureSubagentChildCleanupSource(
         }
       : {}),
     assertSourceCurrent() {
-      if (selected) {
+      if (selected.source) {
         assertCapturedSessionEntryReadSource(selected.source);
       }
     },
     recordDeleted() {
-      if (selected && sources.get(key) === selected) {
-        sources.set(key, { ...selected, deleted: true });
+      if (sources.get(key) === selected) {
+        sources.set(key, { ...selected, deleted: true, undispatchedMarker: undefined });
+      }
+    },
+    get undispatchedMarker() {
+      return sources.get(key) === selected ? selected.undispatchedMarker : undefined;
+    },
+    recordUndispatchedMarker(marker) {
+      if (sources.get(key) === selected) {
+        selected.undispatchedMarker = marker;
+      }
+    },
+    clearUndispatchedMarker(marker) {
+      if (
+        sources.get(key) === selected &&
+        (marker === undefined || selected.undispatchedMarker === marker)
+      ) {
+        selected.undispatchedMarker = undefined;
       }
     },
   };
@@ -129,12 +153,15 @@ export function captureSubagentChildCleanupSource(
 export function isSubagentSessionIdleForCleanup(params: {
   sessionId: string;
   childSessionKey: string;
+  childAgentId: string;
 }): boolean {
   return (
     !isSessionRunActive(params.sessionId) &&
     buildSubagentSessionListReadIndex(Date.now(), [
       params.childSessionKey,
-    ]).countPendingDescendantRuns(params.childSessionKey) === 0
+    ]).countPendingDescendantRuns(params.childSessionKey, {
+      requesterAgentId: params.childAgentId,
+    }) === 0
   );
 }
 
@@ -169,6 +196,7 @@ export async function deleteSubagentSessionForCleanup(params: {
   expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
   timeoutMs?: number;
   onError?: (error: unknown, requestDispatched: boolean) => void;
+  onDispatch?: () => void;
 }): Promise<SubagentSessionCleanupOutcome> {
   const childAgentId = resolveSubagentChildAgentId(params);
   if (!childAgentId || !params.expectedSessionId || !params.expectedLifecycleRevision) {
@@ -236,6 +264,7 @@ export async function deleteSubagentSessionForCleanup(params: {
             });
             assertOwner();
             dispatchStarted = true;
+            params.onDispatch?.();
             const result = await deleteGatewaySession({
               params: cleanupParams,
               client: null,
@@ -255,14 +284,11 @@ export async function deleteSubagentSessionForCleanup(params: {
         method: "sessions.delete",
         params: cleanupParams,
         timeoutMs: params.timeoutMs ?? 10_000,
-        ...(prepareDispatchCurrent
-          ? {
-              prepareDispatchCurrent,
-              onDispatch: () => {
-                dispatchStarted = true;
-              },
-            }
-          : {}),
+        ...(prepareDispatchCurrent ? { prepareDispatchCurrent } : {}),
+        onDispatch: () => {
+          dispatchStarted = true;
+          params.onDispatch?.();
+        },
         ...(isCurrent ? { assertDispatchCurrent: assertCurrent } : {}),
         ...(params.expectedSessionMutationTarget
           ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }

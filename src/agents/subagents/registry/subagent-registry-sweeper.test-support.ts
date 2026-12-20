@@ -49,6 +49,7 @@ export function createArchivedSubagentSweeperRun(
 export function createSubagentSweeperHarness(
   entry = createSubagentSweeperRun(),
   runs = new Map<string, SubagentRunRecord>(),
+  sweeperOptions: Partial<Pick<SweeperOptions, "countPendingDescendantRuns">> = {},
 ) {
   runs.set(entry.runId, entry);
   const execute = stateWorker.runOpenClawStateWorkerOperation;
@@ -103,6 +104,7 @@ export function createSubagentSweeperHarness(
       captureSubagentChildCleanupSource(cleanupSources, candidate, currentSession),
     isTerminalTailActive: () => false,
     countPendingDescendantRuns: async () => 0,
+    ...sweeperOptions,
     ...callbacks,
     runs,
     clearPendingLifecycleError: vi.fn(),

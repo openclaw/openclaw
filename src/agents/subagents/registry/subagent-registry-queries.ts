@@ -184,7 +184,11 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
   hasUnendedRuns(rootSessionKey: string): boolean;
   countPendingDescendantRuns(
     rootSessionKey: string,
-    options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
+    options?: {
+      excludeSettledDelivery?: boolean;
+      childSessionKeys?: readonly string[];
+      requesterAgentId?: string;
+    },
   ): number;
   hasDescendantRunAwaitingSettle(
     rootSessionKey: string,
@@ -398,8 +402,23 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     };
     const countPendingDescendantRuns = (
       rootSessionKey: string,
-      options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
+      options?: {
+        excludeSettledDelivery?: boolean;
+        childSessionKeys?: readonly string[];
+        requesterAgentId?: string;
+      },
     ) => {
+      if (options?.requesterAgentId) {
+        const { requesterAgentId, ...descendantOptions } = options;
+        return buildScopedSubagentRunReadIndexFromRuns(
+          inputs.runs,
+          rootSessionKey,
+          requesterAgentId,
+          undefined,
+          undefined,
+          { inMemoryRuns: inputs.inMemoryRuns, now: clock },
+        ).countPendingDescendantRuns(rootSessionKey, descendantOptions);
+      }
       if (options?.childSessionKeys) {
         const descendants = new Set(getDescendantKeys(rootSessionKey.trim()));
         const scoped = options.childSessionKeys.filter((key) => descendants.has(key));
@@ -565,21 +584,25 @@ export function buildScopedSubagentRunReadIndexFromRuns<T extends SubagentRunRea
   requesterAgentId?: string,
   requesterStorePath?: string | null,
   rootRunIds?: ReadonlySet<string>,
+  options?: { inMemoryRuns?: Iterable<T>; now?: number },
 ): SubagentRunReadIndex<T> {
+  const scoped = Boolean(requesterAgentId || requesterStorePath !== undefined || rootRunIds);
+  const inScope = (entry: T) =>
+    entry.requesterSessionKey !== rootSessionKey ||
+    ((!rootRunIds || rootRunIds.has(entry.runId)) &&
+      (!requesterAgentId || resolveRecordedRequester(entry) === requesterAgentId) &&
+      (requesterStorePath === undefined ||
+        (entry.requesterStorePath ?? null) === requesterStorePath));
   return buildSubagentRunReadIndexFromRuns({
-    runs:
-      requesterAgentId || requesterStorePath !== undefined || rootRunIds
-        ? new Map(
-            [...runs].filter(
-              ([, entry]) =>
-                entry.requesterSessionKey !== rootSessionKey ||
-                ((!rootRunIds || rootRunIds.has(entry.runId)) &&
-                  (!requesterAgentId || resolveRecordedRequester(entry) === requesterAgentId) &&
-                  (requesterStorePath === undefined ||
-                    (entry.requesterStorePath ?? null) === requesterStorePath)),
-            ),
-          )
-        : runs,
+    ...options,
+    runs: scoped ? new Map([...runs].filter(([, entry]) => inScope(entry))) : runs,
+    ...(options?.inMemoryRuns
+      ? {
+          inMemoryRuns: scoped
+            ? Array.from(options.inMemoryRuns).filter(inScope)
+            : options.inMemoryRuns,
+        }
+      : {}),
   });
 }
 

@@ -49,10 +49,7 @@ export function createSubagentSweepContext(
     callGateway: typeof callGateway;
     captureChildCleanupSource: SubagentLifecycleCleanupContext["captureChildCleanupSource"];
     isTerminalTailActive: (entry: SubagentRunRecord) => boolean;
-    countPendingDescendantRuns: (
-      rootSessionKey: string,
-      assertCurrent: () => void,
-    ) => Promise<number>;
+    countPendingDescendantRuns: SubagentLifecycleCleanupContext["options"]["countPendingDescendantRuns"];
     clearPendingLifecycleError: (runId: string) => void;
     cleanupCollectorLaunchResources: (entry: SubagentRunRecord) => Promise<boolean>;
     runContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
@@ -138,13 +135,16 @@ export function createSubagentSweepContext(
         isSubagentSessionIdleForCleanup({
           sessionId: identity.sessionId,
           childSessionKey: entry.childSessionKey,
+          childAgentId: selected.childAgentId,
         })
       );
     };
     const prepareDeletion = async () => {
       readScope.assertRunCurrent(entry);
-      const pending = await options.countPendingDescendantRuns(entry.childSessionKey, () =>
-        readScope.assertRunCurrent(entry),
+      const pending = await options.countPendingDescendantRuns(
+        entry.childSessionKey,
+        () => readScope.assertRunCurrent(entry),
+        { requesterAgentId: selected.childAgentId },
       );
       return deletionCurrent() && pending === 0;
     };
@@ -159,6 +159,7 @@ export function createSubagentSweepContext(
       },
       isCurrent: deletionCurrent,
       prepareCurrent: prepareDeletion,
+      onDispatch: () => selected.clearUndispatchedMarker(),
       childSessionKey: entry.childSessionKey,
       childAgentId,
       expectedSessionId: identity.sessionId,

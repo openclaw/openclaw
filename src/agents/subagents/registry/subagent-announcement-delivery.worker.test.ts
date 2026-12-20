@@ -1682,13 +1682,21 @@ it.each([
 );
 
 it.each([
-  { priorMarker: false, finalGuard: false },
-  { priorMarker: true, finalGuard: false },
-  { priorMarker: false, finalGuard: true },
+  { priorMarker: false, finalGuard: false, receiptLost: false, incognito: false },
+  { priorMarker: true, finalGuard: false, receiptLost: false, incognito: false },
+  { priorMarker: false, finalGuard: true, receiptLost: false, incognito: false },
+  { priorMarker: false, finalGuard: false, receiptLost: true, incognito: false },
+  { priorMarker: false, finalGuard: false, receiptLost: true, incognito: true },
 ])(
-  "preserves child yield after a pre-dispatch deletion deferral (prior marker=$priorMarker, final guard=$finalGuard)",
-  async ({ priorMarker, finalGuard }) => {
-    const run = await registerCompletion("deferred-child-delete", { cleanup: "delete" });
+  "preserves child yield after a pre-dispatch deletion deferral (prior marker=$priorMarker, final guard=$finalGuard, receipt lost=$receiptLost, incognito=$incognito)",
+  async ({ priorMarker, finalGuard, receiptLost, incognito }) => {
+    if (receiptLost) {
+      vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
+    }
+    const run = await registerCompletion(
+      incognito ? "incognito-deferred-child-delete" : "deferred-child-delete",
+      { cleanup: "delete" },
+    );
     const marker = priorMarker ? 123 : undefined;
     await updateRun(run.runId, (entry) => {
       entry.execution = {
@@ -1701,8 +1709,10 @@ it.each([
       entry.deleteCleanupDispatchedAt = marker;
     });
     const active = createEmbeddedRunHandle();
+    using readback = receiptLost ? holdRegistryReadback() : undefined;
     const { ready, release, worker } = holdAnnouncementCommand(
       (command) =>
+        !receiptLost &&
         !priorMarker &&
         !finalGuard &&
         isSubagentRegistryWriteCommand(command) &&
@@ -1712,6 +1722,28 @@ it.each([
             rowToSubagentRunRecord(row)?.deleteCleanupDispatchedAt !== undefined,
         ),
     );
+    let lost = false;
+    if (receiptLost) {
+      worker.mockImplementation((context, operation, options) =>
+        withUnreadableReceipt(
+          runWorker,
+          context,
+          operation,
+          options,
+          (command) =>
+            !lost &&
+            isSubagentRegistryWriteCommand(command) &&
+            command.input.values.some(
+              (row) =>
+                row.run_id === run.runId &&
+                rowToSubagentRunRecord(row)?.deleteCleanupDispatchedAt !== undefined,
+            ),
+          () => {
+            lost = true;
+          },
+        ),
+      );
+    }
     const dispatchPrepared = createDeferred();
     const releaseDispatch = createDeferred();
     const bind = lifecycleDispatch.bindGatewayLifecycleRequest;
@@ -1748,7 +1780,17 @@ it.each([
         attached = true;
       }
       resumeSubagentRun(run.runId);
-      if (finalGuard) {
+      if (readback) {
+        await withTestTimeout(readback.entered, 10_000, "marker readback did not start");
+        expect(lost).toBe(true);
+        expect(
+          fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
+        ).toBe(false);
+        attachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey);
+        attached = true;
+        readback.release();
+        await readback.finished;
+      } else if (finalGuard) {
         await withTestTimeout(
           dispatchPrepared.promise,
           10_000,
@@ -1768,7 +1810,10 @@ it.each([
         { timeout: 10_000 },
       );
       await fixture.settle();
-      expect(storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt).toBe(marker);
+      await vi.waitFor(
+        () => expect(storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt).toBe(marker),
+        { timeout: 10_000 },
+      );
       await updateRun(run.runId, (entry) => {
         expect(markSubagentRunPausedAfterYield({ entry, endedAt: Date.now() })).toBe(!priorMarker);
       });
@@ -1777,6 +1822,7 @@ it.each([
       }
       expect(fixture.announce).not.toHaveBeenCalled();
     } finally {
+      readback?.release();
       release.resolve();
       releaseDispatch.resolve();
       worker.mockRestore();
