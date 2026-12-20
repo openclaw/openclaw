@@ -438,8 +438,20 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     };
     context.params.cliSessionResumeAt = undefined;
     await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
-    expect(execute.mock.lastCall?.[0].args).not.toContain("--resume");
-    expectStoppedImages(execute.mock.lastCall?.[0]);
+    const freshRequest = execute.mock.lastCall?.[0];
+    expect(freshRequest?.args).not.toContain("--resume");
+    if (imageBudget) {
+      expect(
+        freshRequest?.promptContext?.forkInputImages?.map((image) =>
+          sha256Hex(Buffer.from(image.data, "base64")),
+        ),
+      ).toEqual([sha256Hex(png)]);
+      expect(freshRequest?.promptContext?.appendContext).toContain(
+        "Attached screenshots in order: 1.",
+      );
+    } else {
+      expectStoppedImages(freshRequest);
+    }
     return;
   }
   if (requesterId) {

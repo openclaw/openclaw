@@ -649,13 +649,8 @@ function renderCliPreservedTurns(
     opener && renderTurn(opener, () => true)?.message.role === "user"
       ? params.liveForkRequester
       : undefined;
+  const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
   const freshOpening = copiedOpening && !binding;
-  const replayBinding =
-    binding ??
-    (freshOpening && params.cliSessionBinding?.forkNextResume
-      ? params.cliSessionBinding
-      : undefined);
-  const inherited = resolveInheritedCliForkReplay(replayBinding, requester?.opening);
   const sentImages = freshOpening || inherited ? requester?.sentImages : undefined;
   const isCurrentRequesterInput = (entry: SessionMessageEntry) =>
     entry.message.role === "user" &&
@@ -670,29 +665,29 @@ function renderCliPreservedTurns(
           source.entryId === entry.id &&
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
-  const replayEntries = selectCliResumeEntries(
-    entries,
-    inherited && replayBinding
-      ? { ...replayBinding, sessionId: inherited.checkpointSessionId }
-      : replayBinding,
-    params.sessionId,
-    replies.findLast((reply) => reply.kind === "ordinary")?.index,
-    eligible,
-    isRequesterInput,
-    modelRow,
-  );
-  const selected = freshOpening ? new Set(replayEntries) : undefined;
-  const candidates = selected
-    ? entries.filter(
-        (entry) => selected.has(entry) || (entry.type === "message" && isRequesterInput(entry)),
-      )
-    : replayEntries;
-  const isImageInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
-    isRequesterInput(entry, slot, url) ||
-    (replayBinding?.forkNextResume === true &&
-      !inherited &&
-      sentImages === undefined &&
-      entry.message.role === "user");
+  const replayBinding =
+    binding ??
+    (freshOpening && !params.forkRequesterUserEntryId && params.cliSessionBinding?.forkNextResume
+      ? params.cliSessionBinding
+      : undefined);
+  const candidates =
+    freshOpening && !replayBinding
+      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      : selectCliResumeEntries(
+          entries,
+          inherited && binding
+            ? { ...binding, sessionId: inherited.checkpointSessionId }
+            : replayBinding,
+          params.sessionId,
+          replies.findLast((reply) => reply.kind === "ordinary")?.index,
+          eligible,
+          isRequesterInput,
+          modelRow,
+        );
+  const isImageInput =
+    replayBinding?.forkNextResume && !inherited
+      ? (entry: SessionMessageEntry) => entry.message.role === "user"
+      : isRequesterInput;
   const turns = candidates.flatMap((entry) => {
     const turn = renderTurn(entry, isImageInput);
     return turn && (!freshOpening || turn.images?.length) ? [turn] : [];
