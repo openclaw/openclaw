@@ -269,6 +269,20 @@ it.each([false, true])(
   },
 );
 
+it("retires the completed provider call and accepts a new Talk start on the next tap", async () => {
+  const first = await start();
+  first.callbacks.onStatus?.("listening");
+  first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  expect(read()).toMatchObject({
+    realtimeTalkSession: null,
+    realtimeTalkActive: false,
+    realtimeTalkStatus: "idle",
+  });
+  await state.toggleRealtimeTalk();
+  expect(startSpy).toHaveBeenCalledTimes(2);
+  expect(read().realtimeTalkSession).not.toBeNull();
+});
+
 it("requires explicit one-shot consent and preserves the saved microphone for later calls", async () => {
   configure({ realtimeTalkInputDeviceId: "usb-mic" });
   startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());

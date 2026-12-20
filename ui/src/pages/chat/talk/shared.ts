@@ -51,7 +51,9 @@ export type RealtimeTalkCallbacks = {
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
   onTranscriptOrder?: (items: ReadonlyArray<{ itemId: string; order: number }>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
-  onTalkEvent?: (event: { type: "session.ready" | "session.closed" }) => void;
+  onTalkEvent?: (
+    event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },
+  ) => void;
   onVideoStream?: (stream: MediaStream | null) => void;
   onVideoError?: (error: unknown) => void;
 };

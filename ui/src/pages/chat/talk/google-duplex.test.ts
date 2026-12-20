@@ -7,6 +7,7 @@ import {
   prepareRealtimeTalkTestInput,
   stubMedia,
 } from "./input.test-support.ts";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "./shared.ts";
 import { createRealtimeTalkTransport } from "./transport.runtime.ts";
 
 const sdk = vi.hoisted(() => ({
@@ -76,14 +77,15 @@ async function setup() {
     providerSessionId: "interaction-fixture",
     clientSecret: "auth_tokens/scoped",
   } as const;
+  const client = { request: vi.fn(), addEventListener: vi.fn(() => () => {}) };
   const transport = createRealtimeTalkTransport(session, {
     input: await prepareRealtimeTalkTestInput(),
-    client: { request: vi.fn() } as never,
+    client: client as never,
     sessionKey: "test",
     callbacks,
     videoDeviceId: "selected-camera",
   });
-  return { transport, callbacks, mic, camera, getUserMedia };
+  return { transport, callbacks, mic, camera, getUserMedia, client };
 }
 
 describe("Google Duplex WebRTC Talk", () => {
@@ -134,7 +136,10 @@ describe("Google Duplex WebRTC Talk", () => {
     );
     expect(first.cancel).not.toHaveBeenCalled();
     expect(first.detach).toHaveBeenCalledOnce();
-    expect(callbacks.onTalkEvent).toHaveBeenLastCalledWith({ type: "session.closed" });
+    expect(callbacks.onTalkEvent).toHaveBeenLastCalledWith({
+      type: "session.closed",
+      outcome: "completed",
+    });
   });
 
   it("reattaches the same interaction and microphone, preserving tool dedupe and the camera-off state", async () => {
@@ -181,7 +186,10 @@ describe("Google Duplex WebRTC Talk", () => {
     const stopped = transport.stop();
     await next.emit({ event_type: "interaction.completed" });
     await stopped;
-    expect(callbacks.onTalkEvent).toHaveBeenLastCalledWith({ type: "session.closed" });
+    expect(callbacks.onTalkEvent).toHaveBeenLastCalledWith({
+      type: "session.closed",
+      outcome: "completed",
+    });
   });
 
   it.each(["draining", "fresh"])(
@@ -280,6 +288,33 @@ describe("Google Duplex WebRTC Talk", () => {
     expect(first.cancel).toHaveBeenCalledOnce();
     expect(first.complete).not.toHaveBeenCalled();
     expect(callbacks.onStatus).not.toHaveBeenCalledWith("error", expect.anything());
+  });
+
+  it("detaches an accepted consult when the provider disconnects", async () => {
+    const { transport, client, callbacks } = await setup();
+    const first = leg();
+    sdk.connect.mockResolvedValueOnce(first);
+    client.request.mockResolvedValueOnce({
+      runId: "accepted",
+      agentId: "main",
+      agentSessionKey: "main",
+    });
+    const starting = transport.start();
+    await first.emit({ event_type: "interaction.connected" });
+    await starting;
+    await first.emit({
+      event_type: "function_call",
+      call_id: "consult",
+      name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      arguments: { question: "Check the schedule" },
+    });
+    await vi.waitFor(() => expect(client.addEventListener).toHaveBeenCalledOnce());
+    await first.emit({ event_type: "error" });
+    await vi.waitFor(() =>
+      expect(callbacks.onTalkEvent).toHaveBeenCalledWith({ type: "session.closed" }),
+    );
+    expect(first.cancel).toHaveBeenCalledOnce();
+    expect(client.request.mock.calls.map(([method]) => method)).not.toContain("chat.abort");
   });
 
   it.each([401, 429])(

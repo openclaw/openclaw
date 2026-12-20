@@ -329,7 +329,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     this.failure ??= new Error(detail);
     this.firstReady.reject(this.failure);
     if (!this.closing) {
-      void this.stop({ disposition: "abort" }).catch(() => undefined);
+      void this.stop().catch(() => undefined);
     }
   }
 
@@ -346,7 +346,8 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
   private async finish(
     options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean },
   ): Promise<void> {
-    this.aborting = options?.disposition === "abort";
+    // A transport fault aborts Google inference. Only an explicit operator abort cancels accepted agent work.
+    this.aborting = options?.disposition === "abort" || this.failure !== undefined;
     this.firstReady.resolve("cancelled");
     this.nextConnection?.resolve(undefined);
     globalThis.clearTimeout(this.ackTimer);
@@ -367,7 +368,7 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
     try {
       if (connection && !this.completed) {
-        if (options?.disposition === "abort") {
+        if (this.aborting) {
           await connection.cancel();
         } else {
           await connection.complete();
@@ -393,7 +394,10 @@ export class GoogleDuplexRealtimeTalkTransport implements RealtimeTalkTransport 
       this.transcripts.clear();
       if (this.failure) this.ctx.callbacks.onStatus?.("error", this.failure.message);
       if (options?.emitClosed !== false) {
-        this.ctx.callbacks.onTalkEvent?.({ type: "session.closed" });
+        this.ctx.callbacks.onTalkEvent?.({
+          type: "session.closed",
+          ...(this.completed ? { outcome: "completed" as const } : {}),
+        });
       }
     }
     if (this.failure) throw this.failure;

@@ -69,7 +69,9 @@ function applyRealtimeTalkTranscript(
       id,
       role: update.role,
       order: update.order,
-      text: boundRealtimeConversationText(update.final ? text : (previous?.text ?? "") + text),
+      text: boundRealtimeConversationText(
+        update.final || update.textMode === "snapshot" ? text : (previous?.text ?? "") + text,
+      ),
       isStreaming: !update.final,
       afterMessageId: previous?.afterMessageId,
     };
