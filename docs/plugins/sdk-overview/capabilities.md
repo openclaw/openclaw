@@ -294,7 +294,11 @@ authority. The existing V1 `api.runtime.decisions.evaluate` contract remains
 available. V2 execution uses `api.runtime.decisions.evaluateV2` and a versioned
 provider registration; importing data types alone does not authorize execution.
 
-`DecisionContentV2` distinguishes text, JSON, image data, and stable-ID lists.
+`DecisionContentV2` accepts text, JSON, stable-ID lists, or one inline media
+item. For `image`, `audio`, `video`, or `document`, pass a base64 `dataUri` and
+optional `text`. A PDF uses `type: "document"` and MIME type `application/pdf`.
+The selected route must declare the input modality. The host accepts up to
+4 MiB of decoded media, subject to any stricter provider limit.
 Answers preserve explicit Boolean decisions separately from P(true), nullable
 choices, fractional scores, sort/tag results, per-question errors, and reported
 usage. Missing estimates and costs stay missing. Independent estimates are not
@@ -374,8 +378,8 @@ Missing usage and native-unit-only usage do not emit token/cost events.
 
 The core `decision_evaluate` tool also uses V2 execution. Omit `contractVersion`
 for the existing Boolean/Choice/Score input shape, or set `contractVersion: 2` for
-tagged text, JSON, image or list state and the provider's declared native question
-types. Box questions require image state and return normalized `top`, `bottom`,
+the [tagged state shapes](#versioned-decision-data) and the selected route's
+declared native question types. Box questions require image state and return normalized `top`, `bottom`,
 `left`, and `right` edges; use a separate Boolean question to check presence.
 The tool exposes accepted native answers, abstention,
 per-question errors, metadata and usage without V1 result narrowing. Existing V1
