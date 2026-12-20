@@ -27,6 +27,7 @@ import { handleMarkdownTableInteraction } from "../../../components/markdown-tab
 import { LoadingState } from "../../../components/solid/loading-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import type { TemplateReference } from "../../../components/template-reference-surface.tsx";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import {
@@ -78,6 +79,7 @@ import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
 import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 import "../../../styles/chat/selection-annotations.css";
 
+registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerChatSessionEnglish);
 
 const TemplateReferenceView = lazy(
@@ -617,6 +619,16 @@ function ChatThreadContent(
         >
           <Show when={announcement()} keyed>
             {(entry) => <span>{entry.text}</span>}
+          </Show>
+        </span>
+        <span
+          class="chat-delivery-announcement sr-only"
+          role="status"
+          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
+          aria-atomic="true"
+        >
+          <Show when={current().projection.pendingDeliveryKey} keyed>
+            {(_key) => <span>{t("chat.queue.states.waitingToSend")}</span>}
           </Show>
         </span>
         <ChatPositionRail

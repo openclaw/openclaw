@@ -39,6 +39,22 @@ registerChatMessageMetadataEnglish();
 
 export type GroupMessage = MessageGroupData["messages"][number];
 
+export function userMessageDelivery(
+  message: unknown,
+  lookup: NativeMessageGroupOptions["pendingSteer"],
+) {
+  const pendingSteer = lookup?.(message);
+  const pendingSend = readPendingSendStatus(message);
+  const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
+  const pendingDelivery: "steer" | "send" | undefined =
+    pendingSteer || (sending && steerTargetRunId(message))
+      ? "steer"
+      : sending || isSubmittedSendMessage(message)
+        ? "send"
+        : undefined;
+  return { pendingSteer, pendingSend, pendingDelivery };
+}
+
 export function prepareGroupMessage(
   group: MessageGroupData,
   item: MessageGroupData["messages"][number],
@@ -66,24 +82,9 @@ export function prepareGroupMessage(
       opts.onToggleAssistantMessageExpanded?.(messageId);
     }
   }
-  const pendingSteer = role === "user" ? opts.pendingSteer?.(item.message) : undefined;
-  const pendingSend = role === "user" ? readPendingSendStatus(item.message) : null;
-  const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
-  const pendingDelivery: "steer" | "send" | undefined =
-    pendingSteer || (sending && steerTargetRunId(item.message))
-      ? "steer"
-      : sending || (role === "user" && isSubmittedSendMessage(item.message))
-        ? "send"
-        : undefined;
-  return {
-    item,
-    source,
-    actions: details,
-    ownsActions,
-    pendingSteer,
-    pendingSend,
-    pendingDelivery,
-  };
+  const delivery =
+    role === "user" ? userMessageDelivery(item.message, opts.pendingSteer) : undefined;
+  return { item, source, actions: details, ownsActions, ...delivery };
 }
 
 export function prepareMessageGroupFrame(

@@ -118,7 +118,7 @@ suite.define(() => {
           has: page.locator('.chat-bubble[aria-busy="true"]'),
         });
         expect(await waitingGroups.locator('.chat-group-footer [role="status"]').count()).toBe(0);
-        expect(await waitingGroups.locator('.sr-only[role="status"]').count()).toBe(2);
+        expect(await waitingGroups.locator(".chat-pending-description.sr-only").count()).toBe(2);
       }
       const notice = page.getByText(requested ?? message, { exact: true }).first();
       await notice.waitFor();

@@ -28,6 +28,7 @@ import {
 } from "../chat-thread.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { buildChatArchiveNotice } from "./chat-divider.ts";
+import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
@@ -183,6 +184,13 @@ export function projectChatTranscript(
   );
   const chatItems = snapshot.items;
   const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
+  const tail = chatItems.at(chatItems.at(-1)?.kind === "reading-indicator" ? -2 : -1);
+  const latestUser =
+    tail?.kind === "group" && tail.role === "user" ? tail.messages.at(-1) : undefined;
+  const pendingDeliveryKey =
+    latestUser && userMessageDelivery(latestUser.message, pendingSteerForMessage).pendingDelivery
+      ? latestUser.key
+      : undefined;
   const {
     workingIndicator,
     activityRunId,
@@ -718,6 +726,7 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
+    pendingDeliveryKey,
     positionIndex: showLoadingSkeleton
       ? { markers: [], markerIdsByMessageId: new Map() }
       : {

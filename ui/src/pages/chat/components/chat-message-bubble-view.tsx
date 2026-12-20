@@ -228,7 +228,7 @@ export function GroupedMessage(props: {
                     {props.reactions}
                   </div>
                   <Show when={props.options.pendingDelivery}>
-                    <span class="sr-only" role="status">
+                    <span class="chat-pending-description sr-only">
                       {t("chat.queue.states.waitingToSend")}
                     </span>
                   </Show>

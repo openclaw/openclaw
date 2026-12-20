@@ -202,7 +202,7 @@ suite.define(() => {
     await gateway.waitForRequest("chat.history", { after: reads });
     const pending = user.locator('.chat-bubble[aria-busy="true"]');
     await expectCount(pending, 2);
-    await expectCount(user.locator('.sr-only[role="status"]'), 2);
+    await expectCount(user.locator(".chat-pending-description.sr-only"), 2);
     await expectCount(user.locator('.chat-group-footer [role="status"]'), 0);
     await expectCount(links, 0);
     await expectCount(banner, 0);
@@ -266,6 +266,10 @@ suite.define(() => {
     });
     const prompt = "Keep my browser-local prompt synchronized.";
     await page.goto(`${suite.server.baseUrl}chat`);
+    const region = page.locator('.chat-delivery-announcement[role="status"]');
+    await region.waitFor({ state: "attached" });
+    const live = await region.elementHandle();
+    expect(await live?.textContent()).toBe("");
     await sendMessage(page, prompt);
 
     const runId = await runIdFrom(gateway);
@@ -275,6 +279,7 @@ suite.define(() => {
     const submitted = userRow.locator('.chat-bubble[aria-busy="true"]');
     await expectCount(submitted, 1);
     const original = await submitted.elementHandle();
+    await expect.poll(() => live?.textContent()).toBe("Waiting to send");
 
     await emitSession(
       gateway,
@@ -287,6 +292,8 @@ suite.define(() => {
 
     await expectCount(userRow, 1);
     await expectCount(submitted, 0);
+    await expect.poll(() => live?.textContent()).toBe("");
+    expect(await live?.evaluate((node) => node.isConnected)).toBe(true);
     expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
     const finalText = "Browser prompt stayed synchronized.";
     await gateway.setHistoryMessages([

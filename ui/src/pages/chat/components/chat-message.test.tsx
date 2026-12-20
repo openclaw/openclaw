@@ -109,7 +109,7 @@ describe("grouped chat rendering", () => {
         canSteer,
       );
       expectPresent('.chat-bubble[aria-busy="true"]');
-      expect(elementText('.sr-only[role="status"]')).toBe("Waiting to send");
+      expect(elementText(".chat-pending-description.sr-only")).toBe("Waiting to send");
       expectAbsent(".chat-group-footer [role=status], .chat-steer-now button");
       const bubble = element(".chat-bubble");
       renderGroupedMessage(
@@ -119,7 +119,7 @@ describe("grouped chat rendering", () => {
         "user",
       );
       expect(element(".chat-bubble")).toBe(bubble);
-      expectAbsent('.chat-bubble[aria-busy="true"], .sr-only[role="status"]');
+      expectAbsent('.chat-bubble[aria-busy="true"], .chat-pending-description.sr-only');
     },
   );
   it("offers Send now only on the newest sendable steer", () => {
@@ -224,7 +224,7 @@ describe("grouped chat rendering", () => {
       "user",
     );
     expectPresent('.chat-bubble[aria-busy="true"]');
-    expect(elementText('.sr-only[role="status"]')).toBe("Waiting to send");
+    expect(elementText(".chat-pending-description.sr-only")).toBe("Waiting to send");
     vi.advanceTimersByTime(5_000);
     flush();
     expectAbsent(".chat-send-status");
