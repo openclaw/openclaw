@@ -477,9 +477,10 @@ export function filterSessionEntries(
         if (identityMatch) {
           return true;
         }
-        searchModels ??=
-          searchAgentKey ||
-          expectDefined(params.modelSearchMayMatch, "prepared search model vocabulary")(search);
+        searchModels ??= expectDefined(
+          params.modelSearchMayMatch,
+          "prepared search model vocabulary",
+        )(search);
         if (!searchModels) {
           return false;
         }
