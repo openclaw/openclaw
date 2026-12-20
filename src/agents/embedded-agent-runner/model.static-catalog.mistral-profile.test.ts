@@ -404,6 +404,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
     previous: preparedModelProfile,
   });
   expect(previewProfile.modelProfile.resolved.profileId).toBe("openclaw/base");
+  const previewDefaultLevel = preview === "zai-glm-5-preview" ? "medium" : defaultLevel;
   expect(
     resolveThinkingSelectionCore({
       ...route,
@@ -415,7 +416,11 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
         level: alternateLevel,
       }),
     }),
-  ).toStrictEqual({ requestedLevel: defaultLevel, level: defaultLevel, supported: true });
+  ).toStrictEqual({
+    requestedLevel: previewDefaultLevel,
+    level: previewDefaultLevel,
+    supported: true,
+  });
 
   for (const [catalog, runtimeModel] of [
     [cold, coldModel],
