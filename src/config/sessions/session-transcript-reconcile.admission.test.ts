@@ -25,6 +25,18 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
+it("does not capture the worker environment when no transcript rebuild is running", async () => {
+  const readUnrelatedEnvValue = vi.fn(() => "unused");
+  const env = Object.defineProperty({}, "OPENCLAW_TEST_UNRELATED_VALUE", {
+    enumerable: true,
+    get: readUnrelatedEnvValue,
+  });
+
+  await waitForSessionTranscriptProjection({ agentId: "main", sessionId: "ready", env });
+
+  expect(readUnrelatedEnvValue).not.toHaveBeenCalled();
+});
+
 async function seed(root: string) {
   const { options, scope } = fixtures.reconcileScope(root, "cold");
   await fixtures.seedTranscript(scope, "seed", "cold admission fixture");

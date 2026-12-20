@@ -184,7 +184,6 @@ async function runLocalPathSelfServeCase(params: {
   provider?: string;
   model?: string;
   senderIsOwner?: boolean;
-  /** The DM peer key session initialization fixes for a channel DM in main. */
   runtimePolicySessionKey?: string;
 }) {
   const ctx = buildCtx(params.ctx);
@@ -289,6 +288,23 @@ describe("getReplyFromConfig message hooks", () => {
       expect(stageMedia).toHaveBeenCalledWith(expect.objectContaining({ agentId: "main" }));
     },
   );
+
+  it("offers only the already-staged document at its original index alongside a native recording", async () => {
+    const stagedPath = "media/inbound/report.docx";
+    const enable = await runLocalPathSelfServeCase({
+      ctx: {
+        ...sandboxDocumentCtx,
+        media: [
+          { path: "/managed/clip.wav", contentType: "audio/wav", nativeAudio: true },
+          { path: stagedPath, workspaceDir: "/tmp/workspace" },
+        ],
+      },
+      cfg: sandboxDocumentConfig,
+      runtimePolicySessionKey: sandboxDocumentPolicyKey,
+    });
+    expect(stageMedia).not.toHaveBeenCalled();
+    expect(enable).toHaveBeenCalledWith(expect.any(Array), new Map([[1, stagedPath]]));
+  });
 
   it("promotes a remote document staged before media understanding", async () => {
     const remotePath = "/remote/report.docx";

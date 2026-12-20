@@ -3,7 +3,6 @@ import { toPublicCronJob } from "./public-job.js";
 import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
 import type { CronDeliveryPreview, CronJob, CronToolsAllowProvenance } from "./types.js";
 
-// Migration provenance stays internal; the result schema exposes only public scratch fields.
 export function cronScratchReadView(
   scratch: { content: string; revision: number; updatedAtMs: number } | undefined,
 ) {
@@ -36,11 +35,6 @@ export function cronAddResultReadView(params: {
   };
 }
 
-/**
- * `toolsAllowProvenance` is store-private and stripped by `toPublicCronJob`, so the
- * reauthorization flag must be computed from the stored job (which carries it) before
- * projection; callers pass the stored job even though the public view is returned.
- */
 export function cronJobReadView(
   job: CronJob & { toolsAllowProvenance?: CronToolsAllowProvenance },
 ) {
@@ -63,13 +57,19 @@ export function cronJobReadView(
   };
 }
 
-// Strip only metadata added by the public read view, never unknown definition fields.
-// Stored revisions and privacy projection have separate owners and stay unchanged.
 export function cronJobDefinitionFromReadView(
-  view: Partial<ReturnType<typeof cronJobReadView>> & { effectiveAgentId?: string | null },
+  view: Partial<ReturnType<typeof cronJobReadView>> & {
+    effectiveAgentId?: string | null;
+    canManage?: boolean;
+    canAcceptTransfer?: boolean;
+    transferBlockedBySuspension?: true;
+  },
 ) {
   const {
     effectiveAgentId: _effectiveAgentId,
+    canManage: _canManage,
+    canAcceptTransfer: _canAcceptTransfer,
+    transferBlockedBySuspension: _transferBlockedBySuspension,
     configRevision: _configRevision,
     reauthorizationRequired: _reauthorizationRequired,
     streamExecutionHost: _streamExecutionHost,

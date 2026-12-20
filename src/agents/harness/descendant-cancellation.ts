@@ -3,7 +3,6 @@ import type { AgentHarness, AgentHarnessDescendantCancellationResult } from "./t
 
 type CancellationParams = Parameters<NonNullable<AgentHarness["withDescendantCancellation"]>>[0];
 
-/** Capture the registered owners before parent cancellation can release its runtime scope. */
 export async function withAgentHarnessDescendantCancellation<T>(
   params: CancellationParams,
   run: (cancel: () => Promise<AgentHarnessDescendantCancellationResult>) => Promise<T>,

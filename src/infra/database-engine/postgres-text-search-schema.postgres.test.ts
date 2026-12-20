@@ -13,7 +13,6 @@ import { createPostgresEngineTestFixture } from "./engine-store.test-support.js"
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// The agent migration reads owner-persisted search extensions, so the store id is "agent".
 const source: StoreSchema = {
   id: "agent",
   version: 37,
@@ -70,7 +69,6 @@ describe.skipIf(!connection)("PostgreSQL full-text token split migration", () =>
         original.prepare("INSERT INTO notes VALUES (?, ?, ?)").run("deploy", 1, note);
       });
       expect(version(original)).toBe(37);
-      // The historical generated column keeps "-08", "server.py", "/v1/models" whole.
       for (const text of ["Release", "server.py"]) {
         expect(match(original, text), text).toEqual([{ id: "deploy" }]);
       }
@@ -84,7 +82,6 @@ describe.skipIf(!connection)("PostgreSQL full-text token split migration", () =>
         expect(match(migrated, text), text).toEqual([{ id: "deploy" }]);
       }
       expect(match(migrated, "grocery")).toEqual([]);
-      // The rebuilt catalog is exactly what fresh DDL produces: a reopen verifies the seal.
       invalidate();
       const reopened = open(destination);
       expect(version(reopened)).toBe(38);
@@ -109,7 +106,6 @@ describe.skipIf(!connection)("PostgreSQL full-text token split migration", () =>
         .join("\n");
       expect(plan.match(/ts_headline\(/g)).toHaveLength(3);
       expect(plan).toMatch(/ts_headline\([^,]+, input\.normalized,/);
-      // Only a missing or oversized passage needs its cover. A contiguous snippet never remaps tokens.
       expect(plan).toMatch(
         /CASE WHEN .*located\.pos = 0.*length\(located\.fragment\) > 500.*THEN .*ts_headline\([^,]+, CASE WHEN .*? THEN located\.normalized ELSE located\.fragment END,/,
       );

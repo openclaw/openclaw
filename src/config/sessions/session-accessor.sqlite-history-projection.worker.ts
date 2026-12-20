@@ -26,6 +26,8 @@ type CachedHistoryProjection = {
   history: VisibleHistoryProjection;
 };
 
+const MAX_WORKER_HISTORY_PROJECTIONS = 512;
+
 const historyProjections = createSqliteQueryCache((database) => {
   const sessions = new Map<string, CachedHistoryProjection>();
   registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => sessions.clear());
@@ -43,7 +45,6 @@ function appendHistoryBoundaries(
   }
 }
 
-/** Replay only new navigation through the projection owner's ordinary-append classifier. */
 function extendVisibleHistoryProjection(
   projection: CurrentTranscriptProjection,
   cached: CachedHistoryProjection,
@@ -95,7 +96,6 @@ function extendVisibleHistoryProjection(
   const messageOffset = history.total - history.boundaries.length - cursor.activeMessageCount;
   const appended: VisibleHistoryBoundary[] = [];
   for (const row of rows) {
-    // Exceptional legacy navigation retains the full reader's existing behavior.
     if (row.navigation_valid === 0) {
       return undefined;
     }
@@ -103,8 +103,6 @@ function extendVisibleHistoryProjection(
     if (!isRecord(event) || event.type === "reset") {
       return undefined;
     }
-    // Reset navigation always includes a role envelope; the active owner records
-    // whether the original event actually occupied a message slot.
     if (row.message_position === null) {
       delete event.message;
     }
@@ -130,14 +128,11 @@ function extendVisibleHistoryProjection(
       });
     }
   }
-  // Readers consume projections synchronously. Keep the committed prefix in place;
-  // copying it here would make every ordinary append proportional to session size.
   appendHistoryBoundaries(history, appended);
   history.total += cursor.activeMessageCount - cached.state.activeMessageCount + appended.length;
   return history;
 }
 
-/** The admitted history worker retains committed metadata across read snapshots. */
 export function resolveWorkerVisibleHistoryProjection(
   projection: CurrentTranscriptProjection,
 ): VisibleHistoryProjection {
@@ -154,6 +149,8 @@ export function resolveWorkerVisibleHistoryProjection(
   let history: VisibleHistoryProjection | undefined;
   if (cached?.generation === projection.generation) {
     if (cached.state.indexedSeq === projection.state.indexedSeq) {
+      sessions.delete(key);
+      sessions.set(key, cached);
       return cached.history;
     }
     if (cached.state.indexedSeq < projection.state.indexedSeq) {
@@ -167,6 +164,6 @@ export function resolveWorkerVisibleHistoryProjection(
     state: { ...projection.state },
     history,
   });
-  pruneMapToMaxSize(sessions, 16);
+  pruneMapToMaxSize(sessions, MAX_WORKER_HISTORY_PROJECTIONS);
   return history;
 }

@@ -94,7 +94,6 @@ function stallCronHostCallbacks() {
           receiver.paused &&
           (request.stage === "transaction" || request.stage === "commit")
         ) {
-          // Delay the real admission decision without replacing the transport or SQLite worker.
           delayed.push(() => admit(request, grant));
           held.resolve();
         } else {
@@ -158,7 +157,6 @@ it("finishes startup and writes update history while cron host callbacks are sta
         ),
         signal,
       );
-      // Update history uses the shared-state writer that a pending cron response must not hold.
       recordUpdateRunStep(
         update.runId,
         { step: "cron-independent-history", status: "completed", endedAtMs: now },
@@ -168,9 +166,10 @@ it("finishes startup and writes update history while cron host callbacks are sta
       expect(await withinTest(settled, signal)).toMatchObject([{ status: "fulfilled" }]);
       expect(runCommandJob).toHaveBeenCalledOnce();
       const jobs = (await loadCronStore(storePath)).jobs;
-      expect(jobs.find(({ id }) => id === deferred.id)?.state.startupCatchupAtMs).toBeGreaterThan(
-        now,
-      );
+      const deferredState = jobs.find(({ id }) => id === deferred.id)?.state;
+      expect(deferredState?.nextRunAtMs).toBe(now);
+      expect(deferredState?.admissionDeferred?.retryAtMs).toBeGreaterThan(now);
+      expect(deferredState?.startupCatchupAtMs).toBeUndefined();
       expect(jobs.find(({ id }) => id === immediate.id)?.state.lastRunStatus).toBe("ok");
       const db = openOpenClawStateDatabase().db;
       expect(getUpdateRun(update.runId, options)?.steps).toContainEqual(

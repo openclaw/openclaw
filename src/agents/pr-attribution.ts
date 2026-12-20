@@ -9,7 +9,6 @@ import { getUserPreferenceValues } from "../state/user-preferences.js";
 const PR_ATTRIBUTION_OPTOUT = "<!-- openclaw:attribution=off -->";
 const log = createSubsystemLogger("agents/pr-attribution");
 
-/** Caller supplies the verified requester, never a participant or publisher identity. */
 export async function preparePrAttribution(params: {
   requesterProfileId?: string;
   sessionKey?: string;
@@ -30,17 +29,13 @@ export async function preparePrAttribution(params: {
       { env: params.env },
     );
     const enabled = prepared.values.get(params.requesterProfileId) === true;
-    // Optional disclosure is dropped when its prepared preference loses currency.
-    // No per-effect database read or new publication authority layer.
     return () => enabled && prepared.isCurrent();
   } catch (error) {
-    // Optional branding must not make an otherwise usable chat or publication fail.
     log.warn("failed to read PR attribution preference", { error });
     return () => false;
   }
 }
 
-/** Creation only. Existing PRs and manually removed footers are never repaired. */
 export function appendPrAttribution(body: string, enabled: boolean): string {
   if (!enabled || body.includes(PR_ATTRIBUTION_OPTOUT) || body.includes(PR_ATTRIBUTION_FOOTER)) {
     return body;

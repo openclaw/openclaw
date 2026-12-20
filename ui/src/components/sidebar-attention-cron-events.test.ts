@@ -19,7 +19,6 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  // Inbox startup also starts a nested composer-storage import.
   await vi.dynamicImportSettled();
 });
 

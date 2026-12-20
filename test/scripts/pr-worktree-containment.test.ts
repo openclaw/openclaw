@@ -30,10 +30,8 @@ const scripts = ["common", "worktree", "review"].map((name) =>
   join(process.cwd(), `scripts/pr-lib/${name}.sh`),
 );
 const describePosix = process.platform === "win32" ? describe.skip : describe;
-// Directly sourced helpers need the same Darwin heredoc protection as scripts/pr.
 const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const execFileAsync = promisify(execFile);
-// Inject Git failures below the locked adapter covered by pr-worktree-provision.test.ts.
 const provisionWorktreeFixture =
   'provision_pr_worktree() { pr_git -C "$1" worktree add -- "$1/.worktrees/pr-$2" "temp/pr-$2"; }';
 
@@ -57,7 +55,6 @@ function commitFiles(root: string, message: string, files: Record<string, string
 function createFixture() {
   const template = (reviewFixtureTemplate ??= createReviewFixtureTemplate());
   const root = tempDirs.make("openclaw-pr-worktree-containment-");
-  // Copy complete history before worktrees exist; each case owns its fetch and refs.
   cpSync(template.root, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   git(root, "remote", "add", "origin", root);
   git(root, "fetch", "origin");
@@ -453,7 +450,6 @@ describePosix("scripts/pr worktree containment", () => {
     if (damage === "missing") {
       rmSync(backlink);
     } else {
-      // Inject EACCES so this guard is also exercised when tests run as root.
       writeFileSync(
         join(fixture.root, "deny-backlink.cjs"),
         [

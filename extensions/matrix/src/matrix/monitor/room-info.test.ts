@@ -137,7 +137,6 @@ describe("createMatrixRoomInfoResolver", () => {
       name: "Renamed Room",
       canonicalAlias: "#room:example.org",
     });
-    // Without currentName (the lookup DM promotion uses) the first resolved name is kept.
     await expect(info()).resolves.toMatchObject({
       name: "Original Room",
       canonicalAlias: "#room:example.org",

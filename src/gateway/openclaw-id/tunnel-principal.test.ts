@@ -13,9 +13,13 @@ import type { GatewayIngressAttribution } from "../ingress-attribution.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
-import { openClawIdRecoveryPrincipalSchema } from "./tunnel-principal-schema.js";
+import {
+  operatorRecoveryPrincipalSchema,
+  openClawIdRecoveryPrincipalSchema,
+} from "./tunnel-principal-schema.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
+  isSameOpenClawIdTunnelPrincipal,
   prepareOpenClawIdTunnelPrincipal,
   resolveOpenClawIdTunnelPrincipal,
   setOpenClawIdTunnelPrincipalLookup,
@@ -73,7 +77,6 @@ describe("OpenClaw ID tunnel principals", () => {
     });
     expect(await claw.authority.resolvePeer(viewer)).toMatchObject({ role: "viewer" });
 
-    // A role change reconnects the member so the new ceiling applies at once.
     const change = await claw.sign({ op: "set_role", account_id: "acct-view", role: "operator" });
     expect(await claw.authority.submit(change, "tunnel")).toMatchObject({
       ok: true,
@@ -174,7 +177,6 @@ describe("OpenClaw ID tunnel principals", () => {
     const auth = { mode: "token" as const, token: "secret", allowTailscale: false };
     const owner = `iroh:${"1a".repeat(32)}`;
     const member = `iroh:${"1b".repeat(32)}`;
-    // A tunnel whose authority is unavailable must not fall through to another door.
     expect(
       await authorizeHttpGatewayConnect({ auth, ingressAttribution: tunnelAttribution(owner) }),
     ).toMatchObject({ ok: false, reason: "openclaw_id_not_admitted" });
@@ -199,7 +201,6 @@ describe("OpenClaw ID tunnel principals", () => {
         ingressAttribution: tunnelAttribution(`iroh:${"1c".repeat(32)}`),
       }),
     ).toEqual({ ok: false, reason: "openclaw_id_not_admitted" });
-    // Loopback token auth is untouched by the resolver.
     expect(
       await authorizeHttpGatewayConnect({
         auth,
@@ -266,4 +267,58 @@ it("does not use edited or deleted role labels as device authority", async () =>
   setRuntimeConfigSnapshot({ gateway: { roles: { definitions: { operator: policy } } } });
   expect(await resolveOpenClawIdTunnelPrincipal(principal.peerKey)).toEqual(principal);
   expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(true);
+});
+
+it("requires an independently current peer, generation and grant for v2 operator recovery", () => {
+  const authority = { v: 2, clawId: "claw", generation: "g1", grantId: "grant-a" } as const;
+  const principal = {
+    kind: "member",
+    accountId: "member",
+    role: "operator",
+    peerKey: `iroh:${"12".repeat(32)}`,
+    authority,
+  } as const;
+  const saved = operatorRecoveryPrincipalSchema.parse(principal);
+  expect(openClawIdRecoveryPrincipalSchema.safeParse(principal).success).toBe(false);
+  expect(isOpenClawIdTunnelPrincipalCurrent(saved)).toBe(false);
+  setOpenClawIdTunnelPrincipalLookup(() => principal);
+  expect(isOpenClawIdTunnelPrincipalCurrent(saved)).toBe(true);
+  expect(isOpenClawIdTunnelPrincipalCurrent({ ...principal, authority: undefined })).toBe(false);
+  for (const other of [
+    { ...principal, authority: { ...authority, generation: "g2" } },
+    { ...principal, authority: { ...authority, grantId: "grant-b" } },
+    { ...principal, authority: { ...authority, clawId: "other" } },
+    { ...principal, authority: { clawId: "claw", rootPub: "g1", listedSeq: 1 } },
+    { ...principal, accountId: "other" },
+    { ...principal, peerKey: `iroh:${"34".repeat(32)}` },
+  ]) {
+    expect(isSameOpenClawIdTunnelPrincipal(saved, other)).toBe(false);
+    setOpenClawIdTunnelPrincipalLookup(() => other);
+    expect(isOpenClawIdTunnelPrincipalCurrent(saved)).toBe(false);
+  }
+});
+
+it("keeps unversioned root listings bounded and rejects ambiguous v2 operator identities", () => {
+  const owner = { kind: "owner", peerKey: `iroh:${"12".repeat(32)}` };
+  const grant = { clawId: "claw", generation: "g1", grantId: "grant" };
+  for (const authority of [
+    grant,
+    { ...grant, v: 1 },
+    { ...grant, v: 2, rootPub: "g1" },
+    { ...grant, v: 2, listedSeq: 1 },
+    { ...grant, v: 2, generation: " " },
+    { ...grant, v: 2, grantId: "" },
+    { ...grant, v: 2, generation: "g".repeat(257) },
+    { v: 2, clawId: "claw", generation: "g1" },
+    { clawId: "claw", rootPub: "k".repeat(257), listedSeq: 1 },
+  ]) {
+    expect(operatorRecoveryPrincipalSchema.safeParse({ ...owner, authority }).success).toBe(false);
+  }
+  expect(
+    operatorRecoveryPrincipalSchema.safeParse({
+      ...owner,
+      kind: "node",
+      authority: { ...grant, v: 2 },
+    }).success,
+  ).toBe(false);
 });

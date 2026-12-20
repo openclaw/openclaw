@@ -35,7 +35,6 @@ export function createWorkerProviderCaller(options: {
     timeoutMs?: number,
     observationSignal?: AbortSignal,
   ): Promise<T> => {
-    // Shutdown diagnostics must survive retirement of the inventory reader.
     const providerId = options.store.get(environmentId)?.providerId;
     const { promise: started, resolve: signalStarted } = createDeferredCore();
     const operation = options.trackOperation(
@@ -45,7 +44,6 @@ export function createWorkerProviderCaller(options: {
           providerOperations.enqueue(environmentId, async () => {
             signalStarted();
             observationSignal?.throwIfAborted();
-            // Read-only observations may release their queue slot before a late reply.
             return await racePromiseWithAbortSignal(run(), observationSignal);
           }),
         () => ({
@@ -57,7 +55,6 @@ export function createWorkerProviderCaller(options: {
       ),
     );
     await racePromiseWithAbortSignal(started, observationSignal);
-    // A timeout cannot release mutation ownership or permit replay/destroy overlap.
     return await withTimeout(
       operation,
       options.providerCallTimeoutMs ?? timeoutMs ?? 300_000,
@@ -86,8 +83,6 @@ export function createWorkerEnvironmentReconciler(options: {
   } = options;
   let reconcileEnvironmentGuard: WorkerEnvironmentReconcileGuard | undefined;
   let reconcileEnvironmentGuardClosing = false;
-  // Coalesce the whole guarded closure. Serializing only provider work would still let a
-  // losing recovery pass attach or sync after the winner advances the placement.
   const guardedReconcileInFlight = new Map<string, Promise<void>>();
   const reconcileFailures = new Map<
     string,
@@ -170,11 +165,9 @@ export function createWorkerEnvironmentReconciler(options: {
     installReconcileEnvironmentGuard,
     closeReconcileEnvironmentGuard,
     backgroundCandidates: (records: WorkerEnvironmentRecord[]) => {
-      // Retire failures with their inventory owner; restart retries immediately.
       for (const id of reconcileFailures.keys()) {
         readReconcileFailure(id);
       }
-      // Decide before the guard can repeat expensive workspace recovery.
       return records.filter(
         (record) => (readReconcileFailure(record.environmentId)?.retryAtMs ?? 0) <= now(),
       );

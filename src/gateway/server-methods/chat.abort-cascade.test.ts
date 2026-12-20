@@ -1,5 +1,3 @@
-/** Real handler and registry proof for session-wide descendant cancellation ownership. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import path from "node:path";
@@ -7,11 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openFixtureReceiptChannel } from "../../../test/helpers/fixture-receipts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   acquireSessionMcpRuntime,
@@ -20,6 +14,7 @@ import {
 import { releaseSessionMcpRuntime } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
 import { writeListToolsMcpServer } from "../../agents/agent-bundle-mcp-stdio.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
@@ -143,15 +138,29 @@ describe("descendant cascade ownership", () => {
       const childKey = "agent:main:subagent:stopped-research";
       await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
       await writeSession(childKey, "stopped-research");
+      const requesterTurnRunId = scope === "session" ? "earlier-turn" : "parent-turn";
       await registerDescendant("stopped-research", childKey, {
         label: "Layout research",
-        // A session Stop also reaches children that an earlier, finished turn started.
-        requesterTurnRunId: scope === "session" ? "earlier-turn" : "parent-turn",
+        requesterTurnRunId,
+        spawnMode: "session",
+        collect: false,
+      });
+      const chat = "agent:main:dashboard:research";
+      const helper = "agent:main:subagent:chat-helper";
+      await writeSession(chat, "research");
+      await registerDescendant("research", chat, {
+        requesterSessionKey: childKey,
+        requesterTurnRunId: "stopped-research",
+        spawnMode: "run",
+        collect: false,
+      });
+      await writeSession(helper, "chat-helper");
+      await registerDescendant("chat-helper", helper, {
+        requesterSessionKey: chat,
+        requesterTurnRunId: "research",
       });
       const parent = mainRun({ connId: "request-owner" });
       const respond = await stop({
-        // The session Stop arrives while only an unowned scheduled turn runs; the session's
-        // creator still stops the whole session, including the earlier turn's child.
         handler: scope === "session" ? cascade : handleChatAbortRequestWithLifecycle,
         context: createChatAbortContext({
           sources:
@@ -168,6 +177,11 @@ describe("descendant cascade ownership", () => {
       expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
         endedReason: "subagent-killed",
       });
+      for (const key of [chat, helper]) {
+        expect(await getSubagentRunByChildSessionKey(key)).toMatchObject({
+          execution: { status: "running" },
+        });
+      }
       expect(peekSystemEvents(mainIdentity.sessionKey)).toEqual([
         `${scope === "session" ? "An explicit session Stop from a connected app" : "An explicit Stop of your turn"} ` +
           "canceled 1 running sub-agent: Layout research. It won't report back. Check its session " +
@@ -202,8 +216,6 @@ describe("descendant cascade ownership", () => {
         ["worker-turn"],
         cancelInference,
       );
-      // Children of the stopped turn, a preserved /btw side run, a worker run this Stop does
-      // not cancel, and an earlier finished turn.
       const turns = ["parent-turn", "side-turn", "worker-turn", "earlier-turn"];
       for (const requesterTurnRunId of turns) {
         const childKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
@@ -243,7 +255,6 @@ describe("descendant cascade ownership", () => {
 
   it("cancels the native children of every turn a run-less Stop stops", async () => {
     await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
-    // Each live turn holds its native child's custody until the turn unwinds after Stop.
     const turns = ["first-turn", "second-turn"].map((runId) => {
       const identity: ExecRequestIdentity = {
         ...mainIdentity,
@@ -451,7 +462,7 @@ describe("descendant cascade ownership", () => {
       const context = createChatAbortContext({ sources: [[runId, parent]] });
       context.chatRunState.getOrCreate(runId).buffer = initialText;
       armTestProducer(context, runId, parent);
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const proceed = createDeferred();
       const abortDescendants = chatAbortDescendants.abortControlledSubagents;
       const preparation = vi
@@ -474,14 +485,7 @@ describe("descendant cascade ownership", () => {
       });
       const fullText = `${initialText}Produced while Stop prepared.`;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            stopping,
-            "Stop skipped descendant preparation",
-          ),
-          signal,
-        );
+        await entered.waitBefore(stopping, "Stop skipped descendant preparation", signal);
         expect(parent.input.abortSignal.aborted).toBe(false);
         context.chatRunState.getOrCreate(runId).buffer = fullText;
         proceed.resolve();
@@ -758,7 +762,7 @@ describe("descendant cascade ownership", () => {
         const context = createChatAbortContext({
           sources: [["later-human-request", laterRun]],
         });
-        const nativeEntered = createDeferred();
+        const nativeEntered = createTestCheckpoint();
         const nativeSettled = createDeferred();
         const cancelNative = vi.fn(async () => {
           nativeEntered.resolve();
@@ -781,11 +785,7 @@ describe("descendant cascade ownership", () => {
           respond,
         });
         try {
-          await awaitGateBeforeSettlement(
-            nativeEntered.promise,
-            stopping,
-            "Stop bypassed the registered native owner",
-          );
+          await nativeEntered.waitBefore(stopping, "Stop bypassed the registered native owner");
           expect(respond).not.toHaveBeenCalled();
         } finally {
           nativeSettled.resolve();
@@ -1003,7 +1003,6 @@ describe("descendant cascade ownership", () => {
           runIds: ["run-mine"],
         });
         expect(mine.input.abortSignal.aborted).toBe(true);
-        // The run retires once its producer's partial save settles.
         await mine.input.settlement.promise;
         expect(rpcSourceTesting.has("run-mine")).toBe(false);
         expect(rpcSourceTesting.get("run-foreign")).toBe(foreign);

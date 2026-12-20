@@ -4,7 +4,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Control UI reasoning stream follow" });
 
-// Adapted from leapdragon's scroll regression; layout is the observable contract.
 suite.define(() => {
   it("follows reasoning, respects a reader scrolling up, and resumes at the end", async () => {
     await suite.withPage(
@@ -52,8 +51,6 @@ suite.define(() => {
         };
 
         await streamReasoning(24);
-        // Live reasoning starts as a one-line preview. Opening it keeps the reader's
-        // place; returning to the end resumes following the open thought.
         await pane.getByRole("button", { name: "Reasoning", exact: true }).click();
         await expect.poll(async () => (await geometry()).scrollHeight).toBeGreaterThan(480);
         await thread.hover();

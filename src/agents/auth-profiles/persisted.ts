@@ -1,6 +1,3 @@
-/**
- * Canonical persisted auth profile loading, runtime metadata, and store merging.
- */
 import {
   findNormalizedProviderKey,
   normalizeProviderId,
@@ -56,13 +53,10 @@ function groupProfileIdsByProvider(profiles: AuthProfileStore["profiles"]): Map<
   return grouped;
 }
 
-// Legacy OAuth profiles may be replaced by safer main-store profiles when the
-// main store has a newer compatible credential for the same provider identity.
 function hasComparableOAuthIdentityConflict(
   existing: OAuthCredential,
   candidate: OAuthCredential,
 ): boolean {
-  // Registered identities cannot use the legacy fallback for missing account fields.
   if (hasOidcRegistration(existing) || hasOidcRegistration(candidate)) {
     return !isSafeToCopyOAuthIdentity(existing, candidate);
   }
@@ -219,7 +213,6 @@ function replaceMergedProfileReferences(params: {
   return next;
 }
 
-/** Merges two auth profile stores, preserving valid runtime external profile metadata. */
 export function mergeAuthProfileStores(
   base: RuntimeAuthProfileStore,
   override: RuntimeAuthProfileStore,
@@ -255,8 +248,6 @@ export function mergeAuthProfileStores(
     ...Object.entries(override.profiles),
     ...Object.entries(base.profiles).filter(([profileId]) => !overrideProfileIds.has(profileId)),
   ]);
-  // Authoritative runtime snapshots may remove stale external profiles that are
-  // no longer observed, unless the caller is intentionally preserving base ones.
   for (const profileId of removedRuntimeExternalProfileIds) {
     delete profiles[profileId];
   }
@@ -393,7 +384,6 @@ export function mergeAuthProfileStores(
     replacements,
   }) as RuntimeAuthProfileStore;
   if (base.runtimeCredentialSources || override.runtimeCredentialSources) {
-    // Reconciliation can select main's OAuth row instead of the local override.
     result.runtimeCredentialSources = Object.fromEntries(
       Object.entries(result.profiles).flatMap(([profileId, credential]) => {
         const source =
@@ -409,7 +399,6 @@ export function mergeAuthProfileStores(
   return omitUndefinedFields(result);
 }
 
-/** Builds the persisted secrets store, stripping resolved literals when refs exist. */
 export function buildPersistedAuthProfileSecretsStore(
   store: AuthProfileStore,
   shouldPersistProfile?: (params: {
@@ -450,7 +439,6 @@ export function mergePersistedAuthProfileState(
   });
 }
 
-/** Loads the persisted auth profile store and merges runtime state. */
 export function loadPersistedAuthProfileStore(
   agentDir?: string,
   options?: LoadPersistedAuthProfileStoreOptions,
@@ -461,7 +449,6 @@ export function loadPersistedAuthProfileStore(
   );
 }
 
-/** Read an already selected owner without rediscovering an environment or opening a writer. */
 export function loadPersistedAuthProfileStoreAtDatabasePath(
   databasePath: string,
   kind: "agent" | "shared-state",
@@ -484,7 +471,6 @@ export function loadPersistedAuthProfileStoreAtDatabasePath(
   return store;
 }
 
-/** Load the shared auth store from an explicit state root. */
 export function loadPersistedSharedAuthProfileStore(
   env: NodeJS.ProcessEnv,
 ): AuthProfileStore | null {

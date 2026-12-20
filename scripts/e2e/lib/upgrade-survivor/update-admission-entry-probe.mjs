@@ -199,8 +199,6 @@ for (const cleanup of [
       }
     }
   },
-  // In the resident lane the probe's own marker is inside the observed profile.
-  // Remove only that marker before comparing the entire profile, including the release.
   () => assert.deepEqual(snapshotProfile(), before, "Admission changed profile artifacts"),
   () => fs.rmSync(privateDir, { recursive: true, force: true }),
 ]) {

@@ -157,8 +157,6 @@ export async function signalGatewayRestart(
     await assertTargetCurrent();
     const ownerId = previousLockIdentity.ownerId;
     if (ownerId || isWindows) {
-      // Pre-owner-ID Windows Gateways use the PID-bound persisted intent instead
-      // of target fields they do not understand. The exact port and lock stay verified.
       const result = await callGatewayCli<{ pid: number }>({
         method: "gateway.restart.request",
         params: ownerId
@@ -176,8 +174,6 @@ export async function signalGatewayRestart(
         expectDefined(result.pid === pid ? result : undefined, "invalid restart acknowledgement");
       }
     } else {
-      // Pre-owner-ID releases use SIGUSR1. Current Gateways always publish an
-      // owner ID and receive targeted RPC, leaving SIGUSR1 to Node's debugger.
       signalVerifiedGatewayPidSync(pid, "SIGUSR1", { env: params.env, port });
     }
   } catch (err) {
@@ -226,8 +222,6 @@ export async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions)
   const restartIntent = resolveGatewayRestartIntentOptions(opts);
   const lockIdentity = await readActiveGatewayLockIdentity().catch(() => undefined);
   if (!lockIdentity?.ownerId) {
-    // Owner IDs and targeted restart semantics shipped together. Older Gateways
-    // ignore target fields, so fail before a candidate can mutate their state.
     fail(
       "Gateway restart failed: the active Gateway lock predates targeted restart ownership; update the running Gateway before retrying",
     );
@@ -268,7 +262,6 @@ export async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions)
       signal: getAsyncWorkSignal(),
     });
   } catch (err) {
-    // An accepted interrupt owns the exit status; a cancelled wait is not a restart failure.
     if (!commandInterrupted(err)) {
       throw err;
     }

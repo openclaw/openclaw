@@ -16,11 +16,6 @@ import type { sendMessageMattermost } from "./send.js";
 
 type MarkdownTableMode = Parameters<PluginRuntime["channel"]["text"]["convertMarkdownTables"]>[1];
 
-/**
- * Result of `deliverMattermostReplyPayload`. Inbound delivery adapters use this
- * to distinguish three cases: a successful visible send, an intentionally
- * suppressed reasoning payload, and a substantive payload that sent nothing.
- */
 export type MattermostReplyDeliveryOutcome = "reasoning_skipped" | "empty" | "text" | "media";
 
 export type MattermostReplyDeliveryResult = {
@@ -32,7 +27,6 @@ export type MattermostReplyDeliveryResult = {
   suppression?: { reason: "no_visible_result" };
 };
 
-/** Represents distinct provider posts without collapsing their visible boundary. */
 export function joinMattermostVisibleContent(contents: readonly (string | undefined)[]): string {
   return contents.filter((content): content is string => Boolean(content)).join("\n");
 }
@@ -76,7 +70,6 @@ export async function deliverMattermostReplyPayload(params: {
       cfg: params.cfg,
       accountId: params.accountId,
       ...(mediaUrl ? { mediaUrl, mediaLocalRoots, mediaAccess } : {}),
-      // Local media must upload successfully instead of silently posting only its caption.
       ...(requiresMattermostMediaUpload(mediaUrl) ? { requireMediaUpload: true } : {}),
       ...(accepted.size === 0 && reply.mediaUrls.length < 2 && presentation.buttons.length
         ? { buttons: presentation.buttons }

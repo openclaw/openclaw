@@ -137,7 +137,6 @@ it("retains unsent text and a pasted image upload across tabs and a native docki
   Object.defineProperty(file, "arrayBuffer", {
     value: async () => new TextEncoder().encode("test").buffer,
   });
-  // WebKit screenshot paste: the image is only in items, never in files.
   const paste = new Event("paste", { bubbles: true, cancelable: true });
   const item = { kind: "file", type: file.type, getAsFile: () => file };
   Object.defineProperty(paste, "clipboardData", { value: { items: [item], files: [] } });

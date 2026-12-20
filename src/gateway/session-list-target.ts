@@ -23,6 +23,7 @@ export function readSessionListSelectionFacts(
     parentSessionKey?: string;
     pinnedAt?: number;
     sidebarRoot?: boolean;
+    $sidebarParentKey?: string;
   } & Omit<Parameters<typeof isSystemCreatedSessionRow>[0], "key" | "classification">,
 ) {
   const parsedKey = parseAgentSessionKey(key);
@@ -62,10 +63,10 @@ export type SessionListTargetLookup = (key: string) =>
       agentId: string;
       entry: SessionEntry;
       selection: ReturnType<typeof readSessionListSelectionFacts>;
+      selectionFactsRevision?: object;
       storeKey?: string;
       hasBoard?: boolean;
     }
   | undefined;
 
-/** Cold rows prepare only the model facts needed by search. */
 export type SessionListModelFactsLookup = (key: string) => SessionRowSearchModelFacts;

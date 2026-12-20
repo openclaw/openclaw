@@ -169,6 +169,41 @@ afterEach(() => {
 afterAll(cleanupRuntimeToolFixtureTempRoots);
 
 describe("runtime tool fixture", () => {
+  it("requires the linked workspace listing and the requested missing directory error", async () => {
+    const run = (overrides: Parameters<typeof mockToolRequests>[0]) =>
+      runMockFixture({
+        toolName: "ls",
+        config: {
+          toolCoverage: {
+            required: true,
+            bucket: "openclaw-dynamic-integration",
+            expectedLayer: "openclaw-dynamic",
+          },
+        },
+        requests: mockToolRequests({
+          toolName: "ls",
+          happyArgs: { path: "." },
+          happyOutput: '"runtime-tool-fixture-edit.txt"',
+          failureArgs: { path: "runtime-tool-fixture-missing-directory" },
+          failureOutput: "Error: ENOENT: no such file or directory",
+          ...overrides,
+        }),
+      });
+    await expect(run({})).resolves.toContain("ls mock provider");
+    await expectRejected(
+      run({ happyOutput: "(empty directory)" }),
+      "expected linked mock ls happy",
+    );
+    await expectRejected(
+      run({ failureArgs: { path: "runtime-tool-fixture-edit.txt" } }),
+      "expected linked mock ls failure",
+    );
+    await expectRejected(
+      run({ failureOutput: "Error: ENOTDIR: not a directory" }),
+      "expected linked mock ls failure",
+    );
+  });
+
   it("reports fixture identity without wrapping an infrastructure failure", async () => {
     const env = await makeEnv();
     const infraError = new QaSuiteInfraError("agent_wait_failed", "failure prompt did not settle");

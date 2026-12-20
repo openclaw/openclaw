@@ -7,12 +7,6 @@ import {
 } from "./runtime/gateway-request-scope.js";
 import type { PluginRuntime, SubagentForkedTurnParams } from "./runtime/types.js";
 
-/**
- * Runs a plugin's forked turn as its exact registration. The fork outlives the invocation that
- * started it, so authority follows the captured registration, not that call; the fork rechecks it
- * before admission, each tool effect, and settlement. A reload drains this instance only after
- * the fork and its settlement finish.
- */
 export async function runPluginForkedTurnAsOwner<T>(
   params: SubagentForkedTurnParams<T>,
   deps: {

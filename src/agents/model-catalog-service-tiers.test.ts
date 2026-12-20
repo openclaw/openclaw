@@ -186,7 +186,6 @@ it.each(["literal", "ref"] as const)(
     }
     const replacementBinding = provider.apiKey;
     expect(record(observation)).toBe(false);
-    // Restoring the old binding must not revive an evicted observer.
     provider.apiKey = originalBinding;
     expect(record(observation)).toBe(false);
     provider.apiKey = replacementBinding;

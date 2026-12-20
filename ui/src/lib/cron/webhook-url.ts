@@ -4,7 +4,6 @@ export function resolveCronWebhookDeliveryError(deliveryTo: string): string | un
   if (!target) {
     return "cron.errors.webhookUrlRequired";
   }
-  // Preserve the form's literal prefix requirement; URL also accepts shorthand.
   if (!hasHttpUrlPrefix(target)) {
     return "cron.errors.webhookUrlProtocol";
   }

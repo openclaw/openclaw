@@ -19,7 +19,6 @@ import {
 
 installGatewayTestHooks({ scope: "suite" });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// The web connect plan advertises these capabilities for browser-owned device identities.
 const webCapabilities = [
   "agent-kind",
   "approvals",
@@ -167,7 +166,6 @@ test("keeps multi-client presence compact through heartbeat, activity, and watch
         }
         return latest;
       };
-      // Establish a delivered baseline before touching every live browser row.
       await publication(
         async () => {
           expect(
@@ -194,7 +192,6 @@ test("keeps multi-client presence compact through heartbeat, activity, and watch
       for (const { deviceId } of identities.values()) {
         expect(deviceId).toMatch(/^[a-f0-9]{64}$/);
       }
-      // Expire the cached rows without introducing peers outside the live-client projection.
       clock.mockReturnValue(Date.now() + 5 * 60_000 + 1);
       const recoveredAt = Date.now();
       expect(
@@ -243,7 +240,6 @@ test("keeps multi-client presence compact through heartbeat, activity, and watch
             async () => {
               await Promise.all(
                 clients.map(async ({ ws }) => {
-                  // A pong is the real socket liveness boundary that renews stored presence.ts.
                   ws.pong();
                   expect((await rpcReq(ws, "presence.activity", {})).ok).toBe(true);
                   expect(

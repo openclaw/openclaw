@@ -246,14 +246,6 @@ internal fun OpenClawWearApp(
     if (state.draftNotice == WearDraftNotice.Sent) onMessageSubmitted()
   }
 
-  fun beginInput(): Boolean {
-    if (draft != null) {
-      onMessageSubmitted() // The original chat already has an editable composer.
-      return false
-    }
-    return viewModel.beginInput(state)
-  }
-
   fun cancelInput() {
     viewModel.finishInput()
     interaction = WearInteractionState.READY
@@ -477,7 +469,7 @@ internal fun OpenClawWearApp(
         realtimePlaying = state.realtimePlaying,
         realtimeStopping = state.talkStopping,
         realtimeMouthLevel = state.realtimeMouthLevel,
-        realtimePlaybackFailed = state.realtimePlaybackFailed || speechFailed,
+        realtimePlaybackFailure = if (speechFailed) WearTalkAudioFailure.AUDIO else state.realtimePlaybackFailure,
         microphonePermissionRequired = microphoneDenied && !microphoneGranted,
         microphoneSettingsRequired = microphoneSettingsRequired,
         onMicrophoneRecovery = {
@@ -502,7 +494,7 @@ internal fun OpenClawWearApp(
         navigationRequest = navigationRequest,
         onNavigationRequestHandled = onNavigationRequestHandled,
         onTalk = {
-          if (!beginInput()) return@OpenClawWearScreens
+          if (!viewModel.beginInput(state, onMessageSubmitted)) return@OpenClawWearScreens
           interaction = WearInteractionState.LISTENING
           val intent =
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -518,7 +510,7 @@ internal fun OpenClawWearApp(
           }
         },
         onType = {
-          if (!beginInput()) return@OpenClawWearScreens
+          if (!viewModel.beginInput(state, onMessageSubmitted)) return@OpenClawWearScreens
           interaction = WearInteractionState.TYPING
           try {
             textLauncher.launch(wearTextInputIntent(messageLabel, messageTitle, sendLabel))

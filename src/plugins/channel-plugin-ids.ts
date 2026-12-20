@@ -1,4 +1,3 @@
-/** Channel presence and gateway startup plugin id helpers. */
 export {
   hasConfiguredChannelsForReadOnlyScopeAsync,
   hasExplicitChannelConfig,

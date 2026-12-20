@@ -1,6 +1,6 @@
-/** Tests configured ACP binding lifecycle behavior. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import { resolveConfiguredAcpAgentTarget } from "./configured-agent-target.js";
 import type { AcpSessionResolution } from "./control-plane/manager.types.js";
 import {
   buildConfiguredAcpSessionKey,
@@ -117,6 +117,21 @@ describe("ensureConfiguredAcpBindingSession", () => {
       });
     }
     expect(managerMocks.setSessionConfigOption).toHaveBeenCalledTimes(2);
+    expectNotReplaced();
+  });
+
+  it("keeps a ready binding in its workspace when the agent's run directory differs", async () => {
+    const cfg = {
+      ...baseCfg,
+      agents: { entries: { codex: { workspace: "/work/agent", cwd: "/work/reply" } } },
+    } satisfies OpenClawConfig;
+    const spec = createPersistentSpec(resolveConfiguredAcpAgentTarget(cfg, "codex"));
+    const sessionKey = mockReadySession({ spec, cwd: "/work/agent" });
+
+    expect(await ensureConfiguredAcpBindingSession({ cfg, spec })).toEqual({
+      ok: true,
+      sessionKey,
+    });
     expectNotReplaced();
   });
 

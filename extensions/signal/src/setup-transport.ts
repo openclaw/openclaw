@@ -1,4 +1,3 @@
-// Signal setup owns transport discovery and canonical account writes.
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -91,8 +90,6 @@ export function prepareSignalManagedNativeTransport(params: {
   };
   const portsByAccountId = new Map<string, Set<number>>();
   const implicitManagedAccountIds: string[] = [];
-  // Resolve the full current allocation before excluding the selected owner. Otherwise an
-  // implicit sibling can claim the target's port and make an unrelated edit swap both daemons.
   for (const accountId of listSignalAccountIds(params.cfg)) {
     const normalizedAccountId = normalizeAccountId(accountId);
     const accountConfig = resolveSignalAccountConfig(params.cfg, accountId);
@@ -151,8 +148,6 @@ export function prepareSignalManagedNativeTransport(params: {
     );
   }
   const httpPort = allocateSignalManagedNativePort({ reservedPorts, preferredPort });
-  // A managed connection URL that points at the daemon's bind is one endpoint.
-  // Keep its connection endpoint aligned when setup changes or reallocates the bind.
   if (
     params.overrides?.url !== undefined ||
     !existingManaged?.url ||
@@ -251,8 +246,6 @@ export function writeSignalAccountTransport(params: {
         cfg: params.cfg,
         accountId,
       });
-      // Empty configs expose an implicit default placeholder with managed defaults. Until that
-      // account is configured, its synthetic endpoint does not reserve a port.
       if (!siblingAccount.configured) {
         continue;
       }
@@ -281,8 +274,6 @@ export function writeSignalAccountTransport(params: {
     accountId: params.accountId,
   });
   if (transport.kind === "managed-native") {
-    // Direct setup consumers can bypass prepareSignalManagedNativeTransport. Resolve the
-    // candidate before returning so a sibling endpoint collision is never persisted.
     resolveSignalAccount({ cfg: canonical, accountId: params.accountId });
   }
   return canonical;

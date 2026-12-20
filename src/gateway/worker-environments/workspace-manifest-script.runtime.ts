@@ -22,9 +22,6 @@ type CaptureWitness = {
   git: Array<{ root: string; args: string[]; maxOutputBytes: number; digest: string }>;
   stdout: string;
 };
-// One result per existing computation worker; another capture replaces it.
-// Immutable manifests belong to the node owner. Mutable workspace bytes and Git
-// selection are witnessed again; this never treats an idle pool row as a file lock.
 let previousCapture: CaptureWitness | undefined;
 const captureDiagnostics = channel("openclaw.workspace.capture.step");
 const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -66,8 +63,6 @@ async function readGit(root: string, args: string[], maxOutputBytes: number) {
 
 async function witnessMatches(witness: CaptureWitness) {
   try {
-    // Git owns tracked/ignored selection, including external excludes and index
-    // changes. Re-run its exact queries before trusting the recorded path set.
     for (const query of witness.git) {
       if (digest(await readGit(query.root, query.args, query.maxOutputBytes)) !== query.digest) {
         return false;
@@ -144,8 +139,6 @@ export async function captureNodeWorkspaceManifestImpl(
     if (candidate.stats.has(relative) && candidate.stats.get(relative) !== stat.identity) {
       reusable = false;
     }
-    // Record before the program reads content. A write during capture then
-    // changes ctime and misses, rather than sealing new metadata over old bytes.
     if (!candidate.stats.has(relative)) {
       witnessBytes += Buffer.byteLength(relative) + (stat.identity?.length ?? 1);
       if (witnessBytes > MAX_WORKSPACE_HASH_MEMO_BYTES) {
@@ -165,8 +158,6 @@ export async function captureNodeWorkspaceManifestImpl(
       apply(target, receiver, args) {
         try {
           const stat = Reflect.apply(target, receiver, args);
-          // The full inventory already asks for bigint metadata. Seal exactly
-          // that observation before content reads instead of statting it again.
           observe(args[0], args[1]?.bigint ? fingerprintStat(stat) : undefined);
           return stat;
         } catch (error) {
@@ -225,8 +216,6 @@ export async function captureNodeWorkspaceManifestImpl(
   );
   if (reusable) {
     const envelope = parseRemoteWorkspaceManifestEnvelope(stdout);
-    // The next call normally carries this capture's bounded hash memo. Both
-    // keys admit only exact, already-validated memo bytes, never arbitrary input.
     candidate.keys.add(keyFor(input, JSON.stringify(envelope.memo)));
     envelope.metrics.memoHitCount += envelope.metrics.contentHashCount;
     envelope.metrics.contentHashCount = 0;

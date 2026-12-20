@@ -1,4 +1,3 @@
-// ACP session binding helpers — conversation and thread bindings for spawned sessions.
 import {
   resolveAcpSessionCwd,
   resolveAcpThreadSessionDetailLines,
@@ -91,7 +90,6 @@ export async function bindSpawnedAcpSession(params: {
       error: formatThreadBindingDisabledError({ ...policy, kind: "acp" }),
     };
   }
-  // --bind here attaches the current conversation without enabling child-thread spawning.
   if (!currentConversation && !policy.spawnEnabled) {
     return {
       ok: false,

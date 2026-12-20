@@ -12,7 +12,6 @@ export type EmbeddedAttemptSteeringAdmission = {
   bindStreamUnsubscribe: (unsubscribe: () => void) => () => void;
 };
 
-/** Owns steering through preparation rollback, prompt closure, and stream release. */
 export function withEmbeddedAttemptSteeringAdmission<T>(
   session: AgentSession,
   signal: AbortSignal,

@@ -2,7 +2,6 @@ import { listen } from "./listener.ts";
 
 const subscriptions = new WeakMap<FontFaceSet, { listeners: Set<() => void>; stop: () => void }>();
 
-/** Font metrics notify every measurement owner through one listener per font set. */
 export function observeFontLoading(fonts: FontFaceSet | undefined, notify: () => void) {
   if (!fonts) {
     return () => {};
@@ -19,7 +18,6 @@ export function observeFontLoading(fonts: FontFaceSet | undefined, notify: () =>
             try {
               listener();
             } catch (error) {
-              // Match independent native listeners: report failures without losing sibling updates.
               reportError(error);
             }
           }

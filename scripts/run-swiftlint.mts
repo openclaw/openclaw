@@ -25,7 +25,6 @@ type SwiftLintViolation = {
 };
 
 function isLimitViolation(violation: SwiftLintViolation): boolean {
-  // Type naming rules also reject invalid characters and lowercase names; those remain blocking.
   return (
     LIMIT_RULES.has(violation.rule_id) ||
     ((violation.rule_id === "type_name" || violation.rule_id === "generic_type_name") &&
@@ -90,7 +89,6 @@ function run(): number {
   if (result.error) {
     throw result.error;
   }
-  // SwiftLint 0.65.1 reserves exit 2 for reported lint errors. Tool failures stay fatal.
   if (result.status !== 0 && result.status !== 2) {
     process.stdout.write(result.stdout);
     return result.status ?? 1;
@@ -115,7 +113,6 @@ function run(): number {
       `${violation.file ?? "SwiftLint"}:${violation.line ?? 0}:${violation.character ?? 0}: ${violation.severity.toLowerCase()}: ${violation.reason} (${violation.rule_id})`,
     );
   }
-  // --strict upgrades every warning before reporting, including correctness warnings.
   if (otherViolations.some((violation) => violation.severity === "Error")) {
     return 2;
   }

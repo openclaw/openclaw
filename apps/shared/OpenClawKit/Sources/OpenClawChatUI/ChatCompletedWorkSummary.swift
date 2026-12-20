@@ -15,9 +15,6 @@ enum ChatCompletedWorkSummary {
             .map { String(format: String(localized: "Worked for %@"), $0) }
     }
 
-    /// "Read and changed files, ran commands": each kind of work once, in the web's order and words, by its
-    /// phase; outcomes other than failure follow. Failures stay on their own rows
-    /// (web describeToolGroup and summarizeToolGroup, ui/src/lib/chat/tool-call-grouping.ts).
     static func activityHeadline(
         _ messages: [OpenClawChatMessage],
         liveTools: [OpenClawChatPendingToolCall] = []) -> String
@@ -33,13 +30,26 @@ enum ChatCompletedWorkSummary {
         return self.headline(items)
     }
 
+    static func isCommandGroup(_ items: [ChatToolActivityItem]) -> Bool {
+        !items.isEmpty && items.allSatisfy { Kind($0) == .commands }
+    }
+
     static func headline(_ items: [ChatToolActivityItem]) -> String {
+        #if os(iOS)
+        self.headline(items, countingOperations: true)
+        #else
+        self.headline(items, countingOperations: false)
+        #endif
+    }
+
+    static func headline(_ items: [ChatToolActivityItem], countingOperations: Bool) -> String {
         let grouped = Dictionary(grouping: items, by: Kind.init)
         func isRunning(_ item: ChatToolActivityItem) -> Bool {
             item.displayState == .running
         }
         func isCompleted(_ item: ChatToolActivityItem) -> Bool {
             item.displayState == .finished ||
+                (countingOperations && item.displayState == .failed) ||
                 (![.blocked, .skipped].contains(item.displayState) && item.exitCode != nil)
         }
         func phase(_ actions: [ChatToolActivityItem]) -> Phase {
@@ -49,7 +59,8 @@ enum ChatCompletedWorkSummary {
         let changes = grouped[.changes] ?? []
         let hasFileWork = !reads.isEmpty || !changes.isEmpty
         // Combine the same kind of work only when both verbs describe the recorded state.
-        let combineFiles = !reads.isEmpty && !changes.isEmpty && phase(reads) == phase(changes)
+        let combineFiles = !reads.isEmpty && !changes.isEmpty && phase(reads) == phase(changes) &&
+            !(countingOperations && phase(reads) != .running)
         let meaningfulWork = grouped.contains { $0.key != .other && !$0.value.isEmpty }
         let phrases = Kind.allCases.compactMap { kind -> String? in
             guard let actions = grouped[kind], !actions.isEmpty, !(combineFiles && kind == .changes) else { return nil }
@@ -58,6 +69,14 @@ enum ChatCompletedWorkSummary {
                 if kind == .other, meaningfulWork { return nil }
                 let discovery = kind == .searches || (kind == .memory && !actions.contains(where: \.updatesMemory))
                 if hasFileWork, discovery { return nil }
+            }
+            let actionPhase = phase(actions)
+            if countingOperations, actionPhase == .summary, let summary = kind.countedSummary(actions.count) {
+                return summary
+            }
+            // A settled stretch with no result still says how many calls it made, without claiming they ran.
+            if countingOperations, actionPhase == .pending, let count = kind.countedCalls(actions.count) {
+                return count
             }
             switch kind {
             case .memory:
@@ -75,14 +94,15 @@ enum ChatCompletedWorkSummary {
                 return actions.contains(where: isCompleted)
                     ? String(localized: "Launched subagents") : String(localized: "Subagent launches")
             case .reads where combineFiles:
-                return Kind.readChangesLabel(phase(actions))
+                return Kind.readChangesLabel(actionPhase)
             default:
-                return kind.label(phase(actions))
+                return kind.label(actionPhase)
             }
         }
         let label = phrases.enumerated().map { index, phrase in
             index == 0 ? phrase : phrase.prefix(1).lowercased() + phrase.dropFirst()
         }.joined(separator: ", ")
+        if countingOperations { return label }
         var outcomes: [String] = []
         if items.contains(where: { $0.displayState == .blocked }) { outcomes.append(String(localized: "Blocked")) }
         // A call with no result yet is unpaired, not an unknown outcome.
@@ -101,12 +121,11 @@ enum ChatCompletedWorkSummary {
         init(_ item: ChatToolActivityItem) {
             let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
             let name = call.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            if item.commandPreview != nil {
+            if ChatToolActivityItem.commandToolNames.contains(name) || item.commandText != nil {
                 self = .commands
                 return
             }
             switch name {
-            case "exec", "bash", "shell", "run_command", "run_terminal_cmd": self = .commands
             case "read", "read_file", "readfile", "notebookread", "notebook_read", "skills_read": self = .reads
             case "edit", "apply_patch", "applypatch", "patch", "edit_file", "multiedit", "multi_edit",
                  "notebookedit", "notebook_edit", "write", "write_file", "create_file": self = .changes
@@ -124,6 +143,41 @@ enum ChatCompletedWorkSummary {
                 self = ended || item.sessionLaunch?.kind == .chat ? .other : .subagents
             default: self = .other
             }
+        }
+
+        func countedSummary(_ count: Int) -> String? {
+            let forms: (one: String, other: String)? = switch self {
+            case .reads: (String(localized: "Read %lld file"), String(localized: "Read %lld files"))
+            case .changes: (String(localized: "Changed %lld file"), String(localized: "Changed %lld files"))
+            case .commands: (String(localized: "Ran %lld command"), String(localized: "Ran %lld commands"))
+            case .searches: (String(localized: "Ran %lld search"), String(localized: "Ran %lld searches"))
+            case .fetches: (String(localized: "Fetched %lld page"), String(localized: "Fetched %lld pages"))
+            case .messages: (String(localized: "Sent %lld message"), String(localized: "Sent %lld messages"))
+            case .waits:
+                (String(localized: "Waited for agents %lld time"), String(localized: "Waited for agents %lld times"))
+            case .questions: (String(localized: "Asked %lld question"), String(localized: "Asked %lld questions"))
+            case .other: (String(localized: "Made %lld tool call"), String(localized: "Made %lld tool calls"))
+            case .subagents: (String(localized: "Started %lld subagent"), String(localized: "Started %lld subagents"))
+            case .memory: nil
+            }
+            return forms.map { String(format: count == 1 ? $0.one : $0.other, Int64(count)) }
+        }
+
+        func countedCalls(_ count: Int) -> String? {
+            let forms: (one: String, other: String)? = switch self {
+            case .reads: (String(localized: "%lld file read"), String(localized: "%lld file reads"))
+            case .changes: (String(localized: "%lld file change"), String(localized: "%lld file changes"))
+            case .commands: (String(localized: "%lld command"), String(localized: "%lld commands"))
+            case .searches: (String(localized: "%lld search"), String(localized: "%lld searches"))
+            case .fetches: (String(localized: "%lld page fetch"), String(localized: "%lld page fetches"))
+            case .messages: (String(localized: "%lld message send"), String(localized: "%lld message sends"))
+            case .waits: (String(localized: "%lld wait for agents"), String(localized: "%lld waits for agents"))
+            case .questions: (String(localized: "%lld question request"), String(localized: "%lld question requests"))
+            case .other: (String(localized: "%lld tool call"), String(localized: "%lld tool calls"))
+            case .subagents: (String(localized: "%lld subagent launch"), String(localized: "%lld subagent launches"))
+            case .memory: nil
+            }
+            return forms.map { String(format: count == 1 ? $0.one : $0.other, Int64(count)) }
         }
 
         static func readChangesLabel(_ phase: Phase) -> String {

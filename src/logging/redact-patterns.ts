@@ -7,8 +7,15 @@ import {
   HTTP_AUTH_SCHEME_PATTERN,
   HTTP_AUTH_SERIALIZED_QUOTE_PATTERN,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
+import { CONDITIONAL_COMPARISON_PREFIX } from "../../packages/ai/src/utils/diagnostic-source-pattern.js";
+import type { createDiagnosticSourceValuePredicate } from "../../packages/ai/src/utils/diagnostic-source.js";
 import { PAIRING_REDACT_PATTERNS } from "./redact-pairing.js";
-import type { RedactMatch, RedactPattern } from "./redact-pattern-runtime.js";
+import {
+  parseRedactPatternSource,
+  rewriteOpenEndedRepeats,
+  type RedactMatch,
+  type RedactPattern,
+} from "./redact-pattern-runtime.js";
 import { PEM_REDACT_PATTERN_SOURCE } from "./redact-pem.js";
 
 export const PAYMENT_CREDENTIAL_ENV_KEYS = String.raw`CARD[_-]?NUMBER|CARD[_-]?CVC|CARD[_-]?CVV|CVC|CVV|SECURITY[_-]?CODE|PAYMENT[_-]?CREDENTIAL|SHARED[_-]?PAYMENT[_-]?TOKEN`;
@@ -19,9 +26,6 @@ const AUTH_QUERY_KEYS = String.raw`access[-_]?token|auth[-_]?token|hook[-_]?toke
 export const FORM_BODY_FIRST_PAIR_KEYS = String.raw`${AUTH_QUERY_KEYS}|app[-_]?secret|credential|${PAYMENT_CREDENTIAL_QUERY_KEYS}`;
 export const STANDALONE_ASSIGNMENT_SECRET_KEYS = String.raw`access_token|refresh_token|id_token|auth[-_]?token|hook[-_]?token|api[-_]?key|client[-_]?secret|app[-_]?secret|private[-_]?key|authorization|jwt|token|secret|password|pass|passwd|credential|${PAYMENT_CREDENTIAL_QUERY_KEYS}`;
 export const CONFIG_ASSIGNMENT_SECRET_KEYS = String.raw`access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|hook[-_]?token|api[-_]?(?:key|secret)|client[-_]?secret|app[-_]?secret|private[-_]?key|secret[-_]?key|key[-_]?material|authorization|jwt|token|secret|password|passphrase|pass|passwd|credential|${PAYMENT_CREDENTIAL_QUERY_KEYS}`;
-// Bare `pass` is ordinary prose far more often than a key ("tests now pass: older clients"), so the
-// generic unquoted colon form skips it; BARE_PASS_ASSIGNMENT_MATCHER keeps config-shaped `pass:` masked, and
-// `pass=`, `pass = `, namespaced, prefixed, and quoted forms are unchanged.
 const CONFIG_COLON_ASSIGNMENT_SECRET_KEYS = String.raw`access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|hook[-_]?token|api[-_]?(?:key|secret)|client[-_]?secret|app[-_]?secret|private[-_]?key|secret[-_]?key|key[-_]?material|authorization|jwt|token|secret|password|passphrase|passwd|credential|${PAYMENT_CREDENTIAL_QUERY_KEYS}`;
 const CONFIG_DIRECT_ASSIGNMENT_SECRET_KEYS = String.raw`access-token|refresh-token|id-token|auth-token|hook-token|api[-_]?(?:key|secret)|secret[-_]?key|key[-_]?material|passphrase`;
 export const CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_SECRET_KEYS = String.raw`password|passphrase|pass|passwd`;
@@ -31,13 +35,11 @@ export const FORM_BODY_KEY_INVISIBLE_CHARS =
   "\\p{C}\\u00A0\\u1680\\u2000-\\u200A\\u202F\\u205F\\u3000\\u115F\\u1160\\u3164\\uFFA0";
 const ENV_ASSIGNMENT_REDACT_PATTERN = String.raw`/\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|${PAYMENT_CREDENTIAL_ENV_KEYS})\b'?\s*[=:]\s*(["']?)([^\s"'\\]+)\1/g`;
 const ESCAPED_ENV_ASSIGNMENT_REDACT_PATTERN = String.raw`/\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|${PAYMENT_CREDENTIAL_ENV_KEYS})\b\s*[=:]\s*\\+(["'])([^\s"'\\]+)\\+\1/g`;
-// Quoted values may contain the other quote characters; only the matching closing quote ends
-// the value. The unquoted variant accepts one leading quote so unterminated values still mask.
 export const STANDALONE_ASSIGNMENT_QUOTED_REDACT_PATTERN = String.raw`(^|[\s,;({\["])(?:${STANDALONE_ASSIGNMENT_SECRET_KEYS})=(["'\x60])((?:(?!\2)[^\r\n])+)\2`;
 const STANDALONE_ASSIGNMENT_REDACT_PATTERN = String.raw`(^|[\s,;({\["])(?:${STANDALONE_ASSIGNMENT_SECRET_KEYS})=(["'\x60]?[^\s&#"'\x60<>]+)`;
 export const CONFIG_QUOTED_ASSIGNMENT_SECRET_KEYS = String.raw`access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|hook[-_]?token|api[-_]?(?:key|secret)|secret[-_]?key|key[-_]?material|authorization|jwt|token|secret|password|passphrase|pass|passwd|${PAYMENT_CREDENTIAL_QUERY_KEYS}`;
 export const CONFIG_QUOTED_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?:(?:${CONFIG_QUOTED_ASSIGNMENT_SECRET_KEYS})(?:\s*:\s*|\s+=\s*|=\s*)|[a-z0-9][a-z0-9._-]{0,79}[-_](?:${CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*|[a-z0-9_.-]{1,80}\.(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*)(["'\x60])((?:(?!\2)[^\r\n])+)\2/g`;
-const CONFIG_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?:(?:${CONFIG_COLON_ASSIGNMENT_SECRET_KEYS})\s*:\s*|(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})(?:\s+=\s*|=\s+))([^\s#"'\x60<>]+)/g`;
+const CONFIG_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])(?<!${CONDITIONAL_COMPARISON_PREFIX})(?:(?:${CONFIG_COLON_ASSIGNMENT_SECRET_KEYS})\s*:\s*|(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})(?:\s+=(?!={1,2}[ \t])\s*|=\s+))([^\s#"'\x60<>]+)/gm`;
 const CONFIG_DIRECT_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?:${CONFIG_DIRECT_ASSIGNMENT_SECRET_KEYS})=([^\s#"'\x60<>]+)/g`;
 const CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])[a-z0-9][a-z0-9._-]{0,79}[-_](?:${CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*([^\s#"'\x60<>]+)/g`;
 const CONFIG_NAMESPACED_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])[a-z0-9_.-]{1,80}\.(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*([^\s#"'\x60<>]+)/g`;
@@ -45,8 +47,6 @@ const STRUCTURED_JSON_SECRET_REDACT_PATTERN = String.raw`"(?:apiKey|api_key|apiT
 const STRUCTURED_JSON_PAYMENT_REDACT_PATTERN = String.raw`"(?:${PAYMENT_CREDENTIAL_JSON_KEYS})"\s*:\s*"([^"]+)"`;
 const AMBIGUOUS_QUOTED_SECRET_FIELD_REDACT_PATTERN = String.raw`(^|[\s,{])(?:["']?(?:api[-_]key|access[-_]token|refresh[-_]token|id[-_]token|authToken|auth[-_]token|clientSecret|client[-_]secret|appSecret|app[-_]secret|private[-_]key|credential|authorization|secret[-_]value|raw[-_]secret|secret[-_]input|key[-_]material)["']?|'(?:password|passwd|token|secret)')\s*[:=]\s*(["'])([^"'\r\n]+)\2`;
 const AMBIGUOUS_QUOTED_AUTH_FIELD_REDACT_PATTERN = String.raw`(^|[\s,{])["']?(?:authorization|proxy-authorization|x-openclaw-gateway-authorization|cookie|set-cookie|x-api-key|x-auth-token)["']?\s*[:=]\s*(["'])([^"'\r\n]+)\2`;
-// Pure-base64 prefixes require a non-alphanumeric boundary and skip explicit data-URL payloads.
-// Match the token first: the lookbehind rescans the whole base64 run, quadratic per `+`/`/`/`=`.
 const BASE64_SAFE_TOKEN_BOUNDARY = String.raw`(^|[^A-Za-z0-9])`;
 export const base64SafeToken = (token: string) =>
   String.raw`${BASE64_SAFE_TOKEN_BOUNDARY}(?=${token})(?<!;base64,[A-Za-z0-9+/=]*)(${token})`;
@@ -67,8 +67,6 @@ function isAwsValueCharacter(char: string): boolean {
 const AWS_SECRET_ACCESS_KEY_VALUE_RE =
   /(?=[A-Za-z0-9/+=]{0,39}[A-Z])(?=[A-Za-z0-9/+=]{0,39}[a-z])(?=[A-Za-z0-9/+=]{0,39}[0-9/+=])(?=[A-Za-z0-9/+=]{0,39}[G-Zg-z/+=])[A-Za-z0-9/+=]{40}/u;
 function couldMatchAwsSecretAccessKey(text: string): boolean {
-  // A delimiter invalidates every 40-character window containing it. Search backwards
-  // within each candidate window, then skip directly past that delimiter.
   for (let end = 39; end < text.length;) {
     let cursor = end;
     while (cursor > end - 40 && isAwsValueCharacter(text[cursor]!)) {
@@ -149,8 +147,6 @@ function* matchAwsSecretAccessKeys(text: string): Iterable<RedactMatch> {
         const before = text[run.start - 1] ?? "";
         const after = text[run.end] ?? "";
         const slashCredential = run.start !== run.origin;
-        // Preserve the existing malformed credential spanning a numeric port and path.
-        // Its terminal @ qualifies that whole run, not userinfo in the URL's path.
         const portCredential =
           context &&
           context.portStart !== -1 &&
@@ -177,7 +173,6 @@ function* matchAwsSecretAccessKeys(text: string): Iterable<RedactMatch> {
       continue;
     }
     if (url && index >= url.start) {
-      // A quoted/marked value ends independently of punctuation inside raw userinfo.
       if (char === url.closing && escapeDepth === url.closingEscapeDepth) {
         url.end = Math.min(url.end, index);
         url = undefined;
@@ -241,20 +236,6 @@ export const AWS_SECRET_ACCESS_KEY_MATCHER = Object.freeze({
   couldMatch: couldMatchAwsSecretAccessKey,
 });
 
-// Bare `pass:` reads as prose only when a plain word or number and one space precede it on a line that
-// carries no assignment before it ("The tests now pass: older clients", "12 pass: 0 fail"). A spaced
-// `key: value` phrase earlier on the line is how prose introduces lists ("Release notes: all suites
-// pass: nothing else changed"), so it is not an assignment; an inline `user: bot pass: x` record is the
-// accepted cost, while `user=bot pass: x` and `user:bot pass: x` stay records. Every other
-// position is a record start and masks exactly like the generic assignment rule did: line or text start,
-// YAML `- `, punctuation, tabs, or an inline `key=value` / `key:value` field of any spacing or length.
-// Namespaced (`smtp.pass:`) and prefixed (`db-pass:`, `db_pass:`) keys belong to their own patterns but
-// still make their line a record, as does any other credential key with a colon in any letter case
-// (`password: x pass: y`, `Authorization: Bearer x pass: y`);
-// `pass` inside another word (`bypass:`) is not a key. Whitespace around
-// the colon may include line breaks, as in the generic rule, so YAML explicit keys and indented
-// continuations stay covered. One forward pass classifies every key, so the cost is linear in the text
-// regardless of line length or key count.
 const BARE_PASS_KEY_RE = new RegExp(
   String.raw`(?<![A-Za-z0-9])(pass|${CONFIG_COLON_ASSIGNMENT_SECRET_KEYS})\s*:\s*`,
   "gi",
@@ -288,8 +269,6 @@ function* matchBarePassAssignments(text: string): Iterable<RedactMatch> {
         before === " " &&
         ASCII_WORD_CHAR_RE.test(text[index - 2] ?? "");
       if (!prose) {
-        // A key, this rule's or a namespaced one's, makes the rest of its value's line a record, so a
-        // second `pass:` masks too. Skip the key so a line break after its colon does not reset that.
         assignmentSeen = true;
         let end = index + key[0].length;
         if (!owned) {
@@ -300,7 +279,6 @@ function* matchBarePassAssignments(text: string): Iterable<RedactMatch> {
             yield { match: text.slice(index, end), groups: [value], input: text, offset: index };
           }
         }
-        // Keys inside the skipped span were consumed as value text.
         let following = keys[next];
         while (following && following.index < end) {
           next++;
@@ -321,18 +299,16 @@ function* matchBarePassAssignments(text: string): Iterable<RedactMatch> {
   }
 }
 
-const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
+export const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
   source: "bare-pass-assignment",
   exec: matchBarePassAssignments,
 });
 const TELEGRAM_BOT_TOKEN_REDACT_PATTERN = String.raw`\bbot(\d{6,}:[A-Za-z0-9_-]{20,})\b`;
 const AWS_ARN_ACCOUNT_PATTERN = String.raw`\barn:aws(?:-cn|-us-gov|-iso|-iso-b|-iso-e|-iso-f|-eusc)?:[a-z0-9-]+:[a-z0-9-]*:\d{12}`;
-const TELEGRAM_TOKEN_REDACT_PATTERN = String.raw`/\b(\d{6,}(?<!${AWS_ARN_ACCOUNT_PATTERN}):[A-Za-z0-9_-]{20,})\b/g`;
+const TELEGRAM_TOKEN_REDACT_PATTERN = String.raw`/\b(\d{6,}(?<!${AWS_ARN_ACCOUNT_PATTERN}):(?![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{20,})\b/g`;
 const CREDENTIAL_STYLE_HEADER_KEYS = "x-goog-api-key|api-key|apikey|x-api-token|x-access-token";
 const GATEWAY_SECURITY_HEADER_KEYS =
   "X-OpenClaw-Token|x-pomerium-jwt-assertion|X-Api-Key|X-Auth-Token";
-// Colons identify HTTP headers. Equals assignments may be form bodies, so stop only before an
-// actual following `&key=` pair; otherwise opaque credential punctuation stays fully masked.
 const LOG_HEADER_BOUNDARY_PATTERN = String.raw`(^|[^A-Za-z0-9_?&-]|\\{1,64}[rn])`;
 const CREDENTIAL_STYLE_COLON_HEADER_REDACT_PATTERN = String.raw`${LOG_HEADER_BOUNDARY_PATTERN}(?:${CREDENTIAL_STYLE_HEADER_KEYS})${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*:${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}([^\s\\"',;]+)`;
 const CREDENTIAL_STYLE_EQUALS_ASSIGNMENT_REDACT_PATTERN = String.raw`${LOG_HEADER_BOUNDARY_PATTERN}(?:${CREDENTIAL_STYLE_HEADER_KEYS})${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*=${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}([^\s\\"',;]+)`;
@@ -373,7 +349,6 @@ const DEFAULT_REDACT_FIELD_PATTERNS: readonly RedactPattern[] = [
   STANDALONE_ASSIGNMENT_REDACT_PATTERN,
   CONFIG_QUOTED_ASSIGNMENT_REDACT_PATTERN,
   CONFIG_ASSIGNMENT_REDACT_PATTERN,
-  // Runs where the generic rule handled bare `pass:`, before the namespaced and prefixed rules.
   BARE_PASS_ASSIGNMENT_MATCHER,
   CONFIG_DIRECT_ASSIGNMENT_REDACT_PATTERN,
   CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_REDACT_PATTERN,
@@ -483,8 +458,70 @@ export const DEFAULT_REDACT_PATTERNS: readonly RedactPattern[] = [
   AWS_SECRET_ACCESS_KEY_MATCHER,
 ];
 
-// Browser callers share the canonical patterns without constructing backend-only projections.
-export function createBackendRedactPatterns() {
+export function createBackendRedactPatterns(
+  createSourceValuePredicate: typeof createDiagnosticSourceValuePredicate,
+) {
+  const [configAssignmentSource, configAssignmentFlags] = parseRedactPatternSource(
+    CONFIG_ASSIGNMENT_REDACT_PATTERN,
+  );
+  const CONFIG_ASSIGNMENT_RE = new RegExp(
+    rewriteOpenEndedRepeats(configAssignmentSource, configAssignmentFlags),
+    configAssignmentFlags,
+  );
+  const INDEXED_SOURCE_VALUE_RE =
+    /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[(?:[A-Za-z_]\w*|int\([A-Za-z_]\w*\))\]$/u;
+  const CONFIG_KEY_PROBE = new RegExp(
+    String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])`,
+  );
+
+  function* matchConfigAssignments(text: string): Iterable<RedactMatch> {
+    if (!CONFIG_KEY_PROBE.test(text)) {
+      return;
+    }
+    const sourceValue = createSourceValuePredicate();
+    const lineBreaks = text.matchAll(/[\r\n]/gu);
+    let lineStart = 0;
+    let lineEnd = -1;
+    for (const match of text.matchAll(CONFIG_ASSIGNMENT_RE)) {
+      const value = match[2]!;
+      if (
+        /:[ \t]*$/u.test(match[0].slice(0, match[0].length - value.length)) &&
+        sourceValue(text, match.index + (match[1]?.length ?? 0), value)
+      ) {
+        continue;
+      }
+      if (INDEXED_SOURCE_VALUE_RE.test(value)) {
+        const start = match.index + match[0].length - value.length;
+        while (lineEnd < start) {
+          lineStart = lineEnd + 1;
+          lineEnd = lineBreaks.next().value?.index ?? text.length;
+        }
+        if (
+          /^[ \t]*[A-Za-z_]\w*[ \t]*=[ \t]*$/u.test(text.slice(lineStart, start)) &&
+          /^[ \t]*$/u.test(text.slice(start + value.length, lineEnd))
+        ) {
+          continue;
+        }
+      }
+      yield { match: match[0], groups: match.slice(1), input: text, offset: match.index };
+    }
+  }
+
+  const configAssignment = Object.freeze({
+    source: CONFIG_ASSIGNMENT_REDACT_PATTERN,
+    exec: matchConfigAssignments,
+  });
+
+  // Select the contiguous contextual rules only in the backend; the browser
+  // consumes the flat default table without constructing this second policy.
+  const alwaysOnText = [
+    ...DEFAULT_REDACT_FIELD_PATTERNS.slice(
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STRUCTURED_JSON_SECRET_REDACT_PATTERN),
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STANDALONE_ASSIGNMENT_REDACT_PATTERN) + 1,
+    ),
+    TELEGRAM_BOT_TOKEN_REDACT_PATTERN,
+    TELEGRAM_TOKEN_REDACT_PATTERN,
+  ];
   const bodySecretKeys = new Set([
     "access_token",
     "auth_token",
@@ -537,11 +574,6 @@ export function createBackendRedactPatterns() {
     STANDALONE_ASSIGNMENT_QUOTED_REDACT_PATTERN,
     STANDALONE_ASSIGNMENT_REDACT_PATTERN,
   ]);
-  // Necessary conditions only: the canonical rules still decide boundaries, captures and masks.
-  // Probes are stateless and run against each rule's current input, including earlier replacements.
-  const CONFIG_KEY_PROBE = new RegExp(
-    String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])`,
-  );
   const CONFIG_QUOTED_PROBE = new RegExp(
     String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])\s*["'\x60]`,
   );
@@ -612,6 +644,11 @@ export function createBackendRedactPatterns() {
   ]);
 
   return {
+    defaultPatterns: DEFAULT_REDACT_PATTERNS.map((pattern) =>
+      pattern === CONFIG_ASSIGNMENT_REDACT_PATTERN ? configAssignment : pattern,
+    ),
+    configAssignment,
+    alwaysOnText,
     bodySecretKeys,
     credentialHeaderField,
     formAware,

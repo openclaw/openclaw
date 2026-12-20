@@ -4,7 +4,6 @@ import type {
 } from "openclaw/plugin-sdk/channel-pairing";
 import { expectTypeOf } from "vitest";
 
-// Preserve both released pairing allowlist signatures.
 expectTypeOf<typeof readChannelAllowFromStoreSync>().toExtend<
   (channel: string, env?: NodeJS.ProcessEnv, accountId?: string) => string[]
 >();

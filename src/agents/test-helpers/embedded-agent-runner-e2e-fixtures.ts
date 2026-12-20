@@ -31,7 +31,6 @@ export async function cleanupEmbeddedAgentRunnerTestWorkspace(
   if (!workspace) {
     return;
   }
-  // Join SQLite owners before removing their files without eagerly loading the runtime.
   const { closeOpenClawAgentDatabasesAsync } =
     await import("../../state/openclaw-agent-db-lifecycle.js");
   await closeOpenClawAgentDatabasesAsync(workspace.tempRoot);
@@ -95,7 +94,6 @@ export function makeEmbeddedRunnerAttempt(
     messagesSnapshot: [],
     assistantTexts: [],
     lastAssistant: undefined,
-    // Explicit undefined overrides still represent an attempt that produced no response.
     currentAttemptAssistant: overrides.lastAssistant,
     replayMetadata:
       overrides.replayMetadata ??

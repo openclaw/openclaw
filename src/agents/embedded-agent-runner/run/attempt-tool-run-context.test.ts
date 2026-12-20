@@ -144,7 +144,6 @@ it("adopts transcribed voice steering accepted by a direct turn after tool const
       buildEmbeddedAttemptToolRunContext(identity),
     );
     expect(context.hasCurrentInboundAudio()).toBe(false);
-    // Transcribed audio reaches steering as text; prompt media no longer carries the clip.
     await expect(
       steerSessionControllerOperation({
         operation,

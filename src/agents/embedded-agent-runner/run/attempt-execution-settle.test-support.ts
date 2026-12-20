@@ -161,7 +161,10 @@ export function createFixture(mocks: {
     },
     cacheTrace,
     contextGuards: {
-      observeRequestPressure: vi.fn(async () => 0),
+      observeRequestPressure: vi.fn(async () => ({
+        estimatedPromptTokens: 0,
+        source: "transcript_estimate",
+      })),
       getAfterTurnCheckpoint: vi.fn(() => 2),
     },
     preparedUserTurnMessage: {
@@ -182,7 +185,7 @@ export function createFixture(mocks: {
     },
   };
   // SAFETY: Mocked preparation phases omit unrelated runtime fields; this fixture
-  // supplies settlement's exercised state, and persistence cases install a real manager.
+
   const input = {
     attempt: {
       admittedRunContext: createTestAdmittedRunContext("run-1"),

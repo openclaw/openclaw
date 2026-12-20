@@ -32,7 +32,10 @@ import {
   resolveMessageActionOutcome,
   type MessageActionResult,
 } from "../infra/outbound/message-action-contracts.js";
-import { projectMessageActionPartialDelivery } from "../infra/outbound/message-action-execution.js";
+import {
+  projectGatewayQueuedDeliveryResult,
+  projectMessageActionPartialDelivery,
+} from "../infra/outbound/message-action-execution.js";
 import { runMessageAction } from "../infra/outbound/message-action-runner.js";
 import { resolveGatewayIdempotencyKey } from "../infra/outbound/message-gateway-options.js";
 import type { MessageSendResult } from "../infra/outbound/message.js";
@@ -45,7 +48,7 @@ import { resolveUserPath } from "../utils.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 
 export type MessageSendOwner =
-  | { config: OpenClawConfig; requestOwner: OwnerRequest }
+  | { config: OpenClawConfig; requestOwner: OwnerRequest; allowedChannels?: readonly string[] }
   | { assertCurrent: () => void; signal: AbortSignal; localGatewayAbsent?: true };
 
 function resolveMessageCommandAgentId(cfg: OpenClawConfig) {
@@ -84,8 +87,12 @@ async function runOwnedGatewaySend(
     (requestedChannel
       ? (normalizeMessageChannel(requestedChannel) ?? requestedChannel)
       : scopedChannel) ?? (await resolveGatewaySendChannel(requestOwner));
+  if (owner.allowedChannels && !owner.allowedChannels.includes(channel)) {
+    throw new Error(
+      "Channel is required. The Gateway selected a different channel. Pass --channel <channel> to choose one.",
+    );
+  }
   const to = normalizeOptionalString(opts.target) ?? "";
-  // Relative CLI attachments are relative to the caller, not the Gateway process.
   const mediaUrls = Array.isArray(opts.mediaUrls)
     ? opts.mediaUrls.map((source: unknown) =>
         typeof source === "string"
@@ -180,8 +187,6 @@ export async function messageCommand(
     scope.accountId = explicitAccountId;
     opts.accountId = explicitAccountId;
   }
-  // The message CLI wrapper preloads configured channel plugins before this
-  // command runs, so the operation-local plan sees the canonical registry.
   const broadcastAccountPlan =
     normalizedActionInput === "broadcast" && !scope.channel && explicitAccountId
       ? await resolveMessageBroadcastAccountPlan({
@@ -215,16 +220,12 @@ export async function messageCommand(
       )}. Example: ${formatCliCommand("openclaw message send --channel <channel> --target <id> --text <message>")}.`,
     );
   }
-  // The CLI pins config synchronously; media policy resolution also needs the
-  // consent facts that Gateway startup normally prepares for this config.
   if (collectTemplateToolPolicyCandidates(cfg).length > 0) {
     (await prepareTemplateInstallSchemaVersions({ artifactPreservingReadOnly: false })).publish();
     prepareCapturedTemplateToolPolicyConsent(cfg, {});
   }
   const outboundDeps: OutboundSendDeps = createOutboundSendDeps(deps);
 
-  // Keep the gateway client identity explicit so channel plugins can distinguish
-  // CLI-originated owner actions from background gateway work.
   const run = async () =>
     await runMessageAction({
       cfg,
@@ -257,16 +258,38 @@ async function reportMessageCommandResult(
   const dryRun = opts.dryRun === true;
   const needsSpinner = !json && !dryRun && (action === "send" || action === "poll");
 
-  const result = needsSpinner
-    ? await withProgress(
-        {
-          label: action === "poll" ? "Sending poll..." : "Sending...",
-          indeterminate: true,
-          enabled: true,
-        },
-        run,
-      )
-    : await run();
+  let result: MessageActionResult;
+  try {
+    result = needsSpinner
+      ? await withProgress(
+          {
+            label: action === "poll" ? "Sending poll..." : "Sending...",
+            indeterminate: true,
+            enabled: true,
+          },
+          run,
+        )
+      : await run();
+  } catch (error) {
+    const queued = projectGatewayQueuedDeliveryResult(
+      error instanceof Error ? (error.cause ?? error) : error,
+    );
+    if (!queued) {
+      throw error;
+    }
+    if (json) {
+      writeRuntimeJson(runtime, {
+        action,
+        channel: resolveMessageSecretScope(opts).channel,
+        dryRun,
+        handledBy: "core",
+        payload: queued,
+      });
+    } else {
+      runtime.log(queued.message);
+    }
+    return undefined;
+  }
 
   if (json) {
     const messageId = resolveMessageActionMessageId(result.payload);

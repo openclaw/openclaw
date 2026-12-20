@@ -1,30 +1,19 @@
 import { expect, it, vi } from "vitest";
-import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { makeCatalogEntry } from "../flows/channel-setup.test-helpers.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { channelsListCommand } from "./channels/list.js";
-import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
+import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
-  readConfigFileSnapshot: vi.fn(),
   resolvePluginMetadataSnapshot: vi.fn(),
   callGateway: vi.fn(),
 }));
 
-// mock-isolation: Inventory uses the supplied config snapshot, not the operator's config store.
-vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: mocks.readConfigFileSnapshot }));
-vi.mock("../cli/command-config-resolution.js", () => ({
-  resolveCommandConfigWithSecrets: async ({ config }: { config: OpenClawConfig }) => ({
-    resolvedConfig: config,
-    effectiveConfig: config,
-    diagnostics: [],
+// mock-isolation: Supply the validated config without reading the operator's config or secrets.
+vi.mock("./channels/shared.js", () => ({
+  requireValidChannelConfig: async () => ({
+    plugins: { entries: { "installed-chat-plugin": { enabled: false } } },
   }),
-}));
-vi.mock("../cli/command-secret-targets.js", () => ({
-  getChannelsCommandSecretTargetIds: () => new Set<string>(),
-}));
-vi.mock("../config/plugin-auto-enable.js", () => ({
-  applyPluginAutoEnable: ({ config }: { config: OpenClawConfig }) => ({ config }),
 }));
 vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot.js")>()),
@@ -42,14 +31,12 @@ vi.mock("../plugins/official-external-plugin-repair-hints.js", () => ({
   resolveMissingOfficialExternalChannelPluginRepairHints: () => [],
 }));
 vi.mock("../gateway/call.js", () => ({ callGateway: mocks.callGateway }));
+// mock-isolation: Keep the operator's installed catalog out of the two synthetic inventory rows.
 vi.mock("./channel-setup/trusted-catalog.js", () => ({
-  listTrustedChannelPluginCatalogEntries: (): ChannelPluginCatalogEntry[] =>
-    ["installed-chat", "missing-chat"].map((id) => ({
-      id,
-      pluginId: `${id}-plugin`,
-      meta: { id, label: id, selectionLabel: id, docsPath: `/channels/${id}`, blurb: id },
-      install: { npmSpec: `@example/${id}` },
-    })),
+  listTrustedChannelPluginCatalogEntries: () =>
+    ["installed-chat", "missing-chat"].map((id) =>
+      makeCatalogEntry(id, id, { pluginId: `${id}-plugin` }),
+    ),
 }));
 
 it("keeps disabled installed channels distinct from missing ones in JSON", async () => {
@@ -60,12 +47,6 @@ it("keeps disabled installed channels distinct from missing ones in JSON", async
     plugin.enabled = false;
   }
   mocks.resolvePluginMetadataSnapshot.mockReset().mockReturnValue(metadata);
-  mocks.readConfigFileSnapshot.mockResolvedValue(
-    createTestConfigSnapshot({
-      plugins: { entries: { "installed-chat-plugin": { enabled: false } } },
-    }),
-  );
-  mocks.callGateway.mockReset().mockRejectedValue(new Error("gateway unavailable"));
   const runtime = createTestRuntime();
 
   await channelsListCommand({ all: true, json: true }, runtime);

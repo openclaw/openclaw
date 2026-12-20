@@ -1,13 +1,9 @@
-// The Access page owns its display copy; Gateway and protocol refusal codes stay unchanged.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** The attempted operation, used only to describe failures at the display boundary. */
 export type PeopleErrorAction = "load" | "update" | "approve";
 
-/** Plain copy and a separately sanitized diagnostic for a collapsed disclosure. */
 export type PeopleError = { message: string; diagnostic: string; approvalUncertain?: boolean };
 
-/** Where an owner operation failed; retained even if its row leaves the next snapshot. */
 export type PeopleOperationError = PeopleError & {
   target: "invite" | "nodes" | `request:${string}` | `member:${string}`;
 };
@@ -31,6 +27,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
     "That role is no longer defined on this claw. Refresh this page and choose another role.",
   sandbox_unavailable:
     "This role requires a sandbox that is not set up on this claw. Refresh this page to see what to set up.",
+  membership_changed:
+    "Access changed or could not be updated. Refresh this page and review the current access before trying again.",
   seq_conflict:
     "Access changed while you were making this update. Refresh this page and review the current access before trying again.",
   invite_not_pending:
@@ -38,7 +36,6 @@ const MESSAGES: Readonly<Record<string, string>> = {
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
   invite_used:
     "This invitation is already in use or has been used. Refresh this page to see its status.",
-  // This code covers both a changed request and access beyond the invitation's ceiling.
   target_mismatch:
     "This update does not match the current access or invitation. Refresh this page and review the request and its allowed access before making changes.",
   expired:
@@ -64,7 +61,6 @@ const VERIFICATION_CODES = new Set([
   "audience_mismatch",
 ]);
 
-// Read only the error envelope's public string fields, never stringify arbitrary payloads.
 function stringField(value: unknown, key: string): string | undefined {
   if (isRecord(value)) {
     const field = value[key];
@@ -73,7 +69,6 @@ function stringField(value: unknown, key: string): string | undefined {
   return undefined;
 }
 
-// The Gateway wraps protocol refusal codes in details; prose is never a classifier.
 function errorCode(error: unknown): string | undefined {
   const details = isRecord(error) ? error.details : undefined;
   return (
@@ -81,8 +76,6 @@ function errorCode(error: unknown): string | undefined {
   );
 }
 
-// Keep the host's credential redaction and additionally remove invite URLs and recovery codes.
-// Redact before bounding so a secret cut midway cannot evade matching. No stack or payload is shown.
 function diagnosticText(
   error: unknown,
   code: string | undefined,
@@ -92,7 +85,7 @@ function diagnosticText(
   const raw = [code, message].filter(Boolean).join(": ");
   const safe = redact(
     raw
-      .replace(/\b(?:https?|wss?):\/\/[^\s<>"'`]+/gi, "[redacted URL]")
+      .replace(/\b(?:https?|wss?|openclaw-node):\/\/[^\s<>"'`]+/gi, "[redacted URL]")
       .replace(/\bOCK1(?:[\s-]*[0-9A-Z]){31,}/gi, "[redacted recovery code]")
       .replace(/[\p{Cc}\p{Cf}]/gu, " "),
   )
@@ -101,7 +94,6 @@ function diagnosticText(
   return safe.length > 1200 ? `${safe.slice(0, 1199)}…` : safe;
 }
 
-/** Map stable refusal codes without treating an uncertain write as a confirmed failure. */
 export function peopleError(
   error: unknown,
   action: PeopleErrorAction,
@@ -114,8 +106,6 @@ export function peopleError(
       : action === "approve"
         ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
         : "Could not confirm the access update. Refresh this page and check who has access before making another change.";
-  // Broad transport/unavailable/unknown failures can occur after the authority commits.
-  // Only explicit protocol refusals justify a more specific cause or recovery instruction.
   const message =
     code && Object.hasOwn(MESSAGES, code)
       ? MESSAGES[code]!

@@ -17,24 +17,20 @@ import {
   nodeDiscoveryCall,
   NodeDiscoveryError,
 } from "./openclaw-id-discovery.js";
-import type {
-  NodeHostOpenClawIdTarget,
-  SavedNodeHostOpenClawIdTarget,
-} from "./openclaw-id-target.js";
+import type { NodeV1Target, SavedNodeV1Target } from "./openclaw-id-target.js";
 
-/** Mail W's signed declaration, then verify admitted-node evidence before saving or dialing. */
 export async function enrollNode(params: {
   link: NodeJoinLink;
   discoveryUrl: string;
   signer: StatementSigner;
   description: NodeDescription;
   previous?: {
-    target: SavedNodeHostOpenClawIdTarget;
-    persist: (target: NodeHostOpenClawIdTarget) => Promise<unknown>;
+    target: SavedNodeV1Target;
+    persist: (target: NodeV1Target) => Promise<unknown>;
   };
   signal?: AbortSignal;
   log: (message: string) => void;
-}): Promise<NodeHostOpenClawIdTarget> {
+}): Promise<NodeV1Target> {
   const deadline = AbortSignal.timeout(MAX_NODE_INVITE_LIFETIME_SECONDS * 1000);
   const signal = AbortSignal.any([deadline, ...(params.signal ? [params.signal] : [])]);
   const peer_key = formatIrohEndpointKey(params.signer.publicKey);
@@ -71,11 +67,6 @@ export async function enrollNode(params: {
       signal,
     });
   try {
-    // Membership names W, not the approved invitation or description: an already listed W would
-    // look approved before the owner decides on this invitation. Refuse before spending it.
-    // Accepted gap until signed invitation outcomes (openclaw-607): a still-pending earlier
-    // invitation for this W, approved later, also completes this wait. The Gateway still pairs
-    // only the description the owner approved, so this cannot widen the node's commands.
     const listed = await call("getNodeDescriptor").then(
       () => true,
       (error: unknown) => {
@@ -125,7 +116,6 @@ export async function enrollNode(params: {
         });
         signal.throwIfAborted();
         if (sameClaw) {
-          // Refusal must not erase stronger trust learned for an already configured claw.
           await previous.persist(assessed.target);
         }
         if (assessed.error) {

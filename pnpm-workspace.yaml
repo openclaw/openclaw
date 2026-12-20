@@ -9,21 +9,19 @@ packages:
 minimumReleaseAge: 10080
 minimumReleaseAgeStrict: true
 
-# Trusted Codex runtimes are outside the dependency cooldown.
 minimumReleaseAgeExclude:
+  - "@openclaw/*"
+  - "@clawdbot/lobster"
+  - "acpx"
+  - "clawpdf"
+  - "libopus-wasm"
+  - "openclaw"
+  - "rastermill"
   - "@openai/codex"
   - "@openai/codex-*"
-  # Reviewed cross-spawn 7.1.2 for the Windows batch fix; remove after 2026-12-06T03:57:00.653Z.
-  - "cross-spawn@7.1.2"
-  # Reviewed agentprofiles 0.2.0 release; remove after 2026-12-09T23:41:34.921Z.
-  - "agentprofiles@0.2.0"
   # Solid itself is exempt from the release-age gate (Peter, 2026-10-11).
   - "solid-js"
   - "@solidjs/*"
-  # Reviewed tar 8.0.5 release for the December 2026 advisory batch; remove after 2026-12-09T00:05:33.721Z.
-  - "tar@8.0.5"
-  # December security fixes; remove after 2026-12-11T12:42:33.868Z.
-  - "undici@8.14.1"
 
 # Isolated installs let pnpm reuse whole-package APFS clones instead of relinking every file.
 nodeLinker: isolated
@@ -49,13 +47,13 @@ overrides:
   "chevrotain>lodash-es": 4.18.1
   "@chevrotain/cst-dts-gen>lodash-es": 4.18.1
   "@chevrotain/gast>lodash-es": 4.18.1
-  "@agentclientprotocol/codex-acp@2.3.0>@openai/codex": 0.177.1
+  "@agentclientprotocol/codex-acp@2.3.0>@openai/codex": 0.179.0
   "@codemirror/commands@6.11.1>@codemirror/view": 6.43.15
   "@codemirror/view@6.43.15>@codemirror/state": 6.7.6
   "@anthropic-ai/sdk": 0.137.0
   "@anthropic-ai/vertex-sdk@0.22.0>google-auth-library": 11.3.4
-  "@opentelemetry/core": 2.12.0
-  "@opentelemetry/propagator-jaeger": 2.12.0
+  "@opentelemetry/core": 2.12.1
+  "@opentelemetry/propagator-jaeger": 2.12.1
   "@aws-sdk/core": 3.979.1
   "@aws-sdk/credential-provider-node": 3.972.92
   "@aws-sdk/xml-builder": 3.972.42
@@ -112,7 +110,7 @@ allowBuilds:
   node-pty: true
 
 packageExtensions:
-  "playwright-core@1.64.1":
+  "playwright-core@1.66.0":
     dependencies:
       acorn: 8.19.0
   # rc14 imports long directly; protobufjs's transitive edge is not visible in isolated graphs.
@@ -128,9 +126,7 @@ packageExtensions:
 patchedDependencies:
   "@discord/embedded-app-sdk@2.5.0": patches/@discord__embedded-app-sdk@2.5.0.patch
   "@shinyoshiaki/binary-data@0.6.1": patches/@shinyoshiaki__binary-data@0.6.1.patch
-  "@openclaw/crabline@0.2.0": patches/@openclaw__crabline@0.2.0.patch
-  playwright-core@1.64.1: patches/playwright-core@1.64.1.patch
-  minizlib@3.1.0: patches/minizlib@3.1.0.patch
+  playwright-core@1.66.0: patches/playwright-core@1.66.0.patch
   "baileys@7.0.0-rc14": patches/baileys@7.0.0-rc14.patch
   "matrix-js-sdk@44.0.0": patches/matrix-js-sdk@44.0.0.patch
   "@novnc/novnc@1.7.0": patches/@novnc__novnc@1.7.0.patch

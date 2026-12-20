@@ -144,7 +144,6 @@ it.each(["rotated", "expired"] as const)(
     const nativePrototype: { deref: (this: WeakRef<object>) => object | undefined } =
       WeakRef.prototype;
     const deref = nativePrototype.deref;
-    // Collection cannot happen within one JS job; simulate loss of this weak target.
     vi.spyOn(WeakRef.prototype, "deref").mockImplementation(function (this: WeakRef<object>) {
       const value: unknown = deref.call(this);
       return expired && value === registry ? undefined : value;
@@ -230,7 +229,6 @@ it("releases publication captures from retained finished admissions", async () =
   forceFullGc();
   expect(control.deref()).toBeUndefined();
   expect(finished.filter(({ snapshot }) => snapshot.deref())).toHaveLength(0);
-  // Lost reply recovery still consumes the committed evidence after transport cleanup.
   expect(finished[0]!.admission.committed).toEqual({ facts: { revision: 1 } });
 });
 
@@ -351,7 +349,6 @@ it.each([
     },
   });
   const mutate = vi.fn();
-  // Elapsed time before the host runs is not an authority decision.
   vi.spyOn(Atomics, "wait")
     .mockImplementationOnce(() => "timed-out")
     .mockImplementationOnce(() => {
@@ -882,7 +879,6 @@ it("publishes the captured snapshot even when its producer changes before deferr
 });
 
 it("keeps the exact transport limit inline and retains oversized bytes for transfer", () => {
-  // V8 header size can vary by runtime; both payloads stay in the same length encoding.
   const overhead =
     serialize("x".repeat(SQLITE_WORKER_MAX_MESSAGE_BYTES)).byteLength -
     SQLITE_WORKER_MAX_MESSAGE_BYTES;

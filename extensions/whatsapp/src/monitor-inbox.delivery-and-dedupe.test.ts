@@ -53,7 +53,6 @@ vi.mock("openclaw/plugin-sdk/approval-gateway-runtime", () => ({
 }));
 
 async function withRetryClock(run: () => Promise<void>) {
-  // Drain milestones use real setImmediate; only retry clocks and timers advance virtually.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
@@ -163,7 +162,6 @@ describe("web monitor inbox delivery and dedupe", () => {
           expect(inboundMessage(onMessage).admission?.conversation.id).toBe("+999");
         }
 
-        // A completed redelivery with a lost mapping must not abort its batch sibling.
         mapping.mockResolvedValue(null);
         sock.ev.emit("messages.upsert", {
           type: "notify",
@@ -203,7 +201,6 @@ describe("web monitor inbox delivery and dedupe", () => {
         await waitForInboundWorkDrained();
         expect(await queue.listPending({ limit: "all" })).toMatchObject([{ attempts: 1 }]);
         for (let attempt = 2; attempt <= 8; attempt += 1) {
-          // Closing joins worker settlement before the next monitor recovers the row.
           await listener.close();
           await vi.advanceTimersByTimeAsync(3 * 60_000);
           ({ listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue }));
@@ -326,7 +323,6 @@ describe("web monitor inbox delivery and dedupe", () => {
       applied: true,
       approval: { status: "allowed", decision: "allow-once" },
     });
-    // Baileys' own-send echo carries no key participant; a linked phone's group reaction does.
     const ownReaction = (id: string, participant?: string) => ({
       key: { id, remoteJid, fromMe: true, participant },
       message: { reactionMessage: { text: "👍", key: { id: "approval-prompt", remoteJid } } },
@@ -349,12 +345,10 @@ describe("web monitor inbox delivery and dedupe", () => {
           }).messages,
         ],
       });
-      // The batch is handled in order, so the sibling arrives after the echo was classified.
       await waitForMessageCalls(onMessage, 1);
       await waitForInboundWorkDrained();
       expect(approvalResolver).not.toHaveBeenCalled();
 
-      // A reaction from the account holder's phone has an id this Gateway did not send.
       sock.ev.emit("messages.upsert", {
         type: "notify",
         messages: [ownReaction("owner-phone-reaction", "123@s.whatsapp.net")],
@@ -419,7 +413,6 @@ describe("web monitor inbox delivery and dedupe", () => {
     const upsert = dmUpsert(messageId, "first");
 
     sock.ev.emit("messages.upsert", upsert);
-    // Duplicate delivery of the same message id stays pending behind the first claim.
     sock.ev.emit("messages.upsert", upsert);
     await waitForMessageCalls(onMessage, 1);
     await settleInboundWork();
@@ -615,7 +608,6 @@ describe("web monitor inbox delivery and dedupe", () => {
         });
         await secondBuffered.promise;
         if (timing === "separate windows") {
-          // One upsert can cross debounce windows while its next durable append is pending.
           await vi.advanceTimersByTimeAsync(20);
           await secondAdopted.promise;
         }
@@ -707,7 +699,6 @@ describe("web monitor inbox delivery and dedupe", () => {
         },
       });
       sock.ev.emit("messages.upsert", dmUpsert(nextMessageId("debounce-close-reply-1"), "first"));
-      // Durable admission can complete after the virtual clock has already advanced.
       await firstBuffered.promise;
       await vi.advanceTimersByTimeAsync(50);
       await waitForMessageCalls(onMessage, 1);

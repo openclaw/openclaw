@@ -4,13 +4,11 @@ import { loadPluginManifestRegistryForInstalledIndex } from "./manifest-registry
 import type { PluginManifestRegistry } from "./manifest-registry.js";
 import { createPluginManifestIdNormalizer } from "./plugin-manifest-id-normalizer.js";
 
-/** Inputs used to resolve aliases for installed plugin ids. */
 export type PluginRegistryIdNormalizerOptions = {
   manifestRegistry?: PluginManifestRegistry;
   lookUpTable?: Pick<{ manifestRegistry: PluginManifestRegistry }, "manifestRegistry">;
 };
 
-/** Creates a normalizer that maps provider/channel/catalog aliases back to plugin ids. */
 export function createPluginRegistryIdNormalizer(
   index: InstalledPluginIndex,
   options: PluginRegistryIdNormalizerOptions = {},
@@ -22,7 +20,6 @@ export function createPluginRegistryIdNormalizer(
       index,
       includeDisabled: true,
     });
-  // Immutable inventories own alias facts; manifest projections retain separate answers.
   const facts = getInstalledPluginIndexFacts(index);
   const cached = facts?.idNormalizers?.get(registry);
   if (cached) {

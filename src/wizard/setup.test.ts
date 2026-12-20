@@ -244,7 +244,11 @@ vi.mock("../plugins/provider-auth-choice-preference.js", () => ({
   resolvePreferredProviderForAuthChoice: async () => "demo-provider",
 }));
 
-vi.mock("../commands/auth-choice.model-check.js", () => ({ warnIfModelConfigLooksOff }));
+vi.mock("../commands/auth-choice.model-check.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/auth-choice.model-check.js")>()),
+  resolveDefaultModelAuthStatus: async () => ({ status: "unconfigured" }),
+  warnIfModelConfigLooksOff,
+}));
 
 vi.mock("../plugins/provider-auth-choices.js", () => ({
   resolveManifestProviderAuthChoice: () => undefined,

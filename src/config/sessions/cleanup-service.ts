@@ -5,11 +5,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { getLogger } from "../../logging/logger.js";
 import { peerKindMatches } from "../../routing/peer-kind-match.js";
 import { resolveAgentRoute } from "../../routing/resolve-route.js";
-import {
-  normalizeAccountId,
-  normalizeAgentId,
-  parseAgentSessionKey,
-} from "../../routing/session-key.js";
+import { normalizeAccountId, normalizeAgentId } from "../../routing/session-key.js";
 import type { createAgentDeletionDatabaseCleanup } from "../../state/agent-deletion-cleanup.js";
 import { listRouteBindings } from "../bindings.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -20,6 +16,7 @@ import {
   type SessionsCleanupFailure,
 } from "./cleanup-result.js";
 import { withSessionCleanupStore } from "./cleanup-service-read.js";
+import { parseCleanupDirectSessionKey } from "./cleanup-service-read.policy.js";
 import type { SessionCleanupReadResult } from "./cleanup-service-read.types.js";
 import {
   pruneUnreferencedSessionArtifacts,
@@ -92,30 +89,13 @@ function isMainScopeStaleDirectSessionKey(params: {
   if (params.activeKey && params.key === params.activeKey) {
     return false;
   }
-  const parsed = parseAgentSessionKey(params.key);
-  if (!parsed || normalizeAgentId(parsed.agentId) !== normalizeAgentId(params.targetAgentId)) {
+  const direct = parseCleanupDirectSessionKey(params.key, params.targetAgentId);
+  if (!direct) {
     return false;
   }
-  const parts = parsed.rest.split(":");
-  // A nested agent wrapper is opaque plugin identity, never a stale DM route.
-  if (parts[0] === "agent") {
-    return false;
-  }
-  const dmScope =
-    parts.length === 2 && parts[0] === "direct" && parts[1]
-      ? "per-peer"
-      : parts.length === 3 && parts[0] && parts[1] === "direct" && parts[2]
-        ? "per-channel-peer"
-        : parts.length === 4 && parts[0] && parts[1] && parts[2] === "direct" && parts[3]
-          ? "per-account-channel-peer"
-          : undefined;
-  if (!dmScope) {
-    return false;
-  }
+  const { parts, dmScope } = direct;
 
   const bindings = listRouteBindings(params.cfg);
-  // A wildcard account may still route here even when its default account is
-  // shadowed. Probe an account outside every configured exact-account match.
   const accountIds = new Set(
     bindings.map((binding) => normalizeAccountId(binding.match.accountId)),
   );
@@ -145,8 +125,6 @@ function isMainScopeStaleDirectSessionKey(params: {
     if (binding.match.peer?.id) {
       peers.add(binding.match.peer.id);
     }
-    // Stored keys use canonical linked identities; routing must be probed with
-    // their original channel peers to honor exact-peer binding precedence.
     for (const [canonical, aliases] of Object.entries(params.cfg.session?.identityLinks ?? {})) {
       if (normalizeLowercaseStringOrEmpty(canonical) !== keyPeerId) {
         continue;
@@ -195,7 +173,6 @@ function retireMainScopeDirectSessionEntries(params: {
 }): number {
   let retired = 0;
   for (const [key, entry] of Object.entries(params.store)) {
-    // Scope repair cannot retire a user-shelved archive; deletion stays explicit.
     if (entry.archivedAt !== undefined) {
       continue;
     }
@@ -247,7 +224,6 @@ async function previewStoreCleanup(params: {
   snapshot: SessionCleanupReadResult;
 }) {
   const beforeStore = params.snapshot.store;
-  // Preview always mutates a clone so dry-run output can report exact counts without touching disk.
   const previewStore = structuredClone(beforeStore);
   const staleKeys = new Set<string>();
   const cappedKeys = new Set<string>();
@@ -288,7 +264,6 @@ async function previewStoreCleanup(params: {
   } = planSessionEntryMaintenance({
     maintenance: params.maintenance,
     initialUnarchivedCount: countUnarchivedSessionEntries(previewStore),
-    // Cleanup previews apply the same immediate cap as the apply path.
     forceMaintenance: true,
     readPreserveKeys: () => protection.keys,
     deferArchiving: protection.deferArchiving,
@@ -384,7 +359,6 @@ async function previewStoreCleanup(params: {
   };
 }
 
-/** Runs session cleanup preview/apply for the selected store targets. */
 export async function runSessionsCleanup(params: {
   cfg: OpenClawConfig;
   opts: SessionsCleanupOptions;
@@ -441,7 +415,9 @@ export async function runSessionsCleanup(params: {
             let missingRemovals: SessionEntryLifecycleRemoval[] = [];
             const dmScopeRetiredRemovals: SessionEntryLifecycleRemoval[] = [];
             if (opts.fixMissing || opts.fixDmScope) {
-              const snapshot = await owner.read(Boolean(opts.fixMissing));
+              const snapshot = await owner.read(Boolean(opts.fixMissing), {
+                fixDmScope: opts.fixDmScope === true && (cfg.session?.dmScope ?? "main") === "main",
+              });
               const applyStore = snapshot.store;
               if (opts.fixMissing) {
                 missingRemovals = snapshot.missing;
@@ -469,7 +445,6 @@ export async function runSessionsCleanup(params: {
               ...missingRemovals,
               ...dmScopeRetiredRemovals,
             ];
-            // Let queued I/O run between preview/repair work and the lifecycle commit.
             await yieldToEventLoop();
             owner.assertCurrent();
             const lifecycleResult = await applySessionEntryLifecycleMutation(
@@ -561,8 +536,6 @@ export async function runSessionsCleanup(params: {
                 unreferencedArtifacts.removedFiles > 0 ||
                 (appliedDiskBudget?.removedEntries ?? 0) > 0 ||
                 (appliedDiskBudget?.removedFiles ?? 0) > 0 ||
-                // Checkpoint/incremental-vacuum reclamation mutates the store
-                // even when no session or archive was removed.
                 (appliedDiskBudget != null &&
                   appliedDiskBudget.totalBytesAfter < appliedDiskBudget.totalBytesBefore),
               applied: true,
@@ -575,8 +548,6 @@ export async function runSessionsCleanup(params: {
       }
     }
   } catch (cause) {
-    // A first-store failure preserves the existing rejection contract. Once a
-    // store commits, the owner must return its summary with the later failure.
     if (!failingTarget) {
       throw cause;
     }
@@ -599,7 +570,6 @@ export async function runSessionsCleanup(params: {
   return { mode, previewResults, appliedSummaries };
 }
 
-/** Purge session store entries for a deleted agent. Best-effort. */
 export async function purgeAgentSessionStoreEntries(
   cfg: OpenClawConfig,
   agentId: string,

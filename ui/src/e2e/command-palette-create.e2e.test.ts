@@ -24,7 +24,6 @@ async function changePicker(
   eventType: "overlay-after-show" | "overlay-after-hide",
   action: () => Promise<void>,
 ) {
-  // Arm the browser listener before input can finish the transition.
   await picker.evaluate((element, type) => {
     element.removeAttribute("data-test-transition");
     const settled = (event: Event) => {
@@ -43,6 +42,57 @@ async function changePicker(
 }
 
 suite.define(() => {
+  it.each(["admin", "writer"])("shows only usable command destinations for a %s", async (role) => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, {
+        ...scenario({
+          "environments.list": {
+            environments: [
+              {
+                id: "node:paired",
+                type: "node",
+                label: "Paired",
+                status: "available",
+                sessionHost: true,
+                workerSlots: { total: 2, available: 1 },
+              },
+              {
+                id: "node:ssh:Cedar",
+                type: "node",
+                label: "Cedar",
+                status: "available",
+                capabilities: ["ssh", "system.run"],
+                sessionHost: false,
+              },
+            ],
+            profiles: [],
+          },
+        }),
+        operatorScopes:
+          role === "admin"
+            ? ["operator.admin", "operator.read", "operator.write"]
+            : ["operator.read", "operator.write"],
+      });
+      const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
+      await input.press("Tab");
+      await palette.getByRole("button", { name: "New session settings", exact: true }).click();
+      const workspace = palette.locator(".palette-session-settings__workspace");
+      const panel = palette.locator(".palette-session-project");
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      const choice = panel.locator('[data-machine="device:ssh:Cedar"]');
+      await panel.locator('[data-machine="device:paired"][data-project=""]').waitFor();
+      if (role === "writer") {
+        expect(await choice.count()).toBe(0);
+        return;
+      }
+      expect(await choice.allTextContents()).toEqual([expect.stringContaining("Commands only")]);
+      await changePicker(panel, "overlay-after-hide", () => choice.click());
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      await expect.poll(() => choice.getAttribute("aria-pressed")).toBe("true");
+      expect(await panel.locator('[data-machine="local"][aria-pressed="true"]').count()).toBe(0);
+    });
+  });
+
   it.each([
     { width: 1280, colorScheme: "dark", reducedMotion: "no-preference" },
     { width: 390, colorScheme: "light", reducedMotion: "reduce" },
@@ -117,7 +167,6 @@ suite.define(() => {
             expect(frame.width).toBeCloseTo(original.width, 1);
             expect(frame.inputY).toBeCloseTo(inputTop, 1);
           }
-          // The card swaps content in one frame: an in-between height would read as jitter.
           for (const frame of frames) {
             expect(
               frame.searchHeight === 0 || Math.abs(frame.searchHeight - initialHeight) < 1,
@@ -350,10 +399,8 @@ suite.define(() => {
           });
           expect(create.params).not.toHaveProperty("execNode");
           expect(create.params).not.toHaveProperty("parentSessionKey");
-          // Optimistic start: the launcher returns to the foreground before admission.
           await input.waitFor({ state: "hidden" });
           await expectForegroundUnchanged(page, composer, url);
-          // The pending start owns its draft; Cmd+K reopens empty and cannot resend it.
           await page.keyboard.press("ControlOrMeta+K");
           await input.waitFor({ state: "visible" });
           expect(await input.inputValue()).toBe("");
@@ -419,7 +466,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.create");
       await input.waitFor({ state: "hidden" });
       await expectForegroundUnchanged(page, composer, url);
-      // The destination session owns the rejected prompt; the launcher is already free.
       await page.keyboard.press("ControlOrMeta+K");
       await input.waitFor({ state: "visible" });
       await palette.locator("openclaw-modal-dialog dialog:modal").waitFor();
@@ -469,7 +515,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.create");
       await input.waitFor({ state: "hidden" });
       await expectForegroundUnchanged(page, composer, url);
-      // The pending start never holds the launcher: a new prompt starts immediately.
       await page.keyboard.press("ControlOrMeta+K");
       await input.waitFor({ state: "visible" });
       expect(await input.inputValue()).toBe("");

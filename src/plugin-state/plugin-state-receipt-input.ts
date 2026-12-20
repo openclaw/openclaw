@@ -2,7 +2,6 @@ import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
 import { pluginStatePublicationKey } from "./plugin-state-publication.js";
 import type { PluginStateWorkerOperations } from "./plugin-state-worker-contract.js";
 
-/** References live only in the admission carrying this already serialized command. */
 export function preparePluginStateReceiptInput(
   command: SqliteWorkerCommand<PluginStateWorkerOperations>,
 ): ReadonlyMap<string, string> | undefined {

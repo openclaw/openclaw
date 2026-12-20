@@ -1,4 +1,3 @@
-// Stored device auth and requested operator scopes for TUI Gateway connections.
 import { loadOriginDeviceToken } from "../infra/device-auth-store.js";
 import { loadDeviceIdentityIfPresentAsync } from "../infra/device-identity-async.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
@@ -31,11 +30,6 @@ export async function loadStoredOriginDeviceAuth(
   }
 }
 
-/**
- * A device paired with only session scopes (a team guest) connects within that
- * grant; requesting the default scopes would file a scope-upgrade request.
- * Returns undefined for every other grant, which keeps the default request.
- */
 export function narrowTuiScopesToGrant(grantedScopes: readonly string[]): string[] | undefined {
   const sessionOnly =
     grantedScopes.some((scope) => scope.startsWith("operator.sessions.")) &&
