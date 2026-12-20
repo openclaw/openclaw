@@ -367,6 +367,36 @@ export function handleChatGatewayEvent(
     }
   }
   if (
+    payload.state === "delta" &&
+    !state.chatRunId &&
+    payload.runId &&
+    state.lastLocalTerminalReconcile?.runId === payload.runId
+  ) {
+    const index = state.chatMessages.findLastIndex((message) => {
+      const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
+      return fallback?.source === "current" && fallback.runId === payload.runId;
+    });
+    if (index >= 0) {
+      const text = extractText(payload.message) ?? "";
+      const visible = text.trim() && !isHiddenAssistantStreamText(text);
+      if (visible || payload.replace) {
+        const current = asRecord(state.chatMessages[index]);
+        const messages = visible
+          ? state.chatMessages.with(index, {
+              ...current,
+              content: [{ type: "text", text }],
+              openclawStreamFallback: {
+                ...asRecord(current?.openclawStreamFallback),
+                replacementText: text,
+              },
+            })
+          : state.chatMessages.toSpliced(index, 1);
+        publishChatSessionProjectionMessages(state, messages, { scope });
+      }
+      return "delta";
+    }
+  }
+  if (
     !state.chatRunId &&
     (!previousTerminalRun ||
       previousTerminalRun.status === "streaming" ||

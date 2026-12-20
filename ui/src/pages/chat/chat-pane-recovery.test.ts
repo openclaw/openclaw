@@ -324,7 +324,7 @@ function queuedSendFixture() {
   };
 }
 
-it.each(["publication", "event"] as const)(
+it.each(["publication", "event", "late update"] as const)(
   "recovers the saved first reply after a terminal row %s",
   async (delivery) => {
     const runId = "run-missed-terminal";
@@ -351,7 +351,7 @@ it.each(["publication", "event"] as const)(
       sessionKey: active.key,
       currentSessionId: active.sessionId,
       chatRunId: runId,
-      chatStream: delivery === "publication" ? "Hello!" : null,
+      chatStream: delivery === "event" ? null : delivery === "late update" ? "Hello" : "Hello!",
       chatMessages: [prompt],
       sessionsResult: sessionsResult(active),
       requestHandlers: {
@@ -365,7 +365,7 @@ it.each(["publication", "event"] as const)(
     const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
     cleanups.push(unsubscribe);
 
-    if (delivery === "publication") {
+    if (delivery !== "event") {
       host.sessions.reconcile(idle);
     } else {
       host.sessionsResult = sessionsResult(idle);
@@ -378,6 +378,22 @@ it.each(["publication", "event"] as const)(
     }
 
     expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+    const visibleReply = (text: string) => [
+      { role: "user", text: "Say hello" },
+      { role: "assistant", text },
+    ];
+    if (delivery === "late update") {
+      expect(renderedTranscript(pane.state)).toEqual(visibleReply("Hello"));
+      emitGatewayEvent(pane.state, "chat", {
+        runId,
+        sessionKey: active.key,
+        state: "delta",
+        message: { role: "assistant", content: "Hello!" },
+      });
+    }
+    if (delivery !== "event") {
+      expect(renderedTranscript(pane.state)).toEqual(visibleReply("Hello!"));
+    }
     expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
     const history = getChatHistoryLoadState(host);
     if (history.phase === "in-flight") {
