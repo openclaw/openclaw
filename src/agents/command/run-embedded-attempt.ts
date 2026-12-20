@@ -105,7 +105,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     configuredDefaultAuthProfileId,
     hasExplicitRunOverride,
     storedProviderOverride,
-    hasStoredAutoFallbackProvenance,
     autoFallbackPrimaryProbe,
     immutableThinkLevel,
     sessionFile,
@@ -121,6 +120,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     sessionEntryForAttempt,
     storedModelOverride,
     storedModelOverrideSource,
+    hasStoredAutoFallbackProvenance,
     effectiveTurnThinkLevel,
   } = params.modelSelection;
   const thinkingCatalog = params.modelSelection.thinkingCatalog;
@@ -676,7 +676,11 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           await deferredLifecycle.complete();
           throw new Error(retryLimitMessage, { cause: caught });
         }
-        if (storedModelOverride || err.model !== model || err.provider !== provider) {
+        const modelChanged = err.model !== model || err.provider !== provider;
+        if (modelChanged || err.authProfileId !== sessionEntryForAttempt?.authProfileOverride) {
+          hasStoredAutoFallbackProvenance = false;
+        }
+        if (storedModelOverride || modelChanged) {
           storedModelOverride = err.model;
           storedModelOverrideSource = "user";
         }

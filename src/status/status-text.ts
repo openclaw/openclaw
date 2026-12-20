@@ -28,6 +28,7 @@ import {
   hasBuiltInReasoningDefault,
   resolveBuiltInModelProfile,
 } from "../agents/model-profiles/built-in.js";
+import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
@@ -37,10 +38,7 @@ import {
   resolveDefaultModelForAgent,
   resolveSessionModelFallbackAvailability,
 } from "../agents/model-selection-config.js";
-import {
-  buildModelAliasIndex,
-  resolveModelRefFromString,
-} from "../agents/model-selection-shared.js";
+import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
@@ -205,6 +203,45 @@ async function loadStatusSessionCostLine(params: {
   } catch {
     return null;
   }
+}
+
+export function resolveStatusChannelModel(
+  params: Pick<
+    BuildStatusTextParams,
+    "cfg" | "agentId" | "statusChannel" | "sessionEntry" | "sessionKey"
+  > &
+    ModelManifestNormalizationContext & { defaultProvider: string; senderId?: string },
+) {
+  const { cfg, sessionEntry: entry } = params;
+  if (
+    !cfg.channels?.modelByChannel ||
+    entry?.modelOverride?.trim() ||
+    entry?.providerOverride?.trim() ||
+    isModelSelectionLocked(entry)
+  ) {
+    return undefined;
+  }
+  const origin = sessionDeliveryOrigin(entry);
+  const channel = resolveChannelModelOverride({
+    cfg,
+    channel: params.statusChannel,
+    groupId: entry?.groupId,
+    groupChatType: entry?.chatType,
+    groupChannel: entry?.groupChannel,
+    groupSubject: entry?.subject,
+    parentSessionKey: entry?.parentSessionKey ?? params.sessionKey,
+    directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to, params.senderId],
+  });
+  return channel
+    ? resolveModelRefWithConfiguredAliases({
+        cfg,
+        agentId: params.agentId,
+        defaultProvider: params.defaultProvider,
+        raw: channel.model,
+        allowPluginNormalization: false,
+        manifestPlugins: params.manifestPlugins,
+      })?.ref
+    : undefined;
 }
 
 export async function buildStatusText(params: BuildStatusTextParams): Promise<string> {
@@ -769,44 +806,21 @@ export async function buildStatusReplyParts(
     (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
     undefined;
   const fallbackSessionEntry = params.fallbackSessionEntry ?? sessionEntry;
-  let fallbackModel = params.fallbackSessionEntry
-    ? (resolveSessionModelRef(cfg, fallbackSessionEntry, statusAgentId, {
-        allowPluginNormalization: false,
-      }) ?? modelRefs.selected)
-    : modelRefs.selected;
-  if (
-    params.fallbackSessionEntry &&
-    !fallbackSessionEntry?.modelOverride?.trim() &&
-    !fallbackSessionEntry?.providerOverride?.trim() &&
-    !isModelSelectionLocked(fallbackSessionEntry)
-  ) {
-    const origin = sessionDeliveryOrigin(fallbackSessionEntry);
-    const channelModel = resolveChannelModelOverride({
-      cfg,
-      channel: statusChannel,
-      groupId: fallbackSessionEntry?.groupId,
-      groupChatType: fallbackSessionEntry?.chatType,
-      groupChannel: fallbackSessionEntry?.groupChannel,
-      groupSubject: fallbackSessionEntry?.subject,
-      parentSessionKey: fallbackSessionEntry?.parentSessionKey ?? parentSessionKey ?? sessionKey,
-      directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
-    });
-    if (channelModel) {
-      const selection = {
+  const fallbackModel = params.fallbackSessionEntry
+    ? (resolveStatusChannelModel({
         cfg,
         agentId: statusAgentId,
+        statusChannel,
+        sessionEntry: fallbackSessionEntry,
+        sessionKey: parentSessionKey ?? sessionKey,
         defaultProvider: configuredDefaultRef?.provider ?? provider,
-        allowPluginNormalization: false,
         manifestPlugins: fallbackManifestPlugins,
-      };
-      fallbackModel =
-        resolveModelRefFromString({
-          ...selection,
-          raw: channelModel.model,
-          aliasIndex: buildModelAliasIndex(selection),
-        })?.ref ?? fallbackModel;
-    }
-  }
+      }) ??
+      resolveSessionModelRef(cfg, fallbackSessionEntry, statusAgentId, {
+        allowPluginNormalization: false,
+      }) ??
+      modelRefs.selected)
+    : modelRefs.selected;
   const isChatCli =
     params.modelSelectionContext === "chat" &&
     (fallbackSessionEntry?.modelOverrideSource === "user" ||

@@ -72,6 +72,18 @@ const cfg: OpenClawConfig = {
   session: { mainKey: "primary" },
 };
 
+function directStatus(config = cfg) {
+  return resolveDirectStatusReplyForSessionCore({
+    cfg: config,
+    sessionKey: "main",
+    channel: "discord",
+    senderIsOwner: true,
+    isAuthorizedSender: true,
+    isGroup: false,
+    defaultGroupActivation: () => "mention",
+  });
+}
+
 describe("direct status selection is read-only", () => {
   it.each([
     { source: "auto", available: true },
@@ -108,19 +120,34 @@ describe("direct status selection is read-only", () => {
         const before = loadExactSessionEntryReadOnly(target)?.entry;
         expect(before?.authProfileOverride).toBe("anthropic:status");
 
-        const result = await resolveDirectStatusReplyForSessionCore({
-          cfg,
-          sessionKey: "main",
-          channel: "discord",
-          senderIsOwner: true,
-          isAuthorizedSender: true,
-          isGroup: false,
-          defaultGroupActivation: () => "mention",
-        });
+        const result = await directStatus();
 
         expect(result?.text).toContain(`🧠 Model: anthropic/${model}`);
         expect(result?.text).toContain(`🧵 Session: ${sessionKey}`);
         expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "separates the selected model from the last reply (channel override=%s)",
+    async (channelOverride) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const config = channelOverride
+          ? { ...cfg, channels: { modelByChannel: { discord: { "*": "openai/backup" } } } }
+          : cfg;
+        await state.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey, env: state.env },
+          { sessionId: "previous-answer", updatedAt: 1, modelProvider: "openai", model: "backup" },
+        );
+        const result = await directStatus(config);
+        const primary = `anthropic/${model}`;
+        expect(result?.text).toContain(`Model: ${channelOverride ? "openai/backup" : primary}`);
+        expect(result?.text).toContain(
+          `Fallback chain: ${channelOverride ? primary : "openai/backup"}`,
+        );
       });
     },
   );
@@ -142,15 +169,7 @@ describe("direct status selection is read-only", () => {
       const before = loadExactSessionEntryReadOnly(target)?.entry;
       expect(before?.modelOverride).toBe("no-longer-allowed-model");
 
-      const result = await resolveDirectStatusReplyForSessionCore({
-        cfg,
-        sessionKey: "main",
-        channel: "discord",
-        senderIsOwner: true,
-        isAuthorizedSender: true,
-        isGroup: false,
-        defaultGroupActivation: () => "mention",
-      });
+      const result = await directStatus();
 
       expect(result?.text).toContain("anthropic/no-longer-allowed-model");
       expect(result?.text).toContain("Fallback chain: openai/backup");

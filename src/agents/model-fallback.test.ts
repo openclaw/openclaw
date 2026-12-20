@@ -1502,6 +1502,19 @@ describe("model fallback live selection", () => {
     ]);
   });
 
+  it("returns a worker switch to the retry owner even if the target was a backup", async () => {
+    const change = new LiveSessionModelSwitchError(switchTarget);
+    const run = vi.fn().mockRejectedValueOnce(change).mockResolvedValue("wrong policy");
+    await expect(
+      runWithModelFallback({
+        sessionKey: "agent:main:subagent:worker",
+        fallbacksOverride: ["anthropic/claude-sonnet-4-6", "backup/rescue"],
+        run,
+      }),
+    ).rejects.toBe(change);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("returns runtime-changing live switches to the retry owner before redirecting", async () => {
     const switchError = new LiveSessionModelSwitchError({
       provider: "openai",

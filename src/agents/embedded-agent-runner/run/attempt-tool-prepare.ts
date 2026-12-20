@@ -34,7 +34,7 @@ import { projectConversationToolNames } from "../../conversation-tool-policy-pip
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
-import { readCurrentUserInputProvenance } from "../../harness/host-requester.js";
+import { captureHarnessToolConstructionFacts } from "../../harness/host-requester.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
 import {
@@ -113,9 +113,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 }) {
   const { attempt } = params;
-  const recordedInputProvenance = attempt.inputProvenance
-    ? undefined
-    : readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage);
+  const toolFacts = captureHarnessToolConstructionFacts(attempt);
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(attempt.admittedRunContext);
   const participationCeiling = pluginExecutionAuthority?.participationCeiling;
@@ -475,8 +473,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             allowsConversationTool("web_search") &&
             resolveWebSearchRoute().kind === "managed";
         },
-        githubPublicationAvailable: attempt.githubPublicationAvailable,
-        sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+        ...toolFacts,
         githubPublicationConfigurationAware:
           !isRawModelRun && attempt.operation !== "settled-tool-finalization" ? true : undefined,
         abortSignal,
@@ -494,7 +491,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         registerRunCleanup: (cleanup) => generationCleanups.push(cleanup),
         inboundEventKind: attempt.currentInboundEventKind,
         inputProvenance: attempt.inputProvenance,
-        recordedInputProvenance,
         disableMessageTool: attempt.disableMessageTool,
         progressCardVisibleInChat: attempt.progressCardVisibleInChat,
         retainUnavailableMessageTool: true,

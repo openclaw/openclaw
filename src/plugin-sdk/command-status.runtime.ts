@@ -1,6 +1,5 @@
 import { listAgentEntries, resolveSessionAgentId } from "../agents/agent-scope.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
-import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { buildStatusReply } from "../auto-reply/reply/commands-status.js";
 import type { CommandContext } from "../auto-reply/reply/commands-types.js";
 import { resolveDefaultModel } from "../auto-reply/reply/directive-handling.defaults.js";
@@ -10,6 +9,7 @@ import type { ReplyPayload } from "../auto-reply/types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../gateway/session-utils-store-worker.js";
+import { resolveStatusChannelModel } from "../status/status-text.js";
 
 export type ResolveDirectStatusReplyForSessionParams = {
   cfg: OpenClawConfig;
@@ -45,21 +45,29 @@ export async function resolveDirectStatusReplyForSessionCore(
   const agentEntry = listAgentEntries(statusCfg).find(
     (entry) => entry.id?.trim().toLowerCase() === statusAgentId,
   );
-  const statusModel = resolveDefaultModelForAgent({
-    cfg: statusCfg,
-    agentId: statusAgentId,
-  });
   const { defaultProvider, defaultModel } = resolveDefaultModel({
     cfg: statusCfg,
     agentId: statusAgentId,
   });
+  const channelModel = resolveStatusChannelModel({
+    cfg: statusCfg,
+    agentId: statusAgentId,
+    statusChannel: params.channel,
+    senderId: params.senderId,
+    sessionEntry: statusEntry,
+    sessionKey: statusSessionKey,
+    defaultProvider,
+  });
   const selectedProvider =
+    channelModel?.provider ||
     statusEntry?.providerOverride?.trim() ||
-    statusEntry?.modelProvider?.trim() ||
-    statusModel?.provider ||
+    (!defaultModel && statusEntry?.modelProvider?.trim()) ||
     defaultProvider;
   const selectedModel =
-    statusEntry?.modelOverride?.trim() || statusEntry?.model?.trim() || statusModel?.model;
+    channelModel?.model ||
+    statusEntry?.modelOverride?.trim() ||
+    defaultModel ||
+    statusEntry?.model?.trim();
   if (!selectedModel) {
     return { text: NO_MODEL_CONFIGURED_MESSAGE };
   }
