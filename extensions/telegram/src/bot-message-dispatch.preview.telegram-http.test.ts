@@ -253,6 +253,25 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(http.texts()).toEqual(["Allowed final"]);
   });
 
+  it("starts the progress status draft when answer partials precede any tool activity", async () => {
+    const partial = "The answer starts streaming before any tool activity happens.";
+    const finalText = "The authoritative final answer replaces the status draft.";
+    await runTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: partial });
+        expect(visibleMessages.size).toBe(0);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await http.waitForMethod("sendMessage");
+        const drafts = [...visibleMessages.values()];
+        expect(drafts).toHaveLength(1);
+        expect(drafts[0]).not.toContain(partial);
+        expect(drafts[0]?.trim().length).toBeGreaterThan(0);
+      },
+      { mode: "progress", finalReply: { text: finalText } },
+    );
+    expect(http.texts()).toEqual([finalText]);
+  });
+
   it("paginates quoted block finals without losing text or replacing the accepted preview", async () => {
     const mode = "block";
     const context = http.createContext();

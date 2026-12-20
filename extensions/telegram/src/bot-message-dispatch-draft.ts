@@ -351,6 +351,9 @@ export async function ingestDraftLaneSegments(
       updateTelegramDraftFromPartial(turn, turn.answerLane, text);
       return;
     }
+    if (turn.streamMode === "progress" && update.text) {
+      await turn.progressCompositor.noteActivity();
+    }
     let didMaterialize = false;
     let materialized: string | undefined;
     stream.updateLazy(() => {
