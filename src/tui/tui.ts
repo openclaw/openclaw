@@ -1106,6 +1106,11 @@ async function runTuiUnlocked(
       updateFooter();
       tui.requestRender();
     },
+    onHistoryLoaded: () => {
+      if (state.connectionStatus.startsWith("session history unavailable")) {
+        setConnectionStatus(readyStatus, 4000);
+      }
+    },
   });
   const {
     refreshAgents,
@@ -1124,9 +1129,6 @@ async function runTuiUnlocked(
       preserveBtw: reason !== undefined,
     });
     if (result.loaded) {
-      if (state.connectionStatus.startsWith("session history unavailable")) {
-        setConnectionStatus(readyStatus, 4000);
-      }
       reconcileMembership(result.activeRunIds);
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
@@ -1511,7 +1513,12 @@ async function runTuiUnlocked(
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
-      if (historyResult && !historyResult.loaded) {
+      if (
+        historyResult &&
+        !historyResult.loaded &&
+        !historyResult.superseded &&
+        !state.historyLoaded
+      ) {
         setConnectionStatus(
           historyResult.retrying
             ? "session history unavailable — retrying"

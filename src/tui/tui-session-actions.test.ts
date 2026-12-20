@@ -1275,20 +1275,45 @@ describe("tui session actions", () => {
           }),
         )
         .mockResolvedValueOnce({ messages: [] });
+      const onHistoryLoaded = vi.fn();
       const { loadHistory, state, addSystem } = createHarness({
         backend: { loadHistory: loadHistoryBackend },
+        context: { onHistoryLoaded },
       });
 
       await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
       expect(state.historyLoaded).toBe(false);
+      expect(onHistoryLoaded).not.toHaveBeenCalled();
       expect(addSystem).toHaveBeenCalledWith(expect.stringContaining("retrying automatically"));
 
       await vi.advanceTimersByTimeAsync(2_000);
       expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
       expect(state.historyLoaded).toBe(true);
+      expect(onHistoryLoaded).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("marks a startup load superseded by a session switch instead of failed", async () => {
+    const historyA = createDeferred<unknown>();
+    const loadHistoryBackend = vi
+      .fn()
+      .mockImplementationOnce(() => historyA.promise)
+      .mockResolvedValueOnce(switchHistory("B"));
+    const { loadHistory, setSession, state } = createHarness({
+      state: { currentSessionKey: "agent:main:A" },
+      backend: { loadHistory: loadHistoryBackend },
+    });
+
+    const startupLoad = loadHistory();
+    await setSession("agent:main:B");
+    expect(state.historyLoaded).toBe(true);
+
+    historyA.resolve(switchHistory("A"));
+    await expect(startupLoad).resolves.toEqual({ loaded: false, superseded: true });
+    expect(state.currentSessionKey).toBe("agent:main:B");
+    expect(state.historyLoaded).toBe(true);
   });
 
   it("ignores stale session info after switching away and back to the same key", async () => {

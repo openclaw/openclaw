@@ -73,6 +73,7 @@ type SessionActionContext = {
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: () => void;
+  onHistoryLoaded?: () => void;
   flushEditorSubmit?: () => void;
 };
 
@@ -96,6 +97,7 @@ export function createSessionActions(context: SessionActionContext) {
     clearLocalRunIds,
     rememberSessionKey,
     onSessionSelection,
+    onHistoryLoaded,
   } = context;
   let historyLoadGeneration = 0;
   let historyRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -421,6 +423,7 @@ export function createSessionActions(context: SessionActionContext) {
     btw.clear();
     chatLog.addSystem(`session ${state.currentSessionKey}`);
     state.historyLoaded = true;
+    onHistoryLoaded?.();
     void rememberSessionKey?.(state.currentSessionKey);
     tui.requestRender(true);
     return true;
@@ -458,7 +461,7 @@ export function createSessionActions(context: SessionActionContext) {
         isCurrent: isCurrentLoad,
       });
       if (!read || !isCurrentLoad()) {
-        return { loaded: false };
+        return { loaded: false, superseded: true };
       }
       const record = read.history as {
         messages?: unknown[];
@@ -507,7 +510,7 @@ export function createSessionActions(context: SessionActionContext) {
       if (!sessionInfo) {
         await refreshSessionInfo();
         if (!isCurrentLoad()) {
-          return { loaded: false };
+          return { loaded: false, superseded: true };
         }
       }
       for (const receipt of record.inputReceipts ?? []) {
@@ -607,6 +610,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
       const openingSession = !state.historyLoaded;
       state.historyLoaded = true;
+      onHistoryLoaded?.();
       clearHistoryRetry(true);
       if (record.runtimePluginsPrewarm?.status === "failed") {
         chatLog.addSystem(
@@ -660,8 +664,10 @@ export function createSessionActions(context: SessionActionContext) {
           : {}),
       };
     } catch (err) {
+      if (!isCurrentLoad()) {
+        return { loaded: false, superseded: true };
+      }
       const retrying =
-        isCurrentLoad() &&
         !isAbortError(err) &&
         !state.historyLoaded &&
         err instanceof GatewayClientRequestError &&
@@ -680,7 +686,7 @@ export function createSessionActions(context: SessionActionContext) {
         }, delayMs);
         historyRetryTimer.unref?.();
       }
-      if (isCurrentLoad() && !isAbortError(err)) {
+      if (!isAbortError(err)) {
         chatLog.addSystem(
           `history failed: ${formatTuiErrorMessage(err)}${
             retrying ? " — retrying automatically" : ""
