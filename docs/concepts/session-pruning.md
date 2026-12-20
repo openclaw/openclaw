@@ -22,7 +22,7 @@ Long sessions accumulate tool output that inflates the context window. This incr
 Pruning is especially valuable for **Anthropic prompt caching**. It reduces the
 tool content that must be cached and keeps later requests on the reduced prefix.
 Direct Anthropic API-key requests use server-side clearing; other eligible routes
-prune locally after the cache TTL expires.
+prune locally once context crosses the size threshold.
 
 ## How it works
 
