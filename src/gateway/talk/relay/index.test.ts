@@ -1946,6 +1946,11 @@ describe("talk realtime gateway relay", () => {
     } else {
       captured.request.onClearAudio("barge-in");
     }
+    if (resetting && !activeTurnId) {
+      expect(mockEventPayloads(broadcastToConnIds, "clear").at(-1)).toMatchObject({
+        reason: "session.continuity.reset",
+      });
+    }
     const expectedClears: Array<{ turnId?: string; type: string; reason: string }> = [];
     if (!resetting || !activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
       expectedClears.push({

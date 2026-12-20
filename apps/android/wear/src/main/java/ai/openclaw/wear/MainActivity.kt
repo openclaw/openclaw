@@ -751,13 +751,13 @@ internal fun nextRealtimeThinkingTurnId(
   val previousFinalUserTurnIds =
     previous.realtimeTalk.conversation
       .asSequence()
-      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && !entry.streaming }
+      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && entry.finalized }
       .map { entry -> entry.id }
       .toSet()
   return next.realtimeTalk.conversation
     .lastOrNull { entry ->
       entry.role == WearRealtimeTalkRole.USER &&
-        !entry.streaming &&
+        entry.finalized &&
         entry.id !in previousFinalUserTurnIds
     }?.id ?: currentTurnId
 }
