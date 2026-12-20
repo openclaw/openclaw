@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
@@ -281,78 +281,114 @@ it("recovers saved attachments with a newer caption after an interrupted write, 
   expect(removed.state.chatMessage).toBe("Review this!");
 });
 
-it("keeps a goal edit's original pasted text across a reload", async () => {
-  type State = NonNullable<
-    ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
-  >;
-  const gatewayUrl = `${namespace}:goal-reload`;
-  const scope = {
-    gatewayOwner: gatewayUrl,
-    recoveryScope: "goal-reload-owner",
-    scopeKey: "chat:v3:agent:main:goal-reload\u0000agent:main",
-  };
-  const pasted = "data:text/plain;base64," + btoa("x".repeat(1001));
-  const open = (overrides: Partial<State> = {}) => {
-    const state: State = {
-      settings: { gatewayUrl },
-      sessionKey: "agent:main:goal-reload",
-      chatMessage: "",
-      chatAttachments: [],
-      chatQueue: [],
-      client: { recoveryScope: scope.recoveryScope, recoveryScopeReady: true },
-      connected: true,
-      selectedChatSessionIncognito: false,
-      ...overrides,
+it.each([false, true])(
+  "keeps a goal edit's original pasted text across a reload (temporary storage: %s)",
+  async (temporary) => {
+    vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", temporary);
+    onTestFinished(() => vi.unstubAllGlobals());
+    type State = NonNullable<
+      ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
+    >;
+    const gatewayUrl = `${namespace}:goal-reload:${temporary}`;
+    const scope = {
+      gatewayOwner: gatewayUrl,
+      recoveryScope: "goal-reload-owner",
+      scopeKey: "chat:v3:agent:main:goal-reload\u0000agent:main",
     };
-    let owner: State | undefined = state;
-    const persistence = new composer.ChatComposerPersistence(() => owner);
-    const close = () => {
-      owner = undefined;
-      persistence.stop();
-      releaseChatAttachmentPayloads(state.chatAttachments);
+    const pasted = "data:text/plain;base64," + btoa("x".repeat(1001));
+    const open = (overrides: Partial<State> = {}) => {
+      const state: State = {
+        settings: { gatewayUrl },
+        sessionKey: "agent:main:goal-reload",
+        chatMessage: "",
+        chatAttachments: [],
+        chatQueue: [],
+        client: { recoveryScope: scope.recoveryScope, recoveryScopeReady: true },
+        connected: true,
+        selectedChatSessionIncognito: false,
+        ...overrides,
+      };
+      let owner: State | undefined = state;
+      const persistence = new composer.ChatComposerPersistence(() => owner);
+      const close = () => {
+        owner = undefined;
+        persistence.stop();
+        releaseChatAttachmentPayloads(state.chatAttachments);
+      };
+      onTestFinished(close);
+      persistence.restore();
+      persistence.start();
+      return { state, persistence, close };
     };
-    onTestFinished(close);
-    persistence.restore();
-    persistence.start();
-    return { state, persistence, close };
-  };
-  const goalMode = {
-    action: "edit" as const,
-    goalId: "goal",
-    previousDraft: { chatMessage: "Conversation draft" },
-  };
-  const kept = registerChatAttachmentPayload({
-    attachment: { id: "att-kept", mimeType: "text/plain", fileName: "kept.txt" },
-    dataUrl: "data:text/plain;base64," + btoa("kept"),
-    file: new File(["kept"], "kept.txt", { type: "text/plain" }),
-  });
-  goalEditDrafts.set(goalMode, {
-    ...goalMode.previousDraft,
-    chatAttachments: [
+    const goalMode = {
+      action: "edit" as const,
+      goalId: "goal",
+      previousDraft: { chatMessage: "Conversation draft" },
+    };
+    const kept = registerChatAttachmentPayload({
+      attachment: { id: "att-kept", mimeType: "text/plain", fileName: "kept.txt" },
+      dataUrl: "data:text/plain;base64," + btoa("kept"),
+      file: new File(["kept"], "kept.txt", { type: "text/plain" }),
+    });
+    const originals = [
       kept,
-      { id: "att-pasted", mimeType: "text/plain", origin: "paste", dataUrl: pasted },
-    ],
-  });
-  const editing = open({
-    chatMessage: "Verify the deployment\n\nxxx",
-    chatAttachments: [kept],
-    chatGoalDraftMode: goalMode,
-  });
-  await expect
-    .poll(() => draftApi.readDurableComposerDraft(scope))
-    .toMatchObject({ status: "found", draft: { goalMode: { action: "edit" } } });
-  editing.close();
+      { id: "att-pasted", mimeType: "text/plain", origin: "paste" as const, dataUrl: pasted },
+    ];
+    onTestFinished(() => releaseChatAttachmentPayloads(originals));
+    goalEditDrafts.set(goalMode, { ...goalMode.previousDraft, chatAttachments: originals });
+    const editing = open({
+      chatMessage: "Verify the deployment\n\nxxx",
+      chatAttachments: [kept],
+      chatGoalDraftMode: goalMode,
+    });
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({ status: "found", draft: { goalMode: { action: "edit" } } });
+    editing.close();
 
-  const reloaded = open();
-  const restored = () => {
-    const mode = reloaded.state.chatGoalDraftMode;
-    return mode && goalEditDrafts.get(mode);
+    const reloaded = open();
+    const restored = () => {
+      const mode = reloaded.state.chatGoalDraftMode;
+      return mode && goalEditDrafts.get(mode);
+    };
+    await expect
+      .poll(() => restored()?.chatAttachments.map(({ dataUrl }) => dataUrl))
+      .toEqual(["data:text/plain;base64," + btoa("kept"), pasted]);
+    expect(restored()?.chatMessage).toBe("Conversation draft");
+    expect(restored()?.chatAttachments[0]?.id).toBe(reloaded.state.chatAttachments?.[0]?.id);
+  },
+);
+
+it("keeps current files when a goal edit's originals push the draft over the size limit", async () => {
+  const scope = {
+    gatewayOwner: `${namespace}:goal-overflow`,
+    recoveryScope: "goal-overflow-owner",
+    scopeKey: "chat:v3:agent:main:goal-overflow",
   };
-  await expect
-    .poll(() => restored()?.chatAttachments.map(({ dataUrl }) => dataUrl))
-    .toEqual(["data:text/plain;base64," + btoa("kept"), pasted]);
-  expect(restored()?.chatMessage).toBe("Conversation draft");
-  expect(restored()?.chatAttachments[0]?.id).toBe(reloaded.state.chatAttachments?.[0]?.id);
+  const file = (name: string) => ({
+    blob: new Blob([new Uint8Array(15 * 1024 * 1024)], { type: "text/plain" }),
+    mimeType: "text/plain",
+    fileName: name,
+  });
+  await expect(
+    draftApi.writeDurableComposerDraft(
+      scope,
+      {
+        revision: 1,
+        text: "Verify the deployment",
+        attachments: [file("added.txt")],
+        goalAttachments: [file("removed.txt")],
+        goalMode: { action: "edit", goalId: "goal", previousDraft: { chatMessage: "" } },
+      },
+      { expectedRevision: 0, writeId: "overflow" },
+    ),
+  ).resolves.toMatchObject({ status: "persisted" });
+  const read = await draftApi.readDurableComposerDraft(scope);
+  expect(read).toMatchObject({
+    status: "found",
+    draft: { attachments: [{ fileName: "added.txt" }] },
+  });
+  expect(read.status === "found" && read.draft.goalAttachments).toBeFalsy();
 });
 
 const store = {

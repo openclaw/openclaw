@@ -100,8 +100,13 @@ function nextFenceRevision(baseline: number): number {
   return revision;
 }
 
-function readStoredAttachment({ blob, ...metadata }: StoredAttachment) {
-  return { ...metadata, blob: attachmentBlob(blob, metadata.mimeType) };
+function storedAttachmentReader() {
+  const blobs = new Map<ArrayBuffer | Blob, Blob>();
+  return ({ blob, ...metadata }: StoredAttachment) => {
+    const restored = blobs.get(blob) ?? attachmentBlob(blob, metadata.mimeType);
+    blobs.set(blob, restored);
+    return { ...metadata, blob: restored };
+  };
 }
 
 function isActiveDraft(record: StoredDurableComposerDraft): boolean {
@@ -521,6 +526,7 @@ export async function readDurableComposerDraft(
           : {}),
       };
     }
+    const readStoredAttachment = storedAttachmentReader();
     return {
       status: "found",
       ...(current.pendingDictationIds?.length
@@ -615,10 +621,13 @@ export async function writeDurableComposerDraft(
     [...draft.attachments, ...(draft.goalAttachments ?? [])].map(({ blob }) => blob),
   );
   const payloadBytes = [...payloads].reduce((total, blob) => total + attachmentSize({ blob }), 0);
+  if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES && draft.goalAttachments) {
+    return writeDurableComposerDraft(scope, { ...draft, goalAttachments: undefined }, options);
+  }
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
     const fallbackResult = await writeDurableComposerDraft(
       scope,
-      { ...draft, attachments: [], goalAttachments: undefined },
+      { ...draft, attachments: [] },
       options,
     );
     return fallbackResult.status === "persisted"
