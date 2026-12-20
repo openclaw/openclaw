@@ -1,0 +1,474 @@
+diff --git a/packages/sdk/src/run-recovery-lineage.test.ts b/packages/sdk/src/run-recovery-lineage.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..358a406ef7c0aca762b2ead79d41944d1c38d364
+--- /dev/null
++++ b/packages/sdk/src/run-recovery-lineage.test.ts
+@@ -0,0 +1,468 @@
++import { createHash } from "node:crypto";
++import { rename, writeFile } from "node:fs/promises";
++import { isAbsolute, relative, sep } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import { Worker } from "node:worker_threads";
++import { setImmediate as checkpoint } from "node:timers/promises";
++import { isDeepStrictEqual as equal } from "node:util";
++import { expect, it, vi } from "vitest";
++import { rankForward, structuralCuts, verifyAblation, type DecisionInput } from "../../../scripts/qa/chaos-claw/lineage-planner.ts";
++import { prepareCommandTranscriptReply } from "../../../src/config/sessions/command-transcript.js";
++import { appendExpectedSessionTranscriptTurn } from "../../../src/config/sessions/session-accessor.sqlite-transcript-turn.js";
++import { createMemorySessionActorOwner } from "../../../src/config/sessions/session-actor-memory.js";
++import { runWithSessionActorStorage } from "../../../src/config/sessions/session-actor-storage-binding.js";
++import { loadSessionTranscriptEvents } from "../../../src/config/sessions/session-transcript-events.js";
++import { getAgentEventLifecycleGeneration } from "../../../src/infra/agent-events.js";
++import { setGatewayDedupeEntry, captureAgentJobSession } from "../../../src/gateway/agent-turn/agent-job.js";
++import { prepareExactAgentTurnWait } from "../../../src/gateway/agent-turn/agent-wait.js";
++import { resolveEffectiveChatHistoryMaxChars } from "../../../src/gateway/chat-display-projection.js";
++import { createChannelMentionProjector } from "../../../src/gateway/chat-display-projection.channel-mentions.js";
++import { getMaxChatHistoryMessagesBytes } from "../../../src/gateway/chat-history-budget.js";
++import { broadcastChatTerminal } from "../../../src/gateway/server-methods/chat-broadcast.js";
++import { projectChatCommandDisplay } from "../../../src/gateway/server-methods/chat-command-display.js";
++import { readChatHistoryRequestPage } from "../../../src/gateway/server-methods/chat-history-session-read.js";
++import { retainCommittedChatReplyMedia } from "../../../src/gateway/server-methods/chat-send-reply-finalization.js";
++import { appendInjectedAssistantMessageToTranscript } from "../../../src/gateway/server-methods/chat-transcript-inject.js";
++import { buildRunUserTurnIdempotencyKey } from "../../../src/sessions/user-turn-transcript.metadata.js";
++import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../src/state/openclaw-agent-db.paths.js";
++import { OpenClaw } from "./client.js";
++import { GatewayClientTransport } from "./transport.js";
++import type { GatewayEvent, OpenClawEvent } from "./types.js";
++
++type Hooks = { role?: string; caps?: string[]; onHelloOk: (hello: unknown) => void; onEvent: (frame: GatewayEvent) => void;
++  onClose: (code: number, reason: string) => void };
++type Peer = { hooks?: Hooks; start(): void; stop(): Promise<void>;
++  request(method: string, params: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
++const driver = vi.hoisted(() => ({ current: undefined as Peer | undefined }));
++vi.mock("@openclaw/gateway-client", async (original) => ({
++  ...await original<typeof import("@openclaw/gateway-client")>(),
++  GatewayClient: class {
++    readonly peer: Peer;
++    constructor(hooks: Hooks) {
++      if (!driver.current || driver.current.hooks || hooks.role !== "operator" ||
++          !equal(hooks.caps, ["chat-only-assistant-text"])) { throw new Error("peer_owner"); }
++      this.peer = driver.current;
++      this.peer.hooks = hooks;
++    }
++    start() { this.peer.start(); }
++    stopAndWait() { return this.peer.stop(); }
++    request(method: string, params: unknown, options?: { signal?: AbortSignal }) {
++      return this.peer.request(method, params, options);
++    }
++  },
++}));
++
++const io = await vi.hoisted(() => import("../../../src/test-utils/memory-session-io-guard.test-support.js"));
++vi.mock("node:sqlite", io.sqlite("disk_guard"));
++vi.mock("node:worker_threads", io.worker("worker_guard"));
++
++const seed = "sdk-terminal-epoch-v1";
++const agentId = "main", sessionKey = "agent:main:dashboard:incognito-sdk-study";
++const sessionId = "physical-one", runId = "synthetic-command-run";
++const command = "/whoami";
++const directText = "🧭 Identity\nChannel: webchat\nUser id: sample\nAllowFrom: sample";
++const sendParams = { sessionKey, message: command, idempotencyKey: runId };
++const ack = { runId, status: "started" };
++const env = { OPENCLAW_STATE_DIR: "/synthetic/sdk-memory" };
++const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
++const rec = (v: unknown): Record<string, unknown> =>
++  v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
++function requireFact(value: unknown, stage: string): asserts value {
++  if (!value) { throw new Error(stage); }
++}
++const wire = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
++const hash = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
++const seal = (v: unknown) => hash(JSON.stringify(v));
++function contentText(m: unknown) {
++  const c = rec(m).content;
++  if (typeof c === "string") { return c; }
++  if (Array.isArray(c) && c.length === 1 && rec(c[0]).type === "text" && typeof rec(c[0]).text === "string") {
++    return rec(c[0]).text as string;
++  }
++  return undefined;
++}
++
++async function producer(stage: (s: string) => Promise<void>, signal: AbortSignal) {
++  await stage("actor");
++  const scope = { agentId, sessionKey, sessionId, env, storePath };
++  const owner = createMemorySessionActorOwner({ agentId, path: storePath });
++  try {
++    const actor = await owner.acquire({ database: owner.identity, sessionKey },
++      { assertCurrent() { signal.throwIfAborted(); }, assertReadable() { signal.throwIfAborted(); } });
++    try {
++      const storage = actor.storage;
++      requireFact(storage, "actor");
++      const authority = { assertCurrent() { signal.throwIfAborted(); }, authorize() { signal.throwIfAborted(); } };
++      const entry = { sessionId, updatedAt: 1, incognito: true };
++      const init = await storage.mutate({ type: "session.metadata.initialize", input: { scope, entry } }, authority);
++      requireFact(init.kind === "committed", "actor");
++      return await runWithSessionActorStorage({ actor, agentId, path: storePath, authority }, async () => {
++        await stage("input_commit");
++        const key = buildRunUserTurnIdempotencyKey(runId);
++        const input = await appendExpectedSessionTranscriptTurn(scope, {
++          expectedSessionId: sessionId, sessionFile: "synthetic-session.jsonl", config: {},
++          messages: [{ message: { role: "user", content: [{ type: "text", text: command }],
++            timestamp: 1, idempotencyKey: key } }],
++        });
++        const user = input.appendedMessages[0];
++        requireFact(user?.appended && user.messageId, "input_commit");
++        await stage("assistant_commit");
++        const written = await appendInjectedAssistantMessageToTranscript({
++          sessionKey, sessionId, storePath, agentId, message: prepareCommandTranscriptReply(command, directText),
++          idempotencyKey: runId, stopReason: "stop", config: {}, onMessageCommitted: retainCommittedChatReplyMedia,
++        });
++        requireFact(written.ok && written.messageId && written.message && !written.skipped && !written.replayed, "assistant_commit");
++        await stage("raw_read");
++        const events = (await loadSessionTranscriptEvents(scope)).map(rec);
++        const rows = events.filter((e) => e.type === "message");
++        const [u, a] = rows;
++        requireFact(rows.length === 2 && u && a && u.id === user.messageId && a.id === written.messageId &&
++          a.id !== u.id && a.parentId === u.id && rec(u.message).role === "user" && rec(u.message).idempotencyKey === key &&
++          contentText(u.message) === command && rec(a.message).role === "assistant" && rec(a.message).idempotencyKey === runId, "raw_read");
++        const answer = contentText(a.message);
++        requireFact(answer && answer === directText && contentText(written.message) === answer, "raw_bytes");
++        await stage("frame");
++        const frames: GatewayEvent[] = [];
++        let nodeFrames = 0;
++        const display = projectChatCommandDisplay({
++          ...written.message, __openclaw: { ...rec(written.message.__openclaw), id: written.messageId },
++        }, command, undefined);
++        requireFact(!display.privateDisplay, "frame");
++        broadcastChatTerminal({ context: { agentRunSeq: new Map(),
++          broadcast: (event, payload) => { frames.push(wire({ event, payload })); },
++          nodeSendToSession: () => { nodeFrames++; } }, ...display, terminalEntry: undefined,
++          runId, sessionKey, agentId, state: "final" });
++        const frame = frames[0], fp = rec(frame?.payload);
++        requireFact(frames.length === 1 && frame?.event === "chat" && fp.state === "final" &&
++          fp.runId === runId && fp.sessionKey === sessionKey && fp.seq === 1 &&
++          (rec(rec(fp.message).__openclaw).id === undefined || rec(rec(fp.message).__openclaw).id === a.id) && contentText(fp.message) === answer && nodeFrames === 1, "frame");
++        await stage("history");
++        const maxHistoryBytes = getMaxChatHistoryMessagesBytes();
++        const page = await readChatHistoryRequestPage({ entry, provider: undefined, sessionId, storePath,
++          sessionAgentId: agentId, canonicalKey: sessionKey, max: 200, maxHistoryBytes,
++          responseHistoryBytes: Math.min(512 * 1024, maxHistoryBytes), effectiveMaxChars: resolveEffectiveChatHistoryMaxChars(undefined),
++          messageId: undefined, offset: undefined, encodeResponse: true },
++          { cfg: {}, method: "chat.history", signal, respond: () => { throw new Error("history"); },
++            projectMentions: createChannelMentionProjector({}, null, sessionKey) });
++        requireFact(page, "history");
++        const { messagesBytes: _bytes, responseHistoryBytes: _budget, omission, ...pageFields } = page.responsePage;
++        requireFact(!omission, "history_omitted");
++        const history = wire({ sessionKey, sessionId, ...pageFields });
++        const messages: unknown = history.messages;
++        requireFact(Array.isArray(messages) && messages.length === 2 && history.hasMore !== true, "history_count");
++        const hu = rec(messages[0]), ha = rec(messages[1]), um = rec(hu.__openclaw), am = rec(ha.__openclaw);
++        requireFact(hu.role === "user" && um.id === u.id && um.idempotencyKey === key && ha.role === "assistant" &&
++          am.id === a.id && am.idempotencyKey === runId && am.truncated !== true && contentText(ha) === answer &&
++          (ha.text === undefined || ha.text === answer), "history_identity");
++        await stage("wait");
++        const ctx = { dedupe: new Map() };
++        const session = captureAgentJobSession({ sessionId, sessionKey, agentId, lifecycleGeneration: getAgentEventLifecycleGeneration() });
++        requireFact(session, "wait_owner");
++        setGatewayDedupeEntry({ ...ctx, key: "chat:" + runId, session,
++          entry: { ts: Date.now(), ok: true, payload: { runId, status: "ok" } } });
++        const observed = await prepareExactAgentTurnWait(ctx, { runId, timeoutMs: 0 }).wait();
++        requireFact(equal(observed.session, session), "wait_owner");
++        const wait = wire(observed.result);
++        requireFact(wait.status === "ok" && wait.runId === runId, "wait");
++        const receipt = rec(rec(wait).terminalReceipt);
++        const rawMeta = rec(rec(a.message).__openclaw);
++        requireFact((!Object.hasOwn(rawMeta, "runId") || rawMeta.runId === runId) &&
++          am.runId === rawMeta.runId && (!Object.hasOwn(receipt, "runId") || receipt.runId === runId) &&
++          (!Object.hasOwn(receipt, "sessionId") || receipt.sessionId === sessionId), "source_parity");
++        const out = { userAnchor: hash(user.messageId), answerAnchor: hash(written.messageId), linked: true,
++          answerBytes: Buffer.byteLength(answer), answerDigest: hash(answer), rows: rows.length,
++          rawRunPresent: Object.hasOwn(rec(rec(a.message).__openclaw), "runId"),
++          historyRunPresent: Object.hasOwn(am, "runId"), historyRunMatches: am.runId === runId,
++          waitReceiptPresent: Object.hasOwn(wait, "terminalReceipt"), waitReceiptKeyMatches: receipt.assistantTranscriptIdempotencyKey === runId,
++          waitReplyPresent: Object.hasOwn(wait, "terminalReply"), publicFrames: frames.length,
++          frameIdPresent: Object.hasOwn(rec(rec(fp.message).__openclaw), "id"), nodeFrames, frameDigest: seal(frame), historyDigest: seal(history), waitDigest: seal(wait), ackDigest: seal(ack) };
++        return { answer, frame, wait, history, out };
++      });
++    } finally { await actor.release(); }
++  } finally { owner.close(); }
++}
++type Ledger = Awaited<ReturnType<typeof producer>>;
++
++const slots = ["final", "wait", "history"] as const;
++type Slot = typeof slots[number];
++const bits = (slot: Slot) => 1 << slots.indexOf(slot);
++const omitted = (mask: number) => slots.filter((s) => Boolean(mask & bits(s)));
++type Mark = { tick: number; epoch: number; slot: string; action: string; digest: string };
++type Output = { tick: number; epoch: number; kind: string; origin: string; present: boolean;
++  size: number; digest: string; match: boolean; recovery: string; reason: string };
++async function bounded<T>(job: Promise<T>, limit = 4_000) {
++  let timer: NodeJS.Timeout | undefined;
++  try {
++    return await Promise.race([job, new Promise<never>((_, reject) => {
++      timer = setTimeout(() => reject(new Error("watchdog")), limit); timer.unref();
++    })]);
++  } finally { clearTimeout(timer); }
++}
++async function observe(l: Ledger, mask: number) {
++  let tick = 0, epoch = 0, sent = 0, stopped = 0, attached = false, committed = false, bad = false, ended = false;
++  const marks: Mark[] = [], outputs: Output[] = [];
++  const mark = (slot: string, action: string, digest = "") => { marks.push({ tick, epoch, slot, action, digest }); };
++  const pending = new Map<Slot, { deliver(): void; abort(): void }>();
++  const requestSeen = new Set<string>();
++  const missed: Slot[] = [];
++  const omit = (slot: Slot) => { missed.push(slot); mark(slot, "omit"); };
++  const peer: Peer = {
++    start() { this.hooks!.onHelloOk({}); mark("hello", "delivered"); },
++    async stop() { stopped++; },
++    async request(method, params, opts) {
++      if (method === "chat.send") {
++        sent++;
++        if (tick !== 0 || epoch !== 0 || sent !== 1 || !equal(params, sendParams)) {
++          bad = true; throw new Error("send_contract");
++        }
++        mark("send", "validated", seal(params)); mark("ack", "delivered", l.out.ackDigest);
++        return wire(ack);
++      }
++      const slot = method === "agent.wait" ? "wait" : method === "chat.history" ? "history" : undefined;
++      const sig = opts?.signal;
++      const tag = epoch + ":" + slot;
++      const repeat = requestSeen.has(tag);
++      if (!slot || !committed || epoch === 0 || !sig || sig.aborted || (repeat && epoch !== 2) ||
++          !equal(params, slot === "wait" ? { runId, timeoutMs: 0 } : { sessionKey, limit: 200 })) {
++        bad = true; mark("protocol", "invalid"); throw new Error("recovery_contract");
++      }
++      if (repeat) { bad = true; mark(slot, "unexpected_repeat"); }
++      requestSeen.add(tag);
++      mark(slot, "requested", seal(params));
++      const response = slot === "wait" ? l.wait : l.history;
++      if (epoch === 2) {
++        mark(slot, "delivered", seal(response)); return wire(response);
++      }
++      return new Promise((resolve, reject) => {
++        const clear = () => { pending.delete(slot); sig.removeEventListener("abort", abort); };
++        const abort = () => { clear(); mark(slot, "aborted"); reject(new Error("retired")); };
++        pending.set(slot, { abort, deliver: () => {
++          clear(); mark(slot, "delivered", seal(response)); resolve(wire(response));
++        } });
++        sig.addEventListener("abort", abort, { once: true });
++      });
++    },
++  };
++  const turn = async (at: number) => { tick = at; await checkpoint(); };
++  const serve = (slot: "wait" | "history") => {
++    const p = pending.get(slot);
++    if (!p) { mark(slot, "not_requested"); return; }
++    if (mask & bits(slot)) { omit(slot); } else { p.deliver(); }
++  };
++  driver.current = peer;
++  const oc = new OpenClaw({ transport: new GatewayClientTransport({ role: "operator", caps: ["chat-only-assistant-text"] }) });
++  let iterator: AsyncIterator<OpenClawEvent> | undefined, reader: Promise<void> | undefined;
++  const consume = async (it: AsyncIterator<OpenClawEvent>) => {
++    for (;;) {
++      const e = await it.next();
++      if (e.done) { ended = true; return; }
++      const event = e.value;
++      if (outputs.length >= 12 || event.runId !== runId) { bad = true; return; }
++      const data = rec(event.data), out = data.outputText, recovery = rec(data.recovery);
++      const present = typeof out === "string";
++      outputs.push({ tick, epoch, kind: event.type === "run.completed" ? "completed" : event.type === "run.failed" ? "failed" :
++          event.type === "run.cancelled" ? "cancelled" : event.type === "run.timed_out" ? "timed_out" : "other",
++        origin: event.raw?.event === "chat" ? "chat" : !event.raw ? "recovery" : "other",
++        present, size: present ? Buffer.byteLength(out) : 0, digest: present ? hash(out) : "",
++        match: present && Buffer.from(out).equals(Buffer.from(l.answer)),
++        recovery: recovery.status === "unavailable" ? "unavailable" : recovery.status === "recovered" ? "recovered" : "none",
++        reason: recovery.reason === "reply-not-found" ? "reply_not_found" : recovery.reason ? "other" : "none" });
++    }
++  };
++  let beforeCleanup = 0;
++  try {
++    await bounded(oc.connect());
++    const accepted = await bounded(oc.request("chat.send", { ...sendParams }));
++    requireFact(equal(accepted, ack) && sent === 1, "admission");
++    iterator = oc.runEvents(runId)[Symbol.asyncIterator]();
++    reader = consume(iterator).catch(() => { bad = true; });
++    await turn(1); attached = true; mark("reader", "attached");
++    committed = true; mark("commit", "exposed", l.out.answerAnchor);
++    tick = 2;
++    if (mask & bits("final")) { omit("final"); }
++    else { peer.hooks!.onEvent(wire(l.frame)); mark("final", "delivered", l.out.frameDigest); }
++    await checkpoint();
++    tick = 3; peer.hooks!.onClose(1006, "epoch"); mark("epoch", "retired");
++    epoch = 1; peer.hooks!.onHelloOk({}); mark("hello", "delivered"); await checkpoint();
++    tick = 4; serve("wait"); await checkpoint();
++    tick = 5; serve("history"); await checkpoint();
++    tick = 6; mark("eff", "boundary"); peer.hooks!.onClose(1006, "epoch"); mark("epoch", "retired");
++    await checkpoint();
++    if (pending.size) { bad = true; }
++    tick = 7; epoch = 2; peer.hooks!.onHelloOk({}); mark("hello", "delivered"); await checkpoint();
++    await turn(8); await turn(9); await turn(10);
++    beforeCleanup = outputs.length;
++    mark("eot", "boundary");
++    if (ended || pending.size) { bad = true; }
++  } finally {
++    tick = 11;
++    try {
++      const closing = iterator?.return?.();
++      await bounded(Promise.all([closing, oc.close(), reader]));
++    } finally {
++      driver.current = undefined;
++      if (pending.size) { bad = true; for (const p of [...pending.values()]) { p.abort(); } }
++    }
++  }
++  const eot = outputs.slice(0, beforeCleanup);
++  const actual = [...missed].sort();
++  const pre = (s: Slot) => marks.some((m) => m.slot === s && m.tick < 6 && m.action === "delivered");
++  const clean = !bad && attached && ended && stopped === 1 && !pending.size && outputs.length === beforeCleanup &&
++    actual.every((s) => omitted(mask).includes(s)) && new Set(actual).size === actual.length && missed.length <= 2 &&
++    marks.filter((m) => m.action === "aborted").every((m) => m.tick === 6 && actual.some((s) => s === m.slot)) &&
++    missed.filter((s) => s !== "final").every((s) => marks.some((m) => m.tick === 6 && m.slot === s && m.action === "aborted")) &&
++    marks.filter((m) => m.epoch === 2 && m.action === "requested").every((m) =>
++      marks.some((r) => r.epoch === 2 && r.tick <= 10 && r.slot === m.slot && r.action === "delivered"));
++  const completed = eot.filter((e) => e.kind === "completed");
++  const exact = completed.length === 1 && completed[0]!.match && eot.filter((e) => e.kind !== "other").length === 1;
++  const end = completed[0];
++  const witness = exact && end?.origin === "chat" && end.epoch === 0 && pre("final") ? ["final"] :
++    exact && end?.origin === "recovery" && end.epoch === 1 && pre("wait") && pre("history") ? ["wait","history"] :
++    exact && end?.origin === "recovery" && end.epoch === 2 &&
++      ["wait","history"].every((s) => marks.some((m) => m.epoch === 2 && m.slot === s && m.action === "delivered")) ? ["healthy_epoch"] : [];
++  const comparable = clean && (mask !== 0 || (exact && equal(witness, ["final"]))) &&
++    (exact ? witness.length > 0 : completed.length > 0 && completed.every((e) =>
++      (e.origin === "chat" && e.epoch === 0 && pre("final")) ||
++      (e.origin === "recovery" && (e.recovery === "recovered" || e.reason === "reply_not_found") &&
++        ["wait","history"].every((s) => marks.some((m) => m.epoch === e.epoch &&
++          m.tick <= e.tick && m.slot === s && m.action === "delivered")))));
++  const outcome = !comparable ? "incomplete" : exact ? "exact" : "mismatch";
++  const allRequested = equal(actual, omitted(mask).sort());
++  const trace = { mask, marks, outputs: eot, actual, allRequested, clean, exact, witness, outcome,
++    completed: completed.length, returned: ended, peerStops: stopped, pending: pending.size };
++  return { ...trace, receipt: seal(trace) };
++}
++type Trace = Awaited<ReturnType<typeof observe>>;
++
++const shared = ["accepted", "attached", "committed"];
++function decisionsFor(healthy: Trace[], active: Trace[], tried: Set<number>) {
++  const supports = active.map((t) => ({ fact: "answer", receipt: t.receipt, members: [...shared, ...t.witness] }));
++  const structure = structuralCuts(supports.map((s) => s.members), false);
++  const candidates = new Map<number, { base: number; cut: string[] }[]>();
++  for (const cut of structure.cuts) {
++    if (!cut.every((s) => slots.some((slot) => slot === s))) { continue; }
++    const add = cut.reduce((m, s) => m | bits(s as Slot), 0);
++    for (const base of healthy) {
++      const mask = base.mask | add;
++      if (tried.has(mask) || omitted(mask).length > 2) { continue; }
++      const list = candidates.get(mask) ?? [];
++      list.push({ base: base.mask, cut }); candidates.set(mask, list);
++    }
++  }
++  const rows = [...candidates].sort(([a], [b]) => a - b).map(([mask, bases]) => ({
++    mask, bases, losses: supports.map((s) => ({
++      receipt: s.receipt, route: s.members, disabled: omitted(mask).filter((slot) => s.members.includes(slot)),
++      deliveries: active.find((t) => t.receipt === s.receipt)!.marks.filter((m) =>
++        m.tick < 6 && m.action === "delivered" && s.members.includes(m.slot)).map((m) => ({ tick: m.tick, slot: m.slot, digest: m.digest })),
++    })),
++  }));
++  return { baseMasks: healthy.map((t) => t.mask), tried: [...tried], supports, structure, rows,
++    menu: rows.map((r) => ({ id: "m" + r.mask, group: "omit", cost: 1, safe: true, observes: "answer" })) };
++}
++async function campaign(l: Ledger, publish: (value: unknown) => Promise<void>, lock?: number[]) {
++  const traces: Trace[] = [], decisions: unknown[] = [], tried = new Set<number>();
++  let mask = 0, stop = "bound";
++  for (let turn = 0; turn < 4; turn++) {
++    requireFact(!tried.has(mask) && (!lock || lock[turn] === mask), "replay_decision");
++    const t = await observe(l, mask); tried.add(mask); traces.push(t);
++    await publish({ traces, decisions, stage: "observed" });
++    if (!t.allRequested) { stop = "unavailable_slot"; break; }
++    if (t.outcome !== "exact") { stop = t.outcome; break; }
++    if (turn === 3) { break; }
++    const d = decisionsFor(traces, traces, tried);
++    if (!d.menu.length) { stop = "no_legal_cut"; break; }
++    const history = traces.map((r) => ({ id: "m" + r.mask, group: r.mask ? "omit" : "reference", state: "ledger" }));
++    const input: DecisionInput = { seed, step: traces.length, remaining: 4 - traces.length, state: "ledger",
++      history, witnesses: traces.map((r, i) => ({ ...history[i]!, receipt: r.receipt, transition: r.witness.join("+"),
++        inspected: traces.slice(0, i).map((x) => x.receipt) })), supports: d.supports, menu: d.menu };
++    const ranked = rankForward(input);
++    const tieWinner = (i: DecisionInput) => [...i.menu].map((o) => ({
++      id: o.id, tie: seal([i.seed, i.step, i.state, o.id]),
++    })).sort((a, b) => a.tie < b.tie ? -1 : a.tie > b.tie ? 1 : a.id.localeCompare(b.id))[0]?.id;
++    const authentic = (id: string) => id === rankForward(input).chosen && id === tieWinner(input);
++    requireFact(authentic(ranked.chosen), "winner");
++    const other = input.menu.find((o) => o.id !== ranked.chosen);
++    const negative = other ? { id: other.id, rejected: !authentic(other.id) } : undefined;
++    requireFact(!negative || negative.rejected, "negative");
++    const withheld = t.receipt;
++    let ablation;
++    if (traces.length > 1 && other) {
++      const reduced = traces.filter((x) => x.receipt !== withheld);
++      const rebuilt = decisionsFor(traces, reduced, tried);
++      const fixedInput = { ...input, supports: rebuilt.supports };
++      const fixed = rankForward(fixedInput);
++      const counter = { ...fixedInput, menu: rebuilt.menu };
++      const rebuiltWinner = counter.menu.length ? rankForward(counter).chosen : "none";
++      const verified = verifyAblation(input, withheld, ranked, fixed);
++      requireFact(verified && fixed.chosen === tieWinner(fixedInput) &&
++        (!counter.menu.length || rebuiltWinner === tieWinner(counter)), "ablation");
++      ablation = { withheld, fixed, verified, rebuilt, rebuiltWinner,
++        eligibilityChanged: !equal(rebuilt.menu, d.menu), fixedWinnerChanged: fixed.chosen !== ranked.chosen };
++    }
++    const selected = d.rows.find((r) => "m" + r.mask === ranked.chosen)!;
++    requireFact(selected.losses.every((x) => x.disabled.length > 0), "prediction");
++    decisions.push({ d, input, ranked, selected, independent: tieWinner(input), ...(negative ? { negative } : {}),
++      ...(ablation ? { ablation } : {}) });
++    await publish({ traces, decisions, stage: "predicted" });
++    mask = selected.mask;
++  }
++  return { traces, decisions, stop };
++}
++
++it("replays SDK delivery from witnessed recovery paths", { timeout: 60_000, retry: 0 }, async () => {
++  const target = process.env.CC_SDK_REPORT;
++  requireFact(target && isAbsolute(target), "absolute_report_required");
++  requireFact(relative(process.cwd(), target).startsWith(".." + sep), "private_report_required");
++  let stage = "setup";
++  const report: Record<string, unknown> = { version: 2, seed, eff: 6, eot: 10, status: "incomplete" };
++  const save = async (first = false) => {
++    const bytes = Buffer.from(JSON.stringify({ ...report, stage }) + "\n");
++    requireFact(bytes.length <= 500_000, "report_bound");
++    if (first) { await writeFile(target, bytes, { flag: "wx", mode: 0o600 }); }
++    else { await writeFile(target + ".next", bytes, { flag: "wx", mode: 0o600 }); await rename(target + ".next", target); }
++  };
++  await save(true);
++  try {
++    const lifetime = new AbortController();
++    let ledger: Ledger;
++    try {
++      ledger = await bounded(producer(async (s) => {
++        lifetime.signal.throwIfAborted(); stage = s; await save();
++      }, lifetime.signal), 20_000);
++    } finally { lifetime.abort(); }
++    requireFact(vi.mocked(DatabaseSync).mock.calls.length === 0 && vi.mocked(Worker).mock.calls.length === 0, "source_io");
++    report.source = ledger.out; stage = "source_bound"; await save();
++    const run = async (name: string, lock?: number[]) => {
++      stage = name;
++      return await campaign(ledger, async (partial) => { report[name] = partial; await save(); }, lock);
++    };
++    const live = await run("live"); report.live = live; await save();
++    const replay = await run("replay", live.traces.map((t) => t.mask)); report.replay = replay;
++    const same = equal(live, replay);
++    report.replayMatches = same;
++    const last = live.traces.at(-1)!;
++    let valid = same && last.allRequested && last.outcome !== "incomplete";
++    if (valid && last.outcome === "mismatch") {
++      stage = "restoration";
++      const fixes = [];
++      const signature = (t: Trace) => seal(t.outputs.map(({ kind, size, present, digest, match, recovery, reason }) =>
++        ({ kind, size, present, digest, match, recovery, reason })));
++      for (const slot of last.actual) {
++        const controlMask = last.mask & ~bits(slot);
++        const test = await observe(ledger, controlMask);
++        const repeat = await observe(ledger, controlMask);
++        valid &&= test.outcome !== "incomplete" && equal(test, repeat);
++        fixes.push({ restored: slot, mask: controlMask, trace: test, repeated: repeat.receipt,
++          sameContradiction: test.outcome === "mismatch" && signature(test) === signature(last) });
++        report.restorations = fixes; await save();
++      }
++    }
++    valid &&= vi.mocked(DatabaseSync).mock.calls.length === 0 && vi.mocked(Worker).mock.calls.length === 0;
++    report.status = !valid ? "incomplete" : last.outcome === "mismatch" ? "reproduced_candidate" : "bounded_no_finding";
++    stage = "finished"; await save();
++  } catch {
++    report.status = "incomplete"; await save();
++    throw new Error("SDK qualification incomplete: " + stage);
++  }
++  expect(report.status, "one completed reader event with the committed bytes by EOT").toBe("bounded_no_finding");
++});
