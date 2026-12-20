@@ -80,7 +80,6 @@ describe("canonical session numeric metadata", () => {
       inputTokens: 0,
       extension: { untouched: true },
     });
-    expect((entry?.spawnDepth ?? 0) + 1).toBe(3);
   });
 
   it("preserves zero, fractional numeric metadata, and optional field presence", () => {
@@ -96,7 +95,6 @@ describe("canonical session numeric metadata", () => {
     expect(projected.estimatedCostUsd).toBe(0.25);
     expect(Object.hasOwn(projected, "runtimeMs")).toBe(true);
     expect(Object.hasOwn(projected, "queueCap")).toBe(false);
-    expect((projected.spawnDepth ?? 0) + 1).toBe(1);
   });
 
   it("preserves extension payloads while normalizing existing retired fields", () => {
@@ -115,7 +113,29 @@ describe("canonical session numeric metadata", () => {
     expect(projected).not.toHaveProperty("sessionFile");
     expect(projected).not.toHaveProperty("snoozedUntil");
     expect(projected).not.toHaveProperty("snoozedAt");
-    expect((projected.spawnDepth ?? 0) + 1).toBe(3);
+  });
+
+  it("keeps pending setup private to the original session during public updates", () => {
+    const entry = {
+      sessionId: "session",
+      lifecycleRevision: "original",
+      updatedAt: 1,
+      pendingWorktree: { titleSource: "checkout", setupConsent: "b".repeat(64) },
+    };
+    const patch = {
+      label: "Renamed",
+      pendingWorktree: { titleSource: "copied", setupConsent: "a".repeat(64) },
+    };
+    const publicEntry = projectPublicSessionEntry(entry);
+    expect(preserveGenerationPrivateFields(publicEntry, patch).pendingWorktree).toBeUndefined();
+    expect(preserveGenerationPrivateFields(entry, patch).pendingWorktree).toEqual(
+      entry.pendingWorktree,
+    );
+    for (const change of [{ sessionId: "next" }, { lifecycleRevision: "next" }]) {
+      expect(
+        preserveGenerationPrivateFields(entry, { ...patch, ...change }).pendingWorktree,
+      ).toBeUndefined();
+    }
   });
 
   it("keeps a graceful resume marker private and scoped to its current incarnation", () => {

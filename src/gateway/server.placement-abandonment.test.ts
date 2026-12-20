@@ -11,7 +11,6 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
-import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND } from "../infra/node-commands.js";
@@ -305,6 +304,7 @@ it.for(cases)(
         if (!persisted) {
           await start();
         } else {
+          const { captureRuntimeConfigAsyncReader } = await import("../config/io.runtime.js");
           await captureRuntimeConfigAsyncReader()();
         }
         const { sessionId, agentId } = REQUEST;

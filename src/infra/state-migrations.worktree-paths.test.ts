@@ -16,6 +16,10 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { discoverDatabases } from "../state/state-upgrade-databases.js";
+import { hasStartupLegacyStateSources } from "../state/state-upgrade-legacy.js";
+import { upgradeStateDirectory } from "../state/state-upgrade.js";
+import { acquireGatewayLock } from "./gateway-lock.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   detectLegacyStateMigrations,
@@ -98,6 +102,10 @@ it.skipIf(process.platform === "win32")(
       beforeCleanupOutcome.exec("ALTER TABLE worktrees DROP COLUMN run_end_cleanup_json;");
     }
 
+    const inventory = await discoverDatabases(linkedStateDir, cfg, env);
+    await expect(hasStartupLegacyStateSources(linkedStateDir, cfg, env, inventory)).resolves.toBe(
+      true,
+    );
     const detected = await detect();
     expect(detected.preview).toContain(
       "- Managed worktrees: canonicalize 2 persisted paths for symlinked state directories",
@@ -132,5 +140,21 @@ it.skipIf(process.platform === "win32")(
     await service.acquire(live.id);
     await expect(service.removeIfLossless(live.id)).resolves.toBe(true);
     await expect(fs.stat(live.path)).rejects.toMatchObject({ code: "ENOENT" });
+    openOpenClawStateDatabase({ env })
+      .db.prepare("UPDATE worktrees SET provisioned_paths_json = NULL WHERE id = ?")
+      .run(moved.id);
+    await expect(hasStartupLegacyStateSources(linkedStateDir, cfg, env, inventory)).resolves.toBe(
+      true,
+    );
+    expect((await discoverDatabases(linkedStateDir, cfg, env)).legacySources).toBe(false);
+    const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    try {
+      expect(
+        await lock!.run(() => upgradeStateDirectory({ env, log: { info() {}, warn() {} } })),
+      ).toEqual({ status: "upgraded" });
+    } finally {
+      await lock?.release();
+    }
+    expect((await detect()).worktrees.hasLegacy).toBe(false);
   },
 );

@@ -205,7 +205,7 @@ export function createSessionActorTranscriptReader(
         )
       ).messages;
     },
-    async visitSessionMessagesAsync(_scope, visit) {
+    async visitSessionMessagesAsync(_scope, visit, isDone) {
       let count = 0;
       let offset: number | undefined;
       do {
@@ -218,6 +218,9 @@ export function createSessionActorTranscriptReader(
           memory.assertCurrent();
           visit(message, seq);
           count++;
+          if (isDone?.()) {
+            return count;
+          }
         }
         offset = page.nextOffset;
       } while (offset !== undefined);

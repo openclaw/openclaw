@@ -2,6 +2,8 @@ import { readdir } from "node:fs/promises";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import type { DirectoryEntry } from "../../../infra/directory-entries.js";
 import { toErrorObject } from "../../../infra/errors.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../../openclaw-id-key-path.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
@@ -55,10 +57,15 @@ export function createLsTool(
       const runListing = async () => {
         try {
           const dirPath = resolvePath(path || ".", cwd);
+          assertNotOpenClawIdKey(dirPath);
+          const directory = options?.operations
+            ? dirPath
+            : await resolveIdentityPathViaExistingAncestor(dirPath);
+          assertNotOpenClawIdKey(directory);
           const effectiveLimit = normalizePositiveLimit(limit, DEFAULT_LIMIT);
           const directoryEntries = await ops.readDirectory(dirPath, signal);
           assertFileToolNotAborted(signal);
-          const entries = directoryEntries
+          const entries = omitOpenClawIdKeys(directory, directoryEntries)
             .filter((entry) => after === undefined || entry.name > after)
             .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
           if (entries.length === 0) {

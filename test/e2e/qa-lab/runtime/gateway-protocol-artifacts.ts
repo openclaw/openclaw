@@ -256,27 +256,36 @@ async function runCommand(params: {
   });
 }
 
-async function withPreservedPackageOutputs<T>(repoRoot: string, run: () => Promise<T>): Promise<T> {
+export async function withPreservedPackageOutputs<T>(
+  repoRoot: string,
+  run: () => Promise<T>,
+): Promise<T> {
   const packageRoot = path.join(repoRoot, "packages", "gateway-protocol");
   const targets = [path.join(packageRoot, "dist"), path.join(packageRoot, "protocol.schema.json")];
-  const backupRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gateway-protocol-pack-"));
+  const backupRoot = await fs.mkdtemp(path.join(packageRoot, ".qa-pack-backup-"));
   const backups: Array<{ backup: string; target: string }> = [];
   try {
     for (const [index, target] of targets.entries()) {
-      try {
-        await fs.access(target);
-      } catch {
-        continue;
-      }
       const backup = path.join(backupRoot, String(index));
-      await fs.rename(target, backup);
+      try {
+        await fs.rename(target, backup);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
       backups.push({ backup, target });
     }
-    return await run();
-  } finally {
-    for (const target of targets) {
-      await fs.rm(target, { force: true, recursive: true });
+    // Only remove generated files once every original is safely out of the way.
+    try {
+      return await run();
+    } finally {
+      for (const target of targets) {
+        await fs.rm(target, { force: true, recursive: true });
+      }
     }
+  } finally {
     for (const { backup, target } of backups) {
       await fs.rename(backup, target);
     }
@@ -434,18 +443,41 @@ async function compileAndRunSwiftProtocolModels(params: {
   );
   await fs.writeFile(anyCodablePath, anyCodableSource, "utf8");
   await fs.writeFile(harnessPath, buildSwiftProtocolCompatibilityHarness(), "utf8");
-  await runCommand({
-    args: [
-      anyCodablePath,
-      path.join(swiftArtifactDir, "GatewayModels.swift"),
-      harnessPath,
-      "-o",
-      executablePath,
-    ],
-    appendLog: params.appendLog,
-    command: "swiftc",
-    cwd: params.repoRoot,
-  });
+  const sources = [anyCodablePath, path.join(swiftArtifactDir, "GatewayModels.swift"), harnessPath];
+  const command = { appendLog: params.appendLog, cwd: params.repoRoot };
+  try {
+    await runCommand({ ...command, command: "swiftc", args: [...sources, "-o", executablePath] });
+  } catch (error) {
+    // Linux Actions runners can lack the Swift toolchain. Never retry a compiler rejection.
+    if (
+      process.platform !== "linux" ||
+      process.env.GITHUB_ACTIONS !== "true" ||
+      (error as NodeJS.ErrnoException).code !== "ENOENT"
+    ) {
+      throw error;
+    }
+    return await runCommand({
+      ...command,
+      command: "docker",
+      args: [
+        "run",
+        "--rm",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--volume",
+        `${swiftArtifactDir}:/src:ro`,
+        "--workdir",
+        "/src",
+        "docker.io/library/swift:6.2.3-noble@sha256:6dd90eb2359663a2cde8f03e9951f488b23134b3b8fce20e9dcb6cada75dd803",
+        "sh",
+        "-ec",
+        'swiftc "$@" -o /tmp/check && /tmp/check',
+        "swift-check",
+        ...sources.map((file) => path.basename(file)),
+      ],
+    });
+  }
   await runCommand({
     args: [],
     appendLog: params.appendLog,
@@ -472,7 +504,7 @@ async function runGatewayProtocolArtifactsProducer(
         "scripts/protocol-gen-swift.ts",
         "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayProtocolGeneratedModelsTests.swift",
       ],
-      docsRefs: ["docs/gateway/protocol.md", "docs/reference/test/local.md"],
+      docsRefs: ["docs/gateway/protocol.md", "contributing/reference/test/local.md"],
       id: "gateway-protocol-artifacts",
       sourcePath: SOURCE_PATH,
       title: "Gateway published protocol artifacts",

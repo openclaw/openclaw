@@ -4,12 +4,13 @@ import * as execRunner from "../process/exec-runner.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import * as processExec from "../process/exec.js";
 import type { CommandOptions, SpawnResult } from "../process/exec.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { executeGitCommand, executeGitCommandBytes } from "./git-exec.js";
 import { withGitNetworkRetry } from "./git-network-retry.js";
 import { buildUpdateCommandRunner, runStep } from "./update-runner-command.js";
 
-const fetch = (options: Parameters<typeof executeGitCommandBytes>[2] = {}) =>
+const fetch = (options: Parameters<typeof executeGitCommandBytes>[2]) =>
   executeGitCommandBytes("/repo", ["fetch", "origin"], { timeoutMs: 10_000, ...options });
 const networkLog = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
@@ -40,10 +41,7 @@ beforeEach(() => {
   networkLog.warn.mockClear();
   results(failure);
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 function results(...attempts: SpawnResult[]) {
   const next = async (argv: string[], options: number | Omit<Attempt, "argv">) => {

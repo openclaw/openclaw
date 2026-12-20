@@ -424,6 +424,25 @@ describe("slack slash command session metadata", () => {
     expect(dispatchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("leaves the main route to reply setup for the pinned owner's DM command", async () => {
+    const { turnPlanMock } = getSlackSlashMocks();
+    const harness = createPolicyHarness({
+      channelId: "D123",
+      channelName: "directmessage",
+      allowFrom: ["U1"],
+      resolveChannelName: async () => ({ name: "directmessage", type: "im" }),
+    });
+    resolveAgentRouteMock.mockReturnValue({
+      agentId: "main",
+      accountId: "acct",
+      sessionKey: "agent:main:main",
+      mainSessionKey: "agent:main:main",
+    });
+    await registerAndRunPolicySlash(harness);
+    expect(firstDispatchArg().ctx?.CommandTargetSessionKey).toBe("agent:main:main");
+    expect(turnPlanMock.mock.calls[0]?.[0].record).toBeUndefined();
+  });
+
   it("partitions Enterprise Grid slash sessions and replies by event team", async () => {
     setAsyncDispatchMock(dispatchPublicAnswer);
     const harness = createPolicyHarness({

@@ -236,11 +236,11 @@ export function buildMediaGenerationDurationDetails(
   const applied =
     result.normalization?.durationSeconds?.applied ??
     asFiniteNumber(result.metadata?.normalizedDurationSeconds) ??
-    (kind === "video"
-      ? requested
-      : !ignoredOverrides.has("durationSeconds")
-        ? requestedDuration
-        : undefined);
+    (!ignoredOverrides.has("durationSeconds")
+      ? kind === "video"
+        ? requested
+        : requestedDuration
+      : undefined);
   const changed =
     typeof requested === "number" && typeof applied === "number" && requested !== applied;
   return {

@@ -537,7 +537,10 @@ describe("Tool Search", () => {
       const expected =
         "Read Gateway config/schema. Local profile roles: users.getRole; users.setRole assigns or clears (admin). Owner request/operator schedule: update.run, restart, update.cleanup.";
       const authorizedTools = filterToolsByPolicy(
-        [createGatewayTool(), ...createOpenClawDelegateToolsForRun({ sessionAgentId: "main" })],
+        [
+          createGatewayTool(),
+          ...createOpenClawDelegateToolsForRun({ sessionAgentId: "main" }).tools,
+        ],
         denyOpenClaw ? { deny: ["openclaw"] } : undefined,
       );
       const finalizedTools = finalizeAgentTools({

@@ -483,8 +483,7 @@ it("leaves the accepted run running when waiting for its answer times out", asyn
   await vi.advanceTimersByTimeAsync(120_000);
   expect(h.state.realtimeTalk.snapshot).toMatchObject({
     realtimeTalkStatus: "error",
-    realtimeTalkDetail:
-      "Talk stopped waiting. The agent’s reply will appear in Chat when it finishes.",
+    realtimeTalkDetail: "Talk stopped waiting for the reply. Check Chat for a response.",
   });
   await h.state.toggleRealtimeTalk();
   expect(h.called("chat.abort")).toBe(false);

@@ -1,14 +1,12 @@
-import { createServer } from "node:http";
 import { text as readText } from "node:stream/consumers";
 import { expect, it } from "vitest";
 import { isIncognitoSessionKey } from "../../../packages/session-url-contract/src/session-key.js";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
-import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { observeBackgroundWorkRpc } from "./background-work.real-gateway.test-support.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
@@ -24,66 +22,51 @@ const suite = createControlUiE2eSuite({
   name: "Incognito chat sends through a real Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    const provider = await reserveTestPortListener({
-      offsets: [0],
-      createListener: () =>
-        createServer((request, response) => {
-          const respond = async () => {
-            const body = await readText(request);
-            if (request.method !== "POST" || request.url !== "/v1/responses") {
-              response.writeHead(404).end();
-              return;
-            }
-            if (body.includes("Generate a concise session title")) {
-              writeOpenAiResponsesText(response, {
-                text: "Private conversation",
-                messageId: "incognito-title-message",
-                responseId: "incognito-title-response",
-              });
-              return;
-            }
-            const turn = ++modelTurns;
-            if (turn === 3) {
-              thirdStarted.resolve();
-              await finishThird.promise;
-            }
-            writeOpenAiResponsesText(response, {
-              text: `Private reply ${turn}.`,
-              messageId: `incognito-message-${turn}`,
-              responseId: `incognito-response-${turn}`,
-            });
-          };
-          void respond().catch((error: unknown) => {
-            response.destroy(error instanceof Error ? error : new Error(String(error)));
+    const provider = await listenChatProvider((request, response) => {
+      const respond = async () => {
+        const body = await readText(request);
+        if (request.method !== "POST" || request.url !== "/v1/responses") {
+          response.writeHead(404).end();
+          return;
+        }
+        if (body.includes("Generate a concise session title")) {
+          writeOpenAiResponsesText(response, {
+            text: "Private conversation",
+            messageId: "incognito-title-message",
+            responseId: "incognito-title-response",
           });
-        }),
-    });
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        async () => {
-          provider.listener.closeAllConnections();
-          await provider.releaseListener();
-        },
-        () => provider.claim.release(),
-      );
-    try {
-      instance = await createChatGatewayInstance({
-        name: "incognito-chat",
-        provider: "incognito-fixture",
-        identity: "Incognito fixture",
-        model: "echo",
-        apiKey: "synthetic-unused-key",
-        baseUrl: `http://127.0.0.1:${provider.claim.port}/v1`,
-        models: [{ id: "echo", name: "Echo" }],
+          return;
+        }
+        const turn = ++modelTurns;
+        if (turn === 3) {
+          thirdStarted.resolve();
+          await finishThird.promise;
+        }
+        writeOpenAiResponsesText(response, {
+          text: `Private reply ${turn}.`,
+          messageId: `incognito-message-${turn}`,
+          responseId: `incognito-response-${turn}`,
+        });
+      };
+      void respond().catch((error: unknown) => {
+        response.destroy(error instanceof Error ? error : new Error(String(error)));
       });
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    });
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "incognito-chat",
+          provider: "incognito-fixture",
+          identity: "Incognito fixture",
+          model: "echo",
+          apiKey: "synthetic-unused-key",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [{ id: "echo", name: "Echo" }],
+        }),
+      provider.cleanup,
+    );
+    instance = server.instance;
+    return server;
   },
 });
 

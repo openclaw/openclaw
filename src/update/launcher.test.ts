@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
+import { isManagedReleaseLauncher, writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
 async function switchLink(target: string, prefix: string) {
@@ -490,6 +491,34 @@ describe("resident update launcher", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "reloads a rewritten launcher in the same process and keeps the trial's downtime",
+    async () => {
+      const { prefix, launcher } = await fixture(
+        "console.log('ARGV ' + JSON.stringify(process.argv.slice(2))); setTimeout(ready, 200);",
+        `
+        import fs from 'node:fs';
+        console.log('OLD');
+        process.stdin.once('data', () => {
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\\n"));
+          process.exit(1); // 1 s crash backoff before the reload: counted only if the exit age survives execve.
+        });
+      `,
+      );
+      const run = start(launcher);
+      await output(run.child, "OLD", run.stdout);
+      await pending(prefix);
+      run.child.stdin.write("restart\n");
+      await output(run.child, '"phase":"committed"', run.stdout);
+      expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+      expect(run.stdout()).toContain('ARGV ["gateway","run"]');
+      const { outcome } = await readTrial(prefix);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(1450);
+      expect(outcome?.downtimeMs).toBeLessThan(60_000);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "lets a stopping Gateway finish cleanup within the service stop deadline",
     async () => {
       const { launcher, clock } = await fixture(
@@ -723,6 +752,24 @@ describe("resident update launcher", () => {
       path.join(prefix, "releases/old/openclaw"),
     );
   });
+});
+
+it("recognizes any release's unedited launcher and keeps an edited one custom", async () => {
+  const { prefix, launcher } = await fixture("ready();");
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.dirname(prefix) };
+  const digestLine = /^\/\/ OpenClaw launcher digest: .*\n/m;
+  const unsigned = (await fs.readFile(launcher, "utf8")).replace(digestLine, "");
+  const sign = (body: string) =>
+    body.replace(
+      "\n",
+      `\n// OpenClaw launcher digest: ${createHash("sha256").update(body).digest("hex")}\n`,
+    );
+  // Another release's launcher, unknown to this build.
+  await fs.writeFile(launcher, sign(`${unsigned}// another release\n`));
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
+  // A hand edit keeps the header and the digest line but no longer matches it.
+  await fs.writeFile(launcher, `${sign(unsigned)}// local edit\n`);
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(false);
 });
 
 it("refreshes old format-4 content once without downgrading a newer launcher", async () => {

@@ -26,7 +26,7 @@ import { logDecisionEvaluation } from "./diagnostics.js";
 import type {
   DecisionEvaluateOptions,
   DecisionEvaluateOptionsV2,
-  PrepareDecisionState,
+  DecisionPreparation,
 } from "./execution-types.js";
 import type { PreparedDecisionBillingFacts } from "./host-billing.js";
 import type { DecisionOutcome, DecisionOutcomeV2 } from "./host-outcomes.js";
@@ -38,7 +38,7 @@ import { validateDecisionBatch } from "./validation.js";
 export async function evaluateDecision(
   batch: DecisionBatch,
   options: DecisionEvaluateOptions,
-  prepareState?: PrepareDecisionState,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionOutcome> {
   return evaluateDecisionInRegistry(
     batch,
@@ -48,7 +48,7 @@ export async function evaluateDecision(
     undefined,
     undefined,
     undefined,
-    prepareState,
+    preparation,
   );
 }
 
@@ -92,7 +92,7 @@ export function evaluateDecisionOperation(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
-  prepareState?: PrepareDecisionState,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation<DecisionOutcome>> {
   return evaluateVersion(
     batch,
@@ -103,7 +103,7 @@ export function evaluateDecisionOperation(
     consumerId,
     isAdmissible,
     canDispatch,
-    prepareState,
+    preparation,
   ) as Promise<DecisionEvaluation<DecisionOutcome>>; // SAFETY: V1 dispatch validates and returns the paired V1 outcome.
 }
 
@@ -115,6 +115,7 @@ export function evaluateDecisionV2Operation(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation<DecisionOutcomeV2>> {
   return evaluateVersion(
     batch,
@@ -125,6 +126,7 @@ export function evaluateDecisionV2Operation(
     consumerId,
     isAdmissible,
     canDispatch,
+    preparation,
   ) as Promise<DecisionEvaluation<DecisionOutcomeV2>>; // SAFETY: V2 dispatch validates and returns the paired V2 outcome.
 }
 
@@ -137,7 +139,7 @@ async function evaluateVersion(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
-  prepareState?: PrepareDecisionState,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation> {
   const options = { ...inputOptions };
   if (
@@ -275,7 +277,7 @@ async function evaluateVersion(
       consumerId,
       admissible,
       onPreparedBilling,
-      prepareState,
+      preparation,
     );
     if (!rootCaller) {
       signal.throwIfAborted();

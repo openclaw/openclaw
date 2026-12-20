@@ -171,7 +171,7 @@ async function runDockerArtifactProofProducer(
         "scripts/lib/docker-e2e-scenarios.mts",
         "scripts/package-openclaw-for-docker.mts",
       ],
-      docsRefs: ["docs/install/docker.md", "docs/help/testing.md"],
+      docsRefs: ["docs/install/docker.md", "contributing/help/testing.md"],
       id: options.lane,
       sourcePath: SOURCE_PATH,
       title: proof.title,

@@ -520,11 +520,9 @@ export function createHookRunner(
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
         if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
-          handleHookError({
-            hookName,
-            pluginId: current.pluginId,
-            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
-          });
+          logger?.debug?.(
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+          );
           assertActive();
           continue;
         }
@@ -672,15 +670,34 @@ export function createHookRunner(
         let replaced = false;
         try {
           const invokeHandler = async (): Promise<TResult | void> => {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
-                event,
-                ctx,
-              ),
-            );
-            const outcome = await awaitHook(current, promise);
-            replaced = outcome === HOOK_REPLACED;
-            return outcome === HOOK_REPLACED ? undefined : outcome;
+            const reportProgress = "reportProgress" in ctx ? ctx.reportProgress : undefined;
+            let handlerActive = true;
+            const handlerContext =
+              typeof reportProgress === "function"
+                ? {
+                    ...ctx,
+                    reportProgress: (detail?: string) => {
+                      if (handlerActive) {
+                        reportProgress(detail);
+                      }
+                    },
+                  }
+                : ctx;
+            try {
+              const promise = selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
+                  event,
+                  handlerContext,
+                ),
+              );
+              const outcome = await awaitHook(current, promise);
+              replaced = outcome === HOOK_REPLACED;
+              return outcome === HOOK_REPLACED ? undefined : outcome;
+            } finally {
+              // Timed-out work can continue while the chain awaits its next handler.
+              // Retire progress with the host's await, not the underlying promise.
+              handlerActive = false;
+            }
           };
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
@@ -703,6 +720,9 @@ export function createHookRunner(
     return firstError ? { status: "error", error: firstError } : { status: "declined" };
   }
 
+  const isInitialPromptBuildHook = (registration: PluginHookRegistration<"before_prompt_build">) =>
+    !registration.requiresToolAuthority;
+
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
@@ -710,7 +730,7 @@ export function createHookRunner(
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => !registration.requiresToolAuthority,
+      includeRegistration: isInitialPromptBuildHook,
       projectMemoryBudget,
     });
   }
@@ -993,6 +1013,8 @@ export function createHookRunner(
       mergeResults: mergeAgentTurnPrepare,
     }),
     runBeforePromptBuild,
+    hasBeforePromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+      getHooksForName(registry, "before_prompt_build", ctx).some(isInitialPromptBuildHook),
     runAuthorizedPromptBuild,
     hasAuthorizedPromptBuildHooks: (
       ctx?: Partial<HookContext<"before_prompt_build">>,
@@ -1077,6 +1099,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>

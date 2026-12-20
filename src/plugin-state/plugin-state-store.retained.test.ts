@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, vi } from "vitest";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
+import type { GatewayRequestHandlerOptions, OpenClawPluginApi } from "../plugin-sdk/core.js";
 import type {
   OpenKeyedStoreOptions,
   OpenRetainedKeyedStoreOptions,
@@ -17,6 +18,7 @@ import {
 import { pluginStatePublication } from "./plugin-state-publication.js";
 import {
   createPluginStateKeyedStore,
+  createPluginStateRuntimeStores,
   createPluginStateSyncKeyedStore,
   resetPluginStateStoreForTests,
   getPluginStateCapacity,
@@ -370,4 +372,73 @@ describe("plugin-state-store.expiry", () => {
     expect(expiredCount()).toBe(1);
     expect(store.entries()).toEqual([{ key: "permanent", value: 6, createdAt: 1_200 }]);
   });
+});
+
+type Preferences = { page: "proof" | null; composer: "compact" | null };
+type Profile = Pick<
+  NonNullable<NonNullable<GatewayRequestHandlerOptions["client"]>["authenticatedUserProfile"]>,
+  "profileId"
+>;
+
+function openPreferences(state: Pick<OpenClawPluginApi["runtime"]["state"], "openKeyedStoreV2">) {
+  const store = state.openKeyedStoreV2<Preferences>({
+    namespace: "ui-choices",
+    retention: "retained",
+  });
+  return {
+    async get(profile?: Profile) {
+      return profile ? ((await store.lookup(profile.profileId)) ?? null) : null;
+    },
+    async save(
+      profile: Profile | undefined,
+      params: Record<string, unknown>,
+      assertCurrent?: () => void,
+    ) {
+      const { page, composer } = params;
+      if (
+        !profile ||
+        (page !== null && page !== "proof") ||
+        (composer !== null && composer !== "compact")
+      ) {
+        throw new Error("Invalid personal preference");
+      }
+      if (page === null && composer === null) {
+        await store.delete(profile.profileId, { assertCurrent });
+      } else {
+        await store.register(profile.profileId, { page, composer }, { assertCurrent });
+      }
+    },
+  };
+}
+
+it("reopens plugin UI defaults only for the saving Gateway profile and supports reset", async ({
+  state,
+}) => {
+  const open = (gateway: string) => {
+    const runtime = createPluginStateRuntimeStores("ui-fixture", () => {});
+    return openPreferences({
+      openKeyedStoreV2: (options) =>
+        runtime.openKeyedStoreV2({
+          ...options,
+          env: { ...state.env, OPENCLAW_STATE_DIR: state.path(gateway) },
+        }),
+    });
+  };
+  const first = open("first");
+  const viewer = { profileId: "viewer" };
+  const preferences = { page: "proof", composer: "compact" };
+  await first.save(viewer, { ...preferences, profileId: "other" });
+  await reopen();
+  const reopened = open("first");
+  expect(await reopened.get(viewer)).toEqual(preferences);
+  expect(await reopened.get({ profileId: "other" })).toBeNull();
+  expect(await open("second").get(viewer)).toBeNull();
+  await expect(reopened.save(undefined, preferences)).rejects.toThrow(
+    "Invalid personal preference",
+  );
+  await expect(reopened.save(viewer, { ...preferences, page: "unknown" })).rejects.toThrow(
+    "Invalid personal preference",
+  );
+  await reopened.save(viewer, { page: null, composer: null });
+  expect(await reopened.get(viewer)).toBeNull();
 });

@@ -119,8 +119,6 @@ function runGuard(options: Options = {}) {
   const script = options.script ?? "security-sensitive-guard";
   let scriptPath = path.resolve(`scripts/github/${script}.mjs`);
   if (options.policy !== undefined) {
-    // Exercise policy edits in a separate trusted checkout without modifying the
-    // shared source tree or adding a production-only-for-tests policy override.
     for (const source of [
       "scripts/github/security-sensitive-guard.mjs",
       "scripts/github/dependency-guard.mjs",
@@ -129,6 +127,7 @@ function runGuard(options: Options = {}) {
       "scripts/github/guard-review.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/pnpm-lockfile-documents.mjs",
       "scripts/lib/release-version.mjs",
     ]) {
       const target = path.join(root, source);

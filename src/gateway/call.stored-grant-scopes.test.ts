@@ -96,6 +96,8 @@ it.each([
     "sessions.list",
     ["operator.sessions.read"],
   ],
+  ["a cron owner uses write", ["operator.write"], "cron.run", ["operator.write"]],
+  ["an admin can run another owner's job", ["operator.admin"], "cron.run", ["operator.admin"]],
   ["a read grant keeps operator.read", ["operator.read"], "sessions.list", ["operator.read"]],
   [
     "a method without a session scope keeps its upgrade",
@@ -110,6 +112,21 @@ it.each([
 
   expect(state.clientOptions?.scopes).toEqual(expected);
 });
+
+it.each(["cron.run", "cron.update", "cron.remove"])(
+  "preserves shared admin access for %s",
+  async (method) => {
+    state.grant = null;
+    await callGatewayCli({ method, token: "shared-token" });
+    await callGatewayCli({ method, password: "shared-password" });
+    await callGatewayCli({ method, token: "shared-token", scopes: ["operator.write"] });
+    expect(state.requestedScopes).toEqual([
+      ["operator.admin"],
+      ["operator.admin"],
+      ["operator.write"],
+    ]);
+  },
+);
 
 function scopeUpgradeRefusal(approvedScopes: string[]) {
   return Object.assign(new Error("scope upgrade pending approval"), {
@@ -145,5 +162,32 @@ it("does not retry when the approved grant cannot serve the method", async () =>
   state.connectErrors = [scopeUpgradeRefusal(["operator.sessions.write"])];
 
   await expect(callGatewayCli({ method: "status" })).rejects.toThrow("scope upgrade pending");
+  expect(state.requestedScopes).toEqual([["operator.read"]]);
+});
+
+it.each([
+  ["a stored read grant", ["operator.read"], undefined, "operator.read"],
+  ["a stored admin grant", ["operator.admin"], undefined, "operator.read"],
+  ["a stored session-only grant", ["operator.sessions.read"], undefined, "operator.sessions.read"],
+  ["a passed token beside a read grant", ["operator.read"], "passed", "operator.sessions.read"],
+])("requests presence once with %s", async (_name, scopes, token, expected) => {
+  state.grant = { token: "device-token", role: "operator", scopes, updatedAtMs: 1 };
+
+  await callGatewayCli({ method: "system-presence", token });
+
+  expect(state.requestedScopes).toEqual([[expected]]);
+  expect(state.clientOptions?.preparedDeviceAuth).toEqual(token ? undefined : state.grant);
+});
+
+it("requests full presence when a local shared sign-in sends no device", async () => {
+  state.grant = null;
+
+  await callGatewayCli({
+    method: "system-presence",
+    url: "ws://127.0.0.1:18789",
+    token: "shared-token",
+  });
+
+  expect(state.clientOptions?.deviceIdentity).toBeNull();
   expect(state.requestedScopes).toEqual([["operator.read"]]);
 });

@@ -3,7 +3,8 @@ import path from "node:path";
 import { execa } from "execa";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -18,7 +19,7 @@ async function runFixture(
   abortSignal: AbortSignal,
   env?: Record<string, string>,
 ) {
-  const execute: CliBackendExecute = async function* (context) {
+  const execute: CliBackendExecuteV2 = async function* (context) {
     const { stdout } = await execa(context.command, context.args, {
       argv0: context.argv0,
       cwd: context.cwd,
@@ -120,3 +121,41 @@ it.skipIf(process.platform === "win32").for([false, true])(
     expect([tmp, temp]).toEqual([path.dirname(directory), path.dirname(directory)]);
   },
 );
+
+it.each([
+  ["entered", /plugin entered/],
+  ["missing", /executable could not be resolved/],
+  ["stopped", /CLI run aborted/],
+] as const)("signals scheduled handoff only at plugin entry (%s)", async (mode, error) => {
+  const command =
+    mode === "missing" ? path.join(tempDirs.make("openclaw-plugin-"), "missing") : process.execPath;
+  const context = buildPreparedCliRunContext({ backend: { command } });
+  const events: string[] = [];
+  context.params.jobId = "scheduled";
+  context.params.beforePrompt = vi.fn(async () => {});
+  if (mode === "stopped") {
+    const operation = createReplyOperation({
+      sessionKey: "agent:main:stopped-plugin",
+      sessionId: context.params.sessionId,
+      resetTriggered: false,
+    });
+    operation.abortByUser();
+    operation.complete();
+    context.params.replyOperation = operation;
+  }
+  context.params.onExecutionPhase = ({ phase }) => {
+    if (phase === "process_spawned") {
+      events.push("submitted");
+    }
+  };
+  context.backendResolved.bundleMcp = false;
+  context.executionTarget = {
+    kind: "plugin",
+    execute: () => {
+      events.push("execute");
+      throw new Error("plugin entered");
+    },
+  };
+  await expect(executePreparedCliRun(context)).rejects.toThrow(error);
+  expect(events).toEqual(mode === "entered" ? ["submitted", "execute"] : []);
+});

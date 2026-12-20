@@ -48,10 +48,15 @@ an absolute alias can fail even when the saved file remains readable through an
 admitted workspace-relative reference. Reading never creates a sandbox or
 reconstructs an unavailable historical mapping.
 
-The Changes view requires an admitted project checkout. An unmanaged private
-sandbox remains available in Files, but Changes returns the existing `not_git`
-notice instead of running host Git against private sandbox metadata. Managed
-project and admitted host checkouts retain their existing diff behavior.
+Unmanaged private sandboxes support Files. Changes returns `not_git` without
+running host Git.
+
+Changes, baselines, and PR details follow symlinks to the nearest `.git` marker.
+Include the worktree root in the sandbox. Without a marker, pair `GIT_DIR` with
+`GIT_WORK_TREE` in the Gateway environment or repository-local `core.worktree`.
+Specify the absolute worktree root containing the session folder.
+
+In older sessions, deletions or renames may reappear in Changes until reset.
 
 ## Managed project workspaces
 
@@ -282,7 +287,9 @@ tracked or previously admitted build-cache inputs remain protected. Unreadable
 eligible files fail capture. Plain workspaces keep their filesystem capture policy
 even when staging creates Git metadata. Older remote manifests can contain cache
 files whose origin is unknown; those exact paths remain preserved. This does not
-change the initial Gateway-source snapshot policy.
+change the initial Gateway-source snapshot policy. Each dispatch reads the session
+worktree's current `.gitignore` and `.worktreeinclude`, including worker changes
+synced back; see [synchronize workspace files](/gateway/cloud-workers/session-lifecycle#synchronize-workspace-files).
 
 If you are a guest, you can ask the agent:
 

@@ -23,6 +23,15 @@ import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
 const isCacheSlot = (directory: string) =>
   /^run-cache-(?:(?:runtime|tooling)-)?\d+$/u.test(path.basename(directory));
 
+type VitestWorkerCacheMissReason =
+  | "record-unavailable"
+  | "record-changed"
+  | "manifest-invalid"
+  | "input-validation"
+  | "output-inventory"
+  | "output-validation"
+  | "environment-signature";
+
 function compilerNodeOptions(value: string | undefined) {
   const args = parseNodeOptionsEnvVar(value);
   if (args === null) {
@@ -57,13 +66,13 @@ function cacheLocation(root: string, directory: string) {
   return { stampPath: planned.stampPath, outputRoot: planned.outputRoot, record: planned.record };
 }
 
-function inputSignature(metadata: string, inputs: string[], hashes: Record<string, string>) {
+function inputSignature(metadata: string, inputs: string[], hashes: Record<string, string | null>) {
   return hashVitestWorkerArtifact(
     JSON.stringify([
       metadata,
       inputs.map((file) => {
         const hash = hashes[file];
-        if (!hash) {
+        if (hash !== null && (typeof hash !== "string" || !hash)) {
           throw new Error(`Compiler input hash unavailable: ${file}`);
         }
         return [file, hash];
@@ -214,36 +223,48 @@ export async function createVitestWorkerCache(
       await snapshot.prepare();
       return snapshot.environmentSignature(args);
     })());
+  let missReason: VitestWorkerCacheMissReason | undefined;
+  const miss = (reason: VitestWorkerCacheMissReason) => {
+    missReason = reason;
+    return undefined;
+  };
 
   async function restoreGeneration(): Promise<VitestWorkerManifest | undefined> {
     const location = cacheLocation(root, directory);
     const lock = await acquireBuildArtifactLockAsync(location.stampPath);
     try {
       const record = readArtifactRecord(location.stampPath);
-      if (!record?.inputs || JSON.stringify(record) !== JSON.stringify(location.record)) {
-        return undefined;
+      if (!record?.inputs) {
+        return miss("record-unavailable");
+      }
+      if (JSON.stringify(record) !== JSON.stringify(location.record)) {
+        return miss("record-changed");
       }
       let manifest: VitestWorkerManifest;
       let outputs: Record<string, string>;
+      let validation: VitestWorkerCacheMissReason = "manifest-invalid";
       try {
         const bytes = await fs.promises.readFile(path.join(location.outputRoot, "manifest.json"));
         manifest = JSON.parse(bytes.toString("utf8"));
         const inventory = outputInventory(directory, manifest, bytes);
         if (!inventory || !matchesInventory(record, manifest, inventory)) {
-          return undefined;
+          return miss("manifest-invalid");
         }
+        validation = "input-validation";
         await verifyVitestWorkerInputs(manifest, onVerified);
+        validation = "output-inventory";
         if (!(await hasExactInventory(location.outputRoot, inventory, false))) {
-          return undefined;
+          return miss("output-inventory");
         }
+        validation = "output-validation";
         await verifyVitestWorkerOutputs(location.outputRoot, manifest, onVerified);
         outputs = inventory;
       } catch {
-        return undefined;
+        return miss(validation);
       }
       const signature = await prepare();
       if (inputSignature(signature, record.inputs, manifest.inputs) !== record.signature) {
-        return undefined;
+        return miss("environment-signature");
       }
       await fs.promises.rm(location.stampPath, { force: true });
       await transferRoots(location.outputRoot, directory, outputs);
@@ -255,7 +276,11 @@ export async function createVitestWorkerCache(
   }
 
   return {
+    get missReason() {
+      return missReason;
+    },
     async restore(): Promise<VitestWorkerManifest | undefined> {
+      missReason = undefined;
       const restored = await restoreGeneration();
       await prepare();
       return restored;

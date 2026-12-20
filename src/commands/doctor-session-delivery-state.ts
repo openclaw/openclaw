@@ -39,7 +39,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
-import { backupDoctorSqliteDatabases } from "./doctor-migration-backup.js";
+import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 import {
   rewriteDoctorSessionEntries,
@@ -225,7 +225,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           repaired += rewriteDoctorSessionEntries({
             scope,
             sessionKeys,
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             ...(params.source === "raw"
               ? { rawTransform: params.rawTransform }
               : {
@@ -248,12 +248,13 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
 }
 
 export async function repairCanonicalSessionEntries(
-  params: SessionEntryRepairParams & { apply: boolean },
+  params: SessionEntryRepairParams & { apply: boolean; assertCurrent?: () => void },
 ) {
+  params.assertCurrent?.();
   const plan = await prepareSessionEntryRepairs({ ...params, source: "canonical" });
   return {
     found: plan.found,
-    repaired: params.apply ? await plan.apply() : 0,
+    repaired: params.apply ? await plan.apply(params.assertCurrent) : 0,
     scannedStores: plan.scannedStores,
   };
 }
@@ -353,13 +354,15 @@ export async function repairLegacySessionEntryStates(params: {
         }
       };
       assertCurrent();
-      const backup = await backupDoctorSqliteDatabases({
+      const pendingDatabasePaths = plan.pending.map(({ target }) => target.sqlitePath);
+      const databasePaths = (
+        params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets
+      ).map((target) => target.sqlitePath);
+      const backup = await backupDoctorMigrationDatabases({
         env: params.env,
-        pendingDatabasePaths: plan.pending.map(({ target }) => target.sqlitePath),
-        databasePaths: (params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets).map(
-          (target) => target.sqlitePath,
-        ),
-        authority: { assertCurrent },
+        pendingDatabasePaths,
+        databasePaths,
+        sqliteAuthority: { assertCurrent },
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");

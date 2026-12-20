@@ -506,18 +506,27 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(result.runCommand).not.toHaveBeenCalled();
   });
 
-  it("preserves a native cwd refusal without labelling it approval-required", async () => {
+  it.each([
+    [
+      "cwd-unavailable",
+      "Working directory does not exist, is inaccessible, or is not a directory.",
+    ],
+    [
+      "approval-store-unavailable",
+      "SYSTEM_RUN_DENIED: Exec policy unavailable: The local approval helper timed out after 60 seconds (get).",
+    ],
+  ] as const)("reports %s before execution", async (reason, message) => {
     const result = await runMac({
       runViaResponse: {
         ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          reason: "cwd-unavailable",
-          message: "Working directory does not exist, is inaccessible, or is not a directory.",
-        },
+        error: { code: "UNAVAILABLE", reason, message },
       },
     });
-    expectExecDeniedEvent(result.sendNodeEvent, "cwd-unavailable");
+    expectExecDeniedEvent(result.sendNodeEvent, reason);
+    expect(invokeResult(result.sendInvokeResult)).toMatchObject({
+      ok: false,
+      error: { code: "SYSTEM_RUN_DENIED", message },
+    });
     expect(result.runCommand).not.toHaveBeenCalled();
   });
 
@@ -525,9 +534,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     const result = await runMac();
     expect(result.requestExecHost).toHaveBeenCalledOnce();
     expect(result.runCommand).not.toHaveBeenCalled();
+    expectExecDeniedEvent(result.sendNodeEvent, "companion-unavailable");
     expect(invokeResult(result.sendInvokeResult)).toMatchObject({
       ok: false,
-      error: { code: "UNAVAILABLE" },
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("openclaw-mac --profile <name> status --json"),
+      },
     });
   });
 
@@ -1411,6 +1424,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     );
     expect(invoke.runCommand).toHaveBeenCalledTimes(1);
     expectOk(invoke.sendInvokeResult);
+  });
+
+  it("refuses permanent approval but still runs a one-time approval when the host disables grants", async () => {
+    approvalsStore.saveExecApprovals(
+      policy("allowlist", "on-miss", "deny", { main: { allowAlways: false } }),
+    );
+    const permanent = await runLocal({ approvalDecision: "allow-always", approved: true });
+    expectError(permanent.sendInvokeResult, "allow-always is disabled by host policy");
+    expect(permanent.runCommand).not.toHaveBeenCalled();
+
+    const once = await runLocal({ approvalDecision: "allow-once", approved: true });
+    expectOk(once.sendInvokeResult);
+    expect(once.runCommand).toHaveBeenCalledTimes(1);
+    expect(loadExecApprovals().agents?.main?.allowlist ?? []).toEqual([]);
   });
 
   it("does not commit allow-always state when local screen recording is unavailable", async () => {

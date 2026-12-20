@@ -34,6 +34,7 @@ export function resolveDraftSessionPlacement(
     requiredPlacement?: boolean;
     cloudProfileId: string;
     deviceId: string;
+    execNode?: string;
     cloudSelection: Readonly<{ os: string; machineClass: string }>;
   },
 ) {
@@ -48,7 +49,7 @@ export function resolveDraftSessionPlacement(
           ...(os ? { os } : {}),
           ...(machineClass ? { machineClass } : {}),
         }
-      : place.deviceId
+      : place.deviceId && !place.execNode
         ? { kind: "device" as const, deviceId: place.deviceId }
         : place.autoDevice
           ? { kind: "auto-device" as const }

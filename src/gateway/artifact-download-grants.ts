@@ -21,6 +21,7 @@ type DownloadSource =
       image: boolean;
       read: (
         request: ArtifactDownloadResponseRequest,
+        signal?: AbortSignal,
       ) => Promise<ArtifactDownloadResponse | undefined>;
     }
   | { kind: "managed"; path: string }
@@ -28,7 +29,7 @@ type DownloadSource =
       kind: "preview";
       binding: string;
       documentPath: string;
-      read: (path: string) => Promise<SessionFilePreviewResource | undefined>;
+      read: (path: string, signal?: AbortSignal) => Promise<SessionFilePreviewResource | undefined>;
     };
 
 type Download = {

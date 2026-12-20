@@ -8,7 +8,7 @@ import {
 } from "../scripts/lib/ci-node-test-plan.mts";
 import {
   listPrExemptRuntimeTestFiles,
-  RELEASE_ONLY_UI_TEST_FILES,
+  getReleaseOnlyUiTestFiles,
 } from "../scripts/lib/ci-test-tier-policy.mts";
 import { createUiTestShardGroups } from "../scripts/lib/ci-ui-test-plan.mts";
 import {
@@ -142,7 +142,7 @@ function createPrExemptCensus() {
         expect(uiCount(file), file).toBe(1);
       }
     }
-    for (const file of RELEASE_ONLY_UI_TEST_FILES) {
+    for (const file of getReleaseOnlyUiTestFiles()) {
       expect(files, file).not.toContain(file);
       expect(uiCount(file), file).toBe(release ? 1 : 0);
     }

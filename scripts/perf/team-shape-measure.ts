@@ -26,9 +26,10 @@ const { values } = parseArgs({
   options: {
     port: { type: "string", default: "40967" },
     samples: { type: "string", default: "5" },
-    limit: { type: "string", default: "100" },
+    limit: { type: "string" },
     clients: { type: "string" },
     "cold-burst": { type: "boolean", default: false },
+    "archive-title-burst": { type: "boolean", default: false },
     "search-allocation": { type: "boolean", default: false },
     "poll-ms": { type: "string", default: "5000" },
     "state-dir": { type: "string" },
@@ -45,8 +46,9 @@ if (port > 65535) {
   throw new Error("--port must be between 40000 and 65535");
 }
 const samples = integer(values.samples, "--samples");
-const limit = integer(values.limit, "--limit");
-const coldBurst = values["cold-burst"];
+const archiveTitleBurst = values["archive-title-burst"];
+const limit = integer(values.limit ?? (archiveTitleBurst ? "3" : "100"), "--limit");
+const coldBurst = values["cold-burst"] || archiveTitleBurst;
 const searchAllocation = values["search-allocation"];
 const clientCount = integer(values.clients ?? (coldBurst ? "65" : "35"), "--clients");
 const pollMs = integer(values["poll-ms"], "--poll-ms", 0);
@@ -402,6 +404,16 @@ if (isMainThread) {
     return;
   }
   if (coldBurst) {
+    const request: SessionsListParams = archiveTitleBurst
+      ? {
+          source: "command-palette",
+          rowMode: "compact",
+          search: "investigation",
+          searchTitlesOnly: true,
+          archived: true,
+          limit,
+        }
+      : { source: "sidebar", rowMode: "sidebar", limit, archived: false };
     await connectCohort();
     const connectedMs = performance.now() - processStarted;
     const child = gateway;
@@ -409,15 +421,11 @@ if (isMainThread) {
     let selection: { keys: string[]; totalCount: number } | undefined;
     let equalSelection = true;
     for (const phase of ["cold", "warm"] as const) {
+      const replies: Record<string, unknown>[] | undefined = archiveTitleBurst ? [] : undefined;
       const cohort = await Promise.all(
-        clients.map(async (client) => {
+        clients.map(async (client, index) => {
           const at = performance.now();
-          const result = await rpc(client, "sessions.list", {
-            source: "sidebar",
-            rowMode: "sidebar",
-            limit,
-            archived: false,
-          });
+          const result = await rpc(client, "sessions.list", request);
           const finishedMs = performance.now() - processStarted;
           const latencyMs = performance.now() - at;
           if (
@@ -439,6 +447,9 @@ if (isMainThread) {
           const selected = { keys, totalCount: result.totalCount };
           selection ??= selected;
           equalSelection &&= JSON.stringify(selected) === JSON.stringify(selection);
+          if (replies) {
+            replies[index] = result;
+          }
           return { latencyMs, finishedMs, count: keys.length, totalCount: result.totalCount };
         }),
       );
@@ -467,6 +478,16 @@ if (isMainThread) {
       });
       results.push({
         phase,
+        responseDigest:
+          replies &&
+          createHash("sha256")
+            .update(
+              JSON.stringify(
+                replies.map(({ ts: _ts, path: _path, ...page }) => page),
+                (key, value) => (key === "snapshotAt" ? undefined : value),
+              ),
+            )
+            .digest("hex"),
         latencyMs: summarize(cohort.map((sample) => sample.latencyMs)),
         firstResultFromStartMs: Math.min(...cohort.map((sample) => sample.finishedMs)),
         samples: cohort,
@@ -474,7 +495,8 @@ if (isMainThread) {
       });
     }
     const report = {
-      mode: "cold-burst",
+      mode: archiveTitleBurst ? "archive-title-burst" : "cold-burst",
+      request,
       revision: values.revision,
       entry: path.resolve(values.entry),
       fixture,

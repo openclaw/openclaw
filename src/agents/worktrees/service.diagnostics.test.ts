@@ -21,6 +21,7 @@ import * as stateLease from "../../state/openclaw-state-lease.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
 import * as worktreeRunLease from "./run-lease.js";
 import { ManagedWorktreeService, WorktreeSnapshotError } from "./service.js";
@@ -325,8 +326,7 @@ describe("ManagedWorktreeService diagnostics", () => {
 
     it("attributes admission, body and finalization without completing early", async () => {
       const worktree = await materialize("private-removal");
-      const finalizeEntered = createDeferredCore();
-      const releaseFinalize = createDeferredCore();
+      const finalizeGate = createEnteredGate();
       let callbackResult: unknown;
       const acquire = stateLease.withOpenClawStateLeaseAsync;
       vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(async (...args) => {
@@ -336,8 +336,7 @@ describe("ManagedWorktreeService diagnostics", () => {
         clock += 1_100;
         const result = await acquire(...args);
         callbackResult = result;
-        finalizeEntered.resolve();
-        await releaseFinalize.promise;
+        await finalizeGate.hold();
         return result;
       });
       vi.spyOn(commandExec, "runCommandWithTimeout")
@@ -368,12 +367,12 @@ describe("ManagedWorktreeService diagnostics", () => {
         return result;
       });
       try {
-        await Promise.race([finalizeEntered.promise, pending]);
+        await Promise.race([finalizeGate.entered, pending]);
         await waitForDiagnosticEventsDrained();
         expect(completed).toBe(false);
         expect(records()).toEqual([]);
         clock += 300;
-        releaseFinalize.resolve();
+        finalizeGate.release();
         const result = await pending;
         expect(result).toBe(callbackResult);
         expect(result.removed).toBe(true);
@@ -394,10 +393,48 @@ describe("ManagedWorktreeService diagnostics", () => {
         expect(records()[0]?.trace).toEqual(trace);
         expect({ subsystem: "agents/worktrees", ...fields }).toEqual(records()[0]!.attributes);
       } finally {
-        releaseFinalize.resolve();
+        finalizeGate.release();
         await Promise.allSettled([pending]);
       }
     });
+
+    it.each(["caller", "unattributed"] as const)(
+      "locates a workspace abort (%s)",
+      async (source) => {
+        const controller = new AbortController();
+        const worktree = await materialize("workspace-abort");
+        const workspace =
+          await import("../../gateway/worker-environments/local-workspace-projection.js");
+        const failure = new DOMException("Aborted", "AbortError");
+        vi.spyOn(workspace, "withSettledLocalWorkspace").mockImplementationOnce(async () => {
+          clock += 33_500;
+          if (source === "caller") {
+            controller.abort(new Error("private cancellation reason"));
+          }
+          throw failure;
+        });
+        const removal = service.remove({
+          id: worktree.id,
+          reason: "idle-gc",
+          signal: controller.signal,
+        });
+        if (source === "caller") {
+          await expect(removal).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
+        } else {
+          await expect(removal).rejects.toBe(failure);
+        }
+        await waitForDiagnosticEventsDrained();
+        expect(records()).toHaveLength(1);
+        expect(records()[0]?.attributes).toMatchObject({
+          outcome: "threw",
+          preparationMs: 33_500,
+          preparationStep: "workspace",
+          preparationStepMs: 33_500,
+          preparationAbort: source,
+        });
+        expect(await fs.readFile(readme(worktree.path), "utf8")).toBe("base\n");
+      },
+    );
 
     it("closes a failed snapshot stage and measures claim cleanup without deleting the checkout", async () => {
       const worktree = await materialize("snapshot-timing");

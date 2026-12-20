@@ -38,8 +38,8 @@ const environmentIds = (records: WorkerEnvironmentRecord[]) =>
   records.map((record) => record.environmentId);
 
 function presencePool(
-  initial?: PreparedPoolPresenceDemand,
-  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
+  initial: PreparedPoolPresenceDemand | undefined,
+  executionMode: "worker-turn" | "remote-exec",
   overrides: Partial<PoolOptions> = {},
 ) {
   let persisted = initial;

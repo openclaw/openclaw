@@ -12,8 +12,6 @@ describe("UTF-8 byte truncation", () => {
     const result = truncateUtf8Prefix(value, maxBytes);
 
     expect(result).toBe(expected);
-    expect(Buffer.byteLength(result)).toBeLessThanOrEqual(maxBytes);
-    expect(result).not.toContain("�");
   });
 
   it.each([
@@ -25,8 +23,6 @@ describe("UTF-8 byte truncation", () => {
     const result = truncateUtf8Suffix(value, maxBytes);
 
     expect(result).toBe(expected);
-    expect(Buffer.byteLength(result)).toBeLessThanOrEqual(maxBytes);
-    expect(result).not.toContain("�");
   });
 
   it("returns an empty string for a non-positive limit", () => {

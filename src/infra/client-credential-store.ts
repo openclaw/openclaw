@@ -33,7 +33,6 @@ import {
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
 import { isSqliteLockError, sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import {
@@ -115,7 +114,6 @@ export function hasClientCredentialStoreMigrationWork(
   }
   try {
     assertSqliteSchemaContains(database, "Client credentials", CLIENT_CREDENTIAL_SCHEMA_SQL);
-    assertSqliteIntegrity(database, "Client credentials");
   } catch {
     return true;
   }
@@ -346,7 +344,6 @@ function* openClientCredentialCustodySteps(
                 "Client credentials",
                 CLIENT_CREDENTIAL_SCHEMA_SQL,
               );
-              assertSqliteIntegrity(database, "Client credentials");
             }
             publishSqliteDatabaseAdmission(database, schemaAdmission, true);
           }

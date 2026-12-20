@@ -114,8 +114,10 @@ metadata.
 
 Inbound claim and message-received events expose `media?:
 PluginHookMediaFact[]` as the standard attachment API. Each fact can carry
-`path`, `url`, `contentType`, `kind`, `transcribed`, `messageId`, and
-`workspaceDir`; array position is attachment identity. When a remote attachment
+`path`, `url`, `contentType`, `kind`, `transcribed`, `messageId`, `source`, and
+`workspaceDir`; array position is attachment identity. Attachments from a
+quoted or replied-to message carry `source: "quote"`; attachments sent with
+the current message omit `source`. When a remote attachment
 has not been staged locally yet, `media` is omitted,
 `mediaStagingPending: true`, and `originalMedia` contains the provider-side
 facts. Do not treat `originalMedia.path` as locally readable until a later
@@ -138,7 +140,8 @@ Decision rules:
   by higher-priority handlers.
 - In native webchat, changing the text of the final failure reply changes the
   notice in live chat, reloaded history, and the session list. The run still
-  fails immediately. An unchanged, canceled, or empty reply keeps the original
+  fails immediately, and recovery actions such as **Try again** remain available
+  when eligible. An unchanged, canceled, or empty reply keeps the original
   failure notice, as does a hook that fails or times out without a rewrite.
   If the Gateway stops before the hook settles, the original notice is still
   available after restart. Provider policy notices retain their required wording.

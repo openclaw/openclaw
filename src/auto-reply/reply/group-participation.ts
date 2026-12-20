@@ -120,72 +120,75 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
         signal: operation.abortSignal,
         assertCurrent,
       },
-      async (limits, signal) => {
-        const inputBytes = Math.min(
-          decisionJsonLimits.maxBytes,
-          limits?.maxStateAndQuestionTokens ?? Infinity,
-          limits?.maxRequestTokens ?? Infinity,
-        );
-        const historyBytes = inputBytes - Buffer.byteLength(fixedInput);
-        const historyTokens =
-          Math.min(
-            decisionJsonLimits.maxBytes / 4,
+      {
+        onProfileRejection: "unavailable",
+        prepareState: async (limits, signal) => {
+          const inputBytes = Math.min(
+            decisionJsonLimits.maxBytes,
             limits?.maxStateAndQuestionTokens ?? Infinity,
             limits?.maxRequestTokens ?? Infinity,
-            limits?.maxInputTokens ?? Infinity,
-          ) - estimateStringTokenPressure(fixedInput);
-        if (historyBytes < 0 || historyTokens < 0) {
-          return undefined;
-        }
-        const conversation = await readSessionManagerContextAsync(
-          {
-            agentId: run.run.agentId,
-            sessionId: operation.sessionId,
-            sessionKey: candidate.sessionKey,
-            storePath: candidate.storePath,
-          },
-          (messages, _header, seed) => {
-            const recent = projectPersistedSenderContext(
-              Array.from(messages, (message) =>
-                message.role === "user"
-                  ? projectRecordedModelPrompt(projectModelContextMessages([message])[0]!)
-                  : message,
-              ),
-            );
-            const cut = selectBoundedContextStart(
-              recent,
-              historyBytes + 2,
-              historyTokens,
-              (index) => {
-                const encoded = JSON.stringify(JSON.stringify(recent[index]) + ",");
-                return {
-                  bytes: Buffer.byteLength(encoded),
-                  tokens: estimateStringTokenPressure(encoded),
-                };
-              },
-              { enforceTokenBudget: true },
-            );
-            return cut === recent.length && (recent.length > 0 || seed?.omittedCount)
-              ? undefined
-              : JSON.stringify(recent.slice(cut));
-          },
-          {
-            signal,
-            seed: {
-              maxBytes: decisionJsonLimits.maxBytes,
-              tokenBudget: decisionJsonLimits.maxBytes / 4,
-              beforeAdmittedUser: true,
-              admittedKey: candidate.recorder.message?.idempotencyKey,
+          );
+          const historyBytes = inputBytes - Buffer.byteLength(fixedInput);
+          const historyTokens =
+            Math.min(
+              decisionJsonLimits.maxBytes / 4,
+              limits?.maxStateAndQuestionTokens ?? Infinity,
+              limits?.maxRequestTokens ?? Infinity,
+              limits?.maxInputTokens ?? Infinity,
+            ) - estimateStringTokenPressure(fixedInput);
+          if (historyBytes < 0 || historyTokens < 0) {
+            return undefined;
+          }
+          const conversation = await readSessionManagerContextAsync(
+            {
+              agentId: run.run.agentId,
+              sessionId: operation.sessionId,
+              sessionKey: candidate.sessionKey,
+              storePath: candidate.storePath,
             },
-          },
-        );
-        if (conversation === undefined) {
-          return undefined;
-        }
-        const state = { ...batch.state, conversation };
-        return Buffer.byteLength(JSON.stringify({ ...batch, state })) <= inputBytes
-          ? state
-          : undefined;
+            (messages, _header, seed) => {
+              const recent = projectPersistedSenderContext(
+                Array.from(messages, (message) =>
+                  message.role === "user"
+                    ? projectRecordedModelPrompt(projectModelContextMessages([message])[0]!)
+                    : message,
+                ),
+              );
+              const cut = selectBoundedContextStart(
+                recent,
+                historyBytes + 2,
+                historyTokens,
+                (index) => {
+                  const encoded = JSON.stringify(JSON.stringify(recent[index]) + ",");
+                  return {
+                    bytes: Buffer.byteLength(encoded),
+                    tokens: estimateStringTokenPressure(encoded),
+                  };
+                },
+                { enforceTokenBudget: true },
+              );
+              return cut === recent.length && (recent.length > 0 || seed?.omittedCount)
+                ? undefined
+                : JSON.stringify(recent.slice(cut));
+            },
+            {
+              signal,
+              seed: {
+                maxBytes: decisionJsonLimits.maxBytes,
+                tokenBudget: decisionJsonLimits.maxBytes / 4,
+                beforeAdmittedUser: true,
+                admittedKey: candidate.recorder.message?.idempotencyKey,
+              },
+            },
+          );
+          if (conversation === undefined) {
+            return undefined;
+          }
+          const state = { ...batch.state, conversation };
+          return Buffer.byteLength(JSON.stringify({ ...batch, state })) <= inputBytes
+            ? state
+            : undefined;
+        },
       },
     ),
   );

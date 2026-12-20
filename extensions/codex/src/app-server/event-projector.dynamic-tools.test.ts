@@ -208,7 +208,7 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
       expect(rows.map((row) => row.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
       expect(rows[2]).not.toHaveProperty("__openclaw.resultContentSource");
       expect(rows.filter((row) => Reflect.get(row, "__openclaw")?.turnTainted === true)).toEqual(
-        quarantined ? [rows[3]] : [],
+        quarantined ? [rows[2], rows[3]] : [],
       );
     },
   );

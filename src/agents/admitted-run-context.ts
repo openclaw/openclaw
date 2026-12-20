@@ -1,5 +1,8 @@
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type {
+  CyberAccessProgram,
+  SessionPermissionMode,
+} from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import {
   createExecutionIdentityAdmissionToken,
@@ -15,6 +18,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { snapshotTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
   captureAgentRunDelegatedSourceAssertion,
@@ -30,6 +34,7 @@ import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-erro
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import { accessProgramLabels } from "../shared/model-access-program.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import {
@@ -37,6 +42,7 @@ import {
   type OperationalRunInstanceRef,
 } from "./operational-run-instance.js";
 import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
+import { resolveSenderPermissionCeiling } from "./session-permission-mode.js";
 
 type OperatorModelSelection = ModelRef & {
   cyberAccessProgram?: CyberAccessProgram;
@@ -52,7 +58,57 @@ export type AdmittedRunContext = Readonly<{
   operationalRunInstance: OperationalRunInstanceRef;
   admissionSource?: "operator-schedule" | "requester-schedule";
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
+  executionGrant?: ExecutionGrant;
 }>;
+
+/** The permission mode and root a run executes under, fixed when the run is admitted. */
+export type ExecutionGrant = Readonly<{
+  permissionMode?: SessionPermissionMode;
+  sessionRoot?: string;
+  /** Narrower mode of the session that sent this request; enforced per call, not in the tool list. */
+  permissionCeiling?: SessionPermissionMode;
+}>;
+
+/**
+ * A session turn's grant: an invited participant's run stays in the root of its source, and a
+ * request from a narrower session runs under that session's mode.
+ */
+export function decideSessionExecutionGrant(params: {
+  permissionMode?: SessionPermissionMode;
+  sessionRoot?: string;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  senderPermissionMode?: SessionPermissionMode;
+}): ExecutionGrant {
+  const permissionCeiling = resolveSenderPermissionCeiling(
+    params.senderPermissionMode,
+    params.permissionMode,
+  );
+  return {
+    permissionMode: params.permissionMode,
+    sessionRoot: params.operatorAuthority?.participationCeiling?.source?.root ?? params.sessionRoot,
+    ...(permissionCeiling ? { permissionCeiling } : {}),
+  };
+}
+
+/**
+ * Mode the call-time permission policy narrows to for a sender ceiling. A build must keep the
+ * session's tool list, so every ceiling uses Guarded, the narrowest mode whose build drops no
+ * tools: Workspace without a sandbox has no `exec`, and Read only has no write tools. A Read
+ * only ceiling also holds calls to the fixed read-only tool allowlist, so its reads stay in the
+ * root and it cannot write or run commands.
+ */
+export function readPolicyPermissionCeiling(
+  admittedRunContext: Pick<AdmittedRunContext, "executionGrant"> | undefined,
+): SessionPermissionMode | undefined {
+  return admittedRunContext?.executionGrant?.permissionCeiling ? "guarded" : undefined;
+}
+
+export function readRunExecutionGrant(params: {
+  preparedRunAdmission?: PreparedAgentRunAdmission;
+  admittedRunContext?: AdmittedRunContext;
+}): ExecutionGrant | undefined {
+  return params.admittedRunContext?.executionGrant ?? params.preparedRunAdmission?.executionGrant;
+}
 
 export type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 
@@ -83,7 +139,7 @@ export function createAdmittedRunOperatorAuthority(
       }),
     clientId: source.clientId,
     openclawIdPrincipal: source.openclawIdPrincipal
-      ? freezeJsonSnapshot(structuredClone(source.openclawIdPrincipal))
+      ? snapshotTunnelPrincipal(source.openclawIdPrincipal)
       : undefined,
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
@@ -107,6 +163,9 @@ export function createAdmittedRunOperatorAuthority(
       ? Object.freeze({
           reference: Object.freeze({ ...source.channelRecoverySource.reference }),
           modelPolicy: source.channelRecoverySource.modelPolicy,
+          ...(source.channelRecoverySource.sender && {
+            sender: Object.freeze({ ...source.channelRecoverySource.sender }),
+          }),
         })
       : undefined,
     channelOwner: source.channelOwner && Object.freeze({ ...source.channelOwner }),
@@ -188,14 +247,18 @@ export function createOperatorModelSelectionAssertion(
 export function assertOperatorAccessProgramAllowed(
   authority: AdmittedRunOperatorAuthority | undefined,
   program: CyberAccessProgram | undefined,
+  context?: "model-change",
 ): void {
   if (!authority) {
     return;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  if (!isOperatorAccessProgramAllowed(authority, program)) {
+  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
+    const level = accessProgramLabels[program];
     throw new Error(
-      "Your operator role cannot use this Access level. Choose Standard or ask a gateway administrator to grant this Access level to your role.",
+      context === "model-change"
+        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
+        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
     );
   }
 }
@@ -261,6 +324,7 @@ export type PreparedAgentRunAdmission = Readonly<{
   assertSourceCurrent: () => void;
   assertCurrent: () => void;
   readOperatorAuthority?: () => AdmittedRunOperatorAuthority | undefined;
+  executionGrant?: ExecutionGrant;
   close: () => void;
 }>;
 
@@ -493,8 +557,10 @@ export function prepareAgentRunAdmission(params: {
   onAdmitted?: (context: AdmittedRunContext) => void | Promise<void>;
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  executionGrant?: ExecutionGrant;
 }): PreparedAgentRunAdmission {
   const operationalRunInstance = params.operationalRunInstance;
+  const executionGrant = params.executionGrant && Object.freeze({ ...params.executionGrant });
   if (operationalRunInstance.runId !== params.facts.runId) {
     throw new Error("operational run instance disagrees with prepared admission");
   }
@@ -549,6 +615,7 @@ export function prepareAgentRunAdmission(params: {
   );
   const prepared: PreparedAgentRunAdmission = Object.freeze({
     operationalRunInstance,
+    executionGrant,
     assertCurrent: () => {
       assertPreparationOpen();
       if (!admittedContext) {
@@ -606,6 +673,7 @@ export function prepareAgentRunAdmission(params: {
           const context = admitPreparedAgentRun({
             cfg: params.cfg,
             admissionSource: params.admissionSource,
+            executionGrant,
             facts,
             operationalRunInstance,
             runtimeInstanceId: admittedRuntimeInstanceId,
@@ -657,6 +725,7 @@ export async function resolvePreparedRunAdmission(params: {
 function admitPreparedAgentRun(params: {
   cfg: OpenClawConfig;
   admissionSource?: AdmittedRunContext["admissionSource"];
+  executionGrant?: ExecutionGrant;
   facts: ExecutionIdentityAdmissionFacts;
   operationalRunInstance: OperationalRunInstanceRef;
   runtimeInstanceId?: string;
@@ -668,6 +737,7 @@ function admitPreparedAgentRun(params: {
   const admitted = {
     operationalRunInstance,
     ...(params.admissionSource ? { admissionSource: params.admissionSource } : {}),
+    ...(params.executionGrant ? { executionGrant: params.executionGrant } : {}),
   };
   if (!isExecutionIdentityCollectionEnabled(params.cfg)) {
     return Object.freeze(prepareGatewayContextBindingOwner(admitted));
