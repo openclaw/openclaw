@@ -69,8 +69,18 @@ patch("src/gateway/server-start.ts", transport,
   `    if (process.env.OPENCLAW_LAUNCHER_IPC === "1" && process.env.OPENCLAW_STATE_DIR === "/home/appuser/.openclaw") {
       const fs = await import("node:fs");
       if (fs.existsSync("/.dockerenv") && fs.existsSync("/home/appuser/.openclaw/cutover-arm.json")) {
+        let witnessAttempt = 0;
+        try {
+          const trial = JSON.parse(fs.readFileSync("/home/appuser/.openclaw/git-install/releases/.trial", "utf8"));
+          if (trial.phase === "trial" && (trial.attempts === 1 || trial.attempts === 2) &&
+              typeof trial.runId === "string" && /^[0-9a-f-]{36}$/.test(trial.runId)) {
+            fs.writeFileSync("/tmp/cutover-evidence/witness-hook-" + trial.attempts + ".json",
+              JSON.stringify({runId: trial.runId, pid: process.pid}), {flag: "wx", mode: 0o644});
+            witnessAttempt = trial.attempts;
+          }
+        } catch {}
         (await import("node:child_process")).execFileSync(process.execPath,
-          ["/proof/observe.mjs", "witness", String(process.pid)], {stdio: "inherit", timeout: 30000});
+          ["/proof/observe.mjs", "witness", String(process.pid), String(witnessAttempt)], {stdio: "inherit", timeout: 30000});
         process.stderr.write("fixture: verified committed PostgreSQL migration before listen\\n", () => process.exit(73));
         await new Promise<never>(() => {});
       }

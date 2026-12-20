@@ -114,6 +114,37 @@ export async function inspect(file, root, dsn, runId, expectedPresence, expected
 }
 
 if (import.meta.main && process.argv[2] === "witness") {
+  process.once("uncaughtExceptionMonitor", (error) => {
+    try {
+      const attempt = process.argv[4];
+      if ((attempt !== "1" && attempt !== "2") || String(process.ppid) !== process.argv[3]) {
+        return;
+      }
+      const stack = error.stack?.slice(0, 8192) ?? "";
+      const message = stack.indexOf(error.message);
+      if (message === -1) {
+        return;
+      }
+      for (const frame of stack.slice(message + error.message.length).split("\n")) {
+        const match = /^\s*at (?:[^()]*\()?([^()]+):([1-9][0-9]{0,5}):([1-9][0-9]{0,5})\)?$/u.exec(
+          frame,
+        );
+        if (match && match[1] === import.meta.url) {
+          fs.writeFileSync(
+            `/tmp/cutover-evidence/witness-fault-${attempt}.json`,
+            JSON.stringify({
+              pid: process.ppid,
+              source: "observe",
+              line: Number(match[2]),
+              column: Number(match[3]),
+            }),
+            { flag: "wx", mode: 0o644 },
+          );
+          return;
+        }
+      }
+    } catch {}
+  });
   const arm = json(armFile);
   const trial = json(trialFile);
   assert(fs.existsSync("/.dockerenv") && process.env.OPENCLAW_LAUNCHER_IPC === "1");

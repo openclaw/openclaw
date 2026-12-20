@@ -153,25 +153,51 @@ observations = {
     "stateBeforePresent": regular(root / "state-before.json"),
     "captureRpcOutputPresent": regular(root / "during-capture-read.stdout"),
 }
-try:
-    fd = os.open(root / "failure-location.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 512:
-            raise ValueError()
-        data = stream.read(513)
-    if len(data) != info.st_size:
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
         raise ValueError()
-    location = json.loads(data)
-    if not isinstance(location, dict) or set(location) != {"source", "line", "column"}:
-        raise ValueError()
-    if location["source"] not in ("driver", "qualify", "observe"):
-        raise ValueError()
-    if not all(type(location[k]) is int and 1 <= location[k] <= 999999 for k in ("line", "column")):
-        raise ValueError()
+    return obj
+
+def receipt(name):
+    try:
+        fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 512:
+                data = stream.read(513)
+                if len(data) == info.st_size:
+                    obj = json.loads(data, object_pairs_hook=unique)
+                    if isinstance(obj, dict):
+                        return obj
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    return {}
+
+def valid_location(obj, sources):
+    return (set(obj) == {"source", "line", "column"} and obj["source"] in sources and
+            all(type(obj[k]) is int and 1 <= obj[k] <= 999999 for k in ("line", "column")))
+
+location = receipt("failure-location.json")
+if valid_location(location, ("driver", "qualify", "observe")):
     observations["failureLocation"] = location
-except (OSError, ValueError, TypeError):
-    pass
+
+run = receipt("during-capture-rpc.json").get("runId")
+if isinstance(run, str) and re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", run):
+    attempts = []
+    for n in (1, 2):
+        hook = receipt(f"witness-hook-{n}.json")
+        if (set(hook) != {"runId", "pid"} or hook["runId"] != run or
+                type(hook["pid"]) is not int or not 2 <= hook["pid"] <= 4194304):
+            continue
+        item = {"attempt": n, "hookEntered": True}
+        fault = receipt(f"witness-fault-{n}.json")
+        pid = fault.pop("pid", None)
+        if type(pid) is int and pid == hook["pid"] and valid_location(fault, ("observe",)):
+            item["failureLocation"] = fault
+        attempts.append(item)
+    if attempts:
+        observations["witnessAttempts"] = attempts
 print(json.dumps(observations))
 PYOBS
 }

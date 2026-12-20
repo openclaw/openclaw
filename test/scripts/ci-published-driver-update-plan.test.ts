@@ -5,6 +5,8 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -680,11 +682,13 @@ function runFakeCutover(
     packedOpenclaw,
     selectedDdlBytes,
     failureLocation,
+    witnessDirectory,
   }: {
     hasLogicalMinReader?: boolean;
     packedOpenclaw?: string;
     selectedDdlBytes?: number;
     failureLocation?: string;
+    witnessDirectory?: string;
   } = {},
 ) {
   const f = fixture("cutover-failure");
@@ -778,6 +782,7 @@ function runFakeCutover(
       'docker_e2e_run_with_harness() { if [[ "$BAD_OUTPUT" == entry ]]; then while [[ "$1" != bash ]]; do shift; done; local cell="${3//\\/tmp\\/cutover-evidence/$raw}"; node() { return 33; }; (export -f node; bash -euc "$cell" "$4" "$5"); return; fi',
       'if [[ "$BAD_OUTPUT" == detail-unavailable ]]; then driver_phase() { return 86; }; driver_observations() { return 86; }; fi',
       'printf "%s" "$MARKER" >"$raw/phase.txt"',
+      'if [[ -n "$WITNESS_DIRECTORY" ]]; then cp -a "$WITNESS_DIRECTORY/." "$raw/"; fi',
       'if [[ -f "$PWD/failure-location.fixture" ]]; then cp "$PWD/failure-location.fixture" "$raw/failure-location.json"; if [[ "$BAD_OUTPUT" == location-link ]]; then mv "$raw/failure-location.json" "$raw/failure-location.saved"; ln -s failure-location.saved "$raw/failure-location.json"; fi; fi',
       'if [[ "$BAD_OUTPUT" == observations-* ]]; then printf "%064d" 1 >"$DOCKER_E2E_CONTAINER_CIDFILE"; printf "%s" "private-builder-note" >"$raw/state-before.json"; : >"$raw/during-capture-read.stdout"; fi',
       'case "$BAD_OUTPUT" in observations-links|observations-directories) for file in "$DOCKER_E2E_CONTAINER_CIDFILE" "$raw/phase.txt" "$raw/state-before.json" "$raw/during-capture-read.stdout"; do mv "$file" "$file.saved"; if [[ "$BAD_OUTPUT" == observations-links ]]; then ln -s "$file.saved" "$file"; else mkdir "$file"; fi; done;; observations-invalid-id) printf "%s" "secret-canary" >"$DOCKER_E2E_CONTAINER_CIDFILE";; observations-oversize-id) printf "%066d" 1 >"$DOCKER_E2E_CONTAINER_CIDFILE";; esac',
@@ -789,6 +794,7 @@ function runFakeCutover(
     {
       WRAPPER: f.file(wrapper),
       MARKER: marker,
+      WITNESS_DIRECTORY: witnessDirectory ?? "",
       BAD_OUTPUT: badOutput,
       HASH: createHash("sha256")
         .update(readFileSync(f.file("candidate.tgz")))
@@ -2001,4 +2007,239 @@ it("rejects a cutover receipt symlink even when the target is a valid receipt", 
   expect(f.run("cd reuse && mv captured.json copy && ln -s copy captured.json", {}).status).toBe(0);
   expect(run().status).not.toBe(0);
   expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
+});
+
+const witnessRun = "00000000-0000-4000-8000-000000000001";
+const witnessCapture = {
+  method: "voicewake.get",
+  runId: witnessRun,
+  seed: "cutover-seed-" + witnessRun,
+};
+
+function witnessProjection(dir: string) {
+  const { f, result } = runFakeCutover("assertions\n", "", { witnessDirectory: dir });
+  expect(result.status).toBe(37);
+  const text = f.read("evidence/public/failure.json");
+  expect(text).not.toContain("private-fixture-canary");
+  return JSON.parse(text).observations.witnessAttempts;
+}
+
+it.each([
+  "corrupt",
+  "oversize",
+  "link",
+  "extra-field",
+  "wrong-run",
+  "wrong-pid",
+  "wrong-source",
+  "wrong-type",
+] as const)("projects only validated per-attempt migration witness records: %s", (fault) => {
+  const f = fixture("witness-fields");
+  const hook = { runId: witnessRun, pid: 17 };
+  const location = { pid: 17, source: "observe", line: 120, column: 5 };
+  f.file("raw/during-capture-rpc.json", JSON.stringify(witnessCapture));
+  f.file("raw/witness-hook-1.json", JSON.stringify({ ...hook, pid: 11 }));
+  const dir = f.file("raw");
+  const h = (value: unknown) => f.file("raw/witness-hook-2.json", JSON.stringify(value));
+  const o = (value: unknown) => f.file("raw/witness-fault-2.json", JSON.stringify(value));
+  h(hook);
+  o(location);
+  switch (fault) {
+    case "corrupt":
+      f.file("raw/witness-hook-2.json", "private-fixture-canary");
+      break;
+    case "oversize":
+      f.file("raw/witness-hook-2.json", JSON.stringify(hook) + " ".repeat(1024));
+      break;
+    case "link": {
+      const file = f.file("raw/witness-hook-2.json");
+      rmSync(file);
+      symlinkSync(f.file("elsewhere", JSON.stringify(hook)), file);
+      break;
+    }
+    case "extra-field":
+      h({ ...hook, private: "private-fixture-canary" });
+      break;
+    case "wrong-run":
+      h({ ...hook, runId: "00000000-0000-4000-8000-000000000002" });
+      break;
+    case "wrong-pid":
+      o({ ...location, pid: 11 });
+      break;
+    case "wrong-source":
+      o({ ...location, source: "private-fixture-canary/observe.mjs" });
+      break;
+    case "wrong-type":
+      o({ ...location, line: true });
+      break;
+  }
+  const expected = [{ attempt: 1, hookEntered: true }];
+  if (fault === "wrong-pid" || fault === "wrong-source" || fault === "wrong-type") {
+    expected.push({ attempt: 2, hookEntered: true });
+  }
+  expect(witnessProjection(dir)).toEqual(expected);
+});
+
+it("records per-attempt migration witness entry and the observer's own failure without changing either exit", () => {
+  const f = fixture("witness-entry");
+  const kit = path.resolve("scripts/e2e/lib/upgrade-survivor/postgres-cutover");
+  const files = [
+    "package.json",
+    "src/state/openclaw-schema-versions.ts",
+    "scripts/lib/sqlite-schema-inputs.mts",
+    "src/infra/database-engine/state-port-descriptor.ts",
+    "src/state/openclaw-state-db-engine.ts",
+    "src/gateway/server-start.ts",
+  ];
+  for (const file of files) {
+    f.file("tree/" + file, readFileSync(file, "utf8"));
+  }
+  f.file(
+    "project.mjs",
+    [
+      'import fs from "node:fs"; import {projectSource} from "./projected/release-fixture.mjs";',
+      'const pkg=JSON.parse(fs.readFileSync("tree/package.json"));',
+      'projectSource("tree",pkg,{...pkg, schema:pkg.openclaw.schemaVersions.state,agentSchema:pkg.openclaw.schemaVersions.agent});',
+    ].join("\n"),
+  );
+  expect(
+    f.run('python3 -B "$KIT/render.py" "$REPO" projected && node project.mjs', {
+      KIT: kit,
+      REPO: path.resolve("."),
+    }).status,
+  ).toBe(0);
+  const server = f.read("tree/src/gateway/server-start.ts");
+  const hook = server.slice(
+    server.indexOf("    if (process.env.OPENCLAW_LAUNCHER_IPC"),
+    server.indexOf("    const transport = await createGatewayHttpTransport("),
+  );
+  const mount = (source: string) =>
+    source
+      .replaceAll("/home/appuser/.openclaw", f.file("state"))
+      .replaceAll("/tmp/cutover-evidence", f.file("raw"))
+      .replaceAll("/.dockerenv", f.file("container", ""))
+      .replaceAll("/proof/observe.mjs", f.file("observe.mjs"));
+  f.file("hook.mts", mount(hook));
+  const observer = mount(readFileSync(path.join(kit, "observe.mjs"), "utf8"));
+  f.file("observe.mjs", observer);
+  const raw = f.file("raw");
+  const state = f.file("state");
+  f.file("raw/during-capture-rpc.json", JSON.stringify(witnessCapture));
+  const root = "state/git-install/releases/next/openclaw";
+  const live = f.file("state/state/openclaw.sqlite"),
+    image = live + ".pre-next";
+  f.file("state/git-install/openclaw-launcher.mjs", "launcher");
+  f.file(
+    root + "/dist/build-info.json",
+    JSON.stringify({ buildId: "next", commit: "a".repeat(40) }),
+  );
+  symlinkSync(f.file(root), f.file("state/git-install/openclaw"), "dir");
+  f.file(
+    "state/git-install/releases/next/.restore",
+    JSON.stringify({
+      v: 1,
+      runId: witnessRun,
+      files: [
+        { live, preimage: image },
+        ...["-wal", "-shm", "-journal", ".seal"].map((suffix) => ({
+          live: live + suffix,
+          preimage: null,
+        })),
+      ],
+    }),
+  );
+  mkdirSync(path.dirname(live), { recursive: true });
+  f.file(
+    "anchors.mjs",
+    'import {DatabaseSync} from "node:sqlite"; for(const [file,schema] of [[process.argv[2],"active"],[process.argv[3],"prepared"]]){const db=new DatabaseSync(file);db.exec("CREATE TABLE openclaw_engine_anchor(store_id,engine,schema)"); db.prepare("INSERT INTO openclaw_engine_anchor VALUES(?,?,?)").run("store","postgres",schema);db.close();}',
+  );
+  expect(f.run('node anchors.mjs "$LIVE" "$IMAGE"', { LIVE: live, IMAGE: image }).status).toBe(0);
+  f.file(
+    root + "/node_modules/pg/index.js",
+    [
+      "exports.escapeIdentifier=s=>s; exports.Client=class{ async connect(){} async end(){} async query(sql){",
+      'const version=sql.includes("prepared.")?42:43;',
+      'if(sql.includes("pg_namespace"))return {rows:[{nspname:"active"},{nspname:"prepared"}]};',
+      'if(sql.includes("openclaw_schema_meta"))return {rows:[{version,store:"state",store_id:"store"}]};',
+      'if(sql.includes("schema_meta"))return {rows:[{schema_version:version}]};',
+      'if(sql.includes("config_machine_state"))return {rows:[{state_key:"voicewake.triggers",value_json:"[\\"seed\\"]"},{state_key:"state.schema.contentVersion",value_json:String(version)},...(version===43?[{state_key:"proof.cutover.migrated",value_json:"true"}]:[])]};',
+      'if(sql.includes("update_runs"))return {rows:[{run_id:"' +
+        witnessRun +
+        '",prepared:true}]};return {rows:[]};}};',
+    ].join("\n"),
+  );
+  const arm = {
+    runId: witnessRun,
+    next: { buildId: "next", version: "next", commit: "a".repeat(40), schema: 43 },
+    previous: { schema: 42 },
+    artifacts: raw,
+    sourceSchema: "active",
+    storeId: "store",
+    mode: "reuse",
+    marker: "seed",
+    preparedSchema: "prepared",
+    preparedSha: createHash("sha256").update(readFileSync(image)).digest("hex"),
+    floor: 42,
+    logicalMinReader: null,
+    migratedLogicalMinReader: null,
+    hasLogicalMinReader: false,
+    oldPid: 1,
+  };
+  f.file("state/cutover-arm.json", JSON.stringify(arm));
+  const invoke = (attempt: number, version: string) => {
+    f.file(
+      "state/git-install/releases/.trial",
+      JSON.stringify({
+        phase: "trial",
+        runId: witnessRun,
+        buildId: "next",
+        target: "releases/next/openclaw",
+        version,
+        attempts: attempt,
+      }),
+    );
+    return f.run("node hook.mts > hook.out 2> hook.err", {
+      OPENCLAW_LAUNCHER_IPC: "1",
+      OPENCLAW_STATE_DIR: state,
+    });
+  };
+  expect(witnessProjection(raw)).toBeUndefined();
+  const success = invoke(1, "next");
+  expect(
+    success.status,
+    f
+      .read("hook.err")
+      .match(/(?:observe\.mjs|hook\.mjs|pg\/index\.js):[0-9]+/gu)
+      ?.slice(0, 5)
+      .join(","),
+  ).toBe(73);
+  const tag = "fixture: verified committed PostgreSQL migration before listen";
+  expect(f.read("hook.err")).toContain(tag);
+  const migrations = () => readdirSync(raw).filter((name) => /^migration-\d+\.json$/u.test(name));
+  expect(migrations()).toHaveLength(1);
+  expect(JSON.parse(f.read("raw/" + migrations()[0])).attempt).toBe(1);
+  expect(invoke(2, "private-fixture-canary").status).toBe(1);
+  expect(f.read("hook.err")).not.toContain(tag);
+  expect(migrations()).toHaveLength(1);
+  const line =
+    observer
+      .split("\n")
+      .findIndex((l) => l.includes("assert.equal(trial.version, arm.next.version)")) + 1;
+  expect(witnessProjection(raw)).toEqual([
+    { attempt: 1, hookEntered: true },
+    {
+      attempt: 2,
+      hookEntered: true,
+      failureLocation: { source: "observe", line, column: expect.any(Number) },
+    },
+  ]);
+  for (const file of ["witness-fault-2.json", "witness-hook-1.json"]) {
+    rmSync(f.file("raw/" + file), { force: true });
+    mkdirSync(f.file("raw/" + file));
+  }
+  rmSync(f.file("raw/witness-hook-2.json"), { force: true });
+  expect(invoke(2, "private-fixture-canary").status).toBe(1);
+  expect(f.read("hook.err")).not.toContain(tag);
+  expect(invoke(1, "next").status).toBe(73);
+  expect(f.read("hook.err")).toContain(tag);
 });
