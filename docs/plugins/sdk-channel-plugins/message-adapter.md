@@ -147,11 +147,17 @@ a plugin can use `messageId` for the destination and read the root with
 `readStringOrNumberParam(args, "message_id")`. Declare the other spelling as a
 resource alias instead to keep it out of the preview.
 
-When both remaining spellings identify messages,
-OpenClaw compares them as the SDK's `readStringOrNumberParam`
-does. It trims strings and converts finite numbers to strings for comparison.
-For example, `7` matches `" 7 "` but conflicts with `"007"`. Conflicts stop
-preview and delivery. Only the thread anchor appears
+A native hook can keep a quote in `messageId` and a different root in
+`message_id`, or reverse the fields. Declare only the quote in `aliases`
+and set `deliveryTargetAliases: []` if neither field is a destination.
+Read each value by its exact key. If a field is optional, check that it
+exists first because a missing `messageId` can fall back to `message_id`.
+
+Two spellings of the same role must agree. The same rule applies to aliases
+without an explicit list or resolver. OpenClaw compares IDs using the SDK's
+`readStringOrNumberParam`, which trims strings and converts finite numbers
+to strings. For example, `7` matches `" 7 "` but conflicts with `"007"`.
+Conflicts stop preview and delivery. Only the thread anchor appears
 as `rootMessageId` in a reply preview. The preview runs automatic
 thread selection without calling the action handler.
 

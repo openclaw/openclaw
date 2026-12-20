@@ -60,21 +60,25 @@ export function resolveCliThreadAction(
     }
     // Dispatch checks destinations against the target. Keep them out of
     // the ID comparison, even when the other spelling carries the root.
-    const fields = messageIdKeys.filter(
-      (key) => Object.hasOwn(options, key) && !deliveryAliases.includes(key),
-    );
-    const [field, other] = fields;
-    // Each key is present, so the SDK reads that exact spelling. Compare
-    // its canonical ID without changing the plugin's original values.
-    const id = field && readStringOrNumberParam(options, field);
-    if (other && (!id || id !== readStringOrNumberParam(options, other))) {
+    const ids = messageIdKeys
+      .filter((key) => Object.hasOwn(options, key) && !deliveryAliases.includes(key))
+      .map((key) => ({
+        id: readStringOrNumberParam(options, key),
+        aliased: aliases?.aliases.includes(key),
+      }));
+    // Only an explicit delivery list distinguishes resource aliases from
+    // roots. Without it, different spellings must agree on one message.
+    const [first, second] = ids;
+    const distinctRoles = aliases?.deliveryTargetAliases && first?.aliased !== second?.aliased;
+    if (
+      first &&
+      second &&
+      (!first.id || !second.id || (!distinctRoles && first.id !== second.id))
+    ) {
       throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
     }
     const root =
-      typedRoot ??
-      (!operations?.reply && fields.some((key) => !aliases?.aliases.includes(key))
-        ? id
-        : undefined);
+      typedRoot ?? (!operations?.reply ? ids.find((field) => !field.aliased)?.id : undefined);
     // Only this resolver can supply the preview anchor. A hook can copy
     // its input, but cannot turn a resource alias into a routing decision.
     if (args.dryRun === true && root) {

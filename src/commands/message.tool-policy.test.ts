@@ -93,7 +93,8 @@ function registerPreviewChannel(
     outbound: { deliveryMode: "direct", sendText: dispatch },
     actions: {
       describeMessageTool: () => ({ actions: ["send", "thread-reply", "reply"] }),
-      ...adapter,
+      messageActionTargetAliases: adapter.messageActionTargetAliases,
+      resolveCliActionRequest: adapter.resolveCliActionRequest,
       handleAction: dispatch,
     },
     messaging: { targetResolver: { looksLikeId: () => true, hint: "channel ID" } },
@@ -245,22 +246,22 @@ it.each(["messageId", "message_id"] as const)(
   "rejects conflicting native thread IDs when %s names the quote",
   (quote) => {
     const root = quote === "messageId" ? "message_id" : "messageId";
-    for (const [value, rootId, unspecified] of [
-      ["005", "007", true],
-      ["005", "007"],
-      [" ", "007"],
-      [5, "007"],
-      [7, "007"],
-      [7.5, "7"],
-      [Number.POSITIVE_INFINITY, "Infinity"],
+    for (const [value, rootId, spec] of [
+      ["005", "007", "unspecified"],
+      ["005", "007", "both"],
+      [" ", "007", "resource"],
+      [5, "007", "unspecified"],
+      [7, "007", "both"],
+      [7.5, "7", "both"],
+      [Number.POSITIVE_INFINITY, "Infinity", "resource"],
     ] as const) {
       const plugin = {
         actions: {
           describeMessageTool: () => ({ actions: [] }),
           messageActionTargetAliases: {
             "thread-reply": {
-              aliases: [quote],
-              deliveryTargetAliases: unspecified ? undefined : [],
+              aliases: spec === "both" ? [quote, root] : [quote],
+              deliveryTargetAliases: spec === "unspecified" ? undefined : [],
             },
           },
           resolveCliActionRequest: () => ({
@@ -279,6 +280,14 @@ it.each(["messageId", "message_id"] as const)(
 );
 
 it.each([
+  ["distinct roles", "messageId", "005", " 007 ", true],
+  ["distinct roles", "message_id", " 007 ", "005", true],
+  ["distinct roles", "messageId", 5, "007", true],
+  ["distinct roles", "message_id", "007", 5, true],
+  ["distinct roles", "messageId", 7, "007", true],
+  ["distinct roles", "message_id", "007", 7, true],
+  ["distinct roles", "messageId", 7.5, "7", true],
+  ["distinct roles", "message_id", "7", 7.5, true],
   ["numeric IDs", "neither", 7, " 7 ", true],
   ["numeric IDs", "message_id", " 7 ", 7, true],
   ["numeric IDs", "messageId", 7, "7", true],
@@ -300,7 +309,6 @@ it.each([
   "checks the SDK root with %s and %s declared as a resource (%s, %s)",
   async (_case, resource, camel, snake, expectRoot) => {
     pinConfig({ profile: "full" });
-    const dispatch = registerPreviewChannel();
     const aliases = resource === "both" ? ["messageId", "message_id"] : [resource];
     const plugin = {
       actions: {
@@ -317,6 +325,7 @@ it.each([
         }),
       },
     };
+    const dispatch = registerPreviewChannel(plugin.actions);
     const invoke = async (dryRun: boolean) => {
       const { action, args } = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun });
       expect(Object.hasOwn(args, "messageId")).toBe(camel != null);
@@ -332,15 +341,21 @@ it.each([
     const { threadPreview } = await invoke(true);
     const id = camel ?? snake;
     const expectedId = id == null ? undefined : String(id).trim();
+    const root = resource === "messageId" ? snake : resource === "message_id" ? camel : id;
     expect(threadPreview).toStrictEqual({
       target: opts.target,
-      ...(expectRoot ? { rootMessageId: expectedId } : {}),
+      ...(expectRoot ? { rootMessageId: String(root).trim() } : {}),
     });
     expect(dispatch).not.toHaveBeenCalled();
     dispatch.mockImplementationOnce(async ({ params }) => {
       expect(params.messageId).toBe(camel ?? undefined);
       expect(params.message_id).toBe(snake ?? undefined);
       expect(readStringOrNumberParam(params, "messageId")).toBe(expectedId);
+      if (_case === "distinct roles") {
+        const key = resource === "messageId" ? "message_id" : "messageId";
+        expect(readStringOrNumberParam(params, key)).toBe(threadPreview.rootMessageId);
+        expect(readStringOrNumberParam(params, resource)).toBe(String(params[resource]).trim());
+      }
       if (typeof id !== "number") {
         expect(readToolStringParam(params, "messageId")).toBe(expectedId);
       }
