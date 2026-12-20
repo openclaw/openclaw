@@ -86,7 +86,7 @@ export function captureChatComposerDraftSnapshot(
     expectedDraftRevision,
     draftRevision,
     attachments,
-    ...(durable ? { durable } : {}),
+    durable,
   };
 }
 

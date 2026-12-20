@@ -215,12 +215,14 @@ export class DurableChatComposerPersistence {
       return false;
     }
     const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
-    if (payloadUnavailable) {
+    if (
+      payloadUnavailable ||
+      result.status === "storage-failed" ||
+      result.status === "payload-too-large"
+    ) {
       this.reportSaveError(snapshot.scope);
     }
-    if (result.status === "storage-failed" || result.status === "payload-too-large") {
-      this.reportSaveError(snapshot.scope);
-    } else if (result.status === "conflict") {
+    if (result.status === "conflict") {
       this.resetRestoreScope();
       this.onConflict();
     }
@@ -300,7 +302,6 @@ export class DurableChatComposerPersistence {
       const draft = result.status === "found" ? result.draft : undefined;
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
       const sameAttachments =
-        draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
       const newerTab = revision !== undefined && revision < baseline.latestRevision;
@@ -342,7 +343,7 @@ export class DurableChatComposerPersistence {
               draft,
               local,
               newerTab,
-              sameAttachments: Boolean(sameAttachments),
+              sameAttachments,
               activeSelection,
               originalSelection,
             }));
@@ -370,9 +371,9 @@ export class DurableChatComposerPersistence {
             ? attachmentVersion
             : chatAttachmentPayloadSignature(attachments),
         text: draft ? draft.text : "",
-        ...(draft?.mentions ? { mentions: draft.mentions } : {}),
-        ...(goalMode ? { goalMode } : {}),
-        ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
+        mentions: draft?.mentions,
+        goalMode,
+        replyTarget: draft?.replyTarget,
         attachments,
       });
     })()
