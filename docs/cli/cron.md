@@ -224,13 +224,17 @@ They cannot be set and cleared in the same command.
 
 Changing the failure-alert recipient with `--failure-alert-to` clears the previous recipient's topic. To select a topic in the new chat, pass `--failure-alert-thread-id` in the same edit. The same applies to `cron.update` edits of `delivery.failureDestination.to` with `threadId`.
 
+When a failure alert inherits the announcement chat, moving to another chat with `--to` or `--clear-to` replaces the failure topic with the new announcement topic, even while announcements are off. Changing the announcement topic in the same chat keeps the separate failure topic. Naming a chat for the first time also resets the inherited failure topic, so pass `--failure-alert-thread-id` in the same edit to keep a separate one.
+
+An explicitly selected failure topic requests a direct alert. After a move, the alert goes directly to the new chat even if the recipient encodes the topic or has no topic. A conversation-owned job without an explicit failure destination still requests repair first.
+
 Failure notifications resolve in this order:
 
 1. Route fields in the job's `failureAlert` object.
 2. `delivery.failureDestination` on the job, layered over the global destination fields on `cron.failureAlert` (`mode`, `channel`, `to`, `accountId`). `openclaw doctor --fix` merges a legacy `cron.failureDestination` block into them.
 3. The job's primary announce target (when neither of the above resolves to a concrete destination).
 
-Jobs with one of those routes send a failure notice from the first failure, with a 1-hour cooldown; the same unresolved failure repeats at most daily. Owned jobs send it to their owner conversation's agent, which fixes the problem or tells you. A per-job or global `failureAlert` object turns on and tunes the policy even without a route. `failureAlert: false` disables execution and required-delivery failure alerts for the job. Global `enabled: false` disables inheritance unless the job has its own `failureAlert`. `delivery.bestEffort: true` suppresses inherited/default execution alerts, but not an explicit per-job policy. Terminal one-shot failures bypass `after`. Operator cancellations and runs ended by a Gateway restart stay quiet. A failed run never disables a job.
+Jobs with one of those routes send a failure notice from the first failure, with a 1-hour cooldown; the same unresolved failure repeats at most daily. Owned jobs send it to their owner conversation's agent, which fixes the problem or tells you. A per-job or global `failureAlert` object turns on and tunes the policy even without a route. `failureAlert: false` disables execution and required-delivery failure alerts for the job. Global `enabled: false` disables inheritance unless the job has its own `failureAlert`. `delivery.bestEffort: true` suppresses inherited/default execution alerts, but not an explicit per-job policy. Terminal one-shot failures bypass `after`. Operator cancellations and runs ended by a Gateway restart stay quiet. For failures that stop an automation, see [Disabled automations](/automation/cron-jobs/delivery#retired-models-and-disabled-jobs).
 
 Repeated failures with the same cause count as one incident, across Gateway restarts. A changed cause or destination can notify after the cooldown. A successful run clears the incident silently; skipped runs and unknown delivery outcomes do not.
 
