@@ -58,13 +58,17 @@ function readQaSendText(params: Record<string, unknown>) {
   );
 }
 
+export function normalizeQaActionTarget(target: string) {
+  return buildQaTarget(parseQaTarget(target, { defaultChatType: "channel" }));
+}
+
 function readQaSendTarget(
   params: Record<string, unknown>,
   defaultTo: "direct" | "channel" = "direct",
 ) {
   const target = readStringParam(params, "target");
   if (target) {
-    return buildQaTarget(parseQaTarget(target, { defaultChatType: "channel" }));
+    return normalizeQaActionTarget(target);
   }
   const explicitTo = readStringParam(params, "to");
   if (explicitTo) {
@@ -72,7 +76,7 @@ function readQaSendTarget(
   }
   const channelId = readStringParam(params, "channelId");
   if (channelId) {
-    return buildQaTarget(parseQaTarget(channelId, { defaultChatType: "channel" }));
+    return normalizeQaActionTarget(channelId);
   }
   return undefined;
 }

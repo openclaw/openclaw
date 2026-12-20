@@ -21,7 +21,11 @@ import {
   parseQaTarget,
   resolveQaTargetThread,
 } from "./bus-client.js";
-import { qaChannelMessageActions, resolveQaThreadReplyTarget } from "./channel-actions.js";
+import {
+  normalizeQaActionTarget,
+  qaChannelMessageActions,
+  resolveQaThreadReplyTarget,
+} from "./channel-actions.js";
 import { createQaChannelPluginBase, QA_CHANNEL_ID, qaChannelRuntimeMeta } from "./channel-base.js";
 import { startQaGatewayAccount } from "./gateway.js";
 import {
@@ -260,14 +264,14 @@ export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createCh
         create: "thread-create",
         reply: { action: "thread-reply", resolveTarget: resolveQaThreadReplyTarget },
       },
-      resolveCurrentChannelId: ({ action, to, threadId }) => {
+      normalizeActionTarget: normalizeQaActionTarget,
+      resolveCurrentChannelId: ({ to, threadId }) => {
         if (threadId == null) {
           return undefined;
         }
         const { target, threadId: id } = resolveQaTargetThread({
           target: to,
           threadId,
-          defaultChatType: action === "thread-reply" ? "channel" : "direct",
         });
         if (target.chatType !== "channel" || !id) {
           return undefined;

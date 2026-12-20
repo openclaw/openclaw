@@ -252,39 +252,39 @@ describe("qa-channel thread delivery contracts", () => {
     }
   });
 
-  it("binds split QA channel addresses with embedded separators", () => {
-    const project = qaChannelPlugin.threading?.resolveCurrentChannelId;
-    for (const action of ["thread-reply", "send"] as const) {
-      const address = "thread:/v1/channel/a%2Fb/c%2Fd";
-      expect(project?.({ action, to: "channel:a/b", threadId: "c/d" })).toBe(address);
-      expect(
-        qaChannelPlugin.conversationBindings?.resolveConversationRef?.({ conversationId: address }),
-      ).toEqual({
-        conversationId: address,
-        parentConversationId: "channel:a/b",
-      });
-      expect(project?.({ action, to: "channel:a%2Fb", threadId: "one" })).toBe("thread:a%2Fb/one");
+  it("qualifies bare action rooms before routing without recasting direct sends", () => {
+    const threading = qaChannelPlugin.threading!;
+    const project = threading.resolveCurrentChannelId!;
+    const qualify = threading.normalizeActionTarget!;
+    for (const room of ["room", "channel:room", "thread:room/one"]) {
+      expect(project({ to: qualify(room), threadId: "one" })).toBe("thread:room/one");
     }
-  });
-
-  it("projects split QA replies without recasting direct sends", () => {
-    const project = qaChannelPlugin.threading?.resolveCurrentChannelId;
-    const args = { to: "room", threadId: "one" };
-    for (const to of ["room", "channel:room", "thread:room/one"]) {
-      expect(project?.({ ...args, action: "thread-reply", to })).toBe("thread:room/one");
-    }
-    expect(project?.({ ...args, action: "send", to: "channel:room" })).toBe("thread:room/one");
-    expect(project?.({ ...args, action: "send" })).toBeUndefined();
-    expect(project?.(args)).toBeUndefined();
+    expect(qualify("room")).toBe("channel:room");
+    expect(qualify("dm:room")).toBe("dm:room");
+    expect(qualify("group:room")).toBe("group:room");
     for (const address of [
+      { to: "room", threadId: "one" },
       { to: "channel:room", threadId: null },
       { to: "channel:room", threadId: " " },
       { to: "dm:room", threadId: "one" },
       { to: "group:room", threadId: "one" },
     ]) {
-      expect(project?.({ ...address, action: "thread-reply" })).toBeUndefined();
+      expect(project(address)).toBeUndefined();
     }
-    expect(() => project?.({ ...args, to: "thread:room/two" })).toThrow("conflicts");
+    expect(() => project({ to: "thread:room/two", threadId: "one" })).toThrow("conflicts");
+  });
+
+  it("binds split QA channel addresses with embedded separators", () => {
+    const project = qaChannelPlugin.threading?.resolveCurrentChannelId;
+    const address = "thread:/v1/channel/a%2Fb/c%2Fd";
+    expect(project?.({ to: "channel:a/b", threadId: "c/d" })).toBe(address);
+    expect(
+      qaChannelPlugin.conversationBindings?.resolveConversationRef?.({ conversationId: address }),
+    ).toEqual({
+      conversationId: address,
+      parentConversationId: "channel:a/b",
+    });
+    expect(project?.({ to: "channel:a%2Fb", threadId: "one" })).toBe("thread:a%2Fb/one");
   });
 
   it("keeps a bare send destination direct and validates embedded thread IDs", () => {

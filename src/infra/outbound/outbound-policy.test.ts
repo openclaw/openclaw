@@ -109,25 +109,6 @@ describe("outbound policy helpers", () => {
     });
   });
 
-  it("provides the delivery action when checking a split thread address", () => {
-    const cfg = { tools: { message: { crossContext: { allowWithinProvider: false } } } };
-    const plugin: Pick<ChannelPlugin, "threading"> = {
-      threading: {
-        resolveCurrentChannelId: ({ to, threadId, action }) =>
-          action === "thread-reply" ? `${to}/${threadId}` : undefined,
-      },
-    };
-    const context = {
-      cfg,
-      plugin,
-      channel: "threadchat",
-      args: { to: "peer", threadId: "one" },
-      toolContext: { currentChannelId: "peer", currentChannelProvider: "threadchat" },
-    };
-    expectCrossContextPolicyResult("allow", { ...context, action: "send" });
-    expectCrossContextPolicyResult(/target="peer\/one"/, { ...context, action: "thread-reply" });
-  });
-
   it("enforces the agent's cross-context policy", () => {
     expectCrossContextPolicyResult(/target="C999" while bound to "C123"/, {
       cfg: {

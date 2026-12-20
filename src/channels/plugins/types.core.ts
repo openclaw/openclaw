@@ -317,8 +317,8 @@ export type ChannelThreadingAdapter = {
     toolContext?: ChannelThreadingToolContext;
     replyToId?: string | null;
   }) => string | undefined;
+  normalizeActionTarget?: (target: string) => string;
   resolveCurrentChannelId?: (params: {
-    action?: ChannelMessageActionName;
     to: string;
     threadId?: string | number | null;
   }) => string | undefined;

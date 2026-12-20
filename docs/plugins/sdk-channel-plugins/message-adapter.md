@@ -156,10 +156,11 @@ policy and delivery, including scheduled posts. The directory lookup uses
 the original account. Posting limits apply to the selected sender and topic.
 Set `topLevel: true` or `threadId: null` to suppress inheritance.
 
-Use the optional `action` in `threading.resolveCurrentChannelId` when a
-bare identifier means different things for different actions. For example,
-a reply can name a channel where a send names a direct conversation.
-If no action is available, use the channel's ordinary address rules.
+Use `threading.normalizeActionTarget` when a bare message action target
+has a different meaning from a raw outbound address. OpenClaw passes the
+selected target, including an inherited address, before directory lookup
+and account selection. Return a complete address. A forwarded call
+can receive that address again, so leave qualified targets unchanged.
 
 Creation uses the parent returned by
 `conversationBindings.resolveConversationRef`. An explicit account
