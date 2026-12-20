@@ -296,7 +296,7 @@ async function withLastChats(
     fixture.state.deps.resolveOriginDeliveryContext = (route) =>
       resolveGatewayCronOriginDeliveryContext(route, resolveCronTarget);
     for (const [sessionKey, route] of Object.entries(routes)) {
-      const agentId = sessionKey.split(":")[1];
+      const agentId = expectDefined(sessionKey.split(":")[1], "session agent");
       fixture.cfg.agents = {
         ...fixture.cfg.agents,
         entries: { ...fixture.cfg.agents?.entries, [agentId]: {} },
