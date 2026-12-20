@@ -284,7 +284,9 @@ export function resolveFailureAlert(
         normalizeOptionalStringifiedId(threadId) ===
           normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId)));
   const inheritsPrimaryTarget =
-    primaryRouteMatches && ((configuredMode === "webhook" && !webhookTo) || !hasAlertRouteSelector);
+    primaryRouteMatches &&
+    ((route === primaryAnnounceRoute && configuredMode === "webhook" && !webhookTo) ||
+      !hasAlertRouteSelector);
 
   return {
     after: clampPositiveInt(jobConfig?.after ?? globalConfig?.after, DEFAULT_FAILURE_ALERT_AFTER),

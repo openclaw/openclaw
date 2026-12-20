@@ -290,6 +290,22 @@ it("does not inherit the primary account for another channel", () => {
   ).toMatchObject({ channel: "slack", to: undefined, accountId: undefined });
 });
 
+it("keeps an explicit failure destination without the owner target when the global webhook has no URL", () => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { mode: "webhook", after: 1 } } } },
+      {
+        delivery: {
+          mode: "announce",
+          channel: "last",
+          target: "owner",
+          failureDestination: { channel: "last" },
+        },
+      },
+    ),
+  ).toMatchObject({ mode: "announce", channel: "last", target: undefined });
+});
+
 it("routes required delivery failure outside the failed topic", async () => {
   const { send, apply, drain } = routingFixture({
     delivery: { ...primaryDelivery, bestEffort: false, failureDestination },
