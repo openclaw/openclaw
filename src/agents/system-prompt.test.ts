@@ -212,7 +212,7 @@ describe("buildAgentSystemPrompt", () => {
       [
         "capabilities=true",
         "llms.txt",
-        "read the docs mirror first when a web tool exists",
+        "read the Docs URL first when a web tool exists",
         "inspect GitHub source",
       ],
     ],
@@ -223,7 +223,7 @@ describe("buildAgentSystemPrompt", () => {
         capabilityToolNames: ["web_fetch"],
         sandboxInfo: { enabled: true },
       },
-      ["Docs: https://docs.openclaw.ai", "read the docs mirror first when a web tool exists"],
+      ["Docs: https://docs.openclaw.ai", "read the Docs URL first when a web tool exists"],
       ["mark recalled behavior as unverified"],
     ],
     [
