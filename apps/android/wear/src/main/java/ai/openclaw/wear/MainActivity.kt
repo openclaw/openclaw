@@ -716,7 +716,7 @@ internal fun WearReplyCompletionEffect(
         expectedAssistantKey = expectedAssistantKey,
         latestAssistantMessage = ownedMessage,
       )
-    if (reply != null || terminal?.history != null) complete(reply)
+    if (reply != null || terminal?.history != null || (awaitingReplyRunId != null && terminal == null)) complete(reply)
   }
 }
 
