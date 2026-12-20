@@ -38,6 +38,8 @@ export const RELAY_TRANSCRIPT_ECHO_LOOKBACK_MS = 12_000;
 
 export const noFallbackRelayOutputFlush = () => {};
 
+export type RelayClearReason = RealtimeVoiceAudioClearReason | "session.continuity.reset";
+
 type TalkRealtimeRelayEventData =
   | { type: "ready" }
   | { type: "responseStarted"; turnId: string }
@@ -49,7 +51,7 @@ type TalkRealtimeRelayEventData =
       responseId?: string;
     }
   | { type: "audioDone"; itemId?: string; responseId?: string }
-  | { type: "clear"; reason?: RealtimeVoiceAudioClearReason }
+  | { type: "clear"; reason?: RelayClearReason }
   | { type: "mark"; markName: string }
   | {
       type: "transcript";

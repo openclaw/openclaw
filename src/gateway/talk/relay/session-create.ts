@@ -4,7 +4,6 @@ import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent
 import { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-  type RealtimeVoiceAudioClearReason,
   type RealtimeVoiceCloseReason,
 } from "../../../talk/provider-types.js";
 import { createRealtimeVoiceSessionHarness } from "../../../talk/realtime-session-harness.js";
@@ -47,6 +46,7 @@ import {
   ensureRelayTurn,
   relaySessions,
   type CreateTalkRealtimeRelaySessionParams,
+  type RelayClearReason,
   type RelaySession,
   TalkRealtimeRelayOutputOwnership,
   type TalkRealtimeRelaySessionResult,
@@ -132,13 +132,14 @@ export function createTalkRealtimeRelaySession(
     const relay = relayRef.current;
     return relay && relaySessions.get(relay.id) === relay ? relay : undefined;
   };
-  const clearPlayback = (reason?: RealtimeVoiceAudioClearReason) => {
+  const clearPlayback = (reason?: RelayClearReason) => {
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
+    const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
       turnId
-        ? { type: "output.audio.done", turnId, payload: { reason: reason ?? "clear" }, final: true }
+        ? { type: "output.audio.done", turnId, payload: { reason: audioReason }, final: true }
         : undefined,
     );
   };
@@ -325,7 +326,7 @@ export function createTalkRealtimeRelaySession(
         outputOwnership.resetContinuity();
         const activeTurnId = relay.harness.talk.activeTurnId;
         if (!activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
-          clearPlayback();
+          clearPlayback(activeTurnId ? undefined : event.type);
         }
         const talkEvent = resetTalkRealtimeRelayContinuity(relay, event.type);
         if (!getActiveRelay()) {
