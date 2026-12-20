@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import {
-  createTransportAwareStreamFnForModel,
+  createOpenClawTransportStreamFnForModel,
   resolveWrappedOutputReservation,
 } from "@openclaw/ai/transports";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1093,7 +1093,7 @@ describe("assistant failure fallback guards", () => {
           baseUrl: await listenLoopback(server),
         });
         const owner = providers.find((candidate) => candidate.id === provider);
-        const base = createTransportAwareStreamFnForModel(model);
+        const base = createOpenClawTransportStreamFnForModel(model);
         assert(base);
         const wrapContext = {
           provider,
