@@ -253,9 +253,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
       this[sessionManagerCaptureCustomMessageWrite]?.(),
     );
     if (!entry) {
-      throw new Error(
-        "Custom message write blocked by before_message_write; use appendCustomMessageEntryAsync to handle blocked writes",
-      );
+      return "";
     }
     this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
     return entry.id;

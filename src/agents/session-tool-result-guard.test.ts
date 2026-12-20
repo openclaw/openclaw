@@ -125,15 +125,17 @@ describe("installSessionToolResultGuard", () => {
               };
         },
       });
-      if (append === "appendCustomMessageEntry") {
-        expect(() => sm[append]("context", "blocked", false, { text: "private" })).toThrow(
-          "blocked by before_message_write",
-        );
-      } else {
-        expect(await sm[append]("context", "blocked", false, { text: "private" })).toBeUndefined();
-      }
+      const blockedResult = append === "appendCustomMessageEntry" ? "" : undefined;
+      expect(await sm[append]("context", "blocked", false, { text: "private" })).toBe(
+        blockedResult,
+      );
       expect(sm.getEntries()).toEqual([]);
-      await sm[append]("context", "private", false, { text: "private" });
+      expect(sm.getLeafId()).toBeNull();
+      const entryId = await sm[append]("context", "private", false, { text: "private" });
+      expect(entryId).toBeTruthy();
+      expect(sm.getEntries()[0]?.id).toBe(entryId);
+      expect(await sm[append]("context", "blocked", false)).toBe(blockedResult);
+      expect(sm.getLeafId()).toBe(entryId);
       expect(sm.buildSessionContext().messages).toEqual([
         expect.objectContaining({
           role: "custom",
