@@ -436,13 +436,18 @@ export function BrowserPanelChrome(
   async function closeTab(id: string) {
     await props.controller.closeTab(id);
   }
-  const loginSite = () => URL.parse(props.controller.view?.url ?? "")?.host ?? "";
   const loginHere = () =>
     Boolean(
       props.controller.login &&
       (props.controller.activeTargetId === props.controller.loginTab?.id ||
         props.controller.activeTargetId === props.controller.login.tab.targetId),
     );
+  const loginSite = () => {
+    const view = props.controller.view;
+    return loginHere() && view && view.targetId === props.controller.activeTargetId
+      ? URL.parse(view.url)?.host
+      : undefined;
+  };
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -548,7 +553,9 @@ export function BrowserPanelChrome(
         <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
           <div>
             <strong>
-              {loginSite() ? t("browser.signInTo", { site: loginSite() }) : t("browser.signIn")}
+              {loginSite()
+                ? t("browser.signInTo", { site: loginSite() ?? "" })
+                : t("browser.signIn")}
             </strong>
             {props.controller.controlling || props.controller.login?.releaseElsewhere ? (
               <span>

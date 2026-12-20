@@ -555,6 +555,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       if (route && browserRouteKey(operations.route) !== browserRouteKey(route)) {
+        if (panel.controlling && options?.focusBrowserTab === false) {
+          return;
+        }
         const controlledClient = panel.controlling ? operations.captureClient() : null;
         if (controlledClient) {
           void requestBrowserOperatorControl(controlledClient, "release").catch(() => {});
@@ -782,14 +785,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       if (login) {
         const listed = panel.tabs.find((tab) => tab.targetId === login.tab.targetId);
-        if (
-          panel.controlling &&
-          !listed &&
-          browserRouteKey(operations.route) !== browserRouteKey(login.tab)
-        ) {
-          panel.setState("login", login);
-          return;
-        }
         if (panel.mode !== "interact") {
           panel.exitCaptureModes();
         }
