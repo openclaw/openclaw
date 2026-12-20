@@ -236,11 +236,15 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   orphanRepair: ReturnType<typeof resolveOrphanRepairPlan>;
   setCurrentUserTimestampOverride: (override: CurrentUserTimestampOverride | undefined) => void;
 }> {
-  const { activeSession, attempt, isRawModelRun, sessionManager } = input;
+  const { activeSession, attempt, isRawModelRun, recordPrepWait, sessionManager } = input;
   const preserveExactPrompt = isRawModelRun || attempt.operation === "settled-tool-finalization";
+  const foreignStartedAt = Date.now();
   const reconcileForeign = preserveExactPrompt
     ? undefined
     : await prepareForeignPendingUserTurns(sessionManager, input.abortSignal);
+  if (!preserveExactPrompt) {
+    recordPrepWait?.("stream-setup.foreign-pending-user-turns", foreignStartedAt);
+  }
   if (isRawModelRun) {
     activeSession.agent.reset();
     input.setActiveSessionSystemPrompt("");
@@ -248,9 +252,14 @@ export async function prepareEmbeddedAttemptSessionBoundary(
 
   let repairedTarget: ReturnType<typeof sessionManager.getSessionTarget>;
   let foreignInputs: Awaited<ReturnType<NonNullable<typeof reconcileForeign>>>;
+  let appendHeldAt: number | undefined;
+  let orphanRepairStartedAt: number | undefined;
+  const appendRequestedAt = Date.now();
   const orphanRepair = preserveExactPrompt
     ? undefined
     : await withSessionManagerAppend(sessionManager, async () => {
+        appendHeldAt = Date.now();
+        recordPrepWait?.("stream-setup.session-append-lock-wait", appendRequestedAt);
         input.abortSignal?.throwIfAborted();
         const target = sessionManager.getSessionTarget();
         const reader = target && getOwnedSessionTranscriptReader(target);
@@ -259,10 +268,14 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           ? undefined
           : (attempt.userTurnTranscriptRecorder?.getPersistedMessage?.() ??
             input.preparedUserTurnMessage);
+        const reconcileStartedAt = Date.now();
         foreignInputs = await reconcileForeign?.(
           activeSession,
           currentUserTurnMessage?.idempotencyKey,
         );
+        if (reconcileForeign) {
+          recordPrepWait?.("stream-setup.foreign-pending-user-turns-reconcile", reconcileStartedAt);
+        }
         if (attempt.replayCurrentTranscript) {
           return undefined;
         }
@@ -277,12 +290,20 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         ) {
           return undefined;
         }
+        orphanRepairStartedAt = Date.now();
         await sessionManager.reloadPersistedTranscriptAsync(input.abortSignal);
         input.abortSignal?.throwIfAborted();
+        const reconcileAfterReloadStartedAt = Date.now();
         foreignInputs = await reconcileForeign?.(
           activeSession,
           currentUserTurnMessage?.idempotencyKey,
         );
+        if (reconcileForeign) {
+          recordPrepWait?.(
+            "stream-setup.foreign-pending-user-turns-reconcile-after-reload",
+            reconcileAfterReloadStartedAt,
+          );
+        }
         const candidate = resolveOrphanRepairPlan({
           sessionManager,
           prompt: attempt.prompt,
@@ -334,6 +355,9 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         }
         return candidate;
       });
+  if (appendHeldAt !== undefined) {
+    recordPrepWait?.("stream-setup.session-append-lock-hold", appendHeldAt);
+  }
   if (orphanRepair?.removeLeaf) {
     if (repairedTarget) {
       const { waitForSessionTranscriptProjection } =
@@ -352,6 +376,9 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     activeSession.agent.state.messages = orphanRepair.removeLeaf
       ? repairedMessages
       : repairedMessages.slice(0, -1);
+  }
+  if (orphanRepairStartedAt !== undefined) {
+    recordPrepWait?.("stream-setup.orphan-repair", orphanRepairStartedAt);
   }
 
   const boundaryTimezone = preserveExactPrompt

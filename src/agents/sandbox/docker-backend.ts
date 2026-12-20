@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
 import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
 import { createContainerEnvFile } from "../../infra/container-env-file.js";
@@ -486,6 +487,8 @@ export async function createPodmanSandboxBackend(
   );
 }
 
+const IDLE_STOP_TIMEOUT_MS = 30_000;
+
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
 ): SandboxBackendManager & {
@@ -521,25 +524,33 @@ function createContainerSandboxBackendManager(
       await validateSandboxContainerEngineTarget(engine, target);
       assertCurrent();
       const runtimeEngine = bindTarget(target);
-      const state = await containerState(runtimeEngine, entry.containerName, {
-        strict: true,
-        includePaused: true,
-      });
-      assertCurrent();
-      if (state.exists && (state.running || state.paused)) {
-        const signal = AbortSignal.timeout(30_000);
-        if (state.paused) {
-          await execContainer(runtimeEngine, ["unpause", state.id], {
-            assertCurrent,
-            prepareCurrent,
-            signal,
-          });
-        }
-        await execContainer(runtimeEngine, ["stop", "--time", "0", state.id], {
-          assertCurrent,
-          prepareCurrent,
+      let step: "inspect" | "unpause" | "stop" = "inspect";
+      let signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+      try {
+        const state = await containerState(runtimeEngine, entry.containerName, {
+          strict: true,
+          includePaused: true,
           signal,
         });
+        assertCurrent();
+        if (!state.exists || (!state.running && !state.paused)) {
+          return;
+        }
+
+        // A slow inspection must not spend the shared unpause and stop budget.
+        signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+        const options = { assertCurrent, prepareCurrent, signal };
+        if (state.paused) {
+          step = "unpause";
+          await execContainer(runtimeEngine, ["unpause", state.id], options);
+        }
+        step = "stop";
+        await execContainer(runtimeEngine, ["stop", "--time", "0", state.id], options);
+      } catch (error) {
+        if (signal.aborted && isAbortError(error)) {
+          throw createAbortError(`Idle sandbox ${step} timed out`, { cause: error });
+        }
+        throw error;
       }
     },
     async describeRuntime({ entry, config, agentId }) {

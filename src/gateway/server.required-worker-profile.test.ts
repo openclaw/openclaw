@@ -45,6 +45,7 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
 import { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
+import { createDispatchEnvironmentFixtures } from "./worker-environments/placement-dispatch-test-fixtures.js";
 import type { WorkerPlacementDispatchService } from "./worker-environments/placement-dispatch.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import {
@@ -62,9 +63,7 @@ function createRequiredWorkerSessionPreparation(
   > & {
     getConfig: () => OpenClawConfig;
     warn: (message: string) => void;
-    dispatch: Pick<WorkerPlacementDispatchService, "dispatch"> & {
-      waitForInitialPlacement?: unknown;
-    };
+    dispatch: Pick<WorkerPlacementDispatchService, "dispatch">;
   },
 ) {
   const dispatch = coordinateWorkerPlacementDispatch(
@@ -340,7 +339,7 @@ test.each(["channel", "incognito", "shared"] as const)(
       warn,
       environments: { get: () => undefined } as never,
       redispatchPlacement: vi.fn(),
-      dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch } as never,
     });
     try {
       let retainedAssertion: (() => void) | undefined;
@@ -415,6 +414,134 @@ test.each(["channel", "incognito", "shared"] as const)(
   },
 );
 
+test.each(["device", "Device"])(
+  "required preparation refuses a paired device (%s) for a sandbox-required session before setup",
+  async (provider) => {
+    const { storePath } = await createSessionStoreDir();
+    const config = await getGatewayConfigModule();
+    await config.writeConfigFile({
+      cloudWorkers: {
+        requiredProfile: "dedicated-native",
+        profiles: {
+          "dedicated-native": {
+            provider,
+            settings: { device: "node", inference: "gateway" },
+          },
+        },
+      },
+    });
+    const identity = {
+      agentId: "main",
+      sessionKey: "agent:main:required-sandbox",
+      sessionId: "required-sandbox",
+    };
+    await upsertSessionEntryCore(
+      { ...identity, storePath },
+      { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
+    );
+    const ensurePlacement = vi.fn(async () => ({ assertCurrent() {}, release() {} }));
+    const prepare = createRequiredPreparation({
+      getConfig: config.getRuntimeConfig,
+      dispatch: { ensurePlacement },
+    });
+    const task = vi.fn();
+    await expect(prepare(identity, task)).rejects.toThrow("Ask the Gateway operator");
+    expect(ensurePlacement).not.toHaveBeenCalled();
+    expect(task).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  { state: "active", providerId: "device", allowed: false },
+  { state: "reclaimed", providerId: "device", allowed: false },
+  { state: "active", providerId: "fake", allowed: true },
+] as const)(
+  "required preparation checks the recorded $state $providerId environment",
+  async ({ state, providerId, allowed }) => {
+    const { storePath } = await createSessionStoreDir();
+    const config = await getGatewayConfigModule();
+    await config.writeConfigFile({
+      cloudWorkers: {
+        requiredProfile: "required-worker",
+        profiles: { "required-worker": { provider: "fake" } },
+      },
+    });
+    const identity = {
+      agentId: "main",
+      sessionKey: "agent:main:recorded-sandbox",
+      sessionId: "recorded-sandbox",
+    };
+    await upsertSessionEntryCore(
+      { ...identity, storePath },
+      { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
+    );
+    const database = openOpenClawStateDatabase();
+    const placements = createWorkerSessionPlacementStore({ database });
+    const { attached } = createDispatchEnvironmentFixtures();
+    const environment = {
+      ...attached,
+      environmentId: "recorded-sandbox-environment",
+      state: "attached" as const,
+      ownerEpoch: 7,
+      attachedSessionIds: [identity.sessionId],
+      providerId,
+      profileId: "required-worker",
+      nodeDeviceId: providerId === "device" ? "original-node" : null,
+      sshEndpoint: providerId === "device" ? null : attached.sshEndpoint,
+      profileSnapshot: { settings: { device: "original-node", inference: "gateway" } },
+      bootstrapReceipt: { ...attached.bootstrapReceipt, bundleHash: "a".repeat(64) },
+    };
+    writePlacementEnvironmentFixture(database, environment);
+    const active = await advancePlacementFixtureToActive(
+      placements,
+      database,
+      { ...identity, executionMode: "remote-exec" },
+      { environmentId: environment.environmentId, seedEnvironment: false },
+    );
+    if (state === "reclaimed") {
+      const owner = {
+        sessionId: identity.sessionId,
+        environmentId: active.environmentId,
+        ownerEpoch: active.activeOwnerEpoch,
+      };
+      const draining = await placements.startDrain({
+        ...owner,
+        expectedGeneration: active.generation,
+      });
+      const reconciling = await placements.startReconcile({
+        ...owner,
+        expectedGeneration: draining.generation,
+      });
+      await placements.transition({
+        sessionId: identity.sessionId,
+        from: "reconciling",
+        to: "reclaimed",
+        expectedGeneration: reconciling.generation,
+      });
+    }
+    const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+    const redispatchPlacement = vi.fn();
+    const prepare = createRequiredWorkerSessionPreparation({
+      getConfig: config.getRuntimeConfig,
+      placements,
+      environments: { get: () => environment },
+      warn: vi.fn(),
+      redispatchPlacement,
+      dispatch: { dispatch },
+    });
+    const task = vi.fn(async () => "started");
+    const operation = prepare(identity, task);
+    if (allowed) {
+      await expect(operation).resolves.toBe("started");
+    } else {
+      await expect(operation).rejects.toThrow("This session requires a sandbox");
+    }
+    expect(task).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(redispatchPlacement).not.toHaveBeenCalled();
+  },
+);
+
 test("required preparation awaits rejection of a missing repository workspace before dispatch", async () => {
   const { storePath } = await createSessionStoreDir();
   const config = await getGatewayConfigModule();
@@ -442,7 +569,7 @@ test("required preparation awaits rejection of a missing repository workspace be
     environments: { get: () => undefined } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toThrow(
     "The session workspace owner is unavailable",
@@ -493,7 +620,7 @@ test.each(["unchanged", "caller", "runtime"] as const)(
       environments: { get: () => undefined } as never,
       warn: vi.fn(),
       redispatchPlacement: vi.fn(),
-      dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch } as never,
     });
     const uninstall = installSessionPlacementAdmissionProvider({
       withRequiredSession: prepare,
@@ -622,7 +749,7 @@ test("required worker-inference profiles are refused before dispatch", async () 
     environments: { get: () => undefined } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   const task = vi.fn();
   await expect(
@@ -656,7 +783,7 @@ test("required profiles on a native Windows target are refused before provisioni
     environments: { get: () => undefined, sandboxExecTargetError } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   const task = vi.fn();
   await expect(
@@ -699,7 +826,7 @@ test("required preparation asks for the Doctor fix on an unmigrated placement", 
     environments: { get: () => undefined } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   const task = vi.fn();
   await expect(prepare(identity, task)).rejects.toThrow("openclaw doctor --fix");
@@ -767,7 +894,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
       } as never,
       warn: vi.fn(),
       redispatchPlacement: vi.fn(),
-      dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch } as never,
     });
     try {
       if (record === "matching" || record === "unallocated") {
@@ -903,7 +1030,7 @@ test.each(["failed", "reclaimed"] as const)(
           consumesWorkerSlot: true,
         }),
       }),
-      dispatch: { dispatch: freshDispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch: freshDispatch } as never,
     });
     {
       await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toBe(

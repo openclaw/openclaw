@@ -57,7 +57,7 @@ export function isSubagentCompletionDeliveryAllowed(
   );
 }
 
-const MAX_DETACHED_CLEANUP_RETRIES = 3;
+export const MAX_DETACHED_CLEANUP_RETRIES = 3;
 
 type SubagentCleanupAttempt = {
   cleanupGeneration: number;

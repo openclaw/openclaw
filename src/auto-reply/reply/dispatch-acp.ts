@@ -659,6 +659,7 @@ export async function tryDispatchAcpReplyCore(
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
       toolsAllow: params.toolsAllow,
       inputProvenance: params.ctx.InputProvenance,
+      userTurnTranscriptRecorder: inputRecorder,
       requester: {
         channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
         accountId: effectiveDispatchAccountId,

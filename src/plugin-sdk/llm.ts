@@ -7,6 +7,7 @@ export {
 } from "../../packages/ai/src/providers/openai-reasoning-effort.js";
 export { resolveOpenAIReasoningEffortMap } from "../../packages/ai/src/transports/openai-reasoning-compat.js";
 export type {
+  AudioContent,
   ProviderContext,
   ProviderModel,
   ProviderStreamFunction,

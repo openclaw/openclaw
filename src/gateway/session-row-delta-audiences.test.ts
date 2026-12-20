@@ -385,6 +385,8 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
         adding.mockRestore();
         copying.mockRestore();
       }
+      const frames = peers.map((peer) => peer.send.mock.lastCall![0]);
+      expect(new Set(frames).size).toBe(new Set(frames.map(String)).size);
       const decodedPayloads: unknown[] = [];
       for (const [index, peer] of peers.entries()) {
         expect(peer.send).toHaveBeenCalledTimes(previousSends[index]! + 1);

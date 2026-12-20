@@ -272,6 +272,8 @@ final class HealthStore {
                     Self.logger.warning("health refresh failed: output not JSON")
                 }
             }
+        } catch is GatewayConnection.BrowserOnly {
+            if self.ownsRefresh(refresh) { self.output = Output(revision: refresh.revision) }
         } catch {
             guard self.ownsRefresh(refresh) else { return }
             if reason != .background { self.output.snapshot = nil }

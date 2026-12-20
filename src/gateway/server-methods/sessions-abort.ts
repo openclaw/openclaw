@@ -45,6 +45,7 @@ import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
 import { descendantAbortError } from "./chat-abort-descendants.js";
@@ -77,6 +78,19 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsAbortParams, "sessions.abort", respond)) {
       return;
     }
+    using timing =
+      context.logGateway &&
+      startSlowRequestDiagnostics<
+        | "preflight"
+        | "loadSession"
+        | "embeddedStop"
+        | "dormant"
+        | "lifecycle"
+        | "settlePersistence"
+        | "retireMcp"
+        | "stoppedYields"
+        | "response"
+      >(context.logGateway, "slow session abort", "sessions.abort", "preflight");
     context.logGateway.info(formatStopRequest("sessions.abort", client, params));
     const p = params;
     const cfg = context.getRuntimeConfig();
@@ -174,6 +188,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     }
     const targetAgentId = requestedGlobalAgent.agentId;
     const configuredTarget = isConfiguredSessionStoreAgentId(cfg, targetAgentId);
+    timing?.mark("loadSession");
     const existingTargets = configuredTarget
       ? []
       : await resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId);
@@ -317,6 +332,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       !activeRun &&
       (!requestedRunId || !getRpcSourceForGateway(requestedRunId, context.resolveGatewayContext))
     ) {
+      timing?.mark("embeddedStop");
       const { aborted, descendants } = await stopEmbeddedSessionRun({
         embeddedRun,
         cfg,
@@ -402,6 +418,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         : undefined;
     const stoppedYields = new Map<string, { sessionId: string; lifecycleRevision?: string }>();
     const settleAbortPersistence = async (runIds: readonly string[], stopSucceeded: boolean) => {
+      timing?.mark("settlePersistence");
       await Promise.all(
         runIds.flatMap((runId) => {
           const entry = preAbortRuns.get(runId);
@@ -418,12 +435,14 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         (p.clearQueued === true || canonicalKey === "global")
       ) {
         assertAbortCurrent();
+        timing?.mark("retireMcp");
         await retireSessionMcpRuntime({
           sessionId: persistedSessionId,
           reason: "session-stop",
         });
       }
       if (loadedSession && stoppedYields.size) {
+        timing?.mark("stoppedYields");
         const chat = chatRef({
           agentId: targetAgentId,
           storePath: loadedSession.storePath,
@@ -456,6 +475,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       runId: requestedRunId,
     });
     if (dormant) {
+      timing?.mark("dormant");
       const result = await abortDormantSubagentSession(
         {
           context,
@@ -489,6 +509,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       }
       return;
     }
+    timing?.mark("lifecycle");
     await handleChatAbortRequestWithLifecycle(
       bindGatewayRequestHandlerMutationAuthority(
         options,
@@ -577,6 +598,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       }
       return;
     }
+    timing?.mark("response");
     respond(true, sessionAbortResult(abortedRunIds[0] ?? null, aborted), undefined, responseMeta);
     if (aborted) {
       emitSessionsChanged(context, {

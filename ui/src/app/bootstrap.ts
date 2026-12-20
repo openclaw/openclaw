@@ -37,6 +37,7 @@ import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
   createInitialApplicationLocationResolver,
+  createPluginLanding,
   isResolvedDefaultLanding,
   navigateApplicationLink,
   normalizeInitialApplicationLocation,
@@ -114,12 +115,14 @@ export function bootstrapApplication(
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
+  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
     hasPendingGateway ? "" : (startup.pendingBootstrapToken ?? ""),
     {
       earlyGateway,
+      connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
@@ -144,7 +147,6 @@ export function bootstrapApplication(
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
     isDocumentGateway() ? getGatewayAuth() : {},
   );
-  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const bootRecord = initial.bootRecord;
@@ -165,7 +167,7 @@ export function bootstrapApplication(
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
   const deferInitialLocationUntilGateway = firstRunDefaultLanding && !parsedInitialSession;
   let resolveInitialFirstRunDecision: (() => void) | null = null;
-  const initialFirstRunDecision = deferInitialLocationUntilGateway
+  const initialFirstRunDecision = firstRunDefaultLanding
     ? new Promise<void>((resolve) => {
         resolveInitialFirstRunDecision = resolve;
       })
@@ -443,11 +445,25 @@ export function bootstrapApplication(
   const cancelPendingGatewayConnection = () => {
     pendingGatewayConnection = null;
   };
+  const pluginLanding =
+    firstRunDefaultLanding && !initial.startupLocationChanged
+      ? createPluginLanding({
+          startup: applicationLocation,
+          history,
+          basePath,
+          initialRoutingLocation,
+          setupDecision: initialFirstRunDecision,
+          resolveInitialLocation,
+          signal: startupLifecycle.signal,
+          replace: (route, location) => context.replace(route, location),
+        })
+      : undefined;
   const navigateWithMode = (
     routeId: RouteId,
     options: ApplicationNavigationOptions | undefined,
     requested: "push" | "replace",
   ) => {
+    pluginLanding?.cancel();
     const location = applicationRouteLocation(router, basePath, routeId, options);
     if (!routerStarted) {
       pendingRouterStartNavigation = { location, mode: requested };
@@ -462,7 +478,7 @@ export function bootstrapApplication(
   };
   const navigateAndWait = (routeId: RouteId, options?: ApplicationNavigationOptions) =>
     navigateWithMode(routeId, options, "push");
-  const plugins = new ControlUiPluginRuntime(() => context);
+  const plugins = new ControlUiPluginRuntime(() => context, pluginLanding?.offer);
   const guestWelcome = startsApplicationRouter
     ? createGuestWelcome({
         gateway,
@@ -616,6 +632,7 @@ export function bootstrapApplication(
           enabled: firstRunDefaultLanding,
           history,
           initialLocationReady: initialRoutingLocationReady,
+          onInitialDecision: () => resolveInitialFirstRunDecision?.(),
           ...(deferInitialLocationUntilGateway
             ? {
                 redirect: () =>
@@ -623,13 +640,12 @@ export function bootstrapApplication(
                     ...locationForRoute("model-providers", basePath),
                     search: "?firstRun=1",
                   }),
-                onInitialDecision: () => resolveInitialFirstRunDecision?.(),
               }
             : {}),
         }),
       );
       if (startsApplicationRouter) {
-        if (initialFirstRunDecision) {
+        if (deferInitialLocationUntilGateway && initialFirstRunDecision) {
           steps.push(() => initialFirstRunDecision);
         }
         steps.push(async () => {

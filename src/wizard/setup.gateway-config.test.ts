@@ -73,7 +73,7 @@ describe("configureGatewayForSetup", () => {
     };
   }
 
-  function configure(overrides: Partial<Parameters<typeof configureGatewayForSetup>[0]> = {}) {
+  function configure(overrides: Partial<Parameters<typeof configureGatewayForSetup>[0]>) {
     return configureGatewayForSetup({
       flow: "advanced",
       baseConfig: {},

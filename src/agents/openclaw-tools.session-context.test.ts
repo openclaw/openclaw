@@ -182,6 +182,24 @@ it.each(["once", "scheduled"] as const)(
       details: { count: 1, sessions: [{ key: "agent:research:main", agentId: "research" }] },
     });
     expectGateway("sessions.list", { agentId: "research" });
+    await call("sessions_list", {
+      agentId: "main",
+      relationship: "involving",
+      ownerId: "profile-ada",
+      creatorId: "profile-ada",
+      activeMinutes: 43200,
+      archived: false,
+      excludeSubagents: true,
+    });
+    expectGateway("sessions.list", {
+      agentId: "research",
+      activeMinutes: 43200,
+      archived: false,
+      excludeSubagents: true,
+      profileRelation: undefined,
+      ownerId: undefined,
+      creatorId: undefined,
+    });
     await expectForbidden(call, "sessions_history", { sessionKey: "agent:main:main" });
     expect(
       embeddedGatewayCalls.mock.calls.some(([request]) => request.method === "chat.history"),

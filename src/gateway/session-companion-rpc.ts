@@ -12,6 +12,7 @@ import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js
 import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import {
   releaseSessionSourceAuthorities,
   type SessionSourceAssertion,
@@ -348,9 +349,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
               sessionKey: target.sessionKey,
               storePath: sourceTarget.storePath,
             }).then((execution) =>
-              execution?.sessionId === initialSharingTarget?.entry?.sessionId
-                ? execution
-                : undefined,
+              selectBySessionId(execution, initialSharingTarget?.entry?.sessionId),
             ),
           question,
           ...(params.askId ? { askId: params.askId } : {}),

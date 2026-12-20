@@ -298,6 +298,53 @@ describe("managed Crabbox", () => {
     expect(await test.entries()).toEqual([path.basename(test.directory)]);
   });
 
+  it.each([
+    {
+      finalUrl: "https://release-assets.githubusercontent.com/private?sig=secret",
+      requestId: "ABCD:12345:ABC123:DEF456:6789ABCD",
+      retry: "45",
+      remaining: "0",
+      reset: "1797696000",
+      detail:
+        " host=release-assets.githubusercontent.com requestId=ABCD:12345:ABC123:DEF456:6789ABCD retryAfter=45 remaining=0 reset=1797696000",
+    },
+    {
+      finalUrl: "https://github.com.invalid/private?sig=secret",
+      requestId: "abcd:1234:abc:def:12345678, private",
+      retry: "45s",
+      remaining: "-1",
+      reset: "12345678901234567890",
+      detail: "",
+    },
+  ])(
+    "bounds checksum HTTP diagnostics for $finalUrl",
+    async ({ finalUrl, requestId, retry, remaining, reset, detail }) => {
+      const test = await fixture();
+      const release = vi.fn(async () => {});
+      test.fetch.mockResolvedValueOnce({
+        ...download("private body", {
+          status: 403,
+          headers: {
+            "x-github-request-id": requestId,
+            "retry-after": retry,
+            "x-ratelimit-remaining": remaining,
+            "x-ratelimit-reset": reset,
+            "x-forwarded-host": "private.invalid",
+            "set-cookie": "private",
+          },
+        }),
+        finalUrl,
+        release,
+      });
+      await expect(test.ensure()).rejects.toMatchObject({
+        message: `Crabbox release download failed for checksums.txt (HTTP 403${detail})`,
+      });
+      expect(test.fetch).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(await test.entries()).toEqual([]);
+    },
+  );
+
   it("rejects mismatched archive bytes without publication and permits a later retry", async () => {
     const test = await fixture();
     test.fetch.mockResolvedValueOnce(download(`${"0".repeat(64)}  ${test.asset}\n`));
