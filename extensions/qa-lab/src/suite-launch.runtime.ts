@@ -767,6 +767,10 @@ function testFileScenarioResultToSuiteScenario(
   };
 }
 
+function requiresExclusiveFlowSlot(scenario: QaSeedScenarioWithSource) {
+  return scenario.execution.kind === "flow" && scenario.execution.parallelSafe === false;
+}
+
 async function runUnifiedQaSuite(params: {
   plan: Extract<QaSuiteExecutionPlan, { kind: "unified" }>;
   runParams: QaSuiteRunParams | undefined;
@@ -893,8 +897,12 @@ async function runUnifiedQaSuite(params: {
         resolveQaScenarioRuntimeRoute(scenario, providerMode, params.runParams),
       );
       const runtimeScenarioSet = new Set(runtimeFlowScenarios.map(({ scenario }) => scenario));
-      const ordinaryIsolatedFlowScenarios = isolatedFlowScenarios.filter(
+      const unroutedFlows = isolatedFlowScenarios.filter(
         (scenario) => !runtimeScenarioSet.has(scenario),
+      );
+      const exclusiveFlows = unroutedFlows.filter(requiresExclusiveFlowSlot);
+      const ordinaryIsolatedFlowScenarios = unroutedFlows.filter(
+        (scenario) => !requiresExclusiveFlowSlot(scenario),
       );
       const flowExclusiveKey = channelGroup.exclusiveKey;
       const sharedFlowPartitions = failFast
@@ -933,6 +941,11 @@ async function runUnifiedQaSuite(params: {
           concurrency: 1,
         })),
         ...isolatedFlowPartitions,
+        ...exclusiveFlows.map((scenario, index) => ({
+          kind: `isolated-exclusive-${index + 1}`,
+          scenarios: [scenario],
+          concurrency: 1,
+        })),
         ...runtimeFlowScenarios.map(({ runtime, scenario }, index) => ({
           kind: `runtime-${runtime}-${index + 1}`,
           scenarios: [scenario],
@@ -975,7 +988,9 @@ async function runUnifiedQaSuite(params: {
         const task = {
           exclusiveKey: flowExclusiveKey,
           evidenceOwners: [owner],
-          weight: partition.concurrency,
+          weight: partition.scenarios.some(requiresExclusiveFlowSlot)
+            ? concurrency
+            : partition.concurrency,
           run: async () => {
             const unavailableDetails = channelGroup.channel
               ? unavailableChannelCredentialDetails.get(channelGroup.channel)

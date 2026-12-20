@@ -478,6 +478,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       "google-live-interactions-webrtc",
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+      "chat-history-compact-delta-v1",
       GATEWAY_CLIENT_CAPS.HELLO_HEALTH_ON_DEMAND,
       GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY,
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,

@@ -17,6 +17,7 @@ import {
   withFollowupSuccessor,
 } from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
+import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   hasConsumedRequesterInput,
   resolveRequesterDeliveryOutcome,
@@ -653,6 +654,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     );
     return settledDelivery.delivered;
   } finally {
+    if (controllerInput) {
+      settleRetiredSubagentControllerInput(controllerInput);
+    }
     if (controllerInput?.custody.rpcAdopted) {
       void controllerInput.settlement.promise.then(
         requesterCurrent.release,

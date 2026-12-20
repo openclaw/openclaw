@@ -44,6 +44,7 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./sessions/session-manager-append-admission.js";
+import { sessionManagerCaptureCustomMessageWrite } from "./sessions/session-manager-entries.js";
 import { prepareSessionManagerSync } from "./sessions/session-manager-incognito-scope.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
 import {
@@ -430,6 +431,20 @@ export function installSessionToolResultGuard(
     return result?.message
       ? { message: result.message, changed: true }
       : { message: msg, changed: false };
+  };
+
+  sessionManager[sessionManagerCaptureCustomMessageWrite] = () => {
+    const context = captureMessageContext();
+    if (!context.beforeMessageWriteHook) {
+      return undefined;
+    }
+    return (message) => {
+      const prepared = applyBeforeWriteHook(message, context)?.message;
+      if (prepared && prepared.role !== "custom") {
+        throw new Error("before_message_write cannot change a custom message role");
+      }
+      return prepared;
+    };
   };
 
   function* flushPendingToolResultsOperation(

@@ -9,6 +9,7 @@ import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { dispatchGatewayMethodInProcessRaw } from "../server-plugin-in-process-dispatch.js";
@@ -185,10 +186,7 @@ describe("Web Push opaque in-process authority", () => {
         expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
       } else {
         expect(persisted).toHaveBeenCalledOnce();
-        expect(result).toMatchObject({
-          ok: true,
-          payload: { subscriptionId: "in-process-subscription" },
-        });
+        expectRpcSuccess(result, { subscriptionId: "in-process-subscription" });
       }
       expect(observedFamily).toBe("worker");
       expect(resolverCommitChecks).toHaveBeenCalled();

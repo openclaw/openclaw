@@ -501,23 +501,23 @@ it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptiv
     });
   }
 
-  for (const modelId of [
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-4-argon",
-    "gemini-helium",
-    "gemini-flash-lite-latest",
-    "gemini-3-flash-preview",
-    "gemini-3.1-pro-preview",
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
-    "gemma-4-26b-a4b-it",
-  ]) {
+  for (const [modelId, fallbackLevel] of [
+    ["gemini-4-carbon", "medium"],
+    ["gemini-4-hydrogen", "high"],
+    ["gemini-4-neon", "medium"],
+    ["gemini-4-argon", "medium"],
+    ["gemini-helium", "high"],
+    ["gemini-flash-lite-latest", "medium"],
+    ["gemini-3-flash-preview", "medium"],
+    ["gemini-3.1-pro-preview", "medium"],
+    ["gemini-3.1-flash-lite", "medium"],
+    ["gemini-3.5-flash", "medium"],
+    ["gemini-3.5-flash-lite", "medium"],
+    ["gemini-3.6-flash", "medium"],
+    ["gemini-3.7-flash", "medium"],
+    ["gemini-3.8-flash", "medium"],
+    ["gemma-4-26b-a4b-it", "medium"],
+  ] as const) {
     const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
     expect(profile.levels.map(({ id }) => id)).not.toContain("adaptive");
     expect(
@@ -529,8 +529,25 @@ it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptiv
       }),
     ).toEqual({
       requestedLevel: "adaptive",
-      level: "medium",
+      level: fallbackLevel,
       supported: false,
     });
+  }
+
+  for (const provider of ["google", "google-vertex", "google-gemini-cli"] as const) {
+    const providerCatalog = Array.from(catalog, (entry) => Object.assign({}, entry, { provider }));
+    for (const [modelId, expectedDefault] of [
+      ["gemini-4-hydrogen", "high"],
+      ["gemini-helium", "high"],
+      ["gemini-4-neon", "medium"],
+    ] as const) {
+      expect(
+        resolveThinkingSelectionForModel({
+          provider,
+          model: modelId,
+          catalog: providerCatalog,
+        }).level,
+      ).toBe(expectedDefault);
+    }
   }
 });
