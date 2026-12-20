@@ -8,7 +8,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./memory-core-state.js";
 import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
@@ -808,7 +808,7 @@ describe("memory forget", () => {
         timezone: "UTC",
         apply: true,
       });
-    const writes = await import("./short-term-promotion-memory-write.js");
+    const writes = await import("./memory-file-write.js");
     using failure = vi
       .spyOn(writes, "commitMemoryContent")
       .mockRejectedValueOnce(new Error("Interrupted before publication"));

@@ -1,5 +1,6 @@
 import { createMemo, createSignal, onSettled, refresh } from "solid-js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
+import { usesMembership } from "../../lib/openclaw-id/membership.ts";
 import type {
   OpenClawIdPeopleLink,
   OpenClawIdPublication,
@@ -38,10 +39,49 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
         .catch(() => null) ?? null,
     { loadingValue: null },
   );
+  const deviceCapability = createMemo(() => {
+    const owner = connection();
+    const current = status();
+    if (
+      !owner ||
+      !current?.channel ||
+      current.link.rootPub ||
+      (current.link.version === 2 && !current.link.linked) ||
+      current.status.state === "off"
+    ) {
+      return null;
+    }
+    return createMemo(
+      () =>
+        current.channel === "local_operator"
+          ? owner.client.request<{ state: string }>("openclawId.reset", { action: "status" }).then(
+              (result) => Boolean(result.state),
+              () => false,
+            )
+          : owner.client.request<{ pending: unknown }>("openclawId.enrollment.pending", {}).then(
+              (result) => result.pending !== undefined,
+              () => false,
+            ),
+      { loadingValue: false },
+    );
+  });
+  const canManageDevices = () => deviceCapability()?.() ?? false;
   const publication = createMemo(() => {
     const owner = connection();
     const current = status();
-    if (!owner || current?.channel !== "local_operator" || !current.owner || !current.link.linked) {
+    if (!owner || current?.channel !== "local_operator") {
+      return null;
+    }
+    if (current.link.version === 2) {
+      const refreshLink: GatewayEventListener = ({ event }) => {
+        if (event === "openclawId.people.changed") {
+          void refresh(status);
+        }
+      };
+      onSettled(() => context.gateway.subscribeEvents(refreshLink));
+      return null;
+    }
+    if (!current.owner || !current.link.linked || usesMembership(current.link)) {
       return null;
     }
     const read = createMemo<OpenClawIdPublication | null>(
@@ -69,11 +109,12 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
     }
     return {
       identity: openClawIdMenuIdentity(current),
-      entries: openClawIdMenuEntries(current, publication()?.(), copied),
+      entries: openClawIdMenuEntries(current, publication()?.(), copied, canManageDevices()),
       signOut: openClawIdSignOutEntries(current),
       onSelect: (value: string) =>
         selectOpenClawIdMenuValue(value, {
           status: status(),
+          deviceGateway: canManageDevices() ? context.gateway : undefined,
           client: context.gateway.snapshot.client,
           basePath: props.basePath,
           onLinkCopied: () => {

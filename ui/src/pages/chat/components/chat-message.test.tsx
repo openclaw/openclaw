@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createPendingSteerLookup, type PendingSteer } from "../chat-pending-input-display.ts";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { agentEvent, createHost } from "../tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "../tool-stream.ts";
@@ -408,11 +409,7 @@ describe("grouped chat rendering", () => {
           replyToSender: { name: "Alice Chen", identity: { type: "profile", id: "alice" } },
           replyToMessage: {
             key: "prompt",
-            message: {
-              role: "user",
-              content: "Review the release checklist.",
-              __openclaw: { id: "prompt" },
-            },
+            message: untimedMessage("user", "Review the release checklist.", { id: "prompt" }),
           },
         },
       ],
