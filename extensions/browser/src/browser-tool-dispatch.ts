@@ -195,7 +195,7 @@ function usesExistingSessionDriver(context: {
     return context.isUserBrowserProfile;
   }
   const route = context.proxyRequest.route();
-  return route.status === "resolved" && route.driver === "existing-session";
+  return route?.status === "resolved" && route.driver === "existing-session";
 }
 
 async function readSessionImplicitTargetId(context: {
