@@ -670,7 +670,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } finally {
             clearObservedModel();
             if (attempted?.provider && attempted.model) {
-              if (attempted.cyberAccessProgramFallback) {
+              if (!progressRefresh && attempted.cyberAccessProgramFallback) {
                 await persistAccessProgramTranscriptNotice(
                   params,
                   {
@@ -896,6 +896,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         : undefined;
     if (
+      !progressRefresh &&
       candidateResult.meta.aborted !== true &&
       (ultrafastFallback || params.selection.sessionEntry?.ultrafastFallbackNotice)
     ) {

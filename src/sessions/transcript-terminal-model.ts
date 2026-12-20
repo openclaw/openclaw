@@ -30,7 +30,8 @@ export function isSessionTranscriptModelArtifact(value: unknown): boolean {
   const message = asOptionalRecord(value);
   return Boolean(
     message &&
-    (isTranscriptArtifactProvider(message.provider) ||
+    (message.display === false ||
+      isTranscriptArtifactProvider(message.provider) ||
       (message.excludeFromContext === true &&
         asOptionalRecord(message["__openclaw"])?.contextFreeCommand === true)),
   );

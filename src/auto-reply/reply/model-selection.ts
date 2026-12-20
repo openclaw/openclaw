@@ -168,6 +168,7 @@ export async function createModelSelectionState(params: {
   hasModelDirective: boolean;
   skipStoredModelOverride?: boolean;
   hasResolvedTurnModelOverride?: boolean;
+  progressRefresh?: boolean;
   preparedModelCatalog?: ModelCatalogSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ModelSelectionState> {
@@ -211,7 +212,6 @@ export async function createModelSelectionState(params: {
   let { provider, model } = params;
   const primaryProvider = params.primaryProvider ?? defaultProvider;
   const primaryModel = params.primaryModel ?? defaultModel;
-  const modelSelectionLocked = sessionEntry?.modelSelectionLocked === true;
   const agentEntry = params.agentId ? resolveAgentConfig(cfg, params.agentId) : undefined;
 
   const createVisibilityPolicy = (catalog: ModelCatalog) =>
@@ -258,6 +258,10 @@ export async function createModelSelectionState(params: {
       manifestPlugins: runtimeModelNormalization.manifestPlugins,
     });
   const effectiveStoredModelOverride = resolveStoredOverride();
+  const modelSelectionLocked =
+    sessionEntry?.modelSelectionLocked === true ||
+    (params.progressRefresh &&
+      (params.hasResolvedTurnModelOverride || effectiveStoredModelOverride != null));
   const directStoredModelOverride =
     effectiveStoredModelOverride?.source === "session" ? effectiveStoredModelOverride : null;
   const primaryHarnessPolicy = resolveAgentHarnessPolicy({
@@ -497,6 +501,7 @@ export async function createModelSelectionState(params: {
   }
 
   if (
+    !params.progressRefresh &&
     !params.skipStoredModelOverride &&
     !params.hasResolvedTurnModelOverride &&
     !operatorModelOverride &&

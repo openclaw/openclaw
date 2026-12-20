@@ -64,9 +64,7 @@ import {
   type SourceReplyDeliveryRuntimeOptions,
 } from "./source-reply-delivery-runtime.js";
 
-export async function runAgentFallbackCandidates(
-  params: AgentFallbackCycleParams & { modelPatch: { finish?(success: boolean): Promise<void> } },
-) {
+export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
@@ -132,9 +130,6 @@ export async function runAgentFallbackCandidates(
     : undefined;
   const queuedRun = turn.followupRun.run;
   const progressRefresh = isProgressCardRefreshInputProvenance(queuedRun.inputProvenance);
-  if (progressRefresh) {
-    await params.modelPatch.finish?.(false);
-  }
   const eventExecution = queuedRun.internalEventExecution;
   const beforePrompt =
     eventExecution &&
@@ -175,15 +170,16 @@ export async function runAgentFallbackCandidates(
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
         modelSelectionLocked: progressRefresh || explicitCli || queuedRun.modelSelectionLocked,
-        context: progressRefresh
-          ? { inputProvenance: queuedRun.inputProvenance }
-          : buildModelResolveContext({
-              run: turn.followupRun.run,
-              replyRoute: turn.followupRun,
-              sessionCtx: turn.sessionCtx,
-              hasRepliedRef: turn.opts?.hasRepliedRef,
-              trigger,
-            }),
+        context: {
+          ...buildModelResolveContext({
+            run: queuedRun,
+            replyRoute: turn.followupRun,
+            sessionCtx: turn.sessionCtx,
+            hasRepliedRef: turn.opts?.hasRepliedRef,
+            trigger,
+          }),
+          ...(progressRefresh ? { inputProvenance: queuedRun.inputProvenance } : {}),
+        },
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),

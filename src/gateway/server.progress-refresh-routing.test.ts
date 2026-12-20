@@ -12,18 +12,17 @@ import {
   vi,
 } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harness/registry.js";
-import { projectAgentHarnessTranscriptMessageForDisplay } from "../agents/harness/transcript-visibility.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
-import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { createSessionGoal } from "../config/sessions/goals.js";
 import {
   appendTranscriptMessage,
   loadSessionEntry,
@@ -110,6 +109,7 @@ beforeEach(async () => {
     }
     routes.push(`${provider}/${model}`);
     if (params.inputProvenance?.sourceTool === "progress_card_refresh") {
+      await params.userTurnTranscriptRecorder?.persistApproved();
       if (rejectRefresh) {
         throw new FailoverError("Synthetic route unavailable", {
           reason: "model_not_found",
@@ -117,7 +117,17 @@ beforeEach(async () => {
           model,
         });
       }
-      await params.userTurnTranscriptRecorder?.persistApproved();
+      await appendTranscriptMessage(scope(), {
+        message: {
+          role: "assistant",
+          content: "NO_REPLY",
+          display: false,
+          provider,
+          model,
+          stopReason: "stop",
+          __openclaw: { runId: params.runId },
+        },
+      });
       await progressCardStore.put(sessionKey, { markdown: "Checked" }, "main");
       const operation = getCurrentSessionControllerOwner();
       if (!operation || !markOriginalSourceReplyDelivered(operation)) {
@@ -181,6 +191,14 @@ async function completeFallback() {
   await rpc("chat.send", { sessionKey, message: "Do the work", idempotencyKey: randomUUID() });
   await drain();
   expect(routes).toEqual([primary, backup]);
+  const lastRunId = runEmbeddedAgent.mock.calls.at(-1)?.[0].runId;
+  expect(lastRunId).toBeTruthy();
+  await patchSessionEntryCore(scope(), () => ({ status: "done", lastRunId }));
+  expect(loadSessionEntry(scope())).toMatchObject({
+    status: "done",
+    lastRunId,
+    fallbackNotice: { selectedModel: primary, activeModel: backup },
+  });
   routes.length = 0;
   await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
 }
@@ -317,9 +335,12 @@ describe("progress refresh routing through Gateway", () => {
         expect(routes).toEqual([backup, backup]);
       } else {
         expect(replay.mock.calls[0]?.[0]).toBe(true);
+        await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+        await drain();
+        expect(routes).toEqual([backup, backup]);
       }
       expect(await progressCardStore.get(sessionKey, "main")).toMatchObject({
-        revision: 2,
+        revision: refused ? 2 : 3,
         markdown: "Checked",
       });
     },
@@ -399,353 +420,214 @@ describe("progress refresh routing through Gateway", () => {
       });
     },
   );
-  it("refuses a visible orphan alert without an originating chat turn", async () => {
-    await appendTranscriptMessage(scope(), {
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "Disk usage exceeded 90%" }],
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        stopReason: "stop",
-        __openclaw: { runId: "orphan-alert" },
-      },
-    });
-    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
-    const request = { sessionKey, idempotencyKey: randomUUID() };
-    await rpc("progressCard.refresh", request);
-    await drain();
-    expect(routes).toEqual([]);
-    expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
-      details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-    });
-  });
-  it("does not replay a stale route across a silent ordinary turn", async () => {
+  it("uses a newly selected model instead of the prior assistant's route", async () => {
     await completeFallback();
-    await appendTranscriptMessage(scope(), {
-      message: { role: "user", content: "Update quietly" },
-    });
-    await appendTranscriptMessage(scope(), {
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "NO_REPLY" }],
-        stopReason: "stop",
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        __openclaw: { runId: "silent-work" },
-      },
-    });
-    const request = { sessionKey, idempotencyKey: randomUUID() };
-    await rpc("progressCard.refresh", request);
-    await drain();
-    expect(routes).toEqual([]);
-    expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
-      details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-    });
-  });
-  it("refuses a visible legacy heartbeat alert even across a page boundary", async () => {
-    await completeFallback();
-    await appendTranscriptMessage(scope(), {
-      message: { role: "user", content: "[OpenClaw heartbeat poll]" },
-    });
-    await appendTranscriptMessage(scope(), {
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "Disk usage exceeded 90%" }],
-        stopReason: "stop",
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        __openclaw: { runId: "legacy-alert" },
-      },
-    });
-    for (let i = 0; i < 31; i++) {
-      await appendTranscriptMessage(scope(), {
-        message: { role: "user", content: "Refresh", display: false },
-      });
-    }
-    const request = { sessionKey, idempotencyKey: randomUUID() };
-    await rpc("progressCard.refresh", request);
-    await drain();
-    expect(routes).toEqual([]);
-    expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
-      details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-    });
-  });
-  it("does not adopt a truncated heartbeat reply on the primary", async () => {
-    await completeFallback();
-    await appendTranscriptMessage(scope(), {
-      message: { role: "user", content: "[OpenClaw heartbeat poll]" },
-    });
-    await appendTranscriptMessage(scope(), {
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "no_r" }],
-        stopReason: "length",
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        __openclaw: { runId: "short-ack" },
-      },
-    });
-    const request = { sessionKey, idempotencyKey: randomUUID() };
-    await rpc("progressCard.refresh", request);
-    await drain();
-    expect(routes).toEqual([]);
-    expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
-      details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-    });
-  });
-  it.each([
-    { input: "status-answer", text: "HEARTBEAT_OK" },
-    { input: "status-answer", text: "Task completed. HEARTBEAT_OK" },
-    { input: "status-answer", text: "HEARTBEAT_OK", prompt: "[OpenClaw heartbeat poll]" },
-    { input: "cancelled", text: "Disk usage exceeded 90%" },
-    { input: "cancelled", text: "HEARTBEAT_OK" },
-    { input: undefined, text: "HEARTBEAT_OK" },
-    { input: undefined, text: "HEARTBEAT_OK", prompt: "[OpenClaw heartbeat poll]", external: true },
-  ])(
-    "verifies the originating chat turn before accepting $text (input: $input)",
-    async ({ input, text, prompt, external }) => {
-      await completeFallback();
-      const runId = "status-answer";
-      await appendTranscriptMessage(scope(), {
-        message: {
-          role: "user",
-          content:
-            prompt ??
-            (input === runId ? "Reply with the status token" : "Cancelled before a reply"),
-          idempotencyKey: input && buildRunUserTurnIdempotencyKey(input),
-          ...(external ? { provenance: { kind: "external_user" } } : {}),
-        },
-      });
-      await appendTranscriptMessage(scope(), {
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text }],
-          provider: "anthropic",
-          model: "claude-sonnet-4-6",
-          stopReason: "stop",
-          __openclaw: { runId },
-        },
-      });
-      const request = { sessionKey, idempotencyKey: randomUUID() };
-      await rpc("progressCard.refresh", request);
-      await drain();
-      if (input === runId) {
-        expect(routes).toEqual([primary]);
-      } else {
-        expect(routes).toEqual([]);
-        expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
-          details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-        });
-      }
-    },
-  );
-  it("skips a paired heartbeat acknowledgement after an ordinary answer", async () => {
-    await completeFallback();
-    await appendTranscriptMessage(scope(), {
-      message: { role: "user", content: "[OpenClaw heartbeat poll]" },
-    });
-    await appendTranscriptMessage(scope(), {
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "HEARTBEAT_OK" }],
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        stopReason: "stop",
-        __openclaw: { runId: "paired-ack" },
-      },
-    });
+    const selection = {
+      providerOverride: "anthropic",
+      modelOverride: "claude-sonnet-4-6",
+      modelOverrideSource: "user",
+    } as const;
+    await patchSessionEntryCore(scope(), () => ({
+      ...selection,
+      fallbackNotice: undefined,
+      model: undefined,
+      modelProvider: undefined,
+    }));
     await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
     await drain();
-    expect(routes).toEqual([backup]);
+    expect(routes).toEqual([primary]);
+    expect(loadSessionEntry(scope())).toMatchObject(selection);
   });
-  it("does not mistake a hidden heartbeat acknowledgement for a chat reply", async () => {
-    await completeFallback();
-    await appendTranscriptMessage(scope(), {
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "HEARTBEAT_OK" }],
-        stopReason: "stop",
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        __openclaw: { runId: "heartbeat-check" },
-      },
-    });
-    await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
-    await drain();
-    expect(routes).toEqual([backup]);
-  });
-  it("ignores a later same-session scheduled reply on the primary", async () => {
-    await completeFallback();
-    const inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" } as const;
-    const message = projectAgentHarnessTranscriptMessageForDisplay({
-      hidden: false,
-      inputProvenance,
-      message: makeAgentAssistantMessage({
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        content: [{ type: "text", text: "Scheduled check completed" }],
+  it("refreshes a fresh session on the operator's permitted default", async () => {
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "limited-operator",
+      scopes: ["operator.read", "operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: getRuntimeConfig(),
+        policy: { allow: [backup] },
       }),
     });
-    expect(message).toMatchObject({ display: false });
-    await appendTranscriptMessage(scope(), {
-      message: { ...message, __openclaw: { runId: "scheduled-check" } },
-    });
+    gatewayReplyMock.mockImplementation((ctx, options, cfg) =>
+      getReplyFromConfig(ctx, { ...options, operatorAuthority }, cfg),
+    );
+    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
     await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
     await drain();
     expect(routes).toEqual([backup]);
+    expect(loadSessionEntry(scope())?.modelOverride).toBeUndefined();
   });
-  it("finds the serving route beyond a full page of hidden refreshes", async () => {
-    await completeFallback();
-    await appendTranscriptMessage(scope(), {
-      message: { role: "user", content: "Cancelled before a reply" },
-    });
-    for (let i = 0; i < 32; i++) {
-      await appendTranscriptMessage(scope(), {
-        message: { role: "user", display: false, content: "Refresh progress" },
-      });
-    }
+  it("resolves a stored raw alias before locking progress refresh", async () => {
+    testState.agentConfig = {
+      model: { primary, fallbacks: [backup] },
+      models: { [primary]: {}, [backup]: { alias: "quick" } },
+    };
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const pin = {
+      providerOverride: "openai",
+      modelOverride: "quick",
+      modelOverrideSource: "user",
+    } as const;
+    await patchSessionEntryCore(scope(), () => pin);
+    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
     await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
     await drain();
     expect(routes).toEqual([backup]);
+    expect(loadSessionEntry(scope())).toMatchObject(pin);
+    expect(loadSessionEntry(scope())?.modelOverrideRouteResolution).toBeUndefined();
   });
-  it.each([{}, { provider: "anthropic", model: "   " }, { provider: "  ", model: "gpt-4o" }])(
-    "does not replay an older route across an unidentifiable assistant reply %j",
-    async (route) => {
+  it.each([true, false])(
+    "checks canonical fallback evidence for a stored raw alias (confirmed=%s)",
+    async (confirmed) => {
+      testState.agentConfig = {
+        model: { primary, fallbacks: [backup] },
+        models: { [primary]: { alias: "quick" }, [backup]: {} },
+      };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
       await completeFallback();
-      await appendTranscriptMessage(scope(), {
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "More recent work" }],
-          stopReason: "stop",
-          ...route,
-          __openclaw: { runId: "unidentified-work" },
-        },
-      });
+      const pin = {
+        providerOverride: "anthropic",
+        modelOverride: "quick",
+        modelOverrideSource: "user",
+      } as const;
+      await patchSessionEntryCore(scope(), () => ({
+        ...pin,
+        ...(!confirmed ? { lastRunId: "unconfirmed-run" } : {}),
+      }));
       const request = { sessionKey, idempotencyKey: randomUUID() };
       await rpc("progressCard.refresh", request);
       await drain();
-      expect(routes).toEqual([]);
-      expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
-        details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
+      expect(routes).toEqual(confirmed ? [backup] : []);
+      const replay = await rpc("progressCard.refresh", request);
+      if (confirmed) {
+        expect(replay.mock.calls[0]?.[0]).toBe(true);
+      } else {
+        expect(replay.mock.calls[0]?.[2]).toMatchObject({
+          details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
+        });
+        expect(await progressCardStore.get(sessionKey, "main")).toMatchObject({
+          revision: 1,
+          markdown: "Waiting",
+        });
+      }
+      const after = loadSessionEntry(scope());
+      expect(after).toMatchObject(pin);
+      expect(after?.modelOverrideRouteResolution).toBeUndefined();
+    },
+  );
+  it.each(["fresh", "legacy auto", "auto origin"])(
+    "uses the configured route without probing (%s)",
+    async (scenario) => {
+      const override = scenario !== "fresh";
+      if (override) {
+        await patchSessionEntryCore(scope(), () => ({
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+          modelOverrideSource: "auto",
+          ...(scenario === "auto origin"
+            ? {
+                modelOverrideFallbackOriginProvider: "anthropic",
+                modelOverrideFallbackOriginModel: "claude-sonnet-4-6",
+              }
+            : {}),
+        }));
+      }
+      await appendTranscriptMessage(scope(), { message: { role: "user", content: "Start work" } });
+      await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
+      await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+      await drain();
+      expect(routes).toEqual([override ? backup : primary]);
+      if (override) {
+        expect(loadSessionEntry(scope())).toMatchObject({
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+          modelOverrideSource: "auto",
+        });
+      }
+      expect(await progressCardStore.get(sessionKey, "main")).toMatchObject({
+        revision: 2,
+        markdown: "Checked",
       });
     },
   );
   it.each([
-    "backup",
-    "no backup",
-    "fresh goal",
-    "selected",
-    "pending",
-    "unanswered",
-    "refused",
-    "error",
-    "aborted",
-    "legacy auto",
-    "heartbeat",
-  ])("uses the configured route before the first answer (%s)", async (scenario) => {
-    const selected = scenario === "selected" || scenario === "pending";
-    if (scenario === "no backup") {
-      testState.agentConfig = { model: { primary, fallbacks: [] } };
-      await prepareGatewayReplyRuntimeForTest({ force: true });
-    }
-    if (scenario === "legacy auto") {
+    "live switch",
+    "agent patch",
+    "running",
+    "missing terminal",
+    "wrong run",
+    "missing terminal automatic",
+    "wrong run automatic",
+  ])("refuses an unsettled route (%s)", async (scenario) => {
+    const marker = {
+      source: "agent-patch",
+      ts: Date.now(),
+      prevProvider: "anthropic",
+      prevModel: "claude-sonnet-4-6",
+    } as const;
+    const notice = {
+      kind: "active",
+      selectedModel: primary,
+      activeModel: backup,
+      reason: "rate_limit",
+    } as const;
+    await patchSessionEntryCore(scope(), () =>
+      scenario === "live switch"
+        ? { liveModelSwitchPending: true }
+        : scenario === "agent patch"
+          ? { modelFallback: marker }
+          : scenario === "running"
+            ? {
+                activeWriterRunId: "unfinished",
+                lifecycleRunId: "unfinished",
+                lastRunId: undefined,
+                status: undefined,
+              }
+            : { fallbackNotice: notice, lastRunId: "expected-answer", status: "done" },
+    );
+    if (scenario.endsWith("automatic")) {
       await patchSessionEntryCore(scope(), () => ({
         providerOverride: "openai",
         modelOverride: "gpt-4o",
         modelOverrideSource: "auto",
+        modelOverrideFallbackOriginProvider: "anthropic",
+        modelOverrideFallbackOriginModel: "claude-sonnet-4-6",
       }));
     }
-    if (scenario === "error" || scenario === "aborted" || scenario === "heartbeat") {
-      const heartbeat = scenario === "heartbeat";
-      if (!heartbeat) {
-        await appendTranscriptMessage(scope(), {
-          message: {
-            role: "user",
-            content: "First request",
-            idempotencyKey: buildRunUserTurnIdempotencyKey("first-attempt"),
-          },
-        });
-      }
+    if (scenario.startsWith("wrong run")) {
       await appendTranscriptMessage(scope(), {
         message: {
           role: "assistant",
-          content: heartbeat ? [{ type: "text", text: "HEARTBEAT_OK" }] : [],
+          content: "Done",
           provider: "openai",
           model: "gpt-4o",
-          stopReason: heartbeat ? "stop" : scenario,
-          __openclaw: { runId: "first-attempt" },
+          stopReason: "stop",
+          __openclaw: { runId: "other-answer" },
         },
       });
     }
-    if (scenario === "fresh goal") {
-      await createSessionGoal({ ...scope(), objective: "Check the release" });
-    }
-    if (selected) {
-      await patchSessionEntryCore(scope(), () => ({
-        providerOverride: "openai",
-        modelOverride: "gpt-4o",
-        modelOverrideSource: "user",
-        liveModelSwitchPending: scenario === "pending",
-      }));
-    }
-    if (scenario === "unanswered") {
-      await appendTranscriptMessage(scope(), {
-        message: { role: "user", content: "Start work" },
-      });
-    }
-    rejectRefresh = scenario === "refused";
     await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
     const request = { sessionKey, idempotencyKey: randomUUID() };
     await rpc("progressCard.refresh", request);
     await drain();
-    expect(routes).toEqual([selected ? backup : primary]);
-    if (scenario === "pending") {
-      expect(loadSessionEntry(scope())?.liveModelSwitchPending).toBe(true);
-    }
-    if (rejectRefresh) {
-      expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
-        details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-      });
-      expect(await progressCardStore.get(sessionKey, "main")).toMatchObject({
-        revision: 1,
-        markdown: "Waiting",
-      });
-      rejectRefresh = false;
-      await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
-      await drain();
-      expect(routes).toEqual([primary, primary]);
-    }
-    expect(await progressCardStore.get(sessionKey, "main")).toMatchObject({
-      revision: 2,
-      markdown: "Checked",
+    expect(routes).toEqual([]);
+    expect((await rpc("progressCard.refresh", request)).mock.calls[0]?.[2]).toMatchObject({
+      details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
     });
+    expect(await progressCardStore.get(sessionKey, "main")).toMatchObject({
+      revision: 1,
+      markdown: "Waiting",
+    });
+    const after = loadSessionEntry(scope());
+    if (scenario === "live switch") {
+      expect(after?.liveModelSwitchPending).toBe(true);
+    }
+    if (scenario === "agent patch") {
+      expect(after?.modelFallback).toMatchObject(marker);
+    }
+    if (scenario.includes("terminal") || scenario.startsWith("wrong run")) {
+      expect(after?.fallbackNotice).toMatchObject(notice);
+    }
   });
-  it.each([false, true])(
-    "preserves a fresh pending model validation on refresh (refused=%s)",
-    async (refused) => {
-      const marker = {
-        source: "agent-patch",
-        ts: Date.now(),
-        prevProvider: "anthropic",
-        prevModel: "claude-sonnet-4-6",
-      } as const;
-      await patchSessionEntryCore(scope(), () => ({
-        providerOverride: "openai",
-        modelOverride: "gpt-4o",
-        modelOverrideSource: "user",
-        modelFallback: marker,
-      }));
-      await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
-      rejectRefresh = refused;
-      await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
-      await drain();
-      expect(routes).toEqual([backup]);
-      expect(loadSessionEntry(scope())).toMatchObject({
-        modelOverride: "gpt-4o",
-        modelFallback: marker,
-      });
-    },
-  );
   it.each([false, true])(
     "leaves pending model validation for ordinary chat (refused=%s)",
     async (refused) => {

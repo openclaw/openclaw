@@ -65,6 +65,36 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
     ),
   ).toBeUndefined();
 
+  const hiddenRefresh = {
+    role: "user",
+    content: "Refresh task progress",
+    display: false,
+    provenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+  };
+  const withHiddenRefresh = [
+    ...events,
+    { event: { message: hiddenRefresh } },
+    { event: { message: { ...message, display: false } } },
+  ];
+  expect(
+    selectSessionTerminalFallbackModel(
+      { sessionId: "test", updatedAt: 0, lastRunId: "run-1" },
+      withHiddenRefresh,
+    ),
+  ).toEqual({ modelProvider: "openai", model: "test-model" });
+  expect(
+    selectSessionTerminalFallbackModel(
+      { sessionId: "test", updatedAt: 0, lastRunId: "other" },
+      withHiddenRefresh,
+    ),
+  ).toBeUndefined();
+  expect(
+    selectSessionTerminalFallbackModel(
+      { sessionId: "test", updatedAt: 0, lastRunId: "run-1" },
+      withHiddenRefresh.slice(-2),
+    ),
+  ).toBeUndefined();
+
   const userMessage = {
     role: "user",
     content: [{ type: "text", text: "Next question" }],

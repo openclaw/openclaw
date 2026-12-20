@@ -33,6 +33,7 @@ export async function resolveReplyStoredModelSelection(params: {
       ? {
           provider: storedOverride.provider ?? params.defaultProvider,
           model: storedOverride.model,
+          routeResolution: storedOverride.routeResolution,
         }
       : undefined;
   const autoFallbackPrimaryProbe =

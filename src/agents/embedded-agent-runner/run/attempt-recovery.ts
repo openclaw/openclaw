@@ -337,22 +337,22 @@ export async function recoverEmbeddedRunAttempt(input: {
       : runtime.lastProfileId
         ? "auto"
         : params.authProfileIdSource;
-  const requestedSelection = await shouldSwitchToLiveModel({
-    cfg: params.config,
-    sessionPersistence: params.sessionPersistence,
-    sessionKey: isProgressCardRefreshInputProvenance(params.inputProvenance)
-      ? undefined
-      : runInput.resolvedSessionKey,
-    agentId: params.agentId,
-    defaultProvider: preparedRuntime.provider,
-    defaultModel: preparedRuntime.modelId,
-    currentProvider: preparedRuntime.provider,
-    currentModel: preparedRuntime.modelId,
-    currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
-    currentAgentRuntime: runtime.agentHarness?.id,
-    currentAuthProfileId,
-    currentAuthProfileIdSource,
-  });
+  const requestedSelection = isProgressCardRefreshInputProvenance(params.inputProvenance)
+    ? undefined
+    : await shouldSwitchToLiveModel({
+        cfg: params.config,
+        sessionPersistence: params.sessionPersistence,
+        sessionKey: runInput.resolvedSessionKey,
+        agentId: params.agentId,
+        defaultProvider: preparedRuntime.provider,
+        defaultModel: preparedRuntime.modelId,
+        currentProvider: preparedRuntime.provider,
+        currentModel: preparedRuntime.modelId,
+        currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
+        currentAgentRuntime: runtime.agentHarness?.id,
+        currentAuthProfileId,
+        currentAuthProfileIdSource,
+      });
   if (
     currentAttemptReplaySafe &&
     !signalOwnedInterruption &&

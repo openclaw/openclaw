@@ -14,6 +14,7 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandExplicitSkillReferences,
@@ -572,6 +573,7 @@ export async function resolveReplyDirectives(params: {
       model,
       hasModelDirective: directives.hasModelDirective,
       hasResolvedTurnModelOverride,
+      progressRefresh: isProgressCardRefreshInputProvenance(ctx.InputProvenance),
       preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,
     });

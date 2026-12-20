@@ -22,6 +22,7 @@ import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.j
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { logWarn } from "../../logger.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -411,6 +412,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         )
       : undefined;
   const resolveRuntimeAuthProfile = async () => {
+    const progressRefresh = isProgressCardRefreshInputProvenance(ctx.InputProvenance);
     const job = opts?.scheduledAutomation?.job;
     const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
@@ -419,6 +421,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
       useFastReplyRuntime &&
+      !progressRefresh &&
       !configuredProfileId &&
       !modelState.operatorModelOverride &&
       !opts?.scheduledAutomation
@@ -431,6 +434,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       };
     }
     const shouldUseEphemeralSession =
+      progressRefresh ||
       params.autoFallbackPrimaryProbe !== undefined ||
       configuredProfileId !== undefined ||
       opts?.scheduledAutomation !== undefined ||
