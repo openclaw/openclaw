@@ -8,7 +8,7 @@ import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionAdmission,
 } from "../config/sessions/session-canonical-key.js";
-import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -129,7 +129,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
     // Sequence numbers can have large gaps. Bound the aggregate by stored rows.
     const page = db
       .selectFrom("transcript_events")
-      .select(["seq", transcriptEventReadBytesSql().as("event_bytes")])
+      .select(["seq", transcriptEventHeaderReadBytesSql().as("event_bytes")])
       .where(
         "session_id",
         "=",

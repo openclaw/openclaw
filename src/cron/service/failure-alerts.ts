@@ -11,6 +11,7 @@ import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
@@ -52,6 +53,7 @@ import type {
   CronRunErrorClassification,
   CronStoredJob,
 } from "../types.js";
+import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import {
   clearRetargetedCronDeliveryAccount,
   hasCronFailureDestination,
@@ -108,11 +110,35 @@ function resolveFailureAlertChannel(channel: unknown, to?: string): CronMessageC
   return normalizeOptionalLowercaseString(resolveTargetPrefixedChannel(to)) ?? normalized;
 }
 
-function normalizeFailureAlertRecipient(channel: CronMessageChannel, to: string): string {
+function matchFailureAlertTarget(
+  channel: CronMessageChannel,
+  primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
+  to: string | undefined,
+  threadId: string | number | undefined,
+) {
+  if (to === primary.to && threadId === primary.threadId) {
+    return "conversation";
+  }
+  if (!to || !primary.to) {
+    return to === primary.to ? "recipient" : undefined;
+  }
   try {
-    return normalizeTargetForProvider(channel, to) ?? to;
+    if (
+      (threadId !== undefined || primary.threadId !== undefined) &&
+      deliveryRoutesShareConversation({
+        channel,
+        left: { to: primary.to, threadId: primary.threadId, transport: true },
+        right: { to, threadId, transport: true },
+      })
+    ) {
+      return "conversation";
+    }
+    const recipient = normalizeTargetForProvider(channel, to) ?? to;
+    return recipient === (normalizeTargetForProvider(channel, primary.to) ?? primary.to)
+      ? "recipient"
+      : undefined;
   } catch {
-    return to;
+    return to === primary.to ? "recipient" : undefined;
   }
 }
 
@@ -145,6 +171,20 @@ function hasFailureRepairOwner(
   );
 }
 
+function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accountId?: string }>(
+  route: T | undefined,
+  hasWebhookUrl: boolean,
+): T | undefined {
+  if (route?.mode !== "webhook" || normalizeOptionalString(route.to) || hasWebhookUrl) {
+    return route;
+  }
+  const routable = { ...route };
+  delete routable.mode;
+  delete routable.to;
+  delete routable.accountId;
+  return routable;
+}
+
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -174,8 +214,23 @@ export function resolveFailureAlert(
     job,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  const globalConfig = resolveCronFailureAlertDefaults(defaults);
-  const jobConfig = job.failureAlert === false ? undefined : job.failureAlert;
+  const globalDefaults = resolveCronFailureAlertDefaults(defaults);
+  const jobAlert = job.failureAlert === false ? undefined : job.failureAlert;
+  const hasWebhookUrl = [
+    globalDefaults?.to,
+    jobAlert?.to,
+    job.delivery?.failureDestination?.to,
+  ].some((to) => normalizeHttpWebhookUrl(to) !== null);
+  const globalConfig = withoutUnroutableWebhook(globalDefaults, hasWebhookUrl);
+  const jobConfig = withoutUnroutableWebhook(jobAlert, hasWebhookUrl);
+  const failureDestination = withoutUnroutableWebhook(
+    job.delivery?.failureDestination,
+    hasWebhookUrl,
+  );
+  const routedJob =
+    job.delivery && failureDestination !== job.delivery.failureDestination
+      ? { ...job, delivery: { ...job.delivery, failureDestination } }
+      : job;
 
   if (job.failureAlert === false) {
     return null;
@@ -192,7 +247,7 @@ export function resolveFailureAlert(
       jobConfig.mode !== undefined),
   );
   const alternateRoute = resolveFailureDestination(
-    job,
+    routedJob,
     globalConfig,
     hasJobRoute ? jobConfig : undefined,
   );
@@ -231,14 +286,14 @@ export function resolveFailureAlert(
   const hasAnnounceRouteSelector =
     jobConfig?.channel !== undefined ||
     jobConfig?.to !== undefined ||
-    job.delivery?.failureDestination?.channel !== undefined ||
-    job.delivery?.failureDestination?.to !== undefined ||
+    failureDestination?.channel !== undefined ||
+    failureDestination?.to !== undefined ||
     globalConfig?.channel !== undefined ||
     globalConfig?.to !== undefined;
   const hasAlertRouteSelector =
     hasAnnounceRouteSelector ||
     jobConfig?.accountId !== undefined ||
-    job.delivery?.failureDestination?.accountId !== undefined ||
+    failureDestination?.accountId !== undefined ||
     globalConfig?.accountId !== undefined;
   const channel =
     mode === "announce" && !hasAnnounceRouteSelector && primaryChannel
@@ -249,35 +304,30 @@ export function resolveFailureAlert(
   const to =
     normalizeOptionalString(route?.to) ??
     (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
-  const primaryRecipientMatches =
-    primaryAnnounceRoute !== undefined &&
-    mode === "announce" &&
-    channel === primaryChannel &&
-    (to === primaryAnnounceRoute.to ||
-      (to !== undefined &&
-        primaryAnnounceRoute.to !== undefined &&
-        normalizeFailureAlertRecipient(channel, to) ===
-          normalizeFailureAlertRecipient(channel, primaryAnnounceRoute.to)));
+  const explicitThread =
+    mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
+  const match = routeUsesPrimaryChannel
+    ? matchFailureAlertTarget(channel, primaryAnnounceRoute, to, explicitThread)
+    : undefined;
   const accountId =
     normalizeOptionalString(route?.accountId) ??
-    (primaryRecipientMatches ? primaryAnnounceRoute?.accountId : undefined);
+    (match ? primaryAnnounceRoute?.accountId : undefined);
+  const sameAccount = accountId === primaryAnnounceRoute?.accountId;
   const primaryThreadFallbackMatches =
-    primaryRecipientMatches &&
-    accountId === primaryAnnounceRoute?.accountId &&
+    match &&
+    sameAccount &&
     (alternateRoute === null ||
-      !job.delivery?.failureDestination ||
+      !failureDestination ||
       primaryAnnounceRoute?.threadId == null ||
       jobConfig?.to !== undefined);
   const threadId =
-    mode === "announce"
-      ? (normalizeOptionalThreadValue(route?.threadId) ??
-        (primaryThreadFallbackMatches ? primaryAnnounceRoute?.threadId : undefined))
-      : undefined;
+    explicitThread ?? (primaryThreadFallbackMatches ? primaryAnnounceRoute?.threadId : undefined);
   const primaryRouteMatches =
-    primaryRecipientMatches &&
-    accountId === primaryAnnounceRoute?.accountId &&
-    normalizeOptionalStringifiedId(threadId) ===
-      normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId);
+    sameAccount &&
+    (match === "conversation" ||
+      (match === "recipient" &&
+        normalizeOptionalStringifiedId(threadId) ===
+          normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId)));
   const inheritsPrimaryTarget = primaryRouteMatches && !hasAlertRouteSelector;
 
   return {
@@ -841,7 +891,16 @@ function canRequestOwnerRepair(
 ) {
   return (
     !hasCronDirectFailureAlert(job.directFailureAlert) &&
-    ![job.failureAlert, job.delivery?.failureDestination].some(hasCronFailureDestination) &&
+    ![job.failureAlert, job.delivery?.failureDestination].some(
+      (route) =>
+        hasCronFailureDestination(route) &&
+        !(
+          route &&
+          route.mode === "webhook" &&
+          !normalizeOptionalString(route.to) &&
+          alertConfig.mode === "announce"
+        ),
+    ) &&
     (terminal || alertConfig.mode === "announce") &&
     hasFailureRepairOwner(job) &&
     (terminal || isJobEnabled(job))
