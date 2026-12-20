@@ -161,26 +161,31 @@ describe("embedded provider image handoff", () => {
         nativeAudio: true,
         audioUpload: true,
       } as const;
-      const textOnly = await createFixture({ exerciseTerminalMerges: false });
-      const plainSession = textOnly.input.prepared.sessionRuntime.agentSession.activeSession;
-      bindStreamLlmRuntime(plainSession.agent.streamFn!, defaultLlmRuntime);
-      await prepareEmbeddedAttemptTransport({
-        ...transport,
-        session: plainSession,
-        attempt: {
-          ...transport.attempt,
-          config: { tools: { media: { audio: { enabled: false } } } },
-          media: [upload],
-        },
-      });
-      const user = { ...message, content: "listen", __openclaw: { media: [upload] } };
-      await (await plainSession.agent.streamFn!(model, { messages: [user] }, {})).result();
-      const expected = [
-        { type: "text", text: "listen" },
-        { type: "text", text: expect.stringContaining(url) },
-      ];
-      expect(rawContent).toEqual(expected);
-      expect(provider?.messages[0]?.content).toEqual(expected);
+      for (const current of [true, false]) {
+        const textOnly = await createFixture({ exerciseTerminalMerges: false });
+        const plainSession = textOnly.input.prepared.sessionRuntime.agentSession.activeSession;
+        bindStreamLlmRuntime(plainSession.agent.streamFn!, defaultLlmRuntime);
+        await prepareEmbeddedAttemptTransport({
+          ...transport,
+          session: plainSession,
+          attempt: {
+            ...transport.attempt,
+            config: { tools: { media: { audio: { enabled: false } } } },
+            media: current ? [upload] : undefined,
+          },
+        });
+        const user = { ...message, content: "listen", __openclaw: { media: [upload] } };
+        const messages = current
+          ? [user]
+          : [user, { role: "user" as const, content: "again", timestamp: 2 }];
+        await (await plainSession.agent.streamFn!(model, { messages }, {})).result();
+        const expected = [
+          { type: "text", text: "listen" },
+          { type: "text", text: expect.stringContaining(url) },
+        ];
+        expect(rawContent).toEqual(expected);
+        expect(provider?.messages[0]?.content).toEqual(expected);
+      }
     });
   });
 });

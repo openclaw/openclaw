@@ -6,13 +6,12 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
-import type { RuntimeMsgContext } from "../../../auto-reply/templating.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
-import { asOrdinaryAudioUpload, isRecordedAudioFact } from "../../../media/media-facts.js";
+import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
@@ -24,6 +23,7 @@ import {
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
+import { transcribeAudioUploads } from "../../audio-upload-fallback.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -528,57 +528,33 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
-  let audioUploadTranscripts: Map<string, string> | undefined;
-  const needsAudioFallback =
-    !supportsNativeAudio && attempt.media?.some((fact) => fact.nativeAudio);
-  if (needsAudioFallback && attempt.media) {
-    if (attempt.media.some(isRecordedAudioFact)) {
-      throw new Error("Choose a model that accepts audio input to send this recording.");
-    }
-    const cfg = attempt.config;
-    const audio = cfg?.tools?.media?.audio;
-    if (cfg && audio?.enabled !== false && (!attempt.modelSelectionLocked || audio)) {
-      const ctx: RuntimeMsgContext = {
-        SessionKey: attempt.sessionKey,
-        Provider: attempt.messageProvider ?? attempt.messageChannel,
-        ChatType: attempt.chatType,
-        media: attempt.media
-          .filter((fact) => fact.nativeAudio && fact.audioUpload)
-          .map(asOrdinaryAudioUpload),
-      };
-      const { applyMediaUnderstanding } =
-        await import("../../../media-understanding/apply.runtime.js");
-      assertRunCurrent();
-      await applyMediaUnderstanding({
-        ctx,
-        cfg,
+  const audio = supportsNativeAudio ? undefined : promptAudioInput({ media: attempt.media });
+  if (audio === "recording") {
+    throw new Error("Choose a model that accepts audio input to send this recording.");
+  }
+  const audioUploadTranscripts = audio
+    ? await transcribeAudioUploads(audio, {
+        config: attempt.config,
+        modelSelectionLocked: attempt.modelSelectionLocked,
         agentId: input.sessionAgentId,
         agentDir: input.agentDir,
         workspaceDir: input.workspaceDir,
-        processingMode: "audio-only",
-        activeModel: { provider: attempt.provider, model: attempt.modelId, api: attempt.model.api },
-        execution: { signal: input.abortSignal, assertCurrent: assertRunCurrent },
-      });
-      assertRunCurrent();
-      for (const output of ctx.MediaUnderstanding ?? []) {
-        const file = ctx.media?.[output.attachmentIndex];
-        if (
-          output.kind === "audio.transcription" &&
-          file?.transcribed &&
-          file.url &&
-          output.text.trim()
-        ) {
-          (audioUploadTranscripts ??= new Map()).set(file.url, output.text);
-        }
-      }
-    }
-  }
+        sessionKey: attempt.sessionKey,
+        messageProvider: attempt.messageProvider ?? attempt.messageChannel,
+        chatType: attempt.chatType,
+        provider: attempt.provider,
+        modelId: attempt.modelId,
+        api: attempt.model.api,
+        signal: input.abortSignal,
+        assertCurrent: assertRunCurrent,
+      })
+    : undefined;
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => {
-      const projected = needsAudioFallback
-        ? projectAudioUploads(messages, audioUploadTranscripts)
-        : messages;
+      const projected = supportsNativeAudio
+        ? messages
+        : projectAudioUploads(messages, audioUploadTranscripts);
       if (!attempt.sessionForkRequest?.cachedReply) {
         return projected;
       }

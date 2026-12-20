@@ -1045,9 +1045,10 @@ describe("runWithModelFallback", () => {
   ])(
     "previews the first attempt without reserving a probe ($minutes min left)",
     async ({ minutes, first }) => {
+      const until = Date.now() + minutes * 60_000;
       const store = apiKeyStore(["primary", "fallback"], {
         "primary:default": {
-          cooldownUntil: Date.now() + minutes * 60_000,
+          cooldownUntil: until,
           cooldownReason: "rate_limit",
         },
       });
@@ -1057,15 +1058,26 @@ describe("runWithModelFallback", () => {
         agentId: "main",
         manifestPlugins: emptyManifestPlugins,
       };
+      const onEligibilityChangeAt = vi.fn();
       const preview = () =>
-        previewModelFallbackAttempt({ ...selection, authStore: store })?.provider;
+        previewModelFallbackAttempt({ ...selection, authStore: store, onEligibilityChangeAt })
+          ?.provider;
       const before = [preview(), preview()];
+      expect(onEligibilityChangeAt).toHaveBeenLastCalledWith(
+        minutes === 5 ? until - 120_000 : until,
+      );
+      const started = Date.now();
       const run = vi.fn(async (provider: string) => provider);
       const result = await runWithModelFallback({ ...selection, run });
       expect(run).toHaveBeenCalledOnce();
       expect(result.provider).toBe(first);
       expect(before).toEqual([first, first]);
       expect(preview()).toBe("fallback");
+      if (minutes === 1) {
+        const retry = onEligibilityChangeAt.mock.calls.at(-1)?.[0];
+        expect(retry).toBeGreaterThanOrEqual(started + 30_000);
+        expect(retry).toBeLessThanOrEqual(Date.now() + 30_000);
+      }
     },
   );
 

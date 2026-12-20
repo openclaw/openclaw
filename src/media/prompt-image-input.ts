@@ -3,6 +3,7 @@ import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcrip
 import {
   applyRunHydrationSuppression,
   isImageMediaFact,
+  isRecordedAudioFact,
   readPersistedMediaFacts,
   type MediaFact,
 } from "./media-facts.js";
@@ -16,14 +17,24 @@ type PromptInput = {
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "message">;
 };
 
+function recordedMedia(input?: PromptInput) {
+  const message = input?.userTurnTranscriptRecorder?.message;
+  return message ? readPersistedMediaFacts(message) : undefined;
+}
+
+export function promptAudioInput(input?: PromptInput, recorded = recordedMedia(input)) {
+  const sources = [input?.media, input?.inputAttachmentMedia, recorded];
+  if (sources.some((media) => media?.some(isRecordedAudioFact))) {
+    return "recording";
+  }
+  const uploads = sources.find((media) => media?.some((fact) => fact.nativeAudio));
+  return uploads?.filter((fact) => fact.nativeAudio && fact.audioUpload);
+}
+
 export function promptInputMedia(input?: PromptInput) {
   const message = input?.userTurnTranscriptRecorder?.message;
-  const recorded = message ? readPersistedMediaFacts(message) : undefined;
-  const audio = Boolean(
-    input?.media?.some((fact) => fact.nativeAudio) ||
-    input?.inputAttachmentMedia?.some((fact) => fact.nativeAudio) ||
-    recorded?.some((fact) => fact.nativeAudio),
-  );
+  const recorded = recordedMedia(input);
+  const audio = Boolean(promptAudioInput(input, recorded));
   const needsImageBytes = (fact: MediaFact) =>
     isImageMediaFact(fact) && fact.hydrationSuppressed !== true;
   const suppressed = message

@@ -189,6 +189,32 @@ describe("executeAgentTurn: CLI session routing", () => {
     });
   });
 
+  it("keeps a promoted file on a CLI attempt without passing the display caption", async () => {
+    const followupRun = createCliRun("claude-cli", "claude-opus-5");
+    followupRun.run.config = {
+      ...followupRun.run.config,
+      tools: { media: { audio: { enabled: false } } },
+    };
+    const url = "media://inbound/clip.wav";
+    followupRun.media = [
+      {
+        url,
+        contentType: "audio/wav",
+        nativeAudio: true,
+        audioUpload: true,
+        audioCaption: "DISPLAY ONLY",
+      },
+    ];
+    state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    const execute = await getExecuteAgentTurnForTest();
+    await execute({ ...createMinimalRunAgentTurnParams({ followupRun }), commandBody: "listen" });
+    const request = state.runCliAgentMock.mock.calls[0]?.[0];
+    expect(request?.prompt).toContain("listen");
+    expect(request?.prompt).toContain(url);
+    expect(request?.prompt).not.toContain("DISPLAY ONLY");
+    expect(request?.media?.[0]?.nativeAudio).toBeUndefined();
+  });
+
   it("keeps prepared current-turn images aligned with CLI media facts", async () => {
     const followupRun = createCliRun("claude-cli", "claude-opus-5");
     const images = [

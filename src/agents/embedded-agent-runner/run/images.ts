@@ -12,7 +12,6 @@ import type {
   ModelInputContent,
   ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
-import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
@@ -38,8 +37,8 @@ import {
 import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
-import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
 import { resolveUserPath } from "../../../utils.js";
+import { audioUploadText } from "../../audio-upload-fallback.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
   DEFAULT_IMAGE_MAX_DIMENSION_PX,
@@ -597,46 +596,35 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
-function audioUploadPart(
-  fact: MediaFact,
-  transcripts?: ReadonlyMap<string, string>,
-): TextContent | undefined {
-  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
-  if (!ref || ref.type !== "media-uri") {
-    return undefined;
-  }
-  const transcript = transcripts?.get(ref.raw);
-  const text = transcript
-    ? formatAudioTranscriptForAgent(transcript)
-    : buildInboundMediaNoteProjection({
-        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
-      }).text;
-  return text ? { type: "text", text } : undefined;
-}
-
 export function projectAudioUploads(
   messages: AgentMessage[],
   transcripts?: ReadonlyMap<string, string>,
 ): AgentMessage[] {
-  return messages.map((message) => {
+  let projected: AgentMessage[] | undefined;
+  for (const [index, message] of messages.entries()) {
     if (message.role !== "user") {
-      return message;
+      continue;
     }
     const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
     if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload)) {
-      return message;
+      continue;
     }
     const content = Array.isArray(message.content)
       ? [...message.content]
       : [{ type: "text" as const, text: message.content }];
     for (const fact of media) {
-      const part = audioUploadPart(fact, transcripts);
-      if (part) {
-        content.push(part);
+      const text = audioUploadText(fact, transcripts);
+      if (text) {
+        content.push({ type: "text", text });
       }
     }
-    return attachRuntimePromptMediaFacts({ ...message, content }, media.map(asOrdinaryAudioUpload));
-  });
+    projected ??= messages.slice();
+    projected[index] = attachRuntimePromptMediaFacts(
+      { ...message, content },
+      media.map(asOrdinaryAudioUpload),
+    );
+  }
+  return projected ?? messages;
 }
 
 async function materializeAudioFact(
@@ -646,9 +634,9 @@ async function materializeAudioFact(
   current: boolean,
 ): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
-    const upload = audioUploadPart(fact);
+    const upload = audioUploadText(fact);
     if (upload) {
-      return upload;
+      return { type: "text", text: upload };
     }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");

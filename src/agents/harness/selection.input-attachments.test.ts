@@ -116,6 +116,44 @@ it("runs a native harness in full mode under remembered owner consent", async ()
   expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
 });
 
+it("delivers a promoted file once to a plugin while keeping the recorded turn intact", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+  const url = "media://inbound/clip.wav";
+  const media = [
+    {
+      url,
+      contentType: "audio/wav",
+      nativeAudio: true,
+      audioUpload: true,
+      audioCaption: "DISPLAY ONLY",
+    } as const,
+  ];
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { text: "listen", media, timestamp: 1 },
+    target: () => undefined,
+  });
+  await runAgentHarnessAttempt({
+    ...attempt,
+    config: {
+      ...attempt.config,
+      tools: { ...attempt.config?.tools, media: { audio: { enabled: false } } },
+    },
+    prompt: "listen",
+    media,
+    inputAttachmentMedia: media,
+    userTurnTranscriptRecorder: recorder,
+    suppressNextUserMessagePersistence: true,
+  });
+  const request = nativeStart.mock.calls[0]?.[0];
+  expect(request?.prompt).toContain("listen");
+  expect(request?.prompt.split(url)).toHaveLength(2);
+  expect(request?.prompt).not.toContain("DISPLAY ONLY");
+  expect(request?.media?.[0]?.nativeAudio).toBeUndefined();
+  expect(recorder.message).toMatchObject({
+    __openclaw: { media: [{ nativeAudio: true, audioUpload: true }] },
+  });
+});
+
 it.each(["media", "inputAttachmentMedia", "recorder"])(
   "refuses recorded %s before a plugin can submit just the question",
   async (source) => {

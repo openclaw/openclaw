@@ -149,6 +149,7 @@ export function recordingDecision(input: {
     cfg,
     agentId,
     agentDir: facts?.params.agentDir ?? resolveEffectiveAgentDir(cfg, agentId),
+    onEligibilityChangeAt: facts?.projector.accountCatalog?.invalidateAt,
     sessionKey: scope?.sessionKey,
     sessionId: session?.sessionId,
     provider: requested.provider,

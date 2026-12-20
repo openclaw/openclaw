@@ -123,6 +123,7 @@ export function previewModelFallbackAttempt(
     agentId: string;
     authStore: AuthProfileStore | null;
     operatorModelPolicy?: PreparedOperatorModelPolicy;
+    onEligibilityChangeAt?: (at: number) => void;
   },
 ): (ModelFallbackCandidate & { cooldownProbe?: true }) | undefined {
   const plan = planModelFallback(
@@ -172,6 +173,9 @@ export function previewModelFallbackAttempt(
     });
     if (!probe) {
       return candidate;
+    }
+    if (probe.nextChangeAt !== null) {
+      params.onEligibilityChangeAt?.(probe.nextChangeAt);
     }
     if (probe.decision.type === "attempt") {
       return { ...candidate, cooldownProbe: true };
