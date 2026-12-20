@@ -469,6 +469,28 @@ describe("server notices without a dedicated renderer", () => {
     },
   });
 
+  it("only shows the request for input alongside saved follow-ups", () => {
+    const completion = (content: string) =>
+      custom("subagent-completion-notice", { content }).message;
+    const items = render(
+      [
+        completion(
+          'Couldn\'t deliver the automatic follow-up from "Check docs" because the AI service is busy. Its status is saved for the next turn.',
+        ),
+        completion(
+          "Couldn't deliver automatic follow-ups from 2 helpers. Their statuses are saved for the next turn.",
+        ),
+        completion(
+          'Task "Review changes" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+        ),
+      ],
+      [],
+    );
+    expect(items).toMatchObject([
+      { kind: "notice", text: 'Task "Review changes" needs your input' },
+    ]);
+  });
+
   it("keeps unknown text visible without a sender or heading", () => {
     const message = custom("example.future-notice").message;
     const items = render([message], []);
