@@ -48,6 +48,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
     tools: AnyAgentTool[];
     declaredToolAllowlist?: DeclaredToolAllowlistContext;
     unavailableCoreToolReason?: string;
+    suppressUnavailableCoreToolWarningAllowlist?: readonly string[];
   };
   isAvailable: () => boolean;
 }) {
@@ -72,7 +73,12 @@ export function createEmbeddedMessageInvocationPolicy(params: {
       currentProfile === params.capabilityProfile && !listing
         ? policies
         : resolvePolicies(currentProfile, listing?.profileAlsoAllow);
-    const { tools, declaredToolAllowlist, unavailableCoreToolReason } = params.catalog();
+    const {
+      tools,
+      declaredToolAllowlist,
+      unavailableCoreToolReason,
+      suppressUnavailableCoreToolWarningAllowlist,
+    } = params.catalog();
     return applyToolPolicyPipeline({
       tools,
       toolMeta: (tool) => getPluginToolMeta(tool),
@@ -94,6 +100,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
         includeRuntimeToolPolicy: listing?.includeRuntimeToolPolicy ?? true,
         includeParticipation,
         unavailableCoreToolReason,
+        suppressUnavailableCoreToolWarningAllowlist,
       }),
       declaredToolAllowlist,
       onFilter,

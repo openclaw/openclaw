@@ -126,6 +126,7 @@ export function buildConversationToolPolicyPipelineSteps(params: {
   includeRuntimeToolPolicy: boolean;
   includeParticipation?: boolean;
   unavailableCoreToolReason?: string;
+  suppressUnavailableCoreToolWarningAllowlist?: readonly string[];
 }): ToolPolicyPipelineStep[] {
   const profile = params.capabilityProfile.policy;
   const step = (
@@ -155,6 +156,8 @@ export function buildConversationToolPolicyPipelineSteps(params: {
       agentId: profile.agentId,
       sources: profile.sources,
       unavailableCoreToolReason: params.unavailableCoreToolReason,
+      suppressUnavailableCoreToolWarningAllowlist:
+        params.suppressUnavailableCoreToolWarningAllowlist,
     }),
     step(params.policies.sandboxPolicy, "sandbox tools.allow"),
     step(params.policies.subagentPolicy, "subagent tools.allow"),
