@@ -59,6 +59,7 @@ import {
 } from "./browser/constants.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
+import { resolveTargetIdFromTabs } from "./browser/target-id.js";
 
 type BrowserActRequest = Parameters<typeof browserAct>[1];
 type BrowserActResponse = Awaited<ReturnType<typeof browserAct>>;
@@ -191,6 +192,11 @@ async function readSessionImplicitTargetId(context: {
   params: Record<string, unknown>;
   actRequest?: { targetId?: string };
   boundTargetId?: string;
+  baseUrl?: string;
+  profile?: string;
+  proxyRequest: BrowserProxyRequest | null;
+  toolTimeoutMs?: number;
+  signal?: AbortSignal;
   sessionTabs: { latest: () => Promise<string | undefined> };
 }): Promise<string | undefined> {
   if (!SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) || context.boundTargetId) {
@@ -198,7 +204,19 @@ async function readSessionImplicitTargetId(context: {
   }
   const explicit =
     context.action === "act" ? context.actRequest?.targetId : context.params.targetId;
-  return normalizeOptionalString(explicit) ? undefined : await context.sessionTabs.latest();
+  if (normalizeOptionalString(explicit)) {
+    return undefined;
+  }
+  const sessionTargetId = await context.sessionTabs.latest();
+  if (!sessionTargetId) {
+    return undefined;
+  }
+  const live = await browserTabs(context.proxyRequest ?? context.baseUrl, {
+    profile: context.profile,
+    timeoutMs: context.toolTimeoutMs,
+    signal: context.signal,
+  });
+  return resolveTargetIdFromTabs(sessionTargetId, live.tabs).ok ? sessionTargetId : undefined;
 }
 
 export async function executeBrowserTabAction(context: {
