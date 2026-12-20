@@ -38,6 +38,33 @@ import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.j
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 
+function matchRetiredPrefix(fullText: string, turns: string[]): string | undefined {
+  let offset = 0;
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    if (!turn) {
+      continue;
+    }
+    if (i > 0) {
+      const separator = fullText.slice(offset).match(/^[ \t]*(?:\r?\n[ \t]*)+/u);
+      if (!separator) {
+        return undefined;
+      }
+      offset += separator[0].length;
+    }
+    if (!fullText.startsWith(turn, offset)) {
+      return undefined;
+    }
+    offset += turn.length;
+  }
+  const trailing = fullText.slice(offset);
+  const trailingWs = trailing.match(/^\s+$/u) ?? trailing.match(/^[ \t]+(?=\r?\n|$)/u);
+  if (trailingWs) {
+    offset += trailingWs[0].length;
+  }
+  return fullText.slice(0, offset);
+}
+
 type ChatSendAck = {
   runId?: unknown;
   status?: unknown;
@@ -328,7 +355,11 @@ export class AcpTranslatorPromptStream {
             this.retireSentText(pending);
             sent = "";
           }
-          if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
+          if (
+            state === "final" &&
+            blockType === "text" &&
+            (Boolean(pending.retiredSentTexts?.length) || !fullText.startsWith(sent))
+          ) {
             sent = await this.resolveSentReplyText(pending, fullText);
             if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
               return;
@@ -341,6 +372,9 @@ export class AcpTranslatorPromptStream {
           if (blockType === "text") {
             pending.toolSinceText = false;
             pending.bufferCleared = false;
+            if (state === "final") {
+              pending.retiredSentTexts = undefined;
+            }
           }
           await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
           if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
@@ -858,9 +892,7 @@ export class AcpTranslatorPromptStream {
 
   private retireSentText(pending: AcpPendingPrompt): void {
     if (pending.sentText) {
-      pending.retiredSentText = pending.retiredSentText
-        ? `${pending.retiredSentText}\n\n${pending.sentText}`
-        : pending.sentText;
+      (pending.retiredSentTexts ??= []).push(pending.sentText);
       pending.sentText = "";
     }
     pending.toolSinceText = false;
@@ -869,22 +901,22 @@ export class AcpTranslatorPromptStream {
 
   private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
     const sent = pending.sentText ?? "";
-    const combined = pending.retiredSentText
-      ? sent
-        ? `${pending.retiredSentText}\n\n${sent}`
-        : pending.retiredSentText
-      : sent;
-    if (!fullText) {
-      return combined;
+    const retired = pending.retiredSentTexts;
+    if (retired?.length) {
+      const turns = sent ? [...retired, sent] : retired;
+      if (fullText) {
+        const matched = matchRetiredPrefix(fullText, turns);
+        if (matched !== undefined) {
+          return matched;
+        }
+        if (sent && fullText.startsWith(sent)) {
+          return sent;
+        }
+      }
+      return turns.join("\n\n");
     }
-    if (pending.retiredSentText && fullText.startsWith(combined)) {
-      return combined;
-    }
-    if (sent && fullText.startsWith(sent)) {
+    if (!fullText || fullText.startsWith(sent)) {
       return sent;
-    }
-    if (fullText.startsWith(combined)) {
-      return combined;
     }
     let boundary = pending.textLengthBeforeTool;
     if (boundary instanceof Promise) {
@@ -898,7 +930,7 @@ export class AcpTranslatorPromptStream {
     }
     return boundary !== undefined && boundary <= sent.length
       ? sent.slice(boundary).replace(/^\n{1,2}/u, "")
-      : combined;
+      : sent;
   }
 
   private async readCommittedReply(
@@ -1049,7 +1081,7 @@ export class AcpTranslatorPromptStream {
       return {};
     }
     pending.sentText = fullText;
-    pending.retiredSentText = undefined;
+    pending.retiredSentTexts = undefined;
     await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
     return {};
   }

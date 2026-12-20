@@ -910,3 +910,52 @@ it("emits only the unsent final answer during committed reply recovery after ret
     "\n\nAll done.",
   ]);
 });
+
+it("avoids duplicating repeated retired turns when the final snapshot is cumulative", async () => {
+  await h.chat("Checking.");
+  await h.round("t-1");
+  await h.chat("Checking.", { replace: true });
+  await expect(h.finish("Checking.\n\nChecking.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Checking.", "t-1:in_progress", "t-1:completed", "Checking."]);
+});
+
+it("matches retired turns with trailing whitespace during committed reply recovery", async () => {
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "First. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Second. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Done." }],
+              __openclaw: { runId: h.runId },
+            },
+          ],
+        }
+      : {},
+  );
+  await h.chat("First. ");
+  await h.round("t-1");
+  await h.chat("Second. ", { replace: true });
+  await h.round("t-2");
+  await h.event("chat", { runId: h.runId, state: "final" });
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "First.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Second.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nDone.",
+  ]);
+});
