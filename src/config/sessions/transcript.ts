@@ -40,15 +40,21 @@ import {
 } from "./session-accessor.js";
 import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
+import {
+  MAX_VISIBLE_MESSAGE_MAX_BYTES,
+  MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+} from "./session-accessor.sqlite-visible-cursor.js";
 import type {
   LatestTranscriptAssistantText,
   SessionTranscriptReadScope,
+  SessionTranscriptRuntimeTarget,
 } from "./session-accessor.types.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
+import type { SessionContextTextPresence } from "./session-context-text-presence.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { readLatestTranscriptAssistantTextAsync } from "./session-transcript-assistant-read.js";
@@ -191,9 +197,70 @@ export async function readRecentUserAssistantTurnsForSession(
     Pick<ReadRecentSessionConversationTurnOptions, "candidateMessageIds">,
   includeTurnIdentity = true,
 ): Promise<SessionRecentConversationTurn[]> {
+  return withSessionTranscriptReadScope(params, [], (scope, assertCurrent) =>
+    readRecentUserAssistantTextFromSqliteTranscript(scope, assertCurrent, {
+      ...params,
+      includeTurnIdentity,
+    }),
+  );
+}
+
+export async function hasSessionTranscriptContextText(params: {
+  agentId: string;
+  sessionKey: string;
+  storePath?: string;
+  assistantText: string;
+  contextText: string;
+  matchesAssistantText?: (text: string) => boolean;
+}): Promise<boolean> {
+  const matchesAssistantText = params.matchesAssistantText;
+  const request: SessionContextTextPresence & { operation: "context-text-presence" } = {
+    operation: "context-text-presence",
+    assistantText: params.assistantText,
+    contextText: params.contextText,
+    maxBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
+    maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+  };
+  return withSessionTranscriptReadScope(params, false, async (scope, assertCurrent) => {
+    const reader = prepareSessionTranscriptHydration(scope);
+    try {
+      for (;;) {
+        const facts = await reader.readMaintenance(request);
+        assertCurrent();
+        if (facts.contextTextPresent === true) {
+          return true;
+        }
+        const candidates = facts.contextTextCandidates;
+        if (!candidates || !facts.version) {
+          return false;
+        }
+        const matched = matchesAssistantText ? candidates.texts.some(matchesAssistantText) : false;
+        assertCurrent();
+        if (matched) {
+          return true;
+        }
+        request.cursor = { ...candidates.cursor, version: { ...facts.version } };
+      }
+    } catch (error) {
+      if (isSessionTranscriptProjectionUnavailableError(error)) {
+        return false;
+      }
+      throw error;
+    }
+  });
+}
+
+async function withSessionTranscriptReadScope<T>(
+  params: { agentId: string; sessionKey: string; storePath?: string },
+  missing: T,
+  consume: (
+    scope: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv },
+    assertCurrent: () => void,
+  ) => Promise<T>,
+): Promise<T> {
   const sessionKey = params.sessionKey.trim();
   if (!sessionKey) {
-    return [];
+    return missing;
   }
   const explicitAgentId = params.agentId?.trim() ? normalizeAgentId(params.agentId) : undefined;
   const sessionKeyAgentId = parseAgentSessionKey(sessionKey)?.agentId;
@@ -215,9 +282,9 @@ export async function readRecentUserAssistantTurnsForSession(
         throw read.error;
       }
       if (!read.value?.sessionId) {
-        return [];
+        return missing;
       }
-      const result = await readRecentUserAssistantTextFromSqliteTranscript(
+      const result = await consume(
         {
           agentId,
           sessionKey: scopedSessionKey,
@@ -226,7 +293,6 @@ export async function readRecentUserAssistantTurnsForSession(
           env: owner.scope?.env,
         },
         owner.assertCurrent,
-        { ...params, includeTurnIdentity },
       );
       owner.assertCurrent();
       return result;

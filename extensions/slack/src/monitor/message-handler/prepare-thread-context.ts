@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ResolvedSlackAccount } from "../../accounts.js";
+import { SLACK_TEXT_LIMIT } from "../../limits.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { resolveSlackUserAllowed } from "../allow-list.js";
 import type { SlackMonitorContext } from "../context.js";
@@ -344,12 +345,29 @@ export async function resolveSlackThreadContextData(params: {
             });
       const historyBody = (entry: SlackThreadStarter) =>
         entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
+      const formatHistoryMessage = (entry: SlackThreadStarter, from: string) =>
+        formatInboundEnvelope({
+          channel: "Slack",
+          from,
+          timestamp: resolveSlackTimestampMs(entry.ts),
+          body: `${historyBody(entry)}\n[slack message id: ${entry.ts ?? "unknown"} channel: ${params.message.channel}]`,
+          chatType: "channel",
+          envelope: params.envelopeOptions,
+        });
       let remainingMessageIds: Set<string | undefined> | undefined;
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
-        const { filterAnsweredChannelHistory } =
+        const { filterAnsweredChannelHistory, hasSessionTranscriptContextText } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
+        const root = includeBotStarterAsRootContext
+          ? visibleThreadHistory.find(
+              (entry) => entry.ts === currentBotRootTs && isCurrentBotAuthor(entry),
+            )
+          : undefined;
         const history = [];
         for (const entry of visibleThreadHistory) {
+          if (entry === root) {
+            continue;
+          }
           const body = historyBody(entry);
           const { render } = await resolveSlackUserMentions([body], (id) =>
             params.ctx.resolveUserName(id, params.eventScope),
@@ -368,6 +386,64 @@ export async function resolveSlackThreadContextData(params: {
           history,
         });
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
+        if (root) {
+          const body = historyBody(root);
+          const [
+            format,
+            chunking,
+            { resolveMarkdownTableMode },
+            { resolveTextChunksWithFallback },
+            { default: emojiDefinitions },
+          ] = await Promise.all([
+            import("../../format.js"),
+            import("openclaw/plugin-sdk/reply-chunking"),
+            import("openclaw/plugin-sdk/markdown-table-runtime"),
+            import("openclaw/plugin-sdk/reply-payload"),
+            import("markdown-it-emoji/lib/data/full.mjs"),
+          ]);
+          const normalizedBody = format.normalizeSlackRetrievedText(body, emojiDefinitions);
+          const textChunkLimit = Math.min(
+            chunking.resolveTextChunkLimit(params.ctx.cfg, "slack", params.account.accountId, {
+              fallbackLimit: SLACK_TEXT_LIMIT,
+            }),
+            SLACK_TEXT_LIMIT,
+          );
+          const tableMode = resolveMarkdownTableMode({
+            cfg: params.ctx.cfg,
+            channel: "slack",
+            accountId: params.account.accountId,
+          });
+          const chunkMode = chunking.resolveChunkMode(
+            params.ctx.cfg,
+            "slack",
+            params.account.accountId,
+          );
+          const present = await hasSessionTranscriptContextText({
+            agentId: params.agentId,
+            sessionKey: params.sessionKey,
+            storePath: params.storePath,
+            assistantText: body,
+            contextText: formatHistoryMessage(root, "Bot (this assistant) (assistant)"),
+            matchesAssistantText: (text) => {
+              const trimmed = text.trim();
+              const markdownChunks =
+                chunkMode === "newline"
+                  ? chunking.chunkMarkdownTextWithMode(trimmed, textChunkLimit, chunkMode)
+                  : [trimmed];
+              const chunks = markdownChunks.flatMap((markdown) =>
+                format.markdownToSlackMrkdwnChunks(markdown, textChunkLimit, { tableMode }),
+              );
+              return resolveTextChunksWithFallback(trimmed, chunks).some(
+                (chunk) =>
+                  format.normalizeSlackRetrievedText(chunk, emojiDefinitions) === normalizedBody,
+              );
+            },
+          });
+          params.assertHistoryCurrent?.();
+          if (!present) {
+            remainingMessageIds.add(root.ts);
+          }
+        }
       }
       const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
       params.assertHistoryCurrent?.();
@@ -401,15 +477,7 @@ export async function resolveSlackThreadContextData(params: {
         if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
           threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
         }
-        const msgWithId = `${historyBody(historyMsg)}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
-        const formatted = formatInboundEnvelope({
-          channel: "Slack",
-          from: `${msgSenderName} (${role})`,
-          timestamp: resolveSlackTimestampMs(historyMsg.ts),
-          body: msgWithId,
-          chatType: "channel",
-          envelope: params.envelopeOptions,
-        });
+        const formatted = formatHistoryMessage(historyMsg, `${msgSenderName} (${role})`);
         historyParts.push(formatted);
         if (
           historyMsg.files?.length ||

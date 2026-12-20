@@ -1552,6 +1552,123 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
+  it.each([
+    {
+      name: "plain",
+      authoredRoot: "Confirmed Saturday 12:30pm meeting with Alice",
+      slackRoot: "Confirmed Saturday 12:30pm meeting with Alice",
+      phase: undefined,
+    },
+    {
+      name: "formatted",
+      authoredRoot: "Confirmed **boss** at [meeting](https://example.test/meeting) & 1 < 2",
+      slackRoot: "Confirmed *boss* at <https://example.test/meeting|meeting> &amp; 1 &lt; 2",
+      phase: undefined,
+    },
+    {
+      name: "bare URL",
+      authoredRoot: "See https://example.test/ and https://example.test/docs",
+      slackRoot:
+        "See <https://example.test/> and <https://example.test/docs|https://example.test/docs>",
+      phase: undefined,
+    },
+    {
+      name: "emoji",
+      authoredRoot: "Confirmed 🎉",
+      slackRoot: "Confirmed :tada:",
+      phase: undefined,
+    },
+    {
+      name: "commentary",
+      authoredRoot: "Checking Saturday 12:30pm meeting with Alice",
+      slackRoot: "Checking Saturday 12:30pm meeting with Alice",
+      phase: "commentary" as const,
+    },
+  ])(
+    "does not repeat a recorded bot root across answered ordinary DM thread turns ($name)",
+    async ({ authoredRoot, slackRoot, phase }) => {
+      const { storePath } = storeFixture.makeTmpStorePath();
+      const now = Date.now();
+      const root = {
+        text: slackRoot,
+        bot_id: "B1",
+        ts: ((now - 1_000) / 1_000).toFixed(6),
+      };
+      const target = {
+        agentId: "main",
+        sessionId: "never-reset-dm-session",
+        sessionKey: "agent:main:main",
+        storePath,
+      };
+      await seedSessionEntries(storePath, {
+        [target.sessionKey]: {
+          sessionId: target.sessionId,
+          sessionStartedAt: now - 2_000,
+          updatedAt: now,
+          lastInteractionAt: now,
+        },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: authoredRoot }],
+          ...(phase ? { phase } : {}),
+          stopReason: "stop",
+          timestamp: now - 1_000,
+        },
+      });
+      const replies = vi.fn();
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { session: { store: storePath } }),
+        appClient: { conversations: { replies } } as unknown as App["client"],
+      });
+      setRuntimeConfigSnapshot(ctx.cfg);
+      const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
+      for (const [index, text] of [
+        "Actually, change that to Sunday.",
+        "Keep the same time.",
+      ].entries()) {
+        const ts = ((now + index * 1_000) / 1_000).toFixed(6);
+        history.push({ text, ts, user: "U1" });
+        replies
+          .mockResolvedValueOnce(slackReply([root]))
+          .mockResolvedValueOnce(slackReply([...history]));
+        const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
+        assert(prepared);
+        const payload = prepared.ctxPayload;
+        expect(payload.SessionKey).toBe(target.sessionKey);
+        expect
+          .soft(payload.ThreadHistoryBodyForReusedSession?.body ?? payload.ThreadHistoryBody ?? "")
+          .toBe("");
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: text,
+            timestamp: now + index * 1_000,
+            __openclaw: { transport: { channel: "slack", messageId: ts } },
+          },
+        });
+        const answer = index === 0 ? "Changed to Sunday." : "The time is unchanged.";
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: answer }],
+            stopReason: "stop",
+            timestamp: now + index * 1_000 + 1,
+          },
+        });
+        history.push({
+          text: answer,
+          ts: ((now + index * 1_000 + 1) / 1_000).toFixed(6),
+          bot_id: "B1",
+        });
+      }
+    },
+  );
+
   it("keeps unavailable thread-root files visible beside hydrated media", async () => {
     mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
       (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(

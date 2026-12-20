@@ -96,6 +96,15 @@ export async function filterAnsweredChannelHistory(
   return runtime.filterAnsweredChannelHistory(params);
 }
 
+export async function hasSessionTranscriptContextText(
+  params: Parameters<
+    typeof import("../config/sessions/transcript.js").hasSessionTranscriptContextText
+  >[0],
+): Promise<boolean> {
+  const runtime = await import("../config/sessions/transcript.js");
+  return runtime.hasSessionTranscriptContextText(params);
+}
+
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,

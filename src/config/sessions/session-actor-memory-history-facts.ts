@@ -31,6 +31,7 @@ import type {
 } from "./session-accessor.sqlite-projection-read.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
+import { readSessionActorMemoryContextTextPresence } from "./session-actor-memory-history-context.js";
 import type {
   SessionActorMemoryHistoryFactsQuery,
   SessionActorMemoryHistoryFactsReads,
@@ -178,6 +179,9 @@ function maintenance(
   request: SessionTranscriptMaintenanceRead,
 ): SessionTranscriptMaintenanceFacts {
   const kind = "transcript-maintenance";
+  if (request.operation === "context-text-presence") {
+    return { kind, ...readSessionActorMemoryContextTextPresence(window, request) };
+  }
   if (request.operation === "custom-branch" || request.operation === "code-mode-store") {
     const version = {
       ...window.hot.transcript.version,

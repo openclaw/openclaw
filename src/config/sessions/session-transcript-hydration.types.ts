@@ -10,6 +10,10 @@ import type {
 import type { SessionTranscriptMessageEvent } from "./session-accessor.sqlite-projection-read.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
+import type {
+  SessionContextTextPresence,
+  SessionContextTextPresenceResult,
+} from "./session-context-text-presence.js";
 import type { SessionEntryCohortRequest } from "./session-entry-read.types.js";
 import type {
   PreparedSessionTranscriptHydration,
@@ -29,6 +33,7 @@ export type SessionTranscriptMaintenanceCheckpoint = {
 };
 
 export type SessionTranscriptMaintenanceRead =
+  | ({ operation: "context-text-presence" } & SessionContextTextPresence)
   | {
       operation: "code-mode-store";
       leafEntryId: string | null;
@@ -54,6 +59,8 @@ export type SessionTranscriptMaintenanceRead =
 
 export type SessionTranscriptMaintenanceFacts = {
   kind: "transcript-maintenance";
+  contextTextPresent?: boolean;
+  contextTextCandidates?: SessionContextTextPresenceResult["contextTextCandidates"];
   previous?: TranscriptEvent;
   seq?: number;
   version?: SessionTranscriptContextVersion;

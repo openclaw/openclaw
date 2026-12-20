@@ -3,8 +3,27 @@ import {
   chunkSlackMrkdwnText,
   markdownToSlackMrkdwnChunks,
   normalizeSlackOutboundText,
+  normalizeSlackRetrievedText,
 } from "./format.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
+
+it("normalizes retrieved links and known emoji without losing literal text", async () => {
+  const { default: emojiDefinitions } = await import("markdown-it-emoji/lib/data/full.mjs");
+  const normalize = (text: string) => normalizeSlackRetrievedText(text, emojiDefinitions);
+  const url = "https://example.test/";
+  expect(normalize(`See <${url}>`)).toBe(`See ${url}`);
+  expect(normalize(`See <${url}|${url}>`)).toBe(`See ${url}`);
+  expect(normalize(`See <${url}|Docs>`)).toBe(`See <${url}|Docs>`);
+  expect(normalize(`See \`<${url}>\``)).toBe(`See \`<${url}>\``);
+  expect(normalize("See <https://example.test/edited>")).not.toBe(normalize(`See <${url}>`));
+  expect(normalize("Confirmed :tada:")).toBe(normalize("Confirmed 🎉"));
+  expect(normalize(":workspace_party: :constructor:")).toBe(":workspace_party: :constructor:");
+  expect(normalize("`:tada:` ```:tada:``` ")).toBe("`:tada:` ```:tada:```");
+  expect(normalize("`:tada:`")).not.toBe(normalize("`🎉`"));
+  expect(normalize(`${url}:tada:`)).toBe(`${url}:tada:`);
+  expect(normalize(`<${url}:tada:|:tada:>`)).toBe(`<${url}:tada:|:tada:>`);
+  expect(normalize("Confirmed :smile:")).not.toBe(normalize("Confirmed :tada:"));
+});
 
 describe("chunkSlackMrkdwnText", () => {
   describe.each([0, 2_998])("with a Prepend character at offset %i", (offset) => {

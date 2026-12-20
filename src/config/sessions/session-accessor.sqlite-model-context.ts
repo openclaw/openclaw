@@ -46,6 +46,11 @@ import {
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
+import {
+  readSessionContextTextPresence,
+  type SessionContextTextPresence,
+  type SessionContextTextPresenceResult,
+} from "./session-context-text-presence.js";
 import type {
   SessionContextSeedRequest,
   SessionModelContextLimits,
@@ -62,13 +67,17 @@ import {
   projectModelContextJson,
   projectPostgresModelContextRowsSql,
 } from "./session-model-context-projection.js";
-import { projectSessionModelContext } from "./session-model-context-read.js";
+import {
+  collectSessionModelContextRequests,
+  projectSessionModelContext,
+} from "./session-model-context-read.js";
 import type {
   ContextEntry,
   ModelContextRequest,
   ModelContextPrefix,
 } from "./session-model-context-window.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
@@ -98,6 +107,10 @@ type TranscriptContextSnapshot = {
   entries: ContextEntry[];
   version: SessionTranscriptContextVersion;
   readEntry: (entry: ContextEntry) => SessionTreeEntry;
+  readBoundedEntry: (
+    entry: ContextEntry,
+    maxBytes: number,
+  ) => { event: SessionTreeEntry; bytes: number } | undefined;
   readMessages: () => Generator<AgentMessage>;
   readModelEntrySizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>;
   readModelEntries: (
@@ -455,6 +468,31 @@ export function readSessionTranscriptContextMessages<T>(
   return result.found ? result.value : read([], undefined);
 }
 
+export function readSessionTranscriptContextTextPresence(
+  scope: SessionTranscriptReadScope,
+  options: SessionContextTextPresence,
+): SessionContextTextPresenceResult {
+  const result = withTranscriptContextSnapshot(
+    scope,
+    ({ entries, prepared, readBoundedEntry, version }) => {
+      if (options.cursor && !sameSessionTranscriptContextVersion(options.cursor.version, version)) {
+        return { contextTextPresent: false };
+      }
+      const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
+      return {
+        ...readSessionContextTextPresence(
+          { length: requests.length, at: (index) => requests[requests.length - 1 - index]?.entry },
+          readBoundedEntry,
+          options,
+        ),
+        version,
+      };
+    },
+    { kind: "model", limits: options },
+  );
+  return result.found ? result.value : { contextTextPresent: false };
+}
+
 export function readSessionTranscriptContextSeed(
   scope: SessionTranscriptReadScope,
   seed: SessionContextSeedRequest,
@@ -637,6 +675,34 @@ function withTranscriptContextSnapshot<T>(
                 parameter((row) => row.seq),
               ),
           );
+          const prepareBoundedPayload = () =>
+            prepareSqliteQuerySync<
+              { entry: ContextEntry; maxBytes: number },
+              { event_json: string | null; bytes: number }
+            >(database.db, (parameter) => {
+              const bytes = transcriptEventHeaderReadBytesSql();
+              return base
+                .select((eb) => [
+                  bytes.as("bytes"),
+                  eb
+                    .case()
+                    .when(
+                      bytes,
+                      "<=",
+                      parameter((input) => input.maxBytes),
+                    )
+                    .then(transcriptEventJsonSql(database.db))
+                    .else(null)
+                    .end()
+                    .as("event_json"),
+                ])
+                .where(
+                  "seq",
+                  "=",
+                  parameter((input) => input.entry.seq),
+                );
+            });
+          let readBoundedPayload: ReturnType<typeof prepareBoundedPayload> | undefined;
           if (seed) {
             if (seed.admittedKey) {
               const source = transcriptEventNavigationSql(database.db);
@@ -727,6 +793,15 @@ function withTranscriptContextSnapshot<T>(
             entries,
             version,
             readEntry,
+            readBoundedEntry: (entry, maxBytes) => {
+              const row = (readBoundedPayload ??= prepareBoundedPayload())({
+                entry,
+                maxBytes,
+              }).rows[0];
+              return !row || row.event_json === null
+                ? undefined
+                : { event: hydrateContextEntry(row.event_json, entry), bytes: row.bytes };
+            },
             *readMessages() {
               if (isPostgresSqlConnection(database.db)) {
                 yield* iterateSessionContextMessages(entries, readEntry);

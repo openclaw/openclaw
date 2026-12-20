@@ -2439,6 +2439,9 @@ importers:
       get-east-asian-width:
         specifier: 1.7.0
         version: 1.7.0
+      markdown-it-emoji:
+        specifier: 3.1.0
+        version: 3.1.0
       typebox:
         specifier: 1.4.5
         version: 1.4.5

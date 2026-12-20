@@ -16,6 +16,7 @@ import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-act
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readSessionEntryIdentity } from "./session-accessor.sqlite-entry-read.js";
+import { readSessionTranscriptContextTextPresence } from "./session-accessor.sqlite-model-context.js";
 import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
@@ -45,6 +46,12 @@ export function readSessionTranscriptMaintenance(
   target: SessionTranscriptRuntimeTarget,
   request: SessionTranscriptMaintenanceRead,
 ): SessionTranscriptMaintenanceFacts {
+  if (request.operation === "context-text-presence") {
+    return {
+      kind: "transcript-maintenance",
+      ...readSessionTranscriptContextTextPresence(target, request),
+    };
+  }
   if (request.operation === "custom-branch" || request.operation === "code-mode-store") {
     return readWithCanonicalSessionAdmission(database, () =>
       runSqliteReadSnapshotSync(database.db, () => {
