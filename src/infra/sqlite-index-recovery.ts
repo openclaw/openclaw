@@ -2,7 +2,6 @@ import fs from "node:fs";
 import asyncFs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import {
   requireDirectorySync,
   sha256File,
@@ -41,7 +40,11 @@ export async function backupDoctorSqliteRepair(
     | "media-persistence"
     | "cold-navigation"
     | "transcript-directives",
-  archive?: Awaited<ReturnType<typeof prepareSessionArchiveSnapshot>>,
+  archive?: {
+    stage: () => Promise<void>;
+    validate: () => Promise<void>;
+    embed: (database: DatabaseSync) => Promise<void>;
+  },
 ): Promise<string> {
   const signal = resolveSqliteInspectionSignal();
   await archive?.stage();
