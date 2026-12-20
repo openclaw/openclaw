@@ -30,7 +30,10 @@ import {
 import { resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
-import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
+import {
+  createOpenClawOnlyToolConstructionPlan,
+  createPluginOnlyToolConstructionPlan,
+} from "./test-helpers/tool-construction-plan.js";
 import { resolveCoreToolFactoryFamily } from "./tool-catalog.js";
 import {
   getGatewayToolCallerIdentity,
@@ -253,15 +256,26 @@ describe("openclaw-tools progress_card gating", () => {
     const system = createFastToolNames({
       agentSessionKey: "agent:openclaw:main",
     });
+    const oneShotCli = createFastToolNames({
+      agentSessionKey: "agent:main:main",
+      oneShotCliRun: true,
+    });
     setEmbeddedMode(true);
     const embedded = createFastToolNames({
       agentSessionKey: "agent:main:main",
     });
 
     expect(regular).toContain("openclaw");
+    expect(regular).toContain("dashboard");
     expect(sandboxed).not.toContain("openclaw");
     expect(system).not.toContain("openclaw");
     expect(embedded).not.toContain("openclaw");
+    for (const headless of [embedded, oneShotCli]) {
+      expect(headless).not.toContain("dashboard");
+      expect(headless).not.toContain("show_widget");
+      expect(headless).not.toContain("screen");
+      expect(headless).not.toContain("portal");
+    }
   });
 
   it("registers transcripts for an active local operator with an explicit global opt-out", () => {
@@ -1038,13 +1052,7 @@ describe("gateway client capability tool filtering", () => {
   });
 
   it("does not add the core widget tool to plugin-only construction plans", () => {
-    const plan = {
-      includeBaseCodingTools: false,
-      includeShellTools: false,
-      includeChannelTools: false,
-      includeOpenClawTools: false,
-      includePluginTools: true,
-    };
+    const plan = createPluginOnlyToolConstructionPlan();
 
     expect(
       hasTool(

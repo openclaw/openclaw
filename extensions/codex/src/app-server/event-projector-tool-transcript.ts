@@ -14,6 +14,7 @@ import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   codeModeCommandFailed,
+  isCodeModeNestedCallId,
   readCodeModeNativeCall,
   type CodeModeNativeCall,
 } from "./event-projector-code-mode.js";
@@ -64,6 +65,7 @@ const NATIVE_COMMAND_WORKSPACE_REJECTION_RE =
   /^\s*command rejected:\s*writing outside of the project;\s*rejected by user approval settings\s*$/iu;
 const CODE_MODE_RESULT_RE =
   /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
+const CODE_MODE_YIELD_RE = /^\s*Script running with cell ID (\S+)/u;
 const MAX_TOOL_APPROVAL_REVIEWS = 16;
 
 type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
@@ -95,6 +97,9 @@ export class CodexToolTranscriptProjection {
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
   private readonly pendingRawOutputIds = new Set<string>();
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
+  private readonly runningCodeModeCellIds = new Set<string>();
+  // A yielded script keeps running until a `wait` on its Codex cell ID settles it.
+  private readonly yieldedCodeModeCallIdsByCell = new Map<string, string>();
   private readonly codeModeNativeCallsByCallId = new Map<
     string,
     {
@@ -274,8 +279,11 @@ export class CodexToolTranscriptProjection {
         args = { input: item.input };
       } else if (type === "custom_tool_call" && item.name === "exec") {
         const call = readCodeModeNativeCall(item.input);
+        this.runningCodeModeCellIds.add(callId);
         if (call) {
           this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
+        } else {
+          this.recordToolCall({ id: callId, name: "exec", arguments: { input: item.input } });
         }
         return;
       } else if (type === "function_call" && typeof item.arguments === "string") {
@@ -327,6 +335,20 @@ export class CodexToolTranscriptProjection {
         : null;
     const codeModeCall = this.codeModeNativeCallsByCallId.get(callId);
     this.codeModeNativeCallsByCallId.delete(callId);
+    const yieldedCell = CODE_MODE_YIELD_RE.exec(responseText)?.[1];
+    if (rawCall?.name === "exec" && yieldedCell) {
+      this.yieldedCodeModeCallIdsByCell.set(yieldedCell, callId);
+    } else {
+      this.runningCodeModeCellIds.delete(callId);
+    }
+    if (rawCall?.name === "wait" && !yieldedCell) {
+      const waitedCell = readCodeModeWaitCellId(rawCall.arguments);
+      const settled = waitedCell && this.yieldedCodeModeCallIdsByCell.get(waitedCell);
+      if (settled) {
+        this.yieldedCodeModeCallIdsByCell.delete(waitedCell);
+        this.runningCodeModeCellIds.delete(settled);
+      }
+    }
     if (codeModeCall && !codeModeCall.nativeItemObserved) {
       const commandExecuted =
         execution?.[1]?.toLowerCase() === "completed" && codeModeCall.call.name === "bash";
@@ -354,7 +376,8 @@ export class CodexToolTranscriptProjection {
         message.role === "toolResult" && message.toolCallId === callId,
     );
     if (!result) {
-      if (!this.namesById.has(callId) && rawCall) {
+      const codeModeCell = type === "custom_tool_call_output" && rawCall?.name === "exec";
+      if (rawCall && (codeModeCell || !this.namesById.has(callId))) {
         const isCommandFallback =
           type === "function_call_output" && rawCall.name === "exec_command";
         const name = isCommandFallback ? "bash" : rawCall.name;
@@ -630,10 +653,21 @@ export class CodexToolTranscriptProjection {
     if (!params.id || !params.name || this.namesById.has(params.id)) {
       return;
     }
+    // Codex names nested Code Mode calls exec-<uuid> without saying which script ran them.
+    // With overlapping scripts the owner is ambiguous, so the call stays unlinked.
+    const [cellId, ...otherCells] = this.runningCodeModeCellIds;
+    const parentToolCallId =
+      cellId && cellId !== params.id && otherCells.length === 0 && isCodeModeNestedCallId(params.id)
+        ? cellId
+        : undefined;
+    const cell = parentToolCallId ? this.rawCallsById.get(parentToolCallId) : undefined;
+    if (cell) {
+      this.recordToolCall(cell);
+    }
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
     const message = attachCodexMirrorIdentity(
-      this.createToolCallMessage(params),
+      this.createToolCallMessage(params, parentToolCallId),
       `${this.turnId}:tool:${params.id}:call`,
     );
     this.messages.push(message);
@@ -679,9 +713,12 @@ export class CodexToolTranscriptProjection {
     });
   }
 
-  private createToolCallMessage(params: ToolTranscriptCallInput): AgentMessage {
+  private createToolCallMessage(
+    params: ToolTranscriptCallInput,
+    parentToolCallId: string | undefined,
+  ): AgentMessage {
     const attribution = resolveCodexLocalRuntimeAttribution(this.params);
-    return createAgentHarnessToolCallMessage(
+    const message = createAgentHarnessToolCallMessage(
       {
         ...attribution,
         api: attribution.api ?? "openai-chatgpt-responses",
@@ -690,6 +727,15 @@ export class CodexToolTranscriptProjection {
       params,
       this.nextTranscriptTimestamp(),
     );
+    if (!parentToolCallId) {
+      return message;
+    }
+    for (const block of message.content) {
+      if (block.type === "toolCall") {
+        block.parentToolCallId = parentToolCallId;
+      }
+    }
+    return message;
   }
 
   private createToolResultMessage(params: ToolTranscriptResultInput) {
@@ -725,4 +771,17 @@ function resolveStartedAtFromDurationMs(durationMs: unknown): number | undefined
     return undefined;
   }
   return asDateTimestampMs(Date.now() - Math.max(0, durationMs));
+}
+
+function readCodeModeWaitCellId(args: unknown): string | undefined {
+  if (!isJsonObject(args) || typeof args.arguments !== "string") {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(args.arguments);
+    const cellId = isJsonObject(parsed) ? parsed.cell_id : undefined;
+    return typeof cellId === "string" || typeof cellId === "number" ? String(cellId) : undefined;
+  } catch {
+    return undefined;
+  }
 }

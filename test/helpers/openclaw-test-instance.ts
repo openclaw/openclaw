@@ -5,7 +5,9 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { prepareGatewayMatrixProcessOwner } from "../../scripts/lib/code-mode-matrix-process-owner.js";
 import {
   BUILD_STAMP_FILE,
   RUNTIME_POSTBUILD_STAMP_FILE,
@@ -13,6 +15,11 @@ import {
 import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { formatCliCommand } from "../../src/cli/command-format.js";
 import { hasErrnoCode } from "../../src/infra/errno.js";
+import {
+  registerSealedRuntimeProcessEntrypoints,
+  resolveRuntimeProcessEntrypointUrl,
+} from "../../src/infra/runtime-process-url.js";
+import { runtimeNeedsTypeScriptLoader } from "../../src/infra/runtime-worker-url.js";
 import {
   appendCapturedOutput,
   createCapturedOutputBuffers,
@@ -35,6 +42,7 @@ import {
 } from "./bounded-child-output.js";
 import { createOpenClawTestProcess, type OpenClawTestProcess } from "./openclaw-test-process.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
+import { createTempDirTracker } from "./temp-dir.js";
 import { beginUiE2ePhase } from "./ui-e2e-phase.js";
 
 type OpenClawTestStateOptions = NonNullable<Parameters<typeof createOpenClawTestState>[0]>;
@@ -163,6 +171,25 @@ const GATEWAY_MIGRATION_CONVERGENCE_REFUSAL_PREFIX =
 const GATEWAY_MIGRATION_CONVERGENCE_RESTART_MARKER =
   "[openclaw-test-instance] restarting gateway after migration convergence refusal\n";
 const entrypointPromises = new Map<string, Promise<string[]>>();
+
+let gatewayProcessOwner: Promise<void> | undefined;
+
+async function prepareGatewayProcessOwner() {
+  if (process.platform !== "linux") {
+    return;
+  }
+  const anchor = resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
+  if (!runtimeNeedsTypeScriptLoader(fileURLToPath(anchor))) {
+    return;
+  }
+  const fixtures = createTempDirTracker();
+  process.once("exit", fixtures.cleanup);
+  const bootstrap = await prepareGatewayMatrixProcessOwner(
+    fileURLToPath(new URL("../../", import.meta.url)),
+    fixtures.make("openclaw-gateway-owner-"),
+  );
+  registerSealedRuntimeProcessEntrypoints("serviceChildRelay", bootstrap);
+}
 
 type OpenClawTestProcessReadiness = Pick<OpenClawTestProcess, "pid" | "exitCode" | "signalCode"> & {
   once: (event: "exit", listener: () => void) => unknown;
@@ -963,6 +990,7 @@ export async function createOpenClawTestInstance(
         }
         readiness.length = 0;
         const commandEntrypoint = await entrypoint();
+        await (gatewayProcessOwner ??= prepareGatewayProcessOwner());
         signal?.throwIfAborted();
         const gatewayArgs = [
           ...commandEntrypoint,

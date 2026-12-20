@@ -5,6 +5,7 @@ import type { ProviderPluginCatalog } from "../plugins/provider-catalog.types.js
 import { createEmptyPluginSetupRegistry } from "../plugins/setup-registry.test-support.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveUsableAgentCredentialModes } from "./agent-auth-credentials.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
@@ -248,10 +249,7 @@ describe("captured model decisions", () => {
     ).rejects.toThrow("changed");
     expect(prepared.snapshot.providerOutcomes).toEqual([]);
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("offers an authenticated non-CLI harness alongside the configured host runtime", async () => {
     const copilotEntry = model("github-copilot", "fixture-model");

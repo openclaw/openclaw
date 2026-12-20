@@ -304,6 +304,16 @@ use managed search for OpenAI models, or `tools.web.search.enabled: false` to
 disable both. If plugin policy disables the OpenAI plugin, managed search stays
 available.
 
+Denying `web_search` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated)
+(for example `tools.deny: ["web_search"]`) also removes the hosted tool from
+every request for that agent, on local and Gateway runs and on retries. Hosted
+search runs on OpenAI's servers, so sandbox network settings such as
+`network: "none"` do not turn it off: they limit what commands in the sandbox
+can reach, not what the provider does. The hosted tool can increase input-token
+usage on requests that carry it. In one measurement on `gpt-6.2-sol` it added
+about 4.4k input tokens per request; other models and cache states can differ.
+Denying `web_search` on agents that don't need it avoids that overhead.
+
 Managed provider failures name the provider and give an actionable diagnostic
 without upstream response bodies. Authentication failures show the HTTP status.
 A provider timeout is reported as a search timeout with its limit when known.
@@ -439,10 +449,11 @@ Ultra plan sign-in; both can reuse `models.providers.google.baseUrl` (see
 as the fallback.
 
 `web_fetch` provider selection is separate: set `tools.web.fetch.provider` or let
-OpenClaw auto-detect the first ready provider. Non-sandboxed `web_fetch` can use
-installed plugins that declare `contracts.webFetchProviders`; sandboxed fetches
-allow only bundled and verified official plugins. Firecrawl
-(`plugins.entries.firecrawl.config.webFetch.*`) is the bundled provider.
+OpenClaw auto-detect the first ready [fetch provider](/tools/web-fetch).
+
+Sandboxed agents need [permission to use each tool](/gateway/config-tools/tool-policy).
+Once allowed, `web_search` and `web_fetch` use the same provider selection and
+fallback rules as in non-sandboxed sessions.
 
 Choosing **Kimi** in `openclaw onboard` or `openclaw configure --section web` can
 also ask for the Moonshot region (`https://api.moonshot.ai/v1` or

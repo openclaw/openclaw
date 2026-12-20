@@ -10,7 +10,8 @@ import * as projects from "../projects/project-registry.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import * as ttsSettings from "../tts/tts-settings.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
-import { configFor } from "./model-auth.fixtures.test-support.js";
+import * as resolution from "./embedded-agent-runner/model.registry-resolution.js";
+import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
 import { sessionProjectGuidanceSource } from "./session-project-guidance.js";
@@ -191,7 +192,12 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: { exec: { mode: "full" } },
       };
       const prompts = [
-        await buildPrompt({ config, agentId: id, toolNames: ["exec"] }),
+        await buildPrompt({
+          config,
+          agentId: id,
+          toolNames: ["exec"],
+          runtimeInfo: { channel: "webchat" },
+        }),
         buildAgentHarnessBasePrompt({ config, toolNames: ["exec"] }),
       ];
       for (const prompt of prompts) {
@@ -257,7 +263,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     async ({ toolNames }) => {
       const config: OpenClawConfig = { commands: { restart: false } };
       const prompts = [
-        await buildPrompt({ config, toolNames }),
+        await buildPrompt({ config, toolNames, runtimeInfo: { channel: "webchat" } }),
         buildAgentHarnessBasePrompt({ config, toolNames }),
       ];
       for (const prompt of prompts) {
@@ -288,7 +294,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     "keeps bounded local config recovery available with tools $toolNames",
     async ({ toolNames }) => {
       for (const prompt of [
-        await buildPrompt({ toolNames }),
+        await buildPrompt({ toolNames, runtimeInfo: { channel: "webchat" } }),
         buildAgentHarnessBasePrompt({ toolNames }),
       ]) {
         const recovery = prompt.split("\n").find((line) => line.startsWith("Config recovery:"));
@@ -358,13 +364,18 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     async ({ toolNames }) => {
       const disabled = await buildPrompt({
         toolNames,
+        runtimeInfo: { channel: "webchat" },
         config: { commands: { restart: false } },
       });
       expect(disabled).not.toContain("`/update`");
       expect(disabled).not.toContain("`/restart`");
       expect(disabled).toContain("Keep a working restart path");
       expect(disabled).toContain("Toggle /reasoning; /status shows when enabled.");
-      const enabled = await buildPrompt({ toolNames, config: {} });
+      const enabled = await buildPrompt({
+        toolNames,
+        runtimeInfo: { channel: "webchat" },
+        config: {},
+      });
       expect(enabled).toContain("`/update`");
     },
   );
@@ -531,6 +542,29 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       expect(owner.configuredModelAliases).toEqual([{ provider, model, alias }]);
     },
   );
+
+  it("prepares each alias with its own literal catalog model", async () => {
+    const ids = ["vision", "fixture/vision"];
+    const config = modelConfig(
+      { "fixture/vision": "Plain", "fixture/fixture/vision": "Literal" },
+      { model: "fixture/vision" },
+      {
+        plugins: { enabled: false },
+        ...configFor("fixture", "https://models.example.test/v1", {
+          api: "openai-responses",
+          models: ids.map((id) => modelDefinition(id)),
+        }),
+      },
+    );
+    const resolve = vi.spyOn(resolution, "resolveExplicitModelWithRegistry");
+    const owner = preparedOwner(config, ids);
+    expect(
+      resolve.mock.calls.map(([params]) => [params.modelId, params.preparedCatalogModel?.id]),
+    ).toEqual(expect.arrayContaining(ids.map((id) => [id, id])));
+    const prompt = await buildPrompt({ config, agentId: "main", preparedModelRuntime: owner });
+    expect(prompt).toContain("- Plain: fixture/vision");
+    expect(prompt).toContain("- Literal: fixture/fixture/vision");
+  });
 
   it("keeps admitted aliases when their borrowed snapshot retires without rediscovery", async () => {
     const config = modelConfig(

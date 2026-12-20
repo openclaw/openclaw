@@ -59,9 +59,9 @@ describe("scribes catalog", () => {
     const once = scribeSetup("conversations", "once", defaultOptions("conversations"), "UTC");
     expect(once.options).toEqual({ scope: "active", since: "30d" });
     const memory = setupPrompt(
-      scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
+      scribeSetup("memory", "once", { sources: ["memory-md", "lancedb"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain("- Memory sources: MEMORY.md and this agent’s saved memories.");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
       '1. Start with knowledge_memory_import_progress using {"operation":"check"}',

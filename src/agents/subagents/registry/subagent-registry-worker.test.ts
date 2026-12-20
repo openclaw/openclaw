@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { MessageChannel } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import {
@@ -14,6 +15,7 @@ import {
   weakControl,
 } from "../../../gateway/session-collection.test-support.js";
 import { GatewayScheduler } from "../../../infra/gateway-scheduler.js";
+import { openNodeSqliteDatabase } from "../../../infra/node-sqlite.js";
 import * as snapshotSource from "../../../infra/sqlite-snapshot-source.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
@@ -33,6 +35,7 @@ import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
@@ -76,6 +79,7 @@ import {
 } from "./subagent-registry-worker.test-support.js";
 import * as codec from "./subagent-registry.store.codec.js";
 import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
+import { subagentRegistryOperations } from "./subagent-registry.store.worker.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
@@ -724,6 +728,92 @@ it("installs captured raw postimages and runtime custody before notifying every 
     await Promise.allSettled([pending]);
   }
 });
+
+it("leaves the native writer free while initial registry admission waits", async () => {
+  await register(entry("admission-lock"));
+  using writer = probe.writerLock(openOpenClawStateDatabase().path);
+  const admission = probe.admission(operationAdmission, (request, grant, admit) => {
+    writer.observe(request.stage);
+    admit(request, grant);
+  });
+  try {
+    await change("admission-lock", { label: "admitted mutation" });
+    expect(writer.observed).toEqual(["transaction:free", "commit:held"]);
+    expect(stored("admission-lock")?.label).toBe("admitted mutation");
+  } finally {
+    admission.mockRestore();
+  }
+});
+
+it.each(["accepted", "revoked"] as const)(
+  "takes the first grant once before a busy registry BEGIN when the commit is %s",
+  (result) => {
+    seed(entry("pending"));
+    const database = openOpenClawStateDatabase();
+    const busy = Object.assign(new Error("writer busy"), { errcode: 5 });
+    const timeouts: (number | undefined)[] = [];
+    const stages: string[] = [];
+    vi.spyOn(operationAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(
+      ({ stage }) => {
+        stages.push(stage);
+        if (stage === "commit" && result === "revoked") {
+          throw busy;
+        }
+      },
+    );
+    const { port1, port2 } = new MessageChannel();
+    const persist = () =>
+      subagentRegistryOperations["subagents.persistChanges"](
+        { writeId: "attempt", values: [], deleteRunIds: ["pending"] },
+        {
+          open: () => database,
+          stateOptions: () => ({ env: fixture.state.env, path: database.path }),
+          writeAdmitted: () => {
+            throw new Error("Registry writes use their own admission");
+          },
+          write: (operation, options) => {
+            expect(stages).toEqual(["transaction"]);
+            timeouts.push(options?.busyTimeoutMs);
+            const attempt = () =>
+              operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+                runOpenClawStateWriteTransaction(
+                  operation,
+                  { database },
+                  {
+                    ...options,
+                    busyTimeoutMs: options?.busyTimeoutMs ?? 0,
+                  },
+                ),
+              );
+            if (timeouts.length > 1) {
+              return attempt();
+            }
+            using blocker = openNodeSqliteDatabase(database.path);
+            blocker.exec("BEGIN IMMEDIATE");
+            try {
+              return attempt();
+            } finally {
+              blocker.exec("ROLLBACK");
+            }
+          },
+        },
+      );
+    try {
+      if (result === "revoked") {
+        expect(persist).toThrow(busy);
+        expect(stored("pending")).toBeDefined();
+      } else {
+        persist();
+        expect(stored("pending")).toBeUndefined();
+      }
+      expect(timeouts).toEqual([undefined, 250]);
+      expect(stages).toEqual(["transaction", "commit"]);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  },
+);
 
 it.each(["transaction", "commit"] as const)(
   "revalidates live caller authority at native %s admission",

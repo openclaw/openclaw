@@ -10,7 +10,6 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
@@ -23,7 +22,7 @@ import {
   writeMemoryCoreWorkspaceEntry,
   writeMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
 import * as ingestionState from "./session-backfill-state.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
@@ -33,11 +32,7 @@ import {
   withoutHostSessionAdmissionReads,
   writeTranscript,
 } from "./session-ingestion.test-support.js";
-import {
-  createMemoryCoreTestHarness,
-  dreamingTestState,
-  seedMemoryForgetTombstones,
-} from "./test-helpers.js";
+import { createMemoryCoreTestHarness, seedMemoryForgetTombstones } from "./test-helpers.js";
 
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOriginal) => {
   const actual =
@@ -142,7 +137,6 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(workspaceDir, "state"));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(workspaceDir, "openclaw.json"));
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   await captureRuntimeConfigAsyncReader()();
   return workspaceDir;
 }
@@ -150,7 +144,6 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
 afterEach(() => {
   vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 });
 
 describe("runSessionBackfill", () => {
@@ -172,7 +165,7 @@ describe("runSessionBackfill", () => {
 
     expect(result.candidateCount).toBe(1);
     expect(result.days[0]?.topCandidates).toEqual(["User: Retained owner claim remains eligible."]);
-    const ingestion = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    const ingestion = await ingestionState.readSessionIngestionState(workspaceDir);
     expect(ingestion.files).not.toHaveProperty("main:sessions/main/forgotten");
   });
 
@@ -316,7 +309,7 @@ describe("runSessionBackfill", () => {
       await seedOwner("forgotten", "This note should stay forgotten.");
       const file = path.join(workspaceDir, "memory/session-backfill/main/2026-02-01.md");
       expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(2);
-      const state = await dreamingTestState.readSessionIngestionState(workspaceDir);
+      const state = await ingestionState.readSessionIngestionState(workspaceDir);
       for (const cursor of Object.values(state.files)) {
         delete cursor.markdown;
       }
@@ -555,7 +548,7 @@ describe("runSessionBackfill", () => {
     );
     await writeTranscript(archive, [ownerMessage("Archived meeting on Tuesday.")]);
     const file = path.join(workspaceDir, "memory/session-backfill/main/2026-02-01.md");
-    const workspaceState = await import("./dreaming-state.js");
+    const workspaceState = await import("./memory-core-state.js");
     const write = workspaceState.writeMemoryCoreWorkspaceEntry;
     using failure = vi
       .spyOn(workspaceState, "writeMemoryCoreWorkspaceEntry")

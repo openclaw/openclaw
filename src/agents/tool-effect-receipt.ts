@@ -11,6 +11,20 @@ export type ToolEffectReceipt = Readonly<{
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
+const MISSING_CATALOG_TARGET = Object.freeze({});
+
+export function markMissingCatalogTarget<T extends Error>(error: T): T {
+  return attachInternalToolResultProvenance(error, MISSING_CATALOG_TARGET);
+}
+
+export function isMissingCatalogTarget(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    getInternalToolResultProvenance(result) === MISSING_CATALOG_TARGET
+  );
+}
+
 type ToolExecutionRefusal = Readonly<{
   kind: "gated" | "blocked";
   reason: string;

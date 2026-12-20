@@ -1415,6 +1415,64 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     },
   );
 
+  it.each([false, true])("returns recorded terminal errors when stream=%s", async (stream) => {
+    const message =
+      "OpenClaw stopped this turn: the model called session_status with the same arguments 20 times in a row. Send a new message to continue.";
+    const secret = ["sk", "abcdefghijklmnopqrstuv"].join("-");
+    for (const failure of [
+      { message, code: "tool_repeat_limit", recorded: message },
+      {
+        message: expect.stringContaining("Deferred provider failure."),
+        code: undefined,
+        recorded: `Deferred provider failure. Authorization: Bearer ${secret}`,
+      },
+    ]) {
+      mockAgentRun((runId) => {
+        emitAgentEvent({
+          runId,
+          stream: "lifecycle",
+          data: { phase: "error", error: "Agent run failed" },
+        });
+        return recordAgentRunTerminalOutcome(
+          {
+            payloads: [{ text: "partial work" }],
+            meta: {
+              stopReason: "error",
+              error: {
+                kind: "incomplete_turn",
+                message: "private provider detail",
+                code: failure.code,
+              },
+            },
+          },
+          "failed",
+          failure.recorded,
+        );
+      });
+      const response = await postChatCompletions(enabledPort, chatRequest({ stream }));
+      expect(response.status).toBe(stream ? 200 : 500);
+      const body = await response.text();
+      const expected = {
+        error: {
+          message: failure.message,
+          type: "api_error",
+          ...(failure.code ? { code: failure.code } : {}),
+        },
+      };
+      if (stream) {
+        const data = parseSseDataLines(body);
+        const chunks = parseChunks(data);
+        expect(chunks.filter((chunk) => "error" in chunk)).toEqual([expected]);
+        expect(streamChoices(chunks).some((choice) => choice.finish_reason !== null)).toBe(false);
+        expect(data.at(-1)).toBe("[DONE]");
+      } else {
+        expect(JSON.parse(body)).toEqual(expected);
+      }
+      expect(body).not.toContain("private provider detail");
+      expect(body).not.toContain(secret);
+    }
+  });
+
   it("forwards response_format into streamParams", async () => {
     const getStreamParams = () => firstAgentCommandOptions()?.streamParams;
 

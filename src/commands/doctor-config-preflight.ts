@@ -188,7 +188,11 @@ async function runDoctorConfigPreflightOperation(
           if (projected && !isDeepStrictEqual(projected, source.sourceConfig)) {
             return planAutomaticConfigRepair(configSnapshot, {
               config: projected,
-              changes: [...(modelMetadata?.changes ?? []), ...migrated.changes],
+              changes: [
+                ...(modelMetadata?.changes ?? []),
+                ...migrated.changes,
+                ...migrated.warnings,
+              ],
               pendingStateMigration: true,
             });
           }
@@ -523,13 +527,13 @@ async function runDoctorConfigPreflightOperation(
   if (automaticHeartbeatRepair && !cronStoreSelectionUnresolved) {
     const { commitAutomaticHeartbeatRepair } =
       await import("./doctor-automatic-heartbeat-repair.js");
-    const changes = await measurePreflightStep("automatic-heartbeat-config-repair", () =>
+    const migration = await measurePreflightStep("automatic-heartbeat-config-repair", () =>
       pluginMetadata.run({ config: snapshot.sourceConfig }, () =>
         commitAutomaticHeartbeatRepair(automaticHeartbeatRepair, snapshot),
       ),
     );
-    noteDoctorMigrationResult({ changes, warnings: [] });
-    configChanged ||= changes.length > 0;
+    noteDoctorMigrationResult(migration);
+    configChanged = true;
     configSnapshotRead = await readConfigSnapshotForPreflight(false);
     snapshot = configSnapshotRead.snapshot;
     baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};

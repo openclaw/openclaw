@@ -14,6 +14,10 @@ import { validateConfigObjectWithPlugins } from "../config/validation.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { formatBundledPluginDevReloadWarning } from "../plugins/bundled-plugin-dev-reload.js";
+import {
+  readPersistedInstalledPluginIndexInstallRecordsAsync,
+  withPluginInstallRecords,
+} from "../plugins/installed-plugin-index-records.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { loadInstalledPluginIndex } from "../plugins/installed-plugin-index.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
@@ -44,6 +48,12 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { diffConfigPaths } from "./config-diff.js";
+import {
+  buildGatewayReloadPlan,
+  resolvePluginInstallReloadMetadata,
+} from "./config-reload-plan.js";
+import { resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { createInstalledReloadPackageWriter } from "./server-plugin-reload.installed-package.test-support.js";
 import { reloadGatewayPlugins } from "./server-plugin-reload.js";
@@ -84,10 +94,12 @@ async function verifyInstalledPackageRetention(
     | "candidate-disposal"
     | "recovery-disposal"
     | "mixed-recovery"
+    | "selector-mixed"
     | "active-call"
     | "worker-exit",
 ) {
-  const cleanupRetry = scenario === "worker-exit" ? undefined : scenario;
+  const cleanupRetry =
+    scenario === "worker-exit" || scenario === "selector-mixed" ? undefined : scenario;
   const bootstrap = await import("./server-plugin-bootstrap.js");
   const root = makeTrackedTempDir("openclaw-gateway-plugin-ledger-reload", tempDirs);
   const stateDir = path.join(root, "state");
@@ -311,7 +323,10 @@ async function verifyInstalledPackageRetention(
     const writeInstall = ({
       version = "1.0.0",
       ...installFields
-    }: Pick<PluginInstallRecord, "installedAt" | "integrity" | "version"> = {}) =>
+    }: Pick<
+      PluginInstallRecord,
+      "installedAt" | "integrity" | "version" | "spec" | "resolvedSpec"
+    > = {}) =>
       writePersistedInstalledPluginIndex(
         loadInstalledPluginIndex({
           config,
@@ -329,7 +344,9 @@ async function verifyInstalledPackageRetention(
         }),
         { env },
       );
-    await writeInstall();
+    await writeInstall(
+      scenario === "selector-mixed" ? { resolvedSpec: "installed-probe@1.0.0" } : {},
+    );
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
     const reload = async (
       nextConfig = config,
@@ -337,6 +354,7 @@ async function verifyInstalledPackageRetention(
       reason: PluginLifecycleReason = "reload",
       assertInvokerOwned?: () => void,
       sourceConfig = nextConfig,
+      changedPaths: string[] = [],
     ) =>
       await reloadGatewayPlugins(
         {
@@ -366,13 +384,14 @@ async function verifyInstalledPackageRetention(
         {
           nextConfig,
           sourceConfig,
-          changedPaths: [],
+          changedPaths,
           prepareConfigEffects: () => ({ retire: () => {}, rollback: async () => {} }),
           assertInvokerOwned,
           pluginLifecycle: {
             reason,
             operationId: "installed-package-reload",
             pluginIds,
+            reloadGroups: pluginIds.map((id) => [id]),
           },
           commitRuntime: async (publication) => {
             publication?.publish();
@@ -476,6 +495,49 @@ async function verifyInstalledPackageRetention(
     }
     const first = await probe("installed-probe");
     expect(first.helper).toBe("A");
+    if (scenario === "selector-mixed") {
+      const previousRecords = await readPersistedInstalledPluginIndexInstallRecordsAsync({ env });
+      assert.ok(previousRecords);
+      await writeInstall({ spec: "installed-probe", resolvedSpec: "installed-probe@1.0.0" });
+      const nextRecords = await readPersistedInstalledPluginIndexInstallRecordsAsync({ env });
+      assert.ok(nextRecords);
+      const nextConfig: OpenClawConfig = {
+        ...validated.config,
+        plugins: {
+          ...validated.config.plugins,
+          entries: {
+            ...validated.config.plugins?.entries,
+            sibling: { enabled: true, config: { mode: "manual" } },
+          },
+        },
+      };
+      const before = withPluginInstallRecords(validated.config, previousRecords);
+      const after = withPluginInstallRecords(nextConfig, nextRecords);
+      const plan = buildGatewayReloadPlan(
+        diffConfigPaths(before, after),
+        resolvePluginInstallReloadMetadata(before, after),
+      );
+      const receipt = await reload(
+        nextConfig,
+        [],
+        "metadata",
+        undefined,
+        nextConfig,
+        resolveRuntimeReloadPaths(plan),
+      );
+      expect(receipt.runtime.pluginIds).toEqual(["sibling"]);
+      expect(await probe("installed-probe")).toEqual(first);
+      expect(
+        runtime.pluginMetadataSnapshot?.byPluginId.get("installed-probe")?.trust,
+      ).toMatchObject({
+        reason: "third-party-npm",
+        installSpec: "installed-probe",
+      });
+      const changed = await probe("sibling");
+      expect(changed.instance).not.toBe(sibling.instance);
+      expect(changed.settings).toEqual({ mode: "manual" });
+      return;
+    }
     if (cleanupRetry === "mixed-recovery") {
       assert.ok(healthyDir);
       const healthy = await probe("healthy");
@@ -983,6 +1045,39 @@ async function verifyInstalledPackageRetention(
         vi.unstubAllEnvs();
       }
     }
+    if (settings === "defaulted") {
+      const manifestPath = path.join(siblingDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      const previous = runtime.pluginMetadataSnapshot?.byPluginId.get("sibling");
+      assert.ok(previous);
+      const previousReady = await probe("installed-probe");
+      fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: "1.2.3" }));
+      const release = siblingInstance.retainWork("prepared-generation-lease");
+      const wait = siblingInstance.waitForRetainedWork.bind(siblingInstance);
+      const observer = vi
+        .spyOn(siblingInstance, "waitForRetainedWork")
+        .mockImplementationOnce((...args) => {
+          release();
+          return wait(...args);
+        });
+      try {
+        const partial = await reload(changedSettings, ["sibling", "installed-probe"]);
+        expect(partial.runtime.pluginIds).toEqual(["installed-probe"]);
+        expect(observer).not.toHaveBeenCalled();
+        expect(await probe("sibling")).toEqual(sibling);
+        expect((await probe("installed-probe")).instance).not.toBe(previousReady.instance);
+        expect(runtime.pluginMetadataSnapshot?.byPluginId.get("sibling")?.version).toBe(
+          previous.version,
+        );
+      } finally {
+        release();
+        observer.mockRestore();
+      }
+      const retry = await reload(changedSettings, ["sibling"]);
+      expect(retry.runtime.pluginIds).toEqual(["sibling"]);
+      expect(runtime.pluginMetadataSnapshot?.byPluginId.get("sibling")?.version).toBe("1.2.3");
+      expect((await probe("sibling")).instance).not.toBe(sibling.instance);
+    }
   });
 }
 
@@ -1004,3 +1099,6 @@ it("retries after an admitted call outlasts the replacement deadline without res
 
 it("reloads an installed plugin after its preparation worker exits", () =>
   verifyInstalledPackageRetention("defaulted", "worker-exit"));
+
+it("retains an unchanged installed plugin when its selector and a sibling configuration change", () =>
+  verifyInstalledPackageRetention("defaulted", "selector-mixed"));

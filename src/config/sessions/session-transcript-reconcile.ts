@@ -580,6 +580,9 @@ export async function waitForSessionTranscriptProjection(
     return;
   }
   const resolved = resolveSqliteTranscriptReadScope(scope);
+  if (runningReconciles.size === 0) {
+    return;
+  }
   const databaseOptions = prepareReconcileParams(toDatabaseOptions(resolved));
   return waitForPreparedSessionTranscriptProjection(
     resolved.sessionId,

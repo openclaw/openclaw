@@ -1,9 +1,7 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { loadPublishedPreparedModelCatalog } from "../agents/prepared-model-catalog.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
@@ -83,6 +81,7 @@ it("refreshes warmed activity lists on sharing commits without rebuilding the ro
         client.request("sessions.subscribe", {}, { signal }),
       ),
     );
+    await loadPublishedPreparedModelCatalog({ agentId: "main", refreshFullCatalog: "wait" });
     expect(await visible()).toEqual([true, false, false]);
     expect(await visible()).toEqual([true, false, false]);
     const warmMisses = partitionMisses();
@@ -203,8 +202,8 @@ it("filters real project, suggestion and metadata replies using current invited 
       expect((await suggestions()).suggestions.map(({ id }) => id)).toContain(taskId);
       expect((await metadata()).commands).toBeInstanceOf(Array);
 
-      const projectEntered = createDeferred();
-      const suggestionEntered = createDeferred();
+      const projectEntered = createTestCheckpoint();
+      const suggestionEntered = createTestCheckpoint();
       const release = createDeferred();
       const resolveIdentities = managedWorktrees.resolveRepositoryIdentities.bind(managedWorktrees);
       using cleanup = new DisposableStack();
@@ -234,13 +233,8 @@ it("filters real project, suggestion and metadata replies using current invited 
       try {
         await withinTest(
           Promise.all([
-            awaitGateBeforeSettlement(
-              projectEntered.promise,
-              projectRead,
-              "project reply skipped discovery",
-            ),
-            awaitGateBeforeSettlement(
-              suggestionEntered.promise,
+            projectEntered.waitBefore(projectRead, "project reply skipped discovery"),
+            suggestionEntered.waitBefore(
               suggestionRead,
               "suggestion reply skipped source preparation",
             ),
@@ -260,8 +254,7 @@ it("filters real project, suggestion and metadata replies using current invited 
 
       await membership("add");
       const sessionId = loadSessionEntry({ agentId: "main", sessionKey: key })!.sessionId;
-      const metadataEntered = createDeferred();
-      const metadataRelease = createDeferred();
+      const metadataGate = createEnteredGate();
       const readPlacement = placement.readSessionWorkerPlacementAsync;
       let armed = true;
       cleanup.use(
@@ -271,8 +264,7 @@ it("filters real project, suggestion and metadata replies using current invited 
             const result = await readPlacement(params);
             if (armed && params.sessionId === sessionId) {
               armed = false;
-              metadataEntered.resolve();
-              await metadataRelease.promise;
+              await metadataGate.hold();
             }
             return result;
           }),
@@ -280,22 +272,19 @@ it("filters real project, suggestion and metadata replies using current invited 
       const pendingMetadata = metadata();
       void pendingMetadata.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            metadataEntered.promise,
-            pendingMetadata,
-            "metadata reply skipped placement preparation",
-          ),
+        await metadataGate.waitForEntry(
+          pendingMetadata,
+          "metadata reply skipped placement preparation",
           signal,
         );
         await membership("remove");
-        metadataRelease.resolve();
+        metadataGate.release();
         await expect(pendingMetadata).rejects.toMatchObject({
           code: "INVALID_REQUEST",
           message: expect.stringMatching(/not found/i),
         });
       } finally {
-        metadataRelease.resolve();
+        metadataGate.release();
         await Promise.allSettled([pendingMetadata]);
       }
       expect(providerRequests).toEqual([]);

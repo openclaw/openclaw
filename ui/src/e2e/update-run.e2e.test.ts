@@ -188,10 +188,10 @@ suite.define(() => {
             "update.runs.get": { run },
           },
         });
+        await page.clock.install();
         await page.goto(suite.server.baseUrl + "chat");
         const toast = page.locator(".app-toast-lane--top-right .app-toast");
         await toast.getByText("Updating OpenClaw…").waitFor();
-        await page.clock.install();
         await pauseVirtualClock(page);
         await page.clock.fastForward(12_000);
         expect(await toast.getByText("Updating OpenClaw…").isVisible()).toBe(true);
@@ -287,10 +287,10 @@ suite.define(() => {
               "update.runs.list": { runs: [] },
             },
           });
+          await page.clock.install();
           await page.goto(suite.server.baseUrl + "chat");
           const toast = page.locator(".app-toast-lane--top-right .app-toast");
           await toast.getByText("Updating OpenClaw…").waitFor();
-          await page.clock.install();
           await pauseVirtualClock(page);
           const finished = {
             ...run,

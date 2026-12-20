@@ -618,9 +618,16 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     expect(await git(destination, "status", "--porcelain")).toBe("");
   });
 
-  it.each(["advanced", "detached"])(
-    "preserves files when clone fallback finds a %s worktree HEAD",
-    async (change) => {
+  it.each([
+    ["advanced", true],
+    ["detached", true],
+    ["advanced", false],
+    ["detached", false],
+    ["replaced marker", false],
+    ["replaced marker", true],
+  ] as const)(
+    "preserves files when the worktree changes during cloning (%s, copy failed: %s)",
+    async (change, failed) => {
       const initial = await git(repo, "rev-parse", "HEAD");
       const later = await git(repo, "commit-tree", "HEAD^{tree}", "-p", initial, "-m", "later");
       const branch = "openclaw/guarded-fallback";
@@ -644,12 +651,16 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
         assert(registration);
         await fs.cp(source, target, { recursive: true, verbatimSymlinks: true });
         await fs.writeFile(path.join(target, "sentinel.txt"), "new owner's files\n");
-        if (change === "advanced") {
+        if (change === "replaced marker") {
+          await fs.writeFile(path.join(target, ".git"), "gitdir: unrelated\n");
+        } else if (change === "advanced") {
           await git(repo, "update-ref", `refs/heads/${branch}`, later, initial);
         } else {
           await git(repo, "--git-dir", registration, "update-ref", "--no-deref", "HEAD", initial);
         }
-        throw new Error("clone failed after worktree ownership changed");
+        if (failed) {
+          throw new Error("clone failed after worktree ownership changed");
+        }
       });
 
       await expect(
@@ -664,6 +675,13 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
       expect(await git(repo, "rev-parse", `refs/heads/${branch}`)).toBe(
         change === "advanced" ? later : initial,
       );
+      if (change === "replaced marker") {
+        expect(await fs.readFile(path.join(destination, ".git"), "utf8")).toBe(
+          "gitdir: unrelated\n",
+        );
+      } else {
+        expect(await git(destination, "rev-parse", "--absolute-git-dir")).toBe(registration);
+      }
       const symbolic = git(repo, "--git-dir", registration, "symbolic-ref", "HEAD");
       if (change === "detached") {
         await expect(symbolic).rejects.toThrow();

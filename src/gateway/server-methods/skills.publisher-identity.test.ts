@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SkillsDetailResultSchema } from "../../../packages/gateway-protocol/src/schema/skill-detail.js";
 import { SkillsSearchResultSchema } from "../../../packages/gateway-protocol/src/schema/skills-search.js";
 import { respondJson } from "../../../test/helpers/gateway-integration-fixtures.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveClawHubCatalogIconUrl } from "../../plugins/catalog-icon-registry.js";
+import { unstubGlobalsAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 
 vi.mock("../../config/config.js", () => ({
@@ -189,10 +190,7 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
     );
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
+  afterEach(unstubGlobalsAndEnvs);
 
   it("preserves publisher and registry identity from https://registry.example", async () => {
     const registry = "https://registry.example";
@@ -422,7 +420,7 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
 
   it("returns error when ClawHub is unreachable", async () => {
     vi.useFakeTimers();
-    const fetchStarted = createDeferred();
+    const fetchStarted = createTestCheckpoint();
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -432,11 +430,7 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
     );
     try {
       const pending = callSkillsHandler("skills.search", { query: "test" });
-      await awaitGateBeforeSettlement(
-        fetchStarted.promise,
-        pending,
-        "skills.search completed before reaching fetch",
-      );
+      await fetchStarted.waitBefore(pending, "skills.search completed before reaching fetch");
       await vi.runAllTimersAsync();
       expect(await pending).toMatchObject({
         ok: false,

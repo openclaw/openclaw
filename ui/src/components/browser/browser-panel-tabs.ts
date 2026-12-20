@@ -10,6 +10,7 @@ export function browserPanelHostedTabs(
   tabs: BrowserPanelTab[],
   ownerDocument: Document,
   onActivate: (id: string) => void,
+  muteTab: (targetId: string, muted: boolean) => Promise<void>,
 ) {
   return tabs.map((tab) => ({
     id: tab.id,
@@ -17,6 +18,15 @@ export function browserPanelHostedTabs(
     url: tab.url,
     favicon: tab.favicon,
     icon: createIconElement(tab.kind === "native" ? "monitor" : "globe", ownerDocument),
+    audio:
+      tab.muted === undefined || tab.urlUnavailableReason
+        ? undefined
+        : {
+            muted: tab.muted,
+            audible: tab.audible,
+            label: t(tab.muted ? "browser.unmuteTab" : "browser.muteTab"),
+            toggle: () => muteTab(tab.targetId, !tab.muted),
+          },
     onActivate: () => onActivate(tab.id),
   })) satisfies PanelHostedTab[];
 }

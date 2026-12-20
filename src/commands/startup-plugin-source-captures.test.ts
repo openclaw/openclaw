@@ -6,6 +6,7 @@ import { createSnapshot } from "../config/mutate.test-support.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { DoctorSqliteMaintenanceLockUnavailableError } from "./doctor-sqlite-maintenance-lock.js";
 import { runStartupConfigPreflight } from "./startup-config-preflight.js";
 import { cleanupStartupPluginSourceCaptures } from "./startup-plugin-source-captures.js";
@@ -84,10 +85,7 @@ beforeEach(async () => {
   vi.spyOn(process, "emitWarning").mockImplementation(mocks.warning);
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["gateway", "observe", "artifact-preserving"])(
   "leaves captures untouched for %s",

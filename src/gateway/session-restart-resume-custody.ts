@@ -31,7 +31,10 @@ import {
   isYieldedSubagentRun,
 } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
-import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
+import {
+  hasCommittedRequesterSettleInput,
+  readSessionSubmittedInput,
+} from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
@@ -101,6 +104,9 @@ export async function hasInterruptedCommittedRequesterSettleInput(
   const runId = entry.lifecycleRunId ?? entry.lastRunId;
   if (!runId?.startsWith("announce:requester-settle:")) {
     return false;
+  }
+  if (entry.status === "done" && !entry.lifecycleRunId) {
+    return hasCommittedRequesterSettleInput(scope, `${runId}:user`);
   }
   const input = await readSessionSubmittedInput(scope, `${runId}:user`, { includeSource: true });
   return (
