@@ -1,10 +1,12 @@
 // @vitest-environment node
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as blobDataUrl from "../../lib/blob-data-url.ts";
 import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
 import type { ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
+import { requestResult } from "../../lib/chat/control-ui-database.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import {
   storageTargetForComposer,
@@ -15,17 +17,19 @@ import {
   loadChatComposerState as load,
   persistChatComposerState as persist,
 } from "./composer-draft-storage.ts";
+import { resolveChatComposerDurableScope } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
 import * as durableComposer from "./durable-composer-persistence.ts";
 
 type ReadResult = Awaited<ReturnType<typeof draftStore.readDurableComposerDraft>>;
-type FoundDraft = Extract<ReadResult, { status: "found" }>["draft"];
+type FoundResult = Extract<ReadResult, { status: "found" }>;
+type FoundDraft = FoundResult["draft"];
 let write = draftStore.writeDurableComposerDraft;
 const retireDraft = () =>
   vi.spyOn(draftStore, "retireDurableComposerDraft").mockResolvedValue({ status: "persisted" });
 const draftRead = () => vi.spyOn(draftStore, "readDurableComposerDraft");
 const missing: ReadResult = { status: "not-found", revision: 0 };
-const foundDraft = (text: string, fields: Partial<FoundDraft> = {}): ReadResult => ({
+const foundDraft = (text: string, fields: Partial<FoundDraft> = {}): FoundResult => ({
   status: "found",
   draft: { revision: 1, text, attachments: [], writeId: "stored", ...fields },
 });
@@ -96,6 +100,197 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+const pendingDictation = {
+  ...missing,
+  writeId: "pending-dictation",
+  pendingDictationIds: ["recording"],
+};
+
+function tabDraft(chatMessage = "") {
+  const state = createState({ chatMessage });
+  expect(persist(state, state.sessionKey, { draftRevision: 50 })).toBe(true);
+  return state;
+}
+
+function insertTranscript(persistence: ChatComposerPersistence) {
+  return persistence
+    .dictationRecovery("session", () => true)!
+    .commit(
+      "recording",
+      (draft) => (draft ? `${draft}\n\nTranscript` : "Transcript"),
+      () => true,
+    );
+}
+
+it("inserts dictation over a revision-zero stub despite a newer empty tab draft", async () => {
+  draftRead().mockResolvedValue(pendingDictation);
+  const state = tabDraft();
+  const persistence = persistenceFor(state);
+  expect(persistence.draftRevision).toBe(50);
+  await expect(insertTranscript(persistence)).resolves.toBe("saved");
+  expect(write).toHaveBeenCalledOnce();
+  const options = vi.mocked(write).mock.calls[0]![2];
+  expect(options.expectedRevision).toBe(0);
+  expect(options).not.toHaveProperty("expectedWriteId");
+  expect(state.chatMessage).toBe("Transcript");
+  expect(load(state, state.sessionKey).snapshot?.draft).toBe("Transcript");
+});
+
+it("waits for the winning tab draft and appends dictation against its actual write ID", async () => {
+  draftRead().mockResolvedValue({
+    ...foundDraft("Older", { revision: 10, writeId: "old-10" }),
+    pendingDictationIds: ["recording"],
+  });
+  const pending = createDeferred<Awaited<ReturnType<typeof write>>>();
+  vi.mocked(write).mockReturnValueOnce(pending.promise);
+  const state = tabDraft("Tab A");
+  const persistence = persistenceFor(state);
+  const saving = insertTranscript(persistence);
+  await settleStorage();
+  const writesBeforeSave = vi.mocked(write).mock.calls.length;
+  pending.resolve({ status: "persisted" });
+  await expect(saving).resolves.toBe("saved");
+  expect(writesBeforeSave).toBe(1);
+  expectWrite(
+    ownerScope,
+    { text: "Tab A", revision: 50 },
+    expect.objectContaining({
+      expectedRevision: 10,
+      expectedWriteId: "old-10",
+    }),
+  );
+  expectWrite(
+    ownerScope,
+    { text: "Tab A\n\nTranscript" },
+    expect.objectContaining({
+      expectedRevision: 50,
+      expectedWriteId: vi.mocked(write).mock.calls[0]![2].writeId,
+    }),
+  );
+  expect(state.chatMessage).toBe("Tab A\n\nTranscript");
+});
+
+it("uses the durable baseline for a pending edit and the edit for the next dictation", async () => {
+  draftRead().mockResolvedValue({ status: "not-found", revision: 10, writeId: "clear" });
+  const state = tabDraft();
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  state.chatMessage = "Edit";
+  persistence.schedule();
+  await expect(insertTranscript(persistence)).resolves.toBe("saved");
+  expect(write).toHaveBeenCalledTimes(2);
+  const [edit, dictation] = vi.mocked(write).mock.calls;
+  expect(edit![2]).toMatchObject({ expectedRevision: 10, expectedWriteId: "clear" });
+  expect(dictation![2]).toMatchObject({
+    expectedRevision: edit![1].revision,
+    expectedWriteId: edit![2].writeId,
+  });
+  expect(state.chatMessage).toBe("Edit\n\nTranscript");
+});
+
+it.each(["persisted", "conflict"] as const)(
+  "retries dictation only once after expiry (retry %s)",
+  async (status) => {
+    const read = draftRead().mockResolvedValue({
+      status: "not-found",
+      revision: 50,
+      writeId: "clear",
+    });
+    const state = tabDraft();
+    const persistence = persistenceFor(state);
+    await persistence.restoring;
+    read
+      .mockResolvedValueOnce(pendingDictation)
+      .mockResolvedValue({ status: "not-found", revision: 5, writeId: "another-clear" });
+    vi.mocked(write)
+      .mockResolvedValueOnce({ status: "conflict" })
+      .mockResolvedValueOnce({ status });
+    await expect(insertTranscript(persistence)).resolves.toBe(
+      status === "persisted" ? "saved" : undefined,
+    );
+    expect(write).toHaveBeenCalledTimes(2);
+    const [first, retry] = vi.mocked(write).mock.calls;
+    expect(first![2]).toMatchObject({ expectedRevision: 50, expectedWriteId: "clear" });
+    expect(retry![2]).toMatchObject({ expectedRevision: 0, writeId: first![2].writeId });
+    expect(retry![2]).not.toHaveProperty("expectedWriteId");
+    expect(state.chatMessage).toBe(status === "persisted" ? "Transcript" : "");
+  },
+);
+
+it.each([
+  { revision: 55, text: "Competing tab draft" },
+  { revision: 50, text: "Tab B" },
+])(
+  "restores the competing draft at revision $revision before offering Insert",
+  async ({ revision, text }) => {
+    const read = draftRead().mockResolvedValue(
+      foundDraft("Tab A", { revision: 50, writeId: "tab-a" }),
+    );
+    const state = tabDraft("Tab A");
+    const persistence = persistenceFor(state);
+    await persistence.restoring;
+    read.mockResolvedValue(foundDraft(text, { revision, writeId: "tab-b" }));
+    vi.mocked(write).mockResolvedValueOnce({ status: "conflict" });
+    const result = await insertTranscript(persistence);
+    expect(result).toBeUndefined();
+    expect(write).toHaveBeenCalledOnce();
+    expect(vi.mocked(write).mock.calls[0]![2]).toMatchObject({
+      expectedRevision: 50,
+      expectedWriteId: "tab-a",
+    });
+    expect(state.chatMessage).toBe(text);
+    if (revision > 50) {
+      expect(load(state, state.sessionKey).snapshot?.draft).toBe(text);
+    }
+    await expect(insertTranscript(persistence)).resolves.toBe("saved");
+    expect(load(state, state.sessionKey).snapshot?.draft).toBe(`${text}\n\nTranscript`);
+    expect(write).toHaveBeenCalledTimes(2);
+    expectWrite(
+      ownerScope,
+      { text: `${text}\n\nTranscript` },
+      expect.objectContaining({
+        expectedRevision: revision,
+        expectedWriteId: "tab-b",
+      }),
+    );
+  },
+);
+
+it("consumes the IndexedDB recording once and reloads a single transcript", async () => {
+  const factory = new IDBFactory();
+  vi.stubGlobal("indexedDB", factory);
+  onTestFinished(async () => {
+    await requestResult(factory.deleteDatabase("openclaw-control-ui"));
+  });
+  vi.mocked(write).mockRestore();
+  vi.mocked(draftStore.prepareDurableComposerRecovery).mockRestore();
+  const state = tabDraft();
+  const scope = resolveChatComposerDurableScope(state)!;
+  await expect(
+    draftStore.updatePendingComposerDictation(scope, {
+      add: "recording",
+      isCurrent: () => true,
+    }),
+  ).resolves.toEqual({ status: "persisted" });
+  await expect(draftStore.readDurableComposerDraft(scope)).resolves.toEqual(pendingDictation);
+  const persistence = persistenceFor(state);
+  await expect(insertTranscript(persistence)).resolves.toBe("saved");
+  const stored = await draftStore.readDurableComposerDraft(scope);
+  expect(stored).toMatchObject({ status: "found", draft: { text: "Transcript" } });
+  expect(stored).not.toHaveProperty("pendingDictationIds");
+  persistence.stop();
+  const reloaded = createState();
+  const replay = new ChatComposerPersistence(() => reloaded);
+  cleanups.push(() => replay.stop());
+  expect(replay.restore()).toBe(true);
+  replay.start();
+  await replay.restoring;
+  expect(await replay.dictationRecovery("session", () => true)!.list()).toEqual([]);
+  await expect(insertTranscript(replay)).resolves.toBe("handled");
+  expect(reloaded.chatMessage).toBe("Transcript");
+  expect(await draftStore.readDurableComposerDraft(scope)).toEqual(stored);
 });
 
 it("keeps recovered dictation out of presentation when its draft write fails", async () => {

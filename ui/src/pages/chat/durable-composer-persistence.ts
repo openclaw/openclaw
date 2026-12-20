@@ -182,10 +182,10 @@ export class DurableChatComposerPersistence {
   restore(
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
-      onCurrentWins: (storedRevision: number) => void;
+      onCurrentWins: (storedRevision: number, storedWriteId?: string) => void | Promise<void>;
     },
     current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
-    apply: (draft: RestoredDraft) => void,
+    apply: (draft: RestoredDraft) => void | Promise<void>,
   ) {
     const scopeIdentity = durableComposerScopeIdentity(scope);
     if (this.restoredScopeKey === scopeIdentity) {
@@ -223,6 +223,7 @@ export class DurableChatComposerPersistence {
         return;
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
+      const storedWriteId = result.status === "found" ? result.draft.writeId : result.writeId;
       const draft = result.status === "found" ? result.draft : undefined;
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
       const sameAttachments =
@@ -231,7 +232,7 @@ export class DurableChatComposerPersistence {
         baseline.attachmentVersion === attachmentVersion;
       if (revision === undefined || (revision < baseline.latestRevision && !sameAttachments)) {
         if (isCurrent()) {
-          onCurrentWins(revision ?? 0);
+          await onCurrentWins(revision ?? 0, storedWriteId);
         }
         return;
       }
@@ -249,9 +250,9 @@ export class DurableChatComposerPersistence {
       if (!isCurrent()) {
         return;
       }
-      apply({
+      await apply({
         revision,
-        writeId: result.status === "found" ? result.draft.writeId : result.writeId,
+        writeId: storedWriteId,
         attachmentVersion,
         text: draft ? draft.text : "",
         ...(draft?.mentions ? { mentions: draft.mentions } : {}),

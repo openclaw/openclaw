@@ -34,6 +34,7 @@ import {
 } from "./composer-persistence-state.ts";
 import {
   DurableChatComposerPersistence,
+  type DurableChatComposerSnapshot,
   durableComposerScopeIdentity,
   loadDurableComposerStore,
   writeDurableComposerSnapshot,
@@ -41,6 +42,13 @@ import {
 import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
+
+function durableExpectation(revision: number, writeId?: string) {
+  return {
+    expectedRevision: revision,
+    ...(revision > 0 && writeId ? { expectedWriteId: writeId } : {}),
+  };
+}
 
 function matchesStoredMetadata(
   stored: StoredChatComposerSnapshot | null,
@@ -106,6 +114,7 @@ export class ChatComposerPersistence {
   #lastPersisted: ChatComposerDraftSnapshot | null = null;
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
+  #durableBaseline: { scopeIdentity: string; revision: number; writeId?: string } | null = null;
   #durableRestoreProtected = false;
   #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
@@ -201,12 +210,57 @@ export class ChatComposerPersistence {
     };
   }
 
+  async #awaitRestoring() {
+    let restoring: Promise<void>;
+    do {
+      restoring = this.restoring;
+      await restoring;
+    } while (restoring !== this.restoring);
+  }
+
+  #setDurableBaseline(scope: DurableComposerDraftScope, revision: number, writeId?: string) {
+    this.#durableBaseline = {
+      scopeIdentity: durableComposerScopeIdentity(scope),
+      revision,
+      writeId,
+    };
+  }
+
+  #durableBaselineFor(scope: DurableComposerDraftScope) {
+    return this.#durableBaseline?.scopeIdentity === durableComposerScopeIdentity(scope)
+      ? this.#durableBaseline
+      : null;
+  }
+
+  async #persistRestoredDraft(snapshot: DurableChatComposerSnapshot) {
+    const baseline = this.#durableBaselineFor(snapshot.scope);
+    if (!baseline) {
+      return;
+    }
+    const saved = await this.#durablePersistence.persist({
+      ...snapshot,
+      ...durableExpectation(baseline.revision, baseline.writeId),
+    });
+    const active = this.durableScope;
+    if (!saved || !active || this.#durableBaselineFor(active) !== baseline) {
+      return;
+    }
+    this.#setDurableBaseline(snapshot.scope, snapshot.revision, snapshot.writeId);
+    const last = this.#lastPersisted?.durable;
+    if (
+      last?.revision === snapshot.revision &&
+      durableComposerScopeIdentity(last.scope) === baseline.scopeIdentity
+    ) {
+      last.writeId = snapshot.writeId;
+    }
+  }
+
   async #commitDictation(
     recordingId: string,
     prepare: (draft: string) => string | undefined,
     canApply: () => boolean,
   ): Promise<DictationDraftResult> {
-    await this.restoring;
+    await this.#awaitRestoring();
     const state = this.#getState();
     if (!state || !canApply() || this.#publishing) {
       return undefined;
@@ -233,20 +287,42 @@ export class ChatComposerPersistence {
       durable.text,
       state.chatMentions,
     );
-    const { result, payloadUnavailable } = await writeDurableComposerSnapshot({
-      ...durable,
-      expectedWriteId: durable.expectedRevision ? this.#lastPersisted?.durable?.writeId : undefined,
-      consumeDictation: { recordingId, isCurrent: current },
-    });
+    const expectation = () => {
+      const baseline = this.#durableBaselineFor(durable.scope);
+      return baseline
+        ? durableExpectation(baseline.revision, baseline.writeId)
+        : durableExpectation(durable.expectedRevision, this.#lastPersisted?.durable?.writeId);
+    };
+    const write = (expected: ReturnType<typeof durableExpectation>) =>
+      writeDurableComposerSnapshot({
+        ...durable,
+        ...expected,
+        consumeDictation: { recordingId, isCurrent: current },
+      });
+    const expected = expectation();
+    let outcome = await write(expected);
+    for (let attempt = 0; outcome.result.status === "conflict"; attempt++) {
+      if (!current()) {
+        return undefined;
+      }
+      this.#durablePersistence.resetRestoreScope();
+      this.#synchronizeDurablePersistence();
+      await this.#awaitRestoring();
+      const reconciled = expectation();
+      if (
+        attempt !== 0 ||
+        !current() ||
+        reconciled.expectedRevision >= snapshot.draftRevision ||
+        (reconciled.expectedRevision === expected.expectedRevision &&
+          reconciled.expectedWriteId === expected.expectedWriteId)
+      ) {
+        return undefined;
+      }
+      outcome = await write(reconciled);
+    }
+    const { result, payloadUnavailable } = outcome;
     if (result.status === "dictation-missing") {
       return "handled";
-    }
-    if (result.status === "conflict") {
-      if (current()) {
-        this.#durablePersistence.resetRestoreScope();
-        this.#synchronizeDurablePersistence();
-      }
-      return undefined;
     }
     if (result.status !== "persisted" && result.status !== "payload-too-large") {
       reportChatComposerDraftStorageError(state, "save");
@@ -258,6 +334,7 @@ export class ChatComposerPersistence {
     if (!current()) {
       return "handled";
     }
+    this.#setDurableBaseline(durable.scope, snapshot.draftRevision, durable.writeId);
     resetChatInputHistoryNavigation(state);
     state.chatMessage = snapshot.chatMessage;
     state.chatMentions = snapshot.mentions;
@@ -292,6 +369,7 @@ export class ChatComposerPersistence {
   stop() {
     this.persistNow();
     this.#ready = false;
+    this.#durableBaseline = null;
     this.#durablePersistence.resetRestoreScope();
     this.#pending = null;
     this.#clearTimer();
@@ -312,6 +390,7 @@ export class ChatComposerPersistence {
   }
 
   #adoptStoredBaseline(state: DurableChatComposerPersistenceState, useLatestAttempt = false) {
+    this.#durableBaseline = null;
     const { revisions, snapshot: stored } = loadChatComposerState(state, state.sessionKey);
     this.#committedDraftRevision = revisions.committed;
     this.#latestDraftRevision = revisions.latestAttempt;
@@ -475,7 +554,14 @@ export class ChatComposerPersistence {
       ) {
         this.#retireDurableScope(snapshot.durable.scope, snapshot.draftRevision);
       } else {
-        void this.#durablePersistence.persist(snapshot.durable);
+        const durable = snapshot.durable;
+        const baseline = this.#durableBaselineFor(durable.scope);
+        const writeSnapshot =
+          baseline && baseline.revision < durable.expectedRevision
+            ? { ...durable, ...durableExpectation(baseline.revision, baseline.writeId) }
+            : durable;
+        this.#setDurableBaseline(durable.scope, durable.revision, durable.writeId);
+        void this.#durablePersistence.persist(writeSnapshot);
       }
     }
     if (status === "persisted" && this.#pending === snapshot) {
@@ -576,6 +662,7 @@ export class ChatComposerPersistence {
     const scopeKey = durableComposerScopeIdentity(scope);
     if (this.#durableRetiredScopeKey !== scopeKey) {
       this.#durableRetiredScopeKey = scopeKey;
+      this.#durableBaseline = null;
       this.#durableOwner = null;
       this.#forceDurableOwnerRestore = false;
       this.#durableRestoreProtected = false;
@@ -648,7 +735,8 @@ export class ChatComposerPersistence {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
           signature: this.#currentContentSignature(state),
-          onCurrentWins: (storedRevision) => {
+          onCurrentWins: async (storedRevision, storedWriteId) => {
+            this.#setDurableBaseline(scope, storedRevision, storedWriteId);
             this.#forceDurableOwnerRestore = false;
             const last = this.#lastPersisted;
             const retryLocalEdit =
@@ -664,10 +752,7 @@ export class ChatComposerPersistence {
                 state.chatReplyTarget ||
                 (state.chatAttachments?.length ?? 0) > 0)
             ) {
-              void this.#durablePersistence.persist({
-                ...baseline.durable,
-                expectedRevision: storedRevision,
-              });
+              await this.#persistRestoredDraft(baseline.durable);
             }
           },
         };
@@ -678,6 +763,7 @@ export class ChatComposerPersistence {
         revision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
       }),
       (draft) => {
+        this.#setDurableBaseline(scope, draft.revision, draft.writeId);
         const forceOwnerRestore = this.#forceDurableOwnerRestore;
         this.#forceDurableOwnerRestore = false;
         const displaced = state.chatAttachments ?? [];
@@ -714,13 +800,12 @@ export class ChatComposerPersistence {
           this.#lastPersisted.durable.writeId = draft.writeId;
         }
         writeTabSnapshot(state, this.#lastPersisted, draft.attachmentVersion);
-        if ((forceOwnerRestore || newerCaption) && this.#lastPersisted.durable) {
-          void this.#durablePersistence.persist({
-            ...this.#lastPersisted.durable,
-            expectedRevision: draft.revision,
-          });
-        }
+        const saving =
+          (forceOwnerRestore || newerCaption) && this.#lastPersisted.durable
+            ? this.#persistRestoredDraft(this.#lastPersisted.durable)
+            : undefined;
         this.#onRestored();
+        return saving;
       },
     );
   }
