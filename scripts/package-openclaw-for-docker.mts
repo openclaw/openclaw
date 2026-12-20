@@ -1037,6 +1037,11 @@ export async function packOpenClawPackageForDocker(
         );
       }
     }
+    if (packageOptions.pnpmPack) {
+      // pnpm bypasses npm staging and can restage dependencies during repair.
+      const { compressCoreTarball } = await import("./lib/compress-core-tarball.mjs");
+      compressCoreTarball(tarball, path.basename(tarball));
+    }
     if (packageOptions.packJsonPath) {
       packReceiptDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-npm-pack-receipt-"));
       const packReceiptPath = path.join(packReceiptDir, "pack.json");
