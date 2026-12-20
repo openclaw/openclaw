@@ -181,3 +181,19 @@ describe("ephemeralTo", () => {
     });
   });
 });
+
+describe("ephemeral sends stay out of shared history", () => {
+  it("records no prompt context for a message without an id", async () => {
+    const { recordOutboundMessageForPromptContext } = await import("./outbound-message-context.js");
+    expect(
+      await recordOutboundMessageForPromptContext({
+        cfg: {},
+        account: { accountId: "default" } as never,
+        chatId: -1001,
+        message: { message_id: 0, chat: { id: -1001, type: "supergroup" } },
+        messageId: 0,
+        text: "TEST private",
+      }),
+    ).toBe(false);
+  });
+});

@@ -15,7 +15,11 @@ import {
 } from "./rich-blocks-html.js";
 import { parseTelegramButtonRowIsland, TELEGRAM_BUTTON_ROW_TAG } from "./rich-button-rows.js";
 import { renderTelegramMonospaceGrid } from "./text-width.js";
-const BLOCK_ISLAND_TAGS = new Set([...TELEGRAM_HTML_BLOCK_ISLAND_TAGS, "a", TELEGRAM_BUTTON_ROW_TAG]);
+const BLOCK_ISLAND_TAGS = new Set([
+  ...TELEGRAM_HTML_BLOCK_ISLAND_TAGS,
+  "a",
+  TELEGRAM_BUTTON_ROW_TAG,
+]);
 
 const MEDIA_SRC_RE = /^https:\/\//i;
 const HTML_HEADING_SIZES: Partial<Record<string, 1 | 2 | 3 | 4 | 5 | 6>> = {
