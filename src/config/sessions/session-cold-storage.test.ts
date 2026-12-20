@@ -15,6 +15,7 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
+import { OpenClawStateExternalOwnershipError } from "../../infra/sqlite-lifecycle-errors.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
@@ -689,6 +690,14 @@ describe("cold transcript storage workers", () => {
         claimOpenClawStateOwnership("fixture-supervisor", { env: state.env });
         await closeOpenClawStateDatabaseAsync();
         await expectCounts(maintain(fixture));
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        await closeOpenClawAgentDatabasesAsync();
+        await expect(
+          restoreSessionColdTranscript({
+            ...fixture.scope,
+            env: { OPENCLAW_STATE_DIR: state.stateDir },
+          }),
+        ).rejects.toBeInstanceOf(OpenClawStateExternalOwnershipError);
         expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
         await closeOpenClawAgentDatabasesAsync();
         await restoreSessionColdTranscript(fixture.scope);
