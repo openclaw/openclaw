@@ -43,6 +43,7 @@ import {
   type PlacementStandingGrantRuntime,
 } from "./operator-approval-placement-grants.js";
 import { recoverOperatorApprovalsOnStartup } from "./operator-approval-store.js";
+import { offerProtectedCommandInput } from "./protected-command-offer.js";
 import { createProtectedCommandSubmissions } from "./protected-command-submission.js";
 import { QuestionManager } from "./question-manager.js";
 import { publishAppliedApprovalResolution } from "./server-methods/approval-publication.js";
@@ -480,7 +481,18 @@ export function createGatewayAuxHandlers(
     beginCloseApprovalObservers,
     stopOperatorInteractions,
     questionManager,
-    protectedCommandSubmissions,
+    offerProtectedCommandInput: (
+      options: Omit<
+        Parameters<typeof offerProtectedCommandInput>[0],
+        "manager" | "cfg" | "submissions"
+      >,
+    ) =>
+      offerProtectedCommandInput({
+        ...options,
+        manager: execApprovalManager,
+        cfg: getRuntimeConfig(),
+        submissions: protectedCommandSubmissions,
+      }),
     extraHandlers: {
       "exec.protectedInput.submit": createProtectedCommandInputHandler(protectedCommandSubmissions),
       "exec.approval.get": execApprovalHandler("exec.approval.get"),

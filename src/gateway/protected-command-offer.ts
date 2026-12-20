@@ -1,12 +1,13 @@
 import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { createGatewayProtectedCommandGate } from "./protected-command-approval.js";
+import { createProtectedCommandRunner } from "./protected-command-runner.js";
 import type { createProtectedCommandSubmissions } from "./protected-command-submission.js";
 
 type GateOptions = Parameters<typeof createGatewayProtectedCommandGate>[0];
 
 export async function offerProtectedCommandInput(
-  options: GateOptions & {
+  options: Omit<GateOptions, "openApprovedStdin"> & {
     cfg: OpenClawConfig;
     submissions: ReturnType<typeof createProtectedCommandSubmissions>;
     send: (text: string) => Promise<void>;
@@ -17,7 +18,10 @@ export async function offerProtectedCommandInput(
   if (!base?.startsWith("https://") || approval?.decision !== "allow-once") {
     return null;
   }
-  const gate = createGatewayProtectedCommandGate(options);
+  const gate = createGatewayProtectedCommandGate({
+    ...options,
+    openApprovedStdin: createProtectedCommandRunner(),
+  });
   if (!gate) {
     return null;
   }

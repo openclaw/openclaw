@@ -13,6 +13,11 @@ export type ProtectedCommandBinding = Readonly<{
   cwd: string;
 }>;
 
+export type OpenApprovedStdin = (
+  binding: ProtectedCommandBinding,
+  start: { assertCurrent: () => void },
+) => Writable | Promise<Writable>;
+
 type Result = Awaited<ReturnType<typeof writeProtectedCommandInput>> | "denied";
 
 function matches(a: ProtectedCommandBinding, b: ProtectedCommandBinding): boolean {
@@ -34,7 +39,7 @@ export function createProtectedCommandGate(options: {
   expiresAtMs: number;
   consumeAllowOnce: (binding: ProtectedCommandBinding) => Promise<boolean>;
   assertCurrent: (binding: ProtectedCommandBinding) => void;
-  openApprovedStdin: (binding: ProtectedCommandBinding) => Writable;
+  openApprovedStdin: OpenApprovedStdin;
 }) {
   const approved = Object.freeze({
     ...options.approved,
@@ -71,13 +76,20 @@ export function createProtectedCommandGate(options: {
         } catch {
           return "denied";
         }
+        let stdin: Writable | undefined;
         try {
-          return await writeProtectedCommandInput(
-            openApprovedStdin(approved),
-            input,
-            cancellation.signal,
-          );
+          const assertLaunchCurrent = () => {
+            if (!isCurrent()) {
+              throw new Error("Protected command launch expired or was cancelled");
+            }
+            assertSubmitterCurrent?.();
+            assertCurrent(approved);
+          };
+          stdin = await openApprovedStdin(approved, { assertCurrent: assertLaunchCurrent });
+          assertLaunchCurrent();
+          return await writeProtectedCommandInput(stdin, input, cancellation.signal);
         } catch {
+          stdin?.destroy();
           return "unconfirmed";
         }
       } finally {

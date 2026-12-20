@@ -69,7 +69,9 @@ describe("protected command gate", () => {
     expect(await first).toBe("written");
     expect(await h.gate.submit(approved, Buffer.from("replay"))).toBe("denied");
     expect(h.consumeAllowOnce).toHaveBeenCalledTimes(1);
-    expect(h.openApprovedStdin).toHaveBeenCalledExactlyOnceWith(approved);
+    expect(h.openApprovedStdin).toHaveBeenCalledExactlyOnceWith(approved, {
+      assertCurrent: expect.any(Function),
+    });
     expect(h.writes.join("")).toBe("synthetic\n");
   });
 
@@ -107,6 +109,35 @@ describe("protected command gate", () => {
       expect(h.openApprovedStdin).not.toHaveBeenCalled();
     },
   );
+
+  it("destroys stdin without writing after authority expires during startup", async () => {
+    const opening = Promise.withResolvers<Writable>();
+    const started = Promise.withResolvers<void>();
+    const write = vi.fn();
+    const stdin = new Writable({ write });
+    const assertCurrent = vi.fn();
+    const gate = createProtectedCommandGate({
+      approved,
+      expiresAtMs: Date.now() + 60_000,
+      consumeAllowOnce: async () => true,
+      assertCurrent,
+      openApprovedStdin: () => {
+        started.resolve();
+        return opening.promise;
+      },
+    });
+    const input = Buffer.from("synthetic");
+    const outcome = gate.submit(approved, input);
+    await started.promise;
+    assertCurrent.mockImplementation(() => {
+      throw new Error("revoked during startup");
+    });
+    opening.resolve(stdin);
+    expect(await outcome).toBe("unconfirmed");
+    expect(stdin.destroyed).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    expect(input.every((byte) => byte === 0)).toBe(true);
+  });
 
   it("rejects malformed input before consuming approval", async () => {
     const h = setup();

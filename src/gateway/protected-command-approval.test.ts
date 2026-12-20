@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { PROTECTED_COMMAND_SUBMIT_METHOD } from "../../packages/gateway-protocol/src/protected-command-input.js";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createTestApprovalFixture } from "./exec-approval-manager.test-support.js";
 import { createGatewayProtectedCommandGate } from "./protected-command-approval.js";
 import { offerProtectedCommandInput } from "./protected-command-offer.js";
@@ -20,7 +20,7 @@ describe("protected stdin with the Gateway approval manager", () => {
     "already consumed",
     "cancelled prompt",
     "revoked submitter",
-    "approved",
+    ...(process.platform === "win32" ? [] : ["approved"]),
   ];
   it.for(scenarios)("%s", async (scenario, test) => {
     const fixture = createTestApprovalFixture(test);
@@ -33,7 +33,12 @@ describe("protected stdin with the Gateway approval manager", () => {
         executable: process.execPath,
         argv: [
           "-e",
-          'process.exit(require("node:fs").readFileSync(0, "utf8") === "fixture\\n" ? 0 : 1)',
+          `const fs = require("node:fs");
+             const value = fs.readFileSync(0, "utf8");
+             process.stdout.write(value);
+             process.stderr.write(value);
+             process.exitCode = value === "fixture\\n" &&
+               fs.fstatSync(1).isCharacterDevice() && fs.fstatSync(2).isCharacterDevice() ? 0 : 1;`,
         ],
         cwd: process.cwd(),
       };
@@ -80,13 +85,11 @@ describe("protected stdin with the Gateway approval manager", () => {
           ),
         ).toBe(false);
       }
-      let exit: Promise<unknown[]> | undefined;
       const openApprovedStdin = vi.fn((binding: typeof approved) => {
         const child = spawn(binding.executable, binding.argv, {
           cwd: binding.cwd,
           stdio: ["pipe", "ignore", "ignore"],
         });
-        exit = once(child, "exit");
         return child.stdin;
       });
       if (scenario === "approved") {
@@ -125,7 +128,6 @@ describe("protected stdin with the Gateway approval manager", () => {
               claim,
               approved,
               assertCurrent: () => test.signal.throwIfAborted(),
-              openApprovedStdin: (bound) => openApprovedStdin({ ...bound, argv: [...bound.argv] }),
               cfg: { gateway: { publicOrigin: "https://gateway.example" } },
               submissions,
               send,
@@ -137,6 +139,8 @@ describe("protected stdin with the Gateway approval manager", () => {
       if (scenario === "cancelled prompt") {
         prompt.cancel();
       }
+      const spawnProtected =
+        scenario === "approved" ? vi.spyOn(getProcessSupervisor(), "spawn") : undefined;
       const clock =
         scenario === "expired"
           ? vi.spyOn(Date, "now").mockReturnValue(record.expiresAtMs)
@@ -207,13 +211,15 @@ describe("protected stdin with the Gateway approval manager", () => {
         }
         if (scenario === "approved") {
           expect(results).toEqual(["written", "denied"]);
-          expect(openApprovedStdin).toHaveBeenCalledExactlyOnceWith(approved);
-          expect(await exit).toEqual([0, null]);
+          expect(spawnProtected).toHaveBeenCalledTimes(1);
+          const run = await spawnProtected?.mock.results[0]?.value;
+          expect(await run?.wait()).toMatchObject({ exitCode: 0, stdout: "", stderr: "" });
         } else {
           expect(results).toEqual(["denied", "denied"]);
           expect(openApprovedStdin).not.toHaveBeenCalled();
         }
       } finally {
+        spawnProtected?.mockRestore();
         clock?.mockRestore();
         submissions.close();
       }

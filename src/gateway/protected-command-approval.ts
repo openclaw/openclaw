@@ -1,7 +1,7 @@
-import type { Writable } from "node:stream";
 import {
   createProtectedCommandGate,
   type ProtectedCommandBinding,
+  type OpenApprovedStdin,
 } from "../infra/protected-command-gate.js";
 import type { ExecApprovalManager } from "./exec-approval-manager.js";
 
@@ -17,7 +17,7 @@ export function createGatewayProtectedCommandGate(options: {
   claim: symbol;
   approved: ProtectedCommandBinding;
   assertCurrent: () => void;
-  openApprovedStdin: (binding: ProtectedCommandBinding) => Writable;
+  openApprovedStdin: OpenApprovedStdin;
 }) {
   const { manager, claim, assertCurrent, openApprovedStdin } = options;
   const approved = Object.freeze({
