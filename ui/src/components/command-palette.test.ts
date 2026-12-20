@@ -487,9 +487,9 @@ describe("CommandPalette search", () => {
       mainKey: "main",
       scope: "per-sender" as const,
       agents: [
-        { id: "a", name: "Review Alpha" },
-        { id: "b", name: "Review Bravo" },
-        { id: "c", name: "Review Charlie" },
+        { id: "a", name: "Orchard Alpha" },
+        { id: "b", name: "Orchard Bravo" },
+        { id: "c", name: "Orchard Charlie" },
       ],
     };
     const refresh = createDeferred<typeof roster>();
@@ -498,16 +498,16 @@ describe("CommandPalette search", () => {
       ...context,
       agents: { ...context.agents, ensureList },
     });
-    await searchPalette(palette, "review");
+    await searchPalette(palette, "orchard");
     vi.setSystemTime(Date.now() + 30_001);
     const input = paletteInput(palette);
-    setInputValue(input, "review ");
+    setInputValue(input, "orchard ");
     await settlePalette(palette);
     for (let i = 0; i < 2; i++) {
       pressKey(input, "ArrowDown");
       await palette.updateComplete;
     }
-    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Review Charlie");
+    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Orchard Charlie");
     refresh.resolve({
       ...roster,
       agents: roster.agents.slice(2),
