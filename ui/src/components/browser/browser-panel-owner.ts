@@ -76,7 +76,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     handleGatewayEvent: ({ event, payload }: GatewayEventFrame): void => {
-      if (event === "plugin.browser.login_view_changed" && payload === host.sessionKey) {
+      if (
+        (event === "plugin.browser.login_requested" ||
+          event === "plugin.browser.login_view_changed") &&
+        payload === host.sessionKey
+      ) {
         panel.setState("noticeText", null);
         panel.checkLogin(true);
         void panel.refreshAll();
