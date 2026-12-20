@@ -381,6 +381,15 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
   if (payload.stream === "lifecycle" && payload.data.phase === "fallback_step") {
     const model = toTrimmedString(payload.data.fallbackStepToModel);
     if (payload.data.fallbackStepFinalOutcome === "next_fallback" && model) {
+      // The next attempt may receive the whole history and never emit a handoff of its own.
+      const live = host.chatContextHandoff;
+      if (
+        live?.runId === payload.runId &&
+        live.route === payload.data.fallbackStepFromModel &&
+        acceptsToolStreamSession(host, payload)
+      ) {
+        host.chatContextHandoff = null;
+      }
       reconcileChatRunStartup(host, {
         state: "status",
         runId: payload.runId,
