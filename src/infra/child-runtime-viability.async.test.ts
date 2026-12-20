@@ -105,11 +105,25 @@ it.skipIf(!supportsSpawnBrokerCommandTransport()).each(["removed", "loader failu
       expect(spawn).not.toHaveBeenCalled();
       expect(spawnSync).not.toHaveBeenCalled();
       expect(probes).toHaveBeenCalledTimes(3);
+      for (const [, options] of probes.mock.calls) {
+        expect(options).toMatchObject({ windowsHide: true });
+      }
     } finally {
       await broker.close();
     }
   },
 );
+
+it("launches the runtime probe without a console window", async () => {
+  vi.mocked(execFile).mockClear();
+  expect((await prepareChildRuntimeViability()).publish().available).toBe(true);
+  expect(execFile).toHaveBeenCalledExactlyOnceWith(
+    process.execPath,
+    ["--version"],
+    expect.objectContaining({ windowsHide: true }),
+    expect.any(Function),
+  );
+});
 
 it("diagnoses a failed launch without synchronous runtime filesystem checks", async () => {
   const error = Object.assign(new Error("synthetic child launch failure"), {
