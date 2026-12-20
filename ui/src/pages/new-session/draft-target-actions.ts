@@ -82,10 +82,7 @@ export function selectDraftDevice(
     (deviceId &&
       context.place.devices().find((device) => device.deviceId === deviceId)?.selectable !==
         true) ||
-    (autoDevice &&
-      !context.place
-        .devices()
-        .some((device) => device.selectable && !device.deviceId.startsWith("ssh:")))
+    (autoDevice && !context.place.devices().some((device) => device.selectable))
   ) {
     return;
   }

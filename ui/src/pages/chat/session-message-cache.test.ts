@@ -169,6 +169,30 @@ describe("session message cache", () => {
     expect(read()?.sessionState?.chrome).toEqual(chrome);
   });
 
+  it("updates text-only sessions without reading another session's display rows", () => {
+    const { write, read, append } = createCacheContext();
+    const images = { source: { width: 480, height: 240, rendition: 480 as const } };
+    let reads = 0;
+    const row = {
+      get images() {
+        reads++;
+        return images;
+      },
+    };
+    const message = { role: "assistant", content: "Image", __openclaw: { id: "image" } };
+    write(widgetSnapshot([message], "two", { rowDisplay: { image: row } }), "other");
+    expect(read("other")?.rowDisplay?.image?.images).toBe(images);
+    const snapshot = widgetSnapshot(["Text"]);
+    write(snapshot);
+    reads = 0;
+    const board = { snapshot: { widgets: [] }, receivedAtMs: 1 };
+    write({ ...snapshot, board });
+    append("home", "Reply");
+    expect(read()?.board).toEqual(board);
+    expect(read()?.messages).toEqual(["Text", "Reply"]);
+    expect(reads).toBe(0);
+  });
+
   it("publishes each admitted snapshot once with its pruned thumbnail weight", () => {
     const { cache, read, write, append } = createCacheContext();
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
@@ -203,6 +227,7 @@ describe("session message cache", () => {
       "other",
     );
     expect(publish).toHaveBeenCalledTimes(4);
+    expect(read("other")?.rowDisplay?.other?.images?.source?.thumbnail).toBe(thumbnail);
     expect(
       Object.values(read()?.rowDisplay ?? {}).filter((row) => row.images?.source?.thumbnail),
     ).toHaveLength(31);

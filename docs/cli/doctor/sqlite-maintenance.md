@@ -32,6 +32,17 @@ On Linux, child processes left in a stopped Gateway service's systemd cgroup blo
 Doctor and update maintenance. Check the service status and journal and stop the
 remaining children (root-owned children may need an administrator) before retrying.
 
+## Outdated worker instructions
+
+If a resumed worker still follows instructions you replaced, stop the Gateway
+and run `openclaw doctor --fix`. OpenClaw also checks older sessions when it
+starts after an upgrade.
+
+Before removing generated instructions, OpenClaw verifies a backup of the
+affected database, including archived history. Keep the backup at the reported
+path. OpenClaw preserves your messages and attachments and leaves instructions
+in place when it can’t verify their source.
+
 ## Shared state SQLite compaction
 
 See [Database schemas](/reference/database-schemas) for schema versioning, integrity checks, and downgrade recovery.

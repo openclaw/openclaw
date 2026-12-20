@@ -31,6 +31,7 @@ import {
   removeDeliveredQueuedChatSendForRun,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
@@ -232,12 +233,12 @@ export function retireDeliveredQueuedUserTurn(
   if (stored === "storage-failed") {
     return stored;
   }
-  const sessionKey =
+  const routingSessionKey =
     options?.routingSessionKey ??
     stored?.routingSessionKey ??
-    submissions.readDelivered(deliveryKey, owner)?.sessionKey ??
-    stored?.sessionKey ??
-    scope.sessionKey;
+    submissions.readDelivered(deliveryKey, owner)?.sessionKey;
+  const sessionKey = routingSessionKey ?? stored?.sessionKey ?? scope.sessionKey;
+  retainReconnectReply(host, runId, scope, routingSessionKey, stored?.sessionId);
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
     clearConsumedSendStatus(remembered);

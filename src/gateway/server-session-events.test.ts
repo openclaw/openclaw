@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { registerTranscriptMarkerQueueTests } from "./server-session-events.marker-queue.test-support.js";
 import {
@@ -549,12 +550,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
 
       const slowTask = handler({
         ...messageUpdate("slow-1", "slow"),
-        target: {
-          agentId: "main",
-          sessionId: "sess-slow",
-          sessionKey: slowSessionKey,
-          storePath: "/tmp/slow-sessions.json",
-        },
+        target: mainSessionTarget("sess-slow", slowSessionKey, "/tmp/slow-sessions.json"),
       });
       await vi.waitFor(() => expect(readSequence).toHaveBeenCalledOnce());
 

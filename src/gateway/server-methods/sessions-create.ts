@@ -15,6 +15,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
+import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
   acceptGatewayDeviceSourceAuthority,
@@ -56,6 +57,7 @@ import {
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
+import { INCOMPLETE_RECORDING_MESSAGE, recordingAdmissionError } from "./attachment-normalize.js";
 import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
@@ -169,6 +171,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    diagnostics?.mark("skillLibrary");
     const preparedCreation = await prepareSkillLibrarySessionCreation(
       client,
       context.getRuntimeConfig,
@@ -190,6 +193,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, spawnError);
     }
     const requestedModel = normalizeOptionalString(p.model);
+    diagnostics?.mark("modelAccountAccess");
     let personalAccounts: Awaited<ReturnType<typeof prepareSessionModelAccountAccess>>;
     try {
       personalAccounts = await prepareSessionModelAccountAccess(options, requestedModel);
@@ -199,6 +203,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       }
       return respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
     }
+    diagnostics?.mark("preflight");
     const { personalModelSelection, personalAccountDefaults } = personalAccounts;
     const cfg = getCurrentConfig();
     const sessionCreation = attributeAgentToolSessionCreation(preparedCreation, toolRequester);
@@ -270,15 +275,37 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const initialTurn = resolveSessionCreateInitialTurn(p);
+    const hasRecording = p.attachments?.some((item) => item.type === "native-audio") === true;
     if (!initialTurn) {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
-        "sessions.create attachments require usable content",
+        hasRecording
+          ? INCOMPLETE_RECORDING_MESSAGE
+          : "sessions.create attachments require usable content",
       );
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
+    const recordingError = recordingAdmissionError(cfg, hasRecording);
+    if (recordingError) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
+      return;
+    }
+    if (hasRecording && attachments) {
+      diagnostics?.mark("recordingInspection");
+      const { initialRecordingError } = await import("../chat-attachments.js");
+      const error = await initialRecordingError(
+        attachments,
+        resolveChatAttachmentMaxBytes(cfg),
+        signal,
+      );
+      commitGuard();
+      if (error) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error);
+        return;
+      }
+    }
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
       attachments,
@@ -291,6 +318,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let sessionKey = explicitlyRequestedKey;
     const initialRunId = randomUUID();
     if (p.mentions?.length) {
+      diagnostics?.mark("mentions");
       if (catalogId || p.incognito) {
         respondError(
           respond,
@@ -313,6 +341,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       if (mentionError) {
         return respond(false, undefined, mentionError);
       }
+    }
+    if (p.deviceFolder) {
+      diagnostics?.mark("deviceFolder");
     }
     const preparedFolder = p.deviceFolder
       ? await prepareSessionDeviceFolder({
@@ -341,6 +372,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (projectPreparationError) {
       return respond(false, undefined, projectPreparationError);
     }
+    diagnostics?.mark("projectResolve");
     const projectRequester = projectRequesterForClient(client, cfg);
     if (requestedProjectGitUrl && !hasFullProjectAccess(projectRequester)) {
       const project = await resolveRequesterProjectByGitUrl(
@@ -413,18 +445,21 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
     let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
-    const preparedRoot =
-      repository || emptyWorkspace || deviceFolder || p.worktree === true
-        ? undefined
-        : await prepareSessionCreateFilesystemRoot({
-            cfg,
-            enforceSandboxContainment: Boolean(sessionCwd && !requestedExecNode),
-            requestedExecNode,
-            requestedProjectId,
-            sessionCwd,
-            sessionKey,
-            targetAgentId: sessionAgentId,
-          });
+    const skipFilesystemRoot = repository || emptyWorkspace || deviceFolder || p.worktree === true;
+    if (!skipFilesystemRoot) {
+      diagnostics?.mark("filesystemRoot");
+    }
+    const preparedRoot = skipFilesystemRoot
+      ? undefined
+      : await prepareSessionCreateFilesystemRoot({
+          cfg,
+          enforceSandboxContainment: Boolean(sessionCwd && !requestedExecNode),
+          requestedExecNode,
+          requestedProjectId,
+          sessionCwd,
+          sessionKey,
+          targetAgentId: sessionAgentId,
+        });
     try {
       commitGuard();
     } catch (error) {

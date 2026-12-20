@@ -2,7 +2,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -139,7 +140,7 @@ it.each([
   async ({ disabled, trusted }) => {
     const command = "codex.terminal.resume.v1";
     const uploadCommand = "terminal.upload";
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const pairing = createDeferred<{ identity: string; generation: string }>();
     let holdUpload = false;
     const registry = new NodeRegistry({
@@ -251,11 +252,7 @@ it.each([
           isWebchatConnect: () => false,
         }),
       );
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        uploading,
-        "Upload did not reach pairing preparation",
-      );
+      await entered.waitBefore(uploading, "Upload did not reach pairing preparation");
       config = { ...config, gateway: { ...config.gateway, uploads: { enabled: !disabled } } };
       pairing.resolve({ identity: "identity-a", generation: "generation-a" });
       await uploading;

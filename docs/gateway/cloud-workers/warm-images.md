@@ -219,12 +219,11 @@ openclaw crabbox warm-images --recover <capture-selector> --acknowledge-provider
 
 The acknowledgement attests that the original capture and worker are stopped and untracked artifacts are resolved; elapsed time alone does not establish those facts. Recovery clears that capture reservation and its source lease's allocation, preserves known checkpoint references and all other allocation choices, and rejects a replaced selector. It does not stop processes, run provider commands, delete snapshots, or allocate a worker. Restart the Gateway afterward; the next eligible worker can capture again.
 
-Failed checkpoint retirements stay recorded for retry. They do not use capture recovery.
-If two consecutive scheduled deletions of the same checkpoint time out, maintenance
-waits five minutes before trying again. Each further scheduled timeout restarts the wait.
-You can still retry **Delete** immediately. A later capture or warm-image-enabled
-worker teardown for that profile can also retry. Restarting the Gateway clears
-the wait.
+Maintenance retains failed checkpoint deletions separately from capture recovery.
+After two consecutive scheduled attempts time out or report deletion already in
+progress, it waits five minutes. Another timeout or in-progress reply restarts the wait.
+You can retry **Delete** immediately. A later capture or warm-image-enabled worker
+teardown can also retry. Restarting the Gateway clears the wait.
 
 ### Upgrade warm-image state
 

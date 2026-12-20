@@ -70,7 +70,7 @@ function candidateGoalUsage(
 
 function accountingFact(
   storePath: string,
-  target: Partial<NonNullable<Update["compactionAccounting"]>["target"]> = {},
+  target: Partial<NonNullable<Update["compactionAccounting"]>["target"]>,
 ): NonNullable<Update["compactionAccounting"]> {
   return {
     kind: "durable",

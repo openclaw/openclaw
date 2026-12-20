@@ -542,7 +542,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   turnAdoptionLifecycle: queuedFollowup.lifecycle,
                   images: replyOptionImages,
                   imageOrder: imageOrder.length > 0 ? imageOrder : undefined,
-                  media: replyOptionMedia,
+                  media: replyOptionMedia?.filter((fact) => !fact.nativeAudio),
                   ...(p.timeoutMs !== undefined ? { timeoutOverrideMs: p.timeoutMs } : {}),
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
@@ -776,6 +776,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               entry: {
                 ts: Date.now(),
                 ok: !hasTerminalAgentError,
+                ...(admission.sourceRef.adapter.workerAssignment &&
+                  agentRunStarted &&
+                  !runtimeFailed &&
+                  !runtimeCancelled &&
+                  !hasTerminalAgentError &&
+                  !queuedFollowup.isSteered() && {
+                    workerResult: admission.sourceRef.adapter.workerAssignment,
+                  }),
                 payload: hasTerminalAgentError
                   ? {
                       runId: clientRunId,

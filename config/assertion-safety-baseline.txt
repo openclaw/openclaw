@@ -443,7 +443,6 @@ extensions/memory-core/src/session-backfill-gateway.ts	2
 extensions/memory-core/src/session-backfill-lifecycle.ts	2
 extensions/memory-core/src/session-ingestion.ts	1
 extensions/memory-core/src/session-reset-recall-metadata.ts	3
-extensions/memory-core/src/short-term-promotion-memory-write.ts	1
 extensions/memory-core/src/standing-intents-tool.ts	1
 extensions/memory-core/src/tools.ts	2
 extensions/memory-lancedb/doctor-contract-api.ts	1
@@ -908,7 +907,7 @@ packages/ai/src/transports/openai-responses-params-internal.ts	1
 packages/ai/src/transports/openai-responses-payload-policy.ts	2
 packages/ai/src/transports/openai-responses-prompt-observer-internal.ts	2
 packages/ai/src/transports/openai-responses-replay-internal.ts	5
-packages/ai/src/transports/openai-responses-replay-messages-internal.ts	6
+packages/ai/src/transports/openai-responses-replay-messages-internal.ts	5
 packages/ai/src/transports/openai-responses-stream-observer-internal.ts	1
 packages/ai/src/transports/openai-responses-stream-slots-internal.ts	2
 packages/ai/src/transports/openai-responses-websocket.ts	2

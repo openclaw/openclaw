@@ -381,6 +381,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     : ["## Workspace", `Working directory: ${displayWorkspaceDir}`];
   const careSection = buildCareSection({
     controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
+    messagingAvailable:
+      Boolean(runtimeChannel) || messageToolAvailable || availableTools.has("sessions_send"),
   });
   const { section: skillsSection, skillsPrompt: renderedSkillsPrompt } = buildSkillsSection({
     skillsPrompt,
@@ -522,6 +524,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         hasOpenClaw,
         hasGateway,
         hasExec,
+        hasInteractiveChannel: Boolean(runtimeChannel),
         restartCommandsEnabled,
         setupIssue: params.openClawSetupIssue,
       }),
@@ -593,7 +596,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         : "",
     output_directives: () =>
       !isMinimal &&
-      (!sourceMessageToolOnly || messageToolAvailable) &&
+      (sourceMessageToolOnly ? messageToolAvailable : Boolean(runtimeChannel)) &&
       buildAssistantOutputDirectivesSection({
         sourceMessageToolOnly,
         messageToolAvailable,
