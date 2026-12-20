@@ -1,5 +1,6 @@
 import type { HumanMention } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
+import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import {
   persistSessionTranscriptTurn,
@@ -8,8 +9,13 @@ import {
 import { appendAbortedSessionTranscriptPartial } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  attachSessionTranscriptRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   projectAssistantDisplayContent,
@@ -25,6 +31,7 @@ export type GatewayInjectedTranscriptAppendResult = {
   messageId?: string;
   message?: Record<string, unknown>;
   replayed?: true;
+  commandConflict?: true;
   skipped?: boolean;
   error?: string;
 };
@@ -64,6 +71,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   label?: string;
   content?: Array<Record<string, unknown>>;
   idempotencyKey?: string;
+  commandRunId?: string;
   stopReason?: "stop" | "aborted";
   abortMeta?: {
     aborted: true;
@@ -187,21 +195,39 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         message: projectAssistantDisplayContent(append.message),
       };
     }
+    const commandMessage = params.commandRunId
+      ? attachSessionTranscriptRunId(messageBody, params.commandRunId)
+      : undefined;
+    let commandConflict = false;
     const turn = await persistSessionTranscriptTurn(scope, {
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
       expectedLifecycleRevision: params.expectedLifecycleRevision,
       updateMode: "inline",
-      onMessageCommitted: params.onMessageCommitted,
+      onMessageCommitted: commandMessage
+        ? (receipt, accept, committed) => {
+            if (!receipt.appended) {
+              const legacy =
+                params.idempotencyKey === params.commandRunId &&
+                !readSessionTranscriptRunId(receipt.message);
+              const candidate = sanitizeTranscriptMessage(legacy ? messageBody : commandMessage);
+              if (!messagesMatchForIdempotentReplay(receipt.message, candidate)) {
+                commandConflict = true;
+                return;
+              }
+            }
+            params.onMessageCommitted?.(receipt, accept, committed);
+          }
+        : params.onMessageCommitted,
       ...(params.abortMeta ? { runId: params.abortMeta.runId } : {}),
       touchSessionEntry: true,
       ...(params.config ? { config: params.config } : {}),
       messages: [
         {
-          ...(params.notificationHash
+          ...(params.notificationHash || commandMessage
             ? {
                 message: { role: "assistant", idempotencyKey: params.idempotencyKey },
-                preparation: { prepareMessage: async () => messageBody },
+                preparation: { prepareMessage: async () => commandMessage ?? messageBody },
               }
             : { message: messageBody }),
           idempotencyLookup: "scan-assistant",
@@ -219,6 +245,13 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         },
       ],
     });
+    if (commandConflict) {
+      return {
+        ok: false,
+        commandConflict: true,
+        error: "Command reply conflicts with the admitted message.",
+      };
+    }
     if (turn.rejectedReason) {
       return { ok: false, error: turn.rejectedReason };
     }

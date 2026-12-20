@@ -166,9 +166,13 @@ openclaw message member info --channel msteams \
 
 When a local Gateway owns the state directory, it sends the message and
 records the session route. The CLI uses the Gateway's authorization and media
-rules for that send. If the Gateway cannot confirm the outcome, check the
-destination before retrying. With the Gateway stopped, channels that support
+rules for that send. If the Gateway cannot confirm whether it accepted the message,
+check the destination before retrying. With the Gateway stopped, channels that support
 direct delivery can still send from the CLI.
+
+When the Gateway keeps a message for recovery, the command exits successfully
+and reports pending delivery, not a confirmed send. Do not resend that message.
+With `--json`, `payload.status` is `delivery_queued` and `payload.delivered` is `false`.
 
 ```bash
 openclaw message send --channel discord \
