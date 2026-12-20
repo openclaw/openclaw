@@ -771,7 +771,7 @@ function migrateGoogleAdaptiveConfig(params: {
         ...(entriesChanged && nextEntries ? { entries: nextEntries } : {}),
         ...(listChanged && nextList ? { list: nextList } : {}),
       },
-    } as OpenClawConfig,
+    } as OpenClawConfig, // SAFETY: Only migrated agent settings replace fields on the original typed config.
     changes,
   };
 }
