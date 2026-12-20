@@ -210,8 +210,10 @@ async function readSessionImplicitTargetId(context: {
   toolTimeoutMs?: number;
   signal?: AbortSignal;
   sessionTabs: {
-    latest: () => Promise<string | undefined>;
-    aliases: (targetId: string) => string[];
+    latest: () => Promise<{ targetId: string; stableTabId?: string } | undefined>;
+    selected: () => string | undefined;
+    deselect: () => void;
+    adoptReplacement: (targetId: string, replacementTargetId: string) => void;
   };
 }): Promise<string | undefined> {
   if (
@@ -226,8 +228,9 @@ async function readSessionImplicitTargetId(context: {
   if (normalizeOptionalString(explicit)) {
     return undefined;
   }
-  const sessionTargetId = await context.sessionTabs.latest();
-  if (!sessionTargetId) {
+  const selectedTargetId = context.sessionTabs.selected();
+  const tracked = await context.sessionTabs.latest();
+  if (!selectedTargetId && !tracked) {
     return undefined;
   }
   const live = await browserTabs(context.proxyRequest ?? context.baseUrl, {
@@ -235,16 +238,27 @@ async function readSessionImplicitTargetId(context: {
     timeoutMs: context.toolTimeoutMs,
     signal: context.signal,
   });
-  if (live.tabs.some((tab) => tab.targetId === sessionTargetId)) {
-    return sessionTargetId;
+  if (selectedTargetId) {
+    if (live.tabs.some((tab) => tab.targetId === selectedTargetId)) {
+      return selectedTargetId;
+    }
+    context.sessionTabs.deselect();
   }
-  const aliases = context.sessionTabs.aliases(sessionTargetId);
-  const replacements = live.tabs.filter((tab) => tab.tabId && aliases.includes(tab.tabId));
+  if (!tracked) {
+    return undefined;
+  }
+  if (live.tabs.some((tab) => tab.targetId === tracked.targetId)) {
+    return tracked.targetId;
+  }
+  const replacements = tracked.stableTabId
+    ? live.tabs.filter((tab) => tab.tabId === tracked.stableTabId)
+    : [];
   const [replacement] = replacements;
   if (replacements.length === 1 && replacement) {
+    context.sessionTabs.adoptReplacement(tracked.targetId, replacement.targetId);
     return replacement.targetId;
   }
-  throw new BrowserTabNotFoundError({ input: sessionTargetId });
+  throw new BrowserTabNotFoundError({ input: tracked.targetId });
 }
 
 export async function executeBrowserTabAction(context: {
@@ -611,7 +625,9 @@ export async function executeBrowserTabAction(context: {
         required: true,
       });
       const result = await browserFocusTab(target, targetId, clientOptions);
-      return await trackedTabResult(result, targetId);
+      const tracked = await trackedTabResult(result, targetId);
+      sessionTabs.select(readStringValue(result.targetId) ?? targetId);
+      return tracked;
     }
     case "close": {
       const targetId = readStringParam(params, "targetId");

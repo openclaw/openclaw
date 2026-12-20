@@ -13,8 +13,11 @@ type SessionTabRegistry = Pick<
   | "trackSessionBrowserTab"
   | "touchSessionBrowserTab"
   | "untrackSessionBrowserTab"
-  | "latestSessionBrowserTabTargetId"
-  | "sessionBrowserTabAliases"
+  | "latestSessionBrowserTab"
+  | "selectedSessionBrowserTab"
+  | "selectSessionBrowserTab"
+  | "clearSessionBrowserTabSelection"
+  | "adoptSessionBrowserTabReplacement"
 >;
 
 function readOpenedTab(result: unknown) {
@@ -23,6 +26,7 @@ function readOpenedTab(result: unknown) {
     return { aliases: [] };
   }
   const targetId = normalizeOptionalString(opened.targetId);
+  const stableTabId = normalizeOptionalString(opened.tabId);
   const aliases = [
     targetId,
     normalizeOptionalString(opened.tabId),
@@ -35,7 +39,7 @@ function readOpenedTab(result: unknown) {
       ? (opened.ownership as BrowserTabOwnership)
       : undefined;
   const ownership = rawOwnership?.status === "durable" && !profile ? undefined : rawOwnership;
-  return { targetId, aliases: [...new Set(aliases)], profile, ownership };
+  return { targetId, stableTabId, aliases: [...new Set(aliases)], profile, ownership };
 }
 
 export function createBrowserToolSessionTabs(params: {
@@ -77,8 +81,12 @@ export function createBrowserToolSessionTabs(params: {
       ...(params.authority ? { authority: params.authority } : {}),
     };
   };
+  const owner = () => {
+    const route = trackedRoute();
+    return { sessionKey, route, profile: trackedProfile(route) };
+  };
   return {
-    latest: async (): Promise<string | undefined> => {
+    latest: async () => {
       if (!sessionKey) {
         return undefined;
       }
@@ -87,7 +95,7 @@ export function createBrowserToolSessionTabs(params: {
       if (route.kind === "node-proxy") {
         return undefined;
       }
-      return await params.registry.latestSessionBrowserTabTargetId({
+      return await params.registry.latestSessionBrowserTab({
         sessionKey,
         route,
         profile,
@@ -95,17 +103,26 @@ export function createBrowserToolSessionTabs(params: {
         ...(params.authority ? { authority: params.authority } : {}),
       });
     },
-    aliases: (targetId: string): string[] => {
-      if (!sessionKey) {
-        return [];
+    selected: (): string | undefined =>
+      sessionKey ? params.registry.selectedSessionBrowserTab(owner()) : undefined,
+    select: (targetId: string): void => {
+      if (sessionKey) {
+        params.registry.selectSessionBrowserTab({ ...owner(), targetId });
       }
-      const route = trackedRoute();
-      return params.registry.sessionBrowserTabAliases({
-        sessionKey,
-        route,
-        profile: trackedProfile(route),
-        targetId,
-      });
+    },
+    deselect: (): void => {
+      if (sessionKey) {
+        params.registry.clearSessionBrowserTabSelection(owner());
+      }
+    },
+    adoptReplacement: (targetId: string, replacementTargetId: string): void => {
+      if (sessionKey) {
+        params.registry.adoptSessionBrowserTabReplacement({
+          ...owner(),
+          targetId,
+          replacementTargetId,
+        });
+      }
     },
     touch: async (targetId: string | undefined): Promise<void> => {
       if (targetId) {
@@ -137,6 +154,7 @@ export function createBrowserToolSessionTabs(params: {
           ownership:
             route.kind === "browser-control" && route.baseUrl ? undefined : opened.ownership,
           aliases: opened.aliases,
+          stableTabId: opened.stableTabId,
           ...(params.authority ? { authority: params.authority } : {}),
         });
       } catch (trackingError) {

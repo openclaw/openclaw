@@ -45,6 +45,51 @@ async function listPageTargetIds(cdpPort: number): Promise<string[]> {
   return targets.filter((target) => target.type === "page").map((target) => target.id);
 }
 
+async function listPageTargets(cdpPort: number): Promise<Array<{ id: string; url: string }>> {
+  const response = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+  const targets = (await response.json()) as Array<{ id: string; type: string; url: string }>;
+  return targets.filter((target) => target.type === "page");
+}
+
+async function startFixtureServer() {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+function redactTrace(value: unknown): string {
+  return JSON.stringify(value).replace(/127\.0\.0\.1:\d+/g, "127.0.0.1:<port>");
+}
+
+function createTracedTool(session: string, cdpPort: number) {
+  const tool = createBrowserTool({
+    agentSessionKey: `agent:main:${session}`,
+    allowLocalLoopback: true,
+    assertInvocationCurrent: () => {},
+    assertLocalLoopbackCurrent: () => {},
+  });
+  return {
+    execute: async (callId: string, params: Record<string, unknown>) => {
+      console.log(`[trace] ${session} request ${callId} ${redactTrace(params)}`);
+      try {
+        const result = await tool.execute(callId, params);
+        console.log(`[trace] ${session} response ${callId} ${redactTrace(result.details)}`);
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.log(`[trace] ${session} error ${callId} ${redactTrace(message)}`);
+        throw error;
+      } finally {
+        const pages = await listPageTargets(cdpPort).catch(() => "unavailable");
+        console.log(`[trace] pages after ${callId} ${redactTrace(pages)}`);
+      }
+    },
+  };
+}
+
 afterEach(async () => {
   await stopBrowserControlService();
   clearRuntimeConfigSnapshot();
@@ -73,19 +118,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
       await once(server, "listening");
       const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       try {
-        const loopback = {
-          allowLocalLoopback: true,
-          assertInvocationCurrent: () => {},
-          assertLocalLoopbackCurrent: () => {},
-        };
-        const sessionA = createBrowserTool({
-          agentSessionKey: "agent:main:session-a",
-          ...loopback,
-        });
-        const sessionB = createBrowserTool({
-          agentSessionKey: "agent:main:session-b",
-          ...loopback,
-        });
+        const sessionA = createTracedTool("session-a", cdpPort);
+        const sessionB = createTracedTool("session-b", cdpPort);
         await sessionA.execute("start", { action: "start", profile: PROFILE });
         const openedA = await sessionA.execute("open-a", {
           action: "open",
@@ -181,19 +215,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
       await once(server, "listening");
       const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       try {
-        const loopback = {
-          allowLocalLoopback: true,
-          assertInvocationCurrent: () => {},
-          assertLocalLoopbackCurrent: () => {},
-        };
-        const sessionA = createBrowserTool({
-          agentSessionKey: "agent:main:session-a",
-          ...loopback,
-        });
-        const sessionB = createBrowserTool({
-          agentSessionKey: "agent:main:session-b",
-          ...loopback,
-        });
+        const sessionA = createTracedTool("session-a", cdpPort);
+        const sessionB = createTracedTool("session-b", cdpPort);
         await sessionA.execute("start", { action: "start", profile: PROFILE });
         const openedA = await sessionA.execute("open-a", {
           action: "open",
@@ -252,19 +275,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
       await once(server, "listening");
       const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       try {
-        const loopback = {
-          allowLocalLoopback: true,
-          assertInvocationCurrent: () => {},
-          assertLocalLoopbackCurrent: () => {},
-        };
-        const sessionA = createBrowserTool({
-          agentSessionKey: "agent:main:session-a",
-          ...loopback,
-        });
-        const sessionB = createBrowserTool({
-          agentSessionKey: "agent:main:session-b",
-          ...loopback,
-        });
+        const sessionA = createTracedTool("session-a", cdpPort);
+        const sessionB = createTracedTool("session-b", cdpPort);
         await sessionA.execute("start", { action: "start", profile: PROFILE });
         const openedA = await sessionA.execute("open-a", {
           action: "open",
@@ -317,6 +329,124 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
             `${origin}/a-next`,
           );
         }
+      } finally {
+        server.close();
+      }
+    }, 90_000);
+
+    it("refuses to navigate or close when A's label spells B's stable tab id and A's tab is gone", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const { server, origin } = await startFixtureServer();
+      try {
+        const sessionA = createTracedTool("session-a", cdpPort);
+        const sessionB = createTracedTool("session-b", cdpPort);
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const openedB = await sessionB.execute("open-b", {
+          action: "open",
+          url: `${origin}/b`,
+          profile: PROFILE,
+        });
+        const { targetId: tabB, tabId: stableTabIdB } = openedB.details as {
+          targetId: string;
+          tabId: string;
+        };
+        const openedA = await sessionA.execute("open-a", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+          label: stableTabIdB,
+        });
+        const tabA = (openedA.details as { targetId: string }).targetId;
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabA}`);
+
+        await expect(
+          sessionA.execute("nav-a", {
+            action: "navigate",
+            url: `${origin}/a-next`,
+            profile: PROFILE,
+          }),
+        ).rejects.toThrow("action=tabs");
+        await expect(
+          sessionA.execute("close-a", { action: "close", profile: PROFILE }),
+        ).rejects.toThrow("action=tabs");
+
+        const targets = await listPageTargets(cdpPort);
+        expect(targets.find((target) => target.id === tabB)?.url).toBe(`${origin}/b`);
+      } finally {
+        server.close();
+      }
+    }, 90_000);
+
+    it("keeps A's older tab reachable after A's newest tab, replaced by a new tab, is closed", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const { server, origin } = await startFixtureServer();
+      try {
+        const sessionA = createTracedTool("session-a", cdpPort);
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const opened1 = await sessionA.execute("open-a1", {
+          action: "open",
+          url: `${origin}/a1`,
+          profile: PROFILE,
+        });
+        const opened2 = await sessionA.execute("open-a2", {
+          action: "open",
+          url: `${origin}/a2`,
+          profile: PROFILE,
+        });
+        const tabA1 = (opened1.details as { targetId: string }).targetId;
+        const tabA2 = (opened2.details as { targetId: string }).targetId;
+        const before = await listPageTargetIds(cdpPort);
+        await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/a2`)}`, {
+          method: "PUT",
+        });
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabA2}`);
+        const replacement = (await listPageTargetIds(cdpPort)).find(
+          (id) => id !== tabA2 && !before.includes(id),
+        );
+
+        await sessionA.execute("close-replacement", { action: "close", profile: PROFILE });
+        const navigated = await sessionA.execute("nav-a1", {
+          action: "navigate",
+          url: `${origin}/a1-next`,
+          profile: PROFILE,
+        });
+
+        expect(await listPageTargetIds(cdpPort)).not.toContain(replacement);
+        expect(navigated.details).toMatchObject({ targetId: tabA1, url: `${origin}/a1-next` });
+      } finally {
+        server.close();
+      }
+    }, 90_000);
+
+    it("follows an explicit focus on a tab the session did not open", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const { server, origin } = await startFixtureServer();
+      try {
+        const sessionA = createTracedTool("session-a", cdpPort);
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const opened = await sessionA.execute("open-a", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const tabA = (opened.details as { targetId: string }).targetId;
+        const before = await listPageTargetIds(cdpPort);
+        await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/u`)}`, {
+          method: "PUT",
+        });
+        const userTab = (await listPageTargetIds(cdpPort)).find((id) => !before.includes(id));
+        expect(userTab).toBeTypeOf("string");
+
+        await sessionA.execute("focus-u", { action: "focus", targetId: userTab, profile: PROFILE });
+        const navigated = await sessionA.execute("nav-after-focus", {
+          action: "navigate",
+          url: `${origin}/u-next`,
+          profile: PROFILE,
+        });
+
+        expect(navigated.details).toMatchObject({ targetId: userTab, url: `${origin}/u-next` });
+        const targets = await listPageTargets(cdpPort);
+        expect(targets.find((target) => target.id === tabA)?.url).toBe(`${origin}/a`);
       } finally {
         server.close();
       }

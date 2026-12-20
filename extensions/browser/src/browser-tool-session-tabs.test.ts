@@ -46,7 +46,7 @@ describe("browser tool tab persistence", () => {
   });
 
   it("resolves a targetless navigate to the session's own most recent tab", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("OWN-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({ targetId: "OWN-TAB" });
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
     await tool.execute("call-1", { action: "navigate", url: "https://example.com/" });
@@ -57,7 +57,7 @@ describe("browser tool tab persistence", () => {
   });
 
   it("resolves a targetless act request to the session's own most recent tab", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("OWN-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({ targetId: "OWN-TAB" });
     browserActionsMocks.browserAct.mockResolvedValueOnce({ ok: true, targetId: "OWN-TAB" });
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
@@ -69,7 +69,7 @@ describe("browser tool tab persistence", () => {
   });
 
   it("keeps an explicit targetId over the session's most recent tab", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValue("OWN-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValue({ targetId: "OWN-TAB" });
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
     await tool.execute("call-1", {
@@ -84,7 +84,7 @@ describe("browser tool tab persistence", () => {
   });
 
   it("leaves the target unset when the session has no tracked tab", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce(undefined);
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce(undefined);
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
     await tool.execute("call-1", { action: "navigate", url: "https://example.com/" });
@@ -95,7 +95,9 @@ describe("browser tool tab persistence", () => {
   });
 
   it("follows a reconciled replacement instead of injecting the replaced tab id", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({
+      targetId: "REPLACED-A",
+    });
     browserClientMocks.browserTabs.mockResolvedValueOnce({
       running: true,
       tabs: [{ targetId: "SIBLING-B" }, { targetId: "REPLACEMENT-D" }],
@@ -109,8 +111,10 @@ describe("browser tool tab persistence", () => {
   });
 
   it("follows the session's stable alias to a replacement tab while a sibling holds the profile default", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
-    sessionTabRegistryMocks.sessionBrowserTabAliases.mockReturnValueOnce(["REPLACED-A", "t1"]);
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({
+      targetId: "REPLACED-A",
+      stableTabId: "t1",
+    });
     browserClientMocks.browserTabs.mockResolvedValueOnce({
       running: true,
       tabs: [
@@ -125,18 +129,62 @@ describe("browser tool tab persistence", () => {
     expect(browserActionsMocks.browserNavigate.mock.calls[0]?.[1]).toMatchObject({
       targetId: "REPLACEMENT-D",
     });
+    expect(sessionTabRegistryMocks.adoptSessionBrowserTabReplacement).toHaveBeenCalledWith(
+      expect.objectContaining({ targetId: "REPLACED-A", replacementTargetId: "REPLACEMENT-D" }),
+    );
+  });
+
+  it("follows an explicit focus on a tab the session does not own before its own tab", async () => {
+    sessionTabRegistryMocks.selectedSessionBrowserTab.mockReturnValueOnce("USER-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({ targetId: "OWN-TAB" });
+    browserClientMocks.browserTabs.mockResolvedValueOnce({
+      running: true,
+      tabs: [{ targetId: "OWN-TAB" }, { targetId: "USER-TAB" }],
+    });
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", { action: "navigate", url: "https://example.com/" });
+
+    expect(browserActionsMocks.browserNavigate.mock.calls[0]?.[1]).toMatchObject({
+      targetId: "USER-TAB",
+    });
+  });
+
+  it("drops a selection whose tab is gone and falls back to the session's own tab", async () => {
+    sessionTabRegistryMocks.selectedSessionBrowserTab.mockReturnValueOnce("USER-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({ targetId: "OWN-TAB" });
+    browserClientMocks.browserTabs.mockResolvedValueOnce({
+      running: true,
+      tabs: [{ targetId: "OWN-TAB" }],
+    });
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", { action: "navigate", url: "https://example.com/" });
+
+    expect(sessionTabRegistryMocks.clearSessionBrowserTabSelection).toHaveBeenCalledOnce();
+    expect(browserActionsMocks.browserNavigate.mock.calls[0]?.[1]).toMatchObject({
+      targetId: "OWN-TAB",
+    });
+  });
+
+  it("records the target of an explicit focus as the session's selection", async () => {
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", { action: "focus", targetId: "USER-TAB" });
+
+    expect(sessionTabRegistryMocks.selectSessionBrowserTab).toHaveBeenCalledWith(
+      expect.objectContaining({ targetId: "USER-TAB" }),
+    );
   });
 
   it("does not resolve a replaced tab through a label a sibling also uses", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
-    sessionTabRegistryMocks.sessionBrowserTabAliases.mockReturnValueOnce([
-      "REPLACED-A",
-      "t1",
-      "report",
-    ]);
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({
+      targetId: "REPLACED-A",
+      stableTabId: "t2",
+    });
     browserClientMocks.browserTabs.mockResolvedValueOnce({
       running: true,
-      tabs: [{ targetId: "SIBLING-B", tabId: "t2", label: "report" }],
+      tabs: [{ targetId: "SIBLING-B", tabId: "t1", label: "t2" }],
     });
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
@@ -147,8 +195,10 @@ describe("browser tool tab persistence", () => {
   });
 
   it("fails without navigating when two live tabs carry the session's stable tab id", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
-    sessionTabRegistryMocks.sessionBrowserTabAliases.mockReturnValueOnce(["REPLACED-A", "t1"]);
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({
+      targetId: "REPLACED-A",
+      stableTabId: "t1",
+    });
     browserClientMocks.browserTabs.mockResolvedValueOnce({
       running: true,
       tabs: [
@@ -165,7 +215,7 @@ describe("browser tool tab persistence", () => {
   });
 
   it("keeps the session's tab while it is still listed", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("OWN-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({ targetId: "OWN-TAB" });
     browserClientMocks.browserTabs.mockResolvedValueOnce({
       running: true,
       tabs: [{ targetId: "OTHER-TAB" }, { targetId: "OWN-TAB" }],
@@ -180,7 +230,7 @@ describe("browser tool tab persistence", () => {
   });
 
   it("leaves the target unset on an existing-session profile without looking up the registry", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValue("OWN-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValue({ targetId: "OWN-TAB" });
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
     await tool.execute("call-1", {
@@ -192,11 +242,11 @@ describe("browser tool tab persistence", () => {
     expect(browserActionsMocks.browserNavigate.mock.calls[0]?.[1]).toMatchObject({
       targetId: undefined,
     });
-    expect(sessionTabRegistryMocks.latestSessionBrowserTabTargetId).not.toHaveBeenCalled();
+    expect(sessionTabRegistryMocks.latestSessionBrowserTab).not.toHaveBeenCalled();
   });
 
   it("closes the session's own tab when close carries no targetId", async () => {
-    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("OWN-TAB");
+    sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({ targetId: "OWN-TAB" });
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
     await tool.execute("call-1", { action: "close" });
@@ -206,7 +256,7 @@ describe("browser tool tab persistence", () => {
   });
 
   it("does not guess a tab for a node call with an explicit profile", async () => {
-    const latestSessionBrowserTabTargetId = vi.fn(async () => "WRONG-PROFILE-TAB");
+    const latestSessionBrowserTab = vi.fn(async () => ({ targetId: "WRONG-PROFILE-TAB" }));
     const sessionTabs = createBrowserToolSessionTabs({
       sessionKey: "agent:main:main",
       defaultProfile: "openclaw",
@@ -214,15 +264,18 @@ describe("browser tool tab persistence", () => {
       nodeRoute: { kind: "node-proxy", nodeId: "node-1", closeTarget: vi.fn() },
       routeProfile: () => undefined,
       registry: {
-        latestSessionBrowserTabTargetId,
+        latestSessionBrowserTab,
         touchSessionBrowserTab: vi.fn(),
         trackSessionBrowserTab: vi.fn(),
         untrackSessionBrowserTab: vi.fn(),
-        sessionBrowserTabAliases: vi.fn(() => []),
+        selectedSessionBrowserTab: vi.fn(),
+        selectSessionBrowserTab: vi.fn(),
+        clearSessionBrowserTabSelection: vi.fn(),
+        adoptSessionBrowserTabReplacement: vi.fn(),
       },
     });
 
     await expect(sessionTabs.latest()).resolves.toBeUndefined();
-    expect(latestSessionBrowserTabTargetId).not.toHaveBeenCalled();
+    expect(latestSessionBrowserTab).not.toHaveBeenCalled();
   });
 });

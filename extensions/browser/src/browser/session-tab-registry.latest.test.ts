@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  latestSessionBrowserTabTargetId,
-  sessionBrowserTabAliases,
+  adoptSessionBrowserTabReplacement,
+  clearSessionBrowserTabSelection,
+  filterTrackedSessionBrowserTabs,
+  latestSessionBrowserTab,
+  selectedSessionBrowserTab,
+  selectSessionBrowserTab,
   touchSessionBrowserTab,
   trackSessionBrowserTab,
   untrackSessionBrowserTab,
@@ -23,11 +27,15 @@ async function track(sessionKey: string, targetId: string, now: number, tabProfi
   await trackSessionBrowserTab({ sessionKey, targetId, route, profile: tabProfile, now });
 }
 
-function latest(sessionKey: string | undefined) {
-  return latestSessionBrowserTabTargetId({ sessionKey, route, profile });
+async function latestTargetId(params: Parameters<typeof latestSessionBrowserTab>[0]) {
+  return (await latestSessionBrowserTab(params))?.targetId;
 }
 
-describe("latestSessionBrowserTabTargetId", () => {
+function latest(sessionKey: string | undefined) {
+  return latestTargetId({ sessionKey, route, profile });
+}
+
+describe("latestSessionBrowserTab", () => {
   installSessionTabRegistrySqliteHarness();
 
   afterEach(async () => {
@@ -87,7 +95,7 @@ describe("latestSessionBrowserTabTargetId", () => {
     });
 
     await expect(
-      latestSessionBrowserTabTargetId({ sessionKey: sessionA, route: durableRoute, profile }),
+      latestTargetId({ sessionKey: sessionA, route: durableRoute, profile }),
     ).resolves.toBeUndefined();
   });
 
@@ -103,7 +111,7 @@ describe("latestSessionBrowserTabTargetId", () => {
     });
 
     await expect(
-      latestSessionBrowserTabTargetId({
+      latestTargetId({
         sessionKey: sessionA,
         route: durableRoute,
         profile,
@@ -137,7 +145,7 @@ describe("latestSessionBrowserTabTargetId", () => {
     clearProcessLocalTabState();
 
     await expect(
-      latestSessionBrowserTabTargetId({
+      latestTargetId({
         sessionKey: sessionA,
         route: durableRoute,
         profile,
@@ -154,15 +162,34 @@ describe("latestSessionBrowserTabTargetId", () => {
       route,
       profile,
       aliases: ["A-TAB", "t1", "report"],
+      stableTabId: "t1",
       now: 1_000,
     });
 
-    expect(
-      sessionBrowserTabAliases({ sessionKey: sessionA, route, profile, targetId: "A-TAB" }),
-    ).toContain("t1");
-    expect(
-      sessionBrowserTabAliases({ sessionKey: sessionB, route, profile, targetId: "A-TAB" }),
-    ).toEqual([]);
+    await expect(
+      latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+    ).resolves.toEqual({
+      targetId: "A-TAB",
+      stableTabId: "t1",
+    });
+    await expect(latest(sessionB)).resolves.toBeUndefined();
+  });
+
+  it("keeps the registered tab id apart from a label that spells a sibling's tab id", async () => {
+    tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile });
+    await trackSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "A-TAB",
+      route,
+      profile,
+      aliases: ["A-TAB", "t2", "t1"],
+      stableTabId: "t2",
+      now: 1_000,
+    });
+
+    const resolved = await latestSessionBrowserTab({ sessionKey: sessionA, route, profile });
+
+    expect(resolved?.stableTabId).toBe("t2");
   });
 
   it("returns the stable tab id of a durable tab and drops it once the session untracks the tab", async () => {
@@ -173,18 +200,15 @@ describe("latestSessionBrowserTabTargetId", () => {
       route: durableRoute,
       profile,
       ownership: durableOwnership("A-NATIVE", "profile-a", "browser-a"),
-      aliases: ["A-NATIVE", "t1"],
+      stableTabId: "t1",
       now: 1_000,
     });
+    const ask = { sessionKey: sessionA, route: durableRoute, profile, includeDurable: true };
 
-    expect(
-      sessionBrowserTabAliases({
-        sessionKey: sessionA,
-        route: durableRoute,
-        profile,
-        targetId: "A-NATIVE",
-      }),
-    ).toContain("t1");
+    await expect(latestSessionBrowserTab(ask)).resolves.toEqual({
+      targetId: "A-NATIVE",
+      stableTabId: "t1",
+    });
 
     await untrackSessionBrowserTab({
       sessionKey: sessionA,
@@ -193,13 +217,171 @@ describe("latestSessionBrowserTabTargetId", () => {
       profile,
     });
 
-    expect(
-      sessionBrowserTabAliases({
+    await expect(latestSessionBrowserTab(ask)).resolves.toBeUndefined();
+  });
+});
+
+describe("adoptSessionBrowserTabReplacement", () => {
+  installSessionTabRegistrySqliteHarness();
+
+  afterEach(async () => {
+    for (const tab of tracked.splice(0)) {
+      await untrackSessionBrowserTab({ ...tab, route });
+    }
+  });
+
+  it("lets untrack on the replacement remove the registration it replaced", async () => {
+    await track(sessionA, "A1", 1_000);
+    await track(sessionA, "A2", 2_000);
+    adoptSessionBrowserTabReplacement({
+      sessionKey: sessionA,
+      route,
+      profile,
+      targetId: "A2",
+      replacementTargetId: "D",
+    });
+
+    await untrackSessionBrowserTab({ sessionKey: sessionA, targetId: "D", route, profile });
+
+    await expect(latest(sessionA)).resolves.toBe("A1");
+  });
+
+  it("lets activity on the replacement refresh the registration it replaced", async () => {
+    await track(sessionA, "A1", 2_000);
+    await track(sessionA, "A2", 1_000);
+    adoptSessionBrowserTabReplacement({
+      sessionKey: sessionA,
+      route,
+      profile,
+      targetId: "A2",
+      replacementTargetId: "D",
+    });
+
+    await touchSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "D",
+      route,
+      profile,
+      now: 5_000,
+    });
+
+    await expect(latest(sessionA)).resolves.toBe("A2");
+  });
+
+  it("does not link the replacement into another session's registration", async () => {
+    await track(sessionA, "A1", 1_000);
+    adoptSessionBrowserTabReplacement({
+      sessionKey: sessionB,
+      route,
+      profile,
+      targetId: "A1",
+      replacementTargetId: "D",
+    });
+
+    await untrackSessionBrowserTab({ sessionKey: sessionA, targetId: "D", route, profile });
+
+    await expect(latest(sessionA)).resolves.toBe("A1");
+  });
+
+  it("links the replacement of a durable tab to its stored registration", async () => {
+    const durableRoute = { kind: "browser-control" as const };
+    for (const [targetId, now] of [
+      ["A1", 2_000],
+      ["A2", 1_000],
+    ] as const) {
+      await trackSessionBrowserTab({
         sessionKey: sessionA,
+        targetId,
         route: durableRoute,
         profile,
-        targetId: "A-NATIVE",
+        ownership: durableOwnership(targetId, "profile-a", "browser-a"),
+        now,
+      });
+    }
+    adoptSessionBrowserTabReplacement({
+      sessionKey: sessionA,
+      route: durableRoute,
+      profile,
+      targetId: "A2",
+      replacementTargetId: "D",
+    });
+    await touchSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "D",
+      route: durableRoute,
+      profile,
+      now: 5_000,
+    });
+
+    await expect(
+      latestTargetId({ sessionKey: sessionA, route: durableRoute, profile, includeDurable: true }),
+    ).resolves.toBe("A2");
+  });
+});
+
+describe("session tab selection", () => {
+  installSessionTabRegistrySqliteHarness();
+
+  afterEach(async () => {
+    for (const tab of tracked.splice(0)) {
+      await untrackSessionBrowserTab({ ...tab, route });
+    }
+    clearSessionBrowserTabSelection({ sessionKey: sessionA, route, profile });
+    clearSessionBrowserTabSelection({ sessionKey: sessionB, route, profile });
+  });
+
+  it("remembers an explicit selection per session without owning the selected tab", async () => {
+    await track(sessionA, "A1", 1_000);
+    selectSessionBrowserTab({ sessionKey: sessionA, route, profile, targetId: "USER-TAB" });
+
+    expect(selectedSessionBrowserTab({ sessionKey: sessionA, route, profile })).toBe("USER-TAB");
+    expect(selectedSessionBrowserTab({ sessionKey: sessionB, route, profile })).toBeUndefined();
+    await expect(latest(sessionA)).resolves.toBe("A1");
+    await expect(
+      filterTrackedSessionBrowserTabs({
+        sessionKey: sessionA,
+        route,
+        profile,
+        tabs: [{ targetId: "USER-TAB" }],
       }),
-    ).toEqual([]);
+    ).resolves.toEqual([]);
+  });
+
+  it("ends the selection when the session touches a tab it owns", async () => {
+    await track(sessionA, "A1", 1_000);
+    selectSessionBrowserTab({ sessionKey: sessionA, route, profile, targetId: "USER-TAB" });
+
+    await touchSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "A1",
+      route,
+      profile,
+      now: 2_000,
+    });
+
+    expect(selectedSessionBrowserTab({ sessionKey: sessionA, route, profile })).toBeUndefined();
+  });
+
+  it("keeps the selection when the session touches a tab it does not own", async () => {
+    await track(sessionA, "A1", 1_000);
+    selectSessionBrowserTab({ sessionKey: sessionA, route, profile, targetId: "USER-TAB" });
+
+    await touchSessionBrowserTab({
+      sessionKey: sessionA,
+      targetId: "USER-TAB",
+      route,
+      profile,
+      now: 2_000,
+    });
+
+    expect(selectedSessionBrowserTab({ sessionKey: sessionA, route, profile })).toBe("USER-TAB");
+  });
+
+  it("ends the selection when the session opens a new tab", async () => {
+    selectSessionBrowserTab({ sessionKey: sessionA, route, profile, targetId: "USER-TAB" });
+
+    await track(sessionA, "A-NEW", 3_000);
+
+    expect(selectedSessionBrowserTab({ sessionKey: sessionA, route, profile })).toBeUndefined();
   });
 });
