@@ -3,7 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
-import ai.openclaw.app.gateway.GatewayProxyPrincipal
+import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPrimaryButton
@@ -21,6 +21,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +55,7 @@ internal fun GatewayProxyConnectionReview(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(gatewayProxyDestination(endpoint), style = ClawTheme.type.body)
-        GatewayProxyAuthentication(endpoint, viewModel.gatewayProxyPrincipal(endpoint.stableId), action, { action = it }, viewModel.hasGatewayProxyCredentials(endpoint.stableId))
+        GatewayProxyAuthentication(viewModel, endpoint, action, { action = it })
       }
     },
     actions = {
@@ -71,25 +72,29 @@ internal fun GatewayProxyConnectionReview(
 /** One staged form shared by onboarding, addition, and saved Gateway editing. */
 @Composable
 internal fun GatewayProxyAuthentication(
+  viewModel: MainViewModel,
   endpoint: GatewayEndpoint,
-  principal: GatewayProxyPrincipal?,
   action: GatewayProxyAuthAction,
   onAction: (GatewayProxyAuthAction) -> Unit,
-  savedConfigured: Boolean,
   saveLabel: String = nativeString("Continue"),
   enabled: Boolean = true,
 ) {
   var editing by remember(endpoint) { mutableStateOf(false) }
+  val principal = viewModel.gatewayProxyPrincipal(endpoint.stableId)
+  val savedConfigured = viewModel.hasGatewayProxyCredentials(endpoint.stableId)
+  val signedIn by viewModel.signedInBrowserOrigins.collectAsState()
   val username = (action as? GatewayProxyAuthAction.Save)?.credentials?.username ?: principal?.username
   val configured = action is GatewayProxyAuthAction.Save || (action == GatewayProxyAuthAction.Keep && savedConfigured)
   Text(nativeString("Proxy authentication"), style = ClawTheme.type.section)
   Text(nativeString("Separate from your Gateway token, password, and pairing."), style = ClawTheme.type.caption)
-  val browserSelected = action == GatewayProxyAuthAction.Browser
-  var basicSelected by remember(endpoint, configured, browserSelected) { mutableStateOf(configured) }
-  val destinationSupported =
+  val destination =
     remember(endpoint) {
-      runCatching { canonicalGatewayProxyDestination(endpoint) }.isSuccess
+      runCatching { canonicalGatewayProxyDestination(endpoint) }.getOrNull()
     }
+  val destinationSupported = destination != null
+  val savedBrowser = principal == null && destination?.browserSessionOrigin() in signedIn && !viewModel.usesDirectGatewayLogin(endpoint.stableId)
+  val browserSelected = action == GatewayProxyAuthAction.Browser || (action == GatewayProxyAuthAction.Keep && savedBrowser)
+  var basicSelected by remember(endpoint, configured, browserSelected) { mutableStateOf(configured) }
   Column(Modifier.selectableGroup()) {
     for (basic in listOf(false, true)) {
       Row(

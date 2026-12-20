@@ -146,9 +146,10 @@ class GatewayBrowserAdmissionTest {
       }
     }
 
-  private class Harness(
+  internal class Harness(
     val store: DeviceAuthStore = DeviceAuthStore(SecurePrefs(RuntimeEnvironment.getApplication(), RuntimeEnvironment.getApplication().getSharedPreferences("browser-admission-${UUID.randomUUID()}", Context.MODE_PRIVATE))),
     val profile: String = "synthetic-profile",
+    private val ingress: GatewayIngressAuthorization? = null,
     private val pairing: Boolean = false,
     private val role: String = "operator",
     private val unauthorized: Boolean = false,
@@ -204,7 +205,7 @@ class GatewayBrowserAdmissionTest {
           terminal.complete(if (error.code == "NOT_PAIRED") "pairing" else "refused")
         },
         onEvent = { _, _ -> },
-        ingressAuthorizationProvider = { authorization },
+        ingressAuthorizationProvider = { ingress ?: authorization },
         webSocketFactory = { _: OkHttpClient, request: Request, listener: WebSocketListener ->
           val socket = Socket(request, listener)
           scope.launch {
@@ -224,8 +225,12 @@ class GatewayBrowserAdmissionTest {
         },
       )
 
-    fun connect(token: String? = "synthetic-shared") {
-      session.connect(endpoint, token, null, null, GatewayConnectOptions(role = role, scopes = listOf("operator.read"), caps = emptyList(), commands = emptyList(), permissions = emptyMap(), client = GatewayClientInfo("openclaw-android-test", "Android Test", "1.0", "android", "ui", "synthetic", "android", "test"), userAgent = "synthetic-user-agent"), GatewayTlsParams(expectedFingerprint = "aa".repeat(32)))
+    fun connect(
+      token: String? = "synthetic-shared",
+      bootstrapToken: String? = null,
+    ) {
+      val scopes = if (bootstrapToken == null) listOf("operator.read") else emptyList()
+      session.connect(endpoint, token, bootstrapToken, null, GatewayConnectOptions(role = role, scopes = scopes, caps = emptyList(), commands = emptyList(), permissions = emptyMap(), client = GatewayClientInfo("openclaw-android-test", "Android Test", "1.0", "android", "ui", "synthetic", "android", "test"), userAgent = "synthetic-user-agent"), GatewayTlsParams(expectedFingerprint = "aa".repeat(32)))
     }
 
     suspend fun close() {

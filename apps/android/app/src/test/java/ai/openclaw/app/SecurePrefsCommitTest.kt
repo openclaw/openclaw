@@ -98,12 +98,24 @@ class SecurePrefsCommitTest {
   }
 
   @Test
+  fun failedDirectSelectionDoesNotOverrideBrowserLoginInMemory() {
+    val (prefs, backing) = fixture()
+    ReflectionHelpers.setField(prefs, "plainPrefs", backing)
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
+    backing.failNextCommit = true
+    assertEquals(GatewayProxySaveResult.FAILED, prefs.saveGatewayProxyCredentials(endpoint, null))
+    assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
+  }
+
+  @Test
   fun browserProfileWritePreservesTheSynchronousCommitResult() {
     val (prefs, backing) = fixture()
     ReflectionHelpers.setField(prefs, "plainPrefs", backing)
     assertTrue(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "synthetic-profile", "synthetic-epoch"))
     backing.failNextCommit = true
     assertFalse(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "replacement-profile", "replacement-epoch"))
+    assertEquals("synthetic-profile", prefs.loadBrowserSessionProfiles()["https://gateway.example.test:443"])
+    assertEquals("synthetic-epoch", prefs.loadBrowserCredentialEpoch("synthetic-profile"))
   }
 
   private fun fixture(): Pair<SecurePrefs, CommitControlledPreferences> {

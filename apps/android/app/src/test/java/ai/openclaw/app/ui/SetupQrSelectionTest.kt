@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
@@ -83,7 +84,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -103,6 +106,7 @@ import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import ai.openclaw.app.gateway.gatewayProxyDestination as canonicalDestination
 
 /** Scanner output is external I/O; selection, validation, callbacks and review UI are production. */
 @RunWith(RobolectricTestRunner::class)
@@ -318,6 +322,74 @@ class SetupQrSelectionTest {
       assertEquals(true, saved.tls)
       assertEquals("/openclaw", saved.contextPath)
       assertFalse("A pending fixture TLS probe must not connect to a gateway", model.gatewayConnectionDisplay.value.isConnected)
+    }
+  }
+
+  @Test
+  fun confirmationShowsAnExistingBrowserSessionAndLetsTheUserChooseNone() {
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    val target = canonicalDestination(endpoint)
+    val plan = GatewayConnectPlan(GatewayConnectConfig(endpoint.host, endpoint.port, true, "", "", "", endpoint.contextPath), GatewaySavedAuthAction.PRESERVE)
+    var selected: GatewayProxyAuthAction? = null
+    try {
+      ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+      val login = owner.begin(target, endpoint)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(endpoint))
+      runBlocking {
+        grant.authorizeUpgrade(Request.Builder().url(target).build())
+        assertTrue(grant.admitGatewayRole("operator") { true })
+      }
+      owner.cancel(login)
+      composeRule.setContent {
+        if (mounted.value) {
+          ClawDesignTheme(dark = true) {
+            GatewayProxyConnectionReview(model, plan, onCancel = {}) { confirmed, launch ->
+              assertEquals(null, launch)
+              selected = confirmed.proxyAuthAction
+            }
+          }
+        }
+      }
+      capture("saved-proxy-review")
+      composeRule.onNodeWithText("Browser sign-in").assertIsSelected()
+      composeRule.onNodeWithText("Connect").performClick()
+      assertEquals(GatewayProxyAuthAction.Keep, selected)
+      composeRule.onNodeWithText("None").performClick().assertIsSelected()
+      composeRule.onNodeWithText("Connect").performClick()
+      assertEquals(GatewayProxyAuthAction.Remove, selected)
+    } finally {
+      owner.signOut(target)
+      ReflectionHelpers.setField(owner, "profiles", platform)
+    }
+  }
+
+  @Test
+  fun firstBrowserSignInKeepsDirectDraftAndDeviceGrantUntilOperatorAdmission() {
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    val stableId = endpoint.stableId
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+    prefs.gatewayRegistry.setActive(stableId)
+    val draft = ChatComposerOwner(stableId, "main", "main")
+    model.chatComposerState.textDrafts[draft] = "Unsent direct message"
+    val store = DeviceAuthStore(prefs)
+    assertTrue(store.saveToken(stableId, "device", "operator", "synthetic-direct"))
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    try {
+      ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+      val launched = CompletableDeferred<String>()
+      model.signInToGateway(endpoint) { launched.complete(it) }
+      var profile: String? = null
+      drainWithMainLooper { profile = withTimeout(5_000) { launched.await() } }
+      owner.cancel(checkNotNull(owner.attempt(profile)))
+      assertEquals("Unsent direct message", model.chatComposerState.textDrafts[draft])
+      assertEquals("synthetic-direct", store.loadToken(stableId, "device", "operator"))
+      assertEquals(null, owner.authorization(endpoint))
+    } finally {
+      ReflectionHelpers.setField(owner, "profiles", platform)
     }
   }
 

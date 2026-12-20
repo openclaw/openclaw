@@ -18,6 +18,8 @@ interface GatewayIngressAuthorization {
     isCurrentNative: () -> Boolean,
   ): Boolean = isCurrentNative()
 
+  suspend fun onBootstrapPairing(isCurrentNative: () -> Boolean) {}
+
   fun authorizeHttp(request: Request): Request = request
 
   fun receiveResponse(response: Response) {}

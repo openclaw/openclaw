@@ -1849,10 +1849,13 @@ class GatewaySession(
       val res = request(GatewayMethod.Connect.rawValue, payload, timeoutMs = CONNECT_RPC_TIMEOUT_MS)
       if (!res.ok) {
         val error = res.error ?: ErrorShape("UNAVAILABLE", "connect failed")
-        if (error.code == "NOT_PAIRED" && error.details?.code == "PAIRING_REQUIRED" &&
-          ingressAuthorization?.admitGatewayRole(target.options.role, ::isAdmissionCurrent) == false
-        ) {
-          throw GatewayExternalAuthorizationException()
+        if (error.code == "NOT_PAIRED" && error.details?.code == "PAIRING_REQUIRED") {
+          if (ingressAuthorization?.admitGatewayRole(target.options.role, ::isAdmissionCurrent) == false) {
+            throw GatewayExternalAuthorizationException()
+          }
+          if (target.options.role == "node" && selectedAuth.authSource == GatewayConnectAuthSource.BOOTSTRAP_TOKEN) {
+            ingressAuthorization?.onBootstrapPairing(::isAdmissionCurrent)
+          }
         }
         // Only implicitly loaded credentials may recover an old install's spent setup code.
         // Never turn a rejection of newly supplied setup auth into access under an older grant.

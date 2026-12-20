@@ -26,6 +26,18 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class BrowserSessionLifecycleTest {
+  @Test
+  fun canonicalBrowserUrlRetainsTheConfirmedIpv6GatewayIdentity() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val saved = GatewayEndpoint.manual("2001:0db8:0:0:0:0:0:1", 8443, true, "/team%20space")
+    val login = owner.begin(gatewayProxyDestination(saved), saved)
+    assertEquals("2001:db8::1", login.target.host)
+    assertEquals(saved.stableId, login.endpoint.stableId)
+    assertEquals("/team%20space", login.endpoint.contextPath)
+    owner.cancel(login)
+  }
+
   @Test fun onlyTheReviewedMountMayAdmitAPendingBrowserSession() =
     runBlocking {
       val (prefs, backend) = fixture()
@@ -97,6 +109,103 @@ class BrowserSessionLifecycleTest {
       ReverseProxyBrowserSessions(prefs, backend)
       assertFalse(login.profileName in backend.names())
     }
+
+  @Test
+  fun choosingNoneOptsOnlyTheReviewedMountOutOfSharedBrowserAuthentication() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val sibling = GatewayEndpoint.manual(target.host, target.port, true, "/sibling")
+    val entries = listOf(endpoint, sibling).map { gatewayRegistryEntry(it, null) }
+    entries.forEach { prefs.gatewayRegistry.upsert(it) }
+    val login = owner.begin(target)
+    login.cookies.setCookie(target.toString(), "session=synthetic")
+    val grant = checkNotNull(owner.authorization(endpoint))
+    runBlocking {
+      grant.authorizeUpgrade(request)
+      assertTrue(grant.admitGatewayRole("operator") { true })
+    }
+    owner.cancel(login)
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, null))
+    assertEquals(null, owner.authorization(endpoint))
+    val restored = ReverseProxyBrowserSessions(prefs, backend)
+    assertEquals(null, restored.authorization(endpoint))
+    val siblingRequest = Request.Builder().url(gatewayProxyDestination(sibling)).build()
+    assertEquals("session=synthetic", checkNotNull(restored.authorization(sibling)).authorizeHttp(siblingRequest).header("Cookie"))
+    runBlocking { restored.forgetGateway(sibling.stableId, entries) }
+    assertFalse(restored.hasSession(target))
+    val replacement = restored.begin(target, endpoint)
+    replacement.cookies.setCookie(target.toString(), "session=replacement")
+    val verified = checkNotNull(restored.authorization(endpoint))
+    runBlocking {
+      verified.authorizeUpgrade(request)
+      assertTrue(verified.admitGatewayRole("operator") { true })
+    }
+    restored.cancel(replacement)
+    assertEquals("session=replacement", checkNotNull(restored.authorization(endpoint)).authorizeHttp(request).header("Cookie"))
+    assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, null))
+    assertTrue(prefs.clearGatewayProxyCredentials(endpoint.stableId))
+    assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
+  }
+
+  @Test
+  fun operatorAdmissionRetiresOnlyOldDataAndPreservesFreshSetupRoles() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val runtime = NodeRuntime(RuntimeEnvironment.getApplication(), prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = owner)
+    val store = DeviceAuthStore(prefs)
+    val cleared = mutableListOf<String>()
+    val sibling = GatewayEndpoint.manual(target.host, target.port, true, "/second")
+    val basic = GatewayEndpoint.manual(target.host, target.port, true, "/basic")
+    val other = GatewayEndpoint.manual(target.host, 9443, true)
+    try {
+      for (entry in listOf(endpoint, sibling, basic, other)) {
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(entry, null))
+        assertTrue(store.saveToken(entry.stableId, "device", "operator", "synthetic-direct"))
+      }
+      assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(basic, GatewayProxyCredentials("synthetic", "synthetic")))
+      val login = owner.begin(target, endpoint) { keep -> runtime.clearBrowserAccount(target, keep) { cleared.add(it) } }
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(endpoint))
+      val scope = grant.deviceCredentialScope(endpoint.stableId)
+      drainWithMainLooper {
+        grant.authorizeUpgrade(request)
+        assertTrue(grant.admitGatewayRole("node") { true })
+        for (role in listOf("node", "operator")) assertTrue(store.saveToken(scope, "device", role, "synthetic-new"))
+        assertTrue(cleared.isEmpty())
+        assertFalse(grant.admitGatewayRole("operator") { false })
+        assertTrue(cleared.isEmpty())
+        assertTrue(grant.admitGatewayRole("operator") { true })
+        assertTrue(grant.admitGatewayRole("operator") { true })
+      }
+      assertEquals(listOf(endpoint.stableId, sibling.stableId).sorted(), cleared.sorted())
+      for (entry in listOf(endpoint, sibling)) assertEquals(null, store.loadToken(entry.stableId, "device", "operator"))
+      for (entry in listOf(other, basic)) assertEquals("synthetic-direct", store.loadToken(entry.stableId, "device", "operator"))
+      for (role in listOf("node", "operator")) assertEquals("synthetic-new", store.loadToken(scope, "device", role))
+      owner.cancel(login)
+    } finally {
+      closeNodeRuntimeTestFixture(runtime)
+    }
+  }
+
+  @Test
+  fun forgettingAnEndpointAfterItChangedToHttpRetiresItsFormerHttpsProfile() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val local = GatewayEndpoint.manual("127.0.0.1", 8443, true, "/team")
+    val url = gatewayProxyDestination(local)
+    val login = owner.begin(url)
+    login.cookies.setCookie(url.toString(), "session=synthetic")
+    runBlocking {
+      val grant = checkNotNull(owner.authorization(local))
+      grant.authorizeUpgrade(Request.Builder().url(url).build())
+      assertTrue(grant.admitGatewayRole("operator") { true })
+      owner.cancel(login)
+      owner.forgetGateway(local.stableId, listOf(gatewayRegistryEntry(local.copy(tlsEnabled = false), null)))
+    }
+    assertFalse(owner.hasSession(url))
+    assertFalse(ReverseProxyBrowserSessions(prefs, backend).hasSession(url))
+  }
 
   @Test
   fun forgettingOneMountKeepsTheRoleGrantsOfItsDottedSibling() {

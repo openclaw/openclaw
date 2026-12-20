@@ -1,5 +1,7 @@
 package ai.openclaw.app.gateway
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -13,6 +15,7 @@ internal class PendingBrowserAuthorization(
   private val accepted: () -> Boolean,
   private val cookieHeader: (HttpUrl) -> String?,
   private val receiveCookies: (HttpUrl, List<String>) -> Unit,
+  private val returnToPairing: () -> Unit = {},
   private val acceptOperator: suspend (() -> Boolean) -> Boolean,
 ) : GatewayIngressAuthorization {
   private val delegate = BrowserSessionAuthorization(target, { url -> if (accepted()) cookieHeader(url) else expectedCookie }, ::isCurrent, receiveCookies)
@@ -29,6 +32,12 @@ internal class PendingBrowserAuthorization(
   ): Boolean {
     if (!isCurrent() || !isCurrentNative()) return false
     return if (role == "operator") acceptOperator { isCurrent() && isCurrentNative() } else isCurrent() && isCurrentNative()
+  }
+
+  override suspend fun onBootstrapPairing(isCurrentNative: () -> Boolean) {
+    withContext(Dispatchers.Main.immediate) {
+      if (isCurrent() && !accepted() && isCurrentNative()) returnToPairing()
+    }
   }
 
   override fun authorizeHttp(request: Request): Request {

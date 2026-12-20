@@ -83,10 +83,13 @@ internal class ReverseProxyBrowserSessions(
 ) {
   internal class Attempt internal constructor(
     val target: HttpUrl,
+    val endpoint: GatewayEndpoint,
     val profileName: String,
     val cookies: CookieManager,
     val previouslyConfigured: Boolean,
+    internal var beforeAdmission: (suspend (String) -> Unit)?,
   ) {
+    val pairing = CompletableDeferred<Unit>()
     val admission = CompletableDeferred<Boolean>()
 
     @Volatile internal var credentialEpoch: CookieEpoch? = null
@@ -143,9 +146,16 @@ internal class ReverseProxyBrowserSessions(
 
   fun hasSession(target: HttpUrl): Boolean = sessions.containsKey(target.browserSessionOrigin())
 
-  fun begin(target: HttpUrl): Attempt {
+  fun isPending(stableId: String): Boolean = pendingByOrigin.values.any { it.endpoint.stableId == stableId }
+
+  fun begin(
+    target: HttpUrl,
+    endpoint: GatewayEndpoint = GatewayEndpoint.manual(target.host, target.port, true, target.encodedPath),
+    beforeAdmission: (suspend (String) -> Unit)? = null,
+  ): Attempt {
     checkMainThread()
     require(target.scheme == "https" && target.username.isEmpty() && target.password.isEmpty())
+    require(gatewayProxyDestination(endpoint) == target)
     check(isSupported()) { "Update Android System WebView to use browser sign-in." }
     val origin = target.browserSessionOrigin()
     pendingByOrigin[origin]?.let { cancel(it) }
@@ -155,7 +165,7 @@ internal class ReverseProxyBrowserSessions(
     publishSessions()
     configuredOrigins.add(origin)
     val name = "openclaw-proxy-" + UUID.randomUUID().toString()
-    val attempt = Attempt(target, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured)
+    val attempt = Attempt(target, endpoint, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured, beforeAdmission)
     attempts[name] = attempt
     pendingByOrigin[origin] = attempt
     return attempt
@@ -174,7 +184,7 @@ internal class ReverseProxyBrowserSessions(
     publishSessions()
   }
 
-  private fun acceptVerified(
+  private suspend fun acceptVerified(
     attempt: Attempt,
     epoch: CookieEpoch,
     proofIsCurrent: () -> Boolean,
@@ -182,9 +192,17 @@ internal class ReverseProxyBrowserSessions(
     checkMainThread()
     val origin = attempt.target.browserSessionOrigin()
     if (sessions[origin]?.let { it.profileName == attempt.profileName && it.credentialEpoch == epoch.id && it.live.get() } == true) return true
-    if (pendingByOrigin[origin] !== attempt || attempt.credentialEpoch !== epoch || !proofIsCurrent()) return false
+
+    fun current() = pendingByOrigin[origin] === attempt && attempt.credentialEpoch === epoch && proofIsCurrent()
+    if (!current()) return false
+    attempt.beforeAdmission?.let { prepare ->
+      val keepScope = attempt.endpoint.stableId + ".browser." + attempt.profileName + "." + epoch.id
+      withContext(Dispatchers.Default) { prepare(keepScope) }
+      if (!current()) return false
+      attempt.beforeAdmission = null
+    }
     attempt.cookies.flush()
-    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id)) { "Could not save the browser session securely." }
+    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, attempt.endpoint.stableId)) { "Could not save the browser session securely." }
     pendingByOrigin.remove(origin, attempt)
     sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
     synchronized(epoch.responseCookies) {
@@ -203,6 +221,7 @@ internal class ReverseProxyBrowserSessions(
   ) {
     checkMainThread()
     attempts.remove(attempt.profileName, attempt)
+    attempt.beforeAdmission = null
     val origin = attempt.target.browserSessionOrigin()
     if (pendingByOrigin.remove(origin, attempt) && restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) {
       configuredOrigins.remove(origin)
@@ -220,8 +239,14 @@ internal class ReverseProxyBrowserSessions(
     entries: List<GatewayRegistryEntry>,
   ) {
     if (configuredOrigins.isEmpty()) return
-    val origin = entries.firstOrNull { it.stableId == stableId }?.browserOrigin() ?: return
-    if (origin !in configuredOrigins || entries.any { it.stableId != stableId && it.browserOrigin() == origin && prefs.gatewayProxyPrincipal(it.stableId) == null }) return
+    val forgotten = entries.firstOrNull { it.stableId == stableId } ?: return
+    val origin = forgotten.copy(tls = true).browserOrigin() ?: return
+    if (origin !in configuredOrigins) return
+    val shared =
+      entries.any {
+        it.stableId != stableId && it.browserOrigin() == origin && !prefs.usesDirectGatewayLogin(it.stableId) && prefs.gatewayProxyPrincipal(it.stableId) == null
+      }
+    if (shared) return
     withContext(Dispatchers.Main.immediate) { retireOrigin(origin, forget = true) }
   }
 
@@ -248,7 +273,7 @@ internal class ReverseProxyBrowserSessions(
         .url
     val origin = url.browserSessionOrigin()
     if (origin !in configuredOrigins) return null
-    pendingByOrigin[origin]?.takeIf { isBrowserGatewayReturn(it.target, url.toString()) }?.let { attempt ->
+    pendingByOrigin[origin]?.takeIf { it.endpoint.stableId == endpoint.stableId && isBrowserGatewayReturn(it.target, url.toString()) }?.let { attempt ->
       val epoch = attempt.epochFor(attempt.cookies.getCookie(url.toString()))
       return PendingBrowserAuthorization(
         target = url,
@@ -266,15 +291,19 @@ internal class ReverseProxyBrowserSessions(
             synchronized(epoch.responseCookies) { epoch.responseCookies.add(requestUrl to headers) }
           }
         },
+        returnToPairing = {
+          if (attempts.remove(attempt.profileName, attempt)) attempt.pairing.complete(Unit)
+        },
         acceptOperator = { current -> withContext(Dispatchers.Main.immediate) { acceptVerified(attempt, epoch, current) } },
       )
     }
+    if (prefs.usesDirectGatewayLogin(endpoint.stableId)) return null
     val session = sessions[origin]
     return BrowserSessionAuthorization(
       origin = url,
       credentialEpoch = session?.let { if (it.credentialEpoch == it.profileName) it.profileName else it.profileName + "." + it.credentialEpoch },
       cookies = { requestUrl -> session?.cookies?.getCookie(requestUrl.toString()) },
-      isCurrent = { session != null && session.live.get() && sessions[origin] === session },
+      isCurrent = { session != null && session.live.get() && sessions[origin] === session && !prefs.usesDirectGatewayLogin(endpoint.stableId) },
       receiveCookies = { requestUrl, headers ->
         for (header in headers) session?.cookies?.setCookie(requestUrl.toString(), header)
         if (headers.isNotEmpty()) session?.cookies?.flush()

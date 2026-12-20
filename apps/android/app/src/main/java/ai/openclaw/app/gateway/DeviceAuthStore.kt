@@ -151,11 +151,15 @@ class DeviceAuthStore(
     prefs.remove(metadataKey(gatewayId, deviceId, role))
   }
 
-  fun clearGateway(gatewayId: String) {
+  fun clearGateway(
+    gatewayId: String,
+    keepScope: String? = null,
+  ) {
     synchronized(lock) {
       val keys =
-        prefs.secureKeys().filter {
-          it.isGatewayRoleKey(DEVICE_TOKEN_KEY_PREFIX, gatewayId) || it.isGatewayRoleKey(DEVICE_TOKEN_META_KEY_PREFIX, gatewayId)
+        prefs.secureKeys().filter { key ->
+          val prefix = if (key.startsWith(DEVICE_TOKEN_META_KEY_PREFIX)) DEVICE_TOKEN_META_KEY_PREFIX else DEVICE_TOKEN_KEY_PREFIX
+          key.isGatewayRoleKey(prefix, gatewayId) && (keepScope == null || !key.isGatewayRoleKey(prefix, keepScope))
         }
       prefs.removeSecureKeys(keys)
     }

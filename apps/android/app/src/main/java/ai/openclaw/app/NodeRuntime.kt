@@ -55,6 +55,8 @@ import ai.openclaw.app.gateway.NativeControlUiCredential
 import ai.openclaw.app.gateway.NetworkMonitor
 import ai.openclaw.app.gateway.NodeEventSendOutcome
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
+import ai.openclaw.app.gateway.browserOrigin
+import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.gateway.buildNativeControlUiConnectAuth
 import ai.openclaw.app.gateway.decideGatewayTlsTrust
 import ai.openclaw.app.gateway.formatGatewayAuthority
@@ -2098,6 +2100,7 @@ class NodeRuntime internal constructor(
 
   private fun chatCacheScope(): ChatCacheScope? =
     chatCacheGatewayId()?.let { gatewayId ->
+      if (browserSessions?.isPending(gatewayId) == true) return null
       ChatCacheScope(gatewayId = gatewayId, connectionGeneration = connectAttemptSeq.get())
     }
 
@@ -4515,17 +4518,10 @@ class NodeRuntime internal constructor(
   }
 
   internal fun resumeBrowserConnection(
-    target: okhttp3.HttpUrl,
+    endpoint: GatewayEndpoint,
     currentAttempt: () -> Boolean,
   ) {
-    if (!target.isHttps) return
-    val endpoint =
-      listOfNotNull(connectingEndpoint, connectedEndpoint, resolvePreferredGatewayEndpoint())
-        .firstOrNull {
-          it.host.equals(target.host, ignoreCase = true) && it.port == target.port &&
-            it.contextPath.trimEnd('/') == target.encodedPath.trimEnd('/') && connectionManager.resolveTlsParams(it) != null
-        } ?: GatewayEndpoint.manual(target.host, target.port, tlsEnabled = true, contextPath = target.encodedPath)
-    if (connectionManager.resolveTlsParams(endpoint) == null) return
+    if (!endpoint.tlsEnabled || connectionManager.resolveTlsParams(endpoint) == null) return
     val intent = beginGatewayReplacementOperation(currentAttempt) ?: return
     launchConnect(endpoint, explicitAuth = null, intent = intent)
   }
@@ -5302,17 +5298,28 @@ class NodeRuntime internal constructor(
   internal suspend fun retireBrowserConnections(
     host: String,
     port: Int,
-    operation: GatewayConnectionOperation? = null,
     clearComposer: suspend (String) -> Unit = {},
   ) {
+    val target =
+      okhttp3.HttpUrl
+        .Builder()
+        .scheme("https")
+        .host(host)
+        .port(port)
+        .build()
+    drainBrowserConnections(target, operation = null)
+    clearBrowserAccount(target, null, clearComposer)
+  }
+
+  internal suspend fun drainBrowserConnections(
+    target: okhttp3.HttpUrl,
+    operation: GatewayConnectionOperation?,
+  ) {
+    val origin = target.browserSessionOrigin()
+
     fun matches(endpoint: GatewayEndpoint?): Boolean =
-      endpoint != null && endpoint.host.equals(host, ignoreCase = true) && endpoint.port == port &&
-        connectionManager.resolveTlsParams(endpoint) != null && prefs.gatewayProxyPrincipal(endpoint.stableId) == null
-    val credentialTargets =
-      prefs.gatewayRegistry.entries.value
-        .filter {
-          it.tls && it.host.equals(host, ignoreCase = true) && it.port == port && prefs.gatewayProxyPrincipal(it.stableId) == null
-        }.map { it.stableId }
+      endpoint != null && connectionManager.resolveTlsParams(endpoint) != null &&
+        gatewayRegistryEntry(endpoint, null).browserOrigin() == origin && usesBrowserIdentity(endpoint.stableId)
     val retiring =
       synchronized(gatewayLifecycleIntentLock) {
         if (operation != null && !operation()) return
@@ -5330,13 +5337,25 @@ class NodeRuntime internal constructor(
         secondary + if (primary) listOf(operatorSession, nodeSession) else emptyList()
       }
     retiring.forEach { it.disconnectAndJoin() }
-    for (stableId in credentialTargets) {
+  }
+
+  private fun usesBrowserIdentity(stableId: String): Boolean = prefs.gatewayProxyPrincipal(stableId) == null && (!prefs.usesDirectGatewayLogin(stableId) || browserSessions?.isPending(stableId) == true)
+
+  internal suspend fun clearBrowserAccount(
+    target: okhttp3.HttpUrl,
+    keepScope: String?,
+    clearComposer: suspend (String) -> Unit,
+  ) {
+    val origin = target.browserSessionOrigin()
+    for (entry in prefs.gatewayRegistry.entries.value) {
+      val stableId = entry.stableId
+      if (entry.browserOrigin() != origin || !usesBrowserIdentity(stableId)) continue
       clearComposer(stableId)
       chat.clearGatewayCache(stableId) {
         clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
         externalTranscriptCache?.clearGateway(stableId)
       }
-      deviceAuthStore.clearGateway(stableId)
+      deviceAuthStore.clearGateway(stableId, keepScope)
     }
   }
 

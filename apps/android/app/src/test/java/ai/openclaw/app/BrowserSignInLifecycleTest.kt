@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.gateway.BrowserProfileAccess
 import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
+import ai.openclaw.app.gateway.GatewayBrowserAdmissionTest
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.gateway.browserSessionOrigin
@@ -18,6 +19,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.After
@@ -186,7 +188,11 @@ class BrowserSignInLifecycleTest {
       assertFalse(client.shouldOverrideUrlLoading(view, request("https://identity.example.test/login")))
       assertTrue(client.shouldOverrideUrlLoading(view, request("http://identity.example.test/login")))
       client.onPageStarted(view, "https://identity.example.test/login", null)
-      assertTrue(client.shouldOverrideUrlLoading(view, request(target.toString())))
+      assertFalse(client.shouldOverrideUrlLoading(view, request(target.toString() + "#return")))
+      assertFalse(client.shouldOverrideUrlLoading(view, request(target.toString())))
+      assertNull(ReflectionHelpers.getField<Any?>(activity, "admissionWait"))
+      client.onPageFinished(view, target.toString())
+      assertTrue(ReflectionHelpers.getField<Any?>(activity, "admissionWait") != null)
       assertFalse(login.admission.isCompleted)
       assertFalse(owner.hasSession(target))
       assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
@@ -199,6 +205,56 @@ class BrowserSignInLifecycleTest {
       assertTrue(activity.isFinishing)
       assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     }
+
+  @Test
+  fun bootstrapPairingReturnsToNativeApprovalWithoutAcceptingOrCancellingSignIn() {
+    val login = launch()
+    val browser = checkNotNull(controller)
+    val activity = browser.get()
+    val endpoint = GatewayEndpoint.manual(target.host, target.port, tlsEnabled = true)
+    login.cookies.setCookie(target.toString(), "session=synthetic")
+
+    fun respond(
+      role: String,
+      bootstrap: Boolean = false,
+      pairing: Boolean = true,
+    ) {
+      val gateway =
+        GatewayBrowserAdmissionTest.Harness(
+          ingress = checkNotNull(owner.authorization(endpoint)),
+          role = role,
+          pairing = pairing,
+          unauthorized = !pairing,
+        )
+      drainWithMainLooper {
+        try {
+          if (bootstrap) gateway.connect(token = null, bootstrapToken = "synthetic-setup") else gateway.connect()
+          assertEquals(if (pairing) "NOT_PAIRED" else "AUTH_UNAUTHORIZED", withTimeout(5_000) { gateway.failure.await() }.code)
+        } finally {
+          gateway.close()
+        }
+      }
+    }
+
+    respond("node")
+    assertFalse(activity.isFinishing)
+    respond("node", bootstrap = true, pairing = false)
+    assertFalse(activity.isFinishing)
+    respond("node", bootstrap = true)
+    assertTrue(activity.isFinishing)
+    assertEquals(Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
+    browser.pause().stop().destroy()
+    controller = null
+    assertTrue(owner.isCurrent(login))
+    assertFalse(login.admission.isCompleted)
+    assertFalse(owner.hasSession(target))
+    assertEquals("", app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()])
+    assertNull(owner.attempt(login.profileName))
+
+    respond("operator")
+    assertTrue(owner.isAdmitted(login))
+    assertEquals(login.profileName, app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()])
+  }
 
   @Test
   fun unsupportedWebViewCannotAttachOrNavigateAnUnisolatedBrowser() {

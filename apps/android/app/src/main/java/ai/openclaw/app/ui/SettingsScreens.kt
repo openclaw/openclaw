@@ -1944,7 +1944,7 @@ private fun GatewaySettingsScreen(
               },
           )
           val browserAvailable = entry.tls && viewModel.gatewayProxyPrincipal(entry.stableId) == null
-          val browserSignedIn = browserAvailable && entry.browserOrigin() in signedInBrowserOrigins
+          val browserSignedIn = browserAvailable && !viewModel.usesDirectGatewayLogin(entry.stableId) && entry.browserOrigin() in signedInBrowserOrigins
           Text(
             when {
               browserSignedIn -> nativeString("Proxy authentication: Browser sign-in")

@@ -67,7 +67,7 @@ class BrowserPrincipalRuntimeTest {
     val runtime = NodeRuntime(app, prefs, browserSessions = owner, initialReconnectSuppressed = true)
     try {
       assertNull(prefs.gatewayRegistry.activeEntry())
-      runtime.resumeBrowserConnection(target) { owner.isCurrent(login) }
+      runtime.resumeBrowserConnection(login.endpoint) { owner.isCurrent(login) }
       drainWithMainLooper {
         val operator = withTimeout(10_000) { gateway.operatorA.await() }
         assertEquals(target, gateway.server.takeRequest().requestUrl)

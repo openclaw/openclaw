@@ -834,6 +834,8 @@ class MainViewModel internal constructor(
 
   internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
 
+  internal fun usesDirectGatewayLogin(stableId: String): Boolean = prefs.usesDirectGatewayLogin(stableId)
+
   internal fun hasGatewayProxyCredentials(stableId: String): Boolean = prefs.hasGatewayProxyCredentials(stableId)
 
   internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? = prefs.gatewayProxyPrincipal(stableId)
@@ -898,12 +900,15 @@ class MainViewModel internal constructor(
       try {
         check(prefs.gatewayProxyPrincipal(endpoint.stableId) == null)
         val target = gatewayProxyDestination(endpoint)
-        val login = sessions.begin(target)
+        val login =
+          sessions.begin(target, endpoint) { keepScope ->
+            runtime.clearBrowserAccount(target, keepScope, ::clearChatComposerGateway)
+          }
         var launched = false
         try {
           val admitted =
             withContext(Dispatchers.Default) {
-              runtime.retireBrowserConnections(target.host, target.port, operation, ::clearChatComposerGateway)
+              runtime.drainBrowserConnections(target, operation)
               operation() && connect()
             }
           if (admitted && operation() && sessions.isCurrent(login)) {

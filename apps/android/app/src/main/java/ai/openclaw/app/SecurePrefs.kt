@@ -506,22 +506,26 @@ class SecurePrefs(
         }
       }.toMap()
 
-  @Suppress("UseKtx")
   internal fun saveBrowserSessionProfile(
     origin: String,
     profileName: String?,
     credentialEpoch: String? = null,
+    admittedGateway: String? = null,
   ): Boolean {
-    val editor = plainPrefs.edit()
     val key = "gateway.browserProfile.$origin"
     val previous = plainPrefs.getString(key, null)
-    if (!previous.isNullOrEmpty() && previous != profileName) editor.remove("gateway.browserCredentialEpoch.$previous")
-    if (profileName == null) editor.remove(key) else editor.putString(key, profileName)
-    if (!profileName.isNullOrEmpty()) editor.putString("gateway.browserCredentialEpoch.$profileName", credentialEpoch ?: profileName)
-    return editor.commit()
+    val updates = mutableMapOf(key to profileName)
+    if (!previous.isNullOrEmpty() && previous != profileName) updates["gateway.browserCredentialEpoch.$previous"] = null
+    if (admittedGateway != null) updates[directGatewayKey(admittedGateway)] = null
+    if (!profileName.isNullOrEmpty()) updates["gateway.browserCredentialEpoch.$profileName"] = credentialEpoch ?: profileName
+    return commitStrings(plainPrefs, updates)
   }
 
   internal fun loadBrowserCredentialEpoch(profileName: String): String = plainPrefs.getString("gateway.browserCredentialEpoch.$profileName", null) ?: profileName
+
+  private fun directGatewayKey(stableId: String): String = "gateway.browserDirect.${stableId.trim()}"
+
+  internal fun usesDirectGatewayLogin(stableId: String): Boolean = plainPrefs.contains(directGatewayKey(stableId))
 
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
@@ -619,7 +623,13 @@ class SecurePrefs(
           // Remove keeps the account binding so switching accounts still requires Forget Gateway.
           gatewayProxyAccountBinding(endpoint.stableId)
         }
-      if (commitGatewayProxyRecord(endpoint.stableId, record)) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
+      val saved =
+        if (record == null && endpoint.tlsEnabled) {
+          commitStrings(plainPrefs, mapOf(directGatewayKey(endpoint.stableId) to "direct"))
+        } else {
+          commitGatewayProxyRecord(endpoint.stableId, record)
+        }
+      if (saved) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
     }
 
   private fun gatewayProxyRecord(stableId: String): StoredGatewayProxyCredentials? =
@@ -652,7 +662,10 @@ class SecurePrefs(
       commitGatewayProxyRecord(stableId, binding)
     }
 
-  internal fun clearGatewayProxyCredentials(stableId: String): Boolean = synchronized(gatewayProxyLock) { commitGatewayProxyRecord(stableId, null) }
+  internal fun clearGatewayProxyCredentials(stableId: String): Boolean =
+    synchronized(gatewayProxyLock) {
+      commitGatewayProxyRecord(stableId, null) && (!usesDirectGatewayLogin(stableId) || commitStrings(plainPrefs, mapOf(directGatewayKey(stableId) to null)))
+    }
 
   internal fun gatewayProxyAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? =
     synchronized(gatewayProxyLock) {
@@ -733,16 +746,21 @@ class SecurePrefs(
     value: String,
   ): Boolean = securePrefs.edit().putString(key, value).commit()
 
-  internal fun commitSecureStrings(values: Map<String, String?>): Boolean =
-    synchronized(securePrefs) {
-      val previous = values.keys.associateWith { securePrefs.getString(it, null) }
-      val editor = securePrefs.edit()
+  internal fun commitSecureStrings(values: Map<String, String?>): Boolean = commitStrings(securePrefs, values)
+
+  private fun commitStrings(
+    store: SharedPreferences,
+    values: Map<String, String?>,
+  ): Boolean =
+    synchronized(store) {
+      val previous = values.keys.associateWith { store.getString(it, null) }
+      val editor = store.edit()
       values.forEach { (key, value) -> if (value == null) editor.remove(key) else editor.putString(key, value) }
       val committed = runCatching { editor.commit() }.getOrDefault(false)
       if (!committed) {
         // commit(false) can still publish its changes in memory. Keep failed handoffs
         // from looking complete to a later reconnect in this process.
-        securePrefs.edit {
+        store.edit {
           previous.forEach { (key, value) -> if (value == null) remove(key) else putString(key, value) }
         }
       }

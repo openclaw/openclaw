@@ -26,7 +26,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.launch
-import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class BrowserSignInActivity : ComponentActivity() {
@@ -38,7 +37,6 @@ class BrowserSignInActivity : ComponentActivity() {
   private var error by mutableStateOf<String?>(null)
   private var busy by mutableStateOf(false)
   private var loading by mutableStateOf(true)
-  private var visitedAuthenticationRoute = false
   private var admissionWait: kotlinx.coroutines.Job? = null
   private var pageFailed by mutableStateOf(false)
 
@@ -56,7 +54,6 @@ class BrowserSignInActivity : ComponentActivity() {
     }
     val target = login.target
     attempt = login
-    visitedAuthenticationRoute = savedInstanceState?.getBoolean("visitedAuthenticationRoute") ?: false
     currentUrl = target.toString()
     if (app.browserSessions.isAdmitted(login)) {
       accepted = true
@@ -72,6 +69,13 @@ class BrowserSignInActivity : ComponentActivity() {
         finish()
       }
     }
+    lifecycleScope.launch {
+      login.pairing.await()
+      if (!isFinishing && attempt === login && app.browserSessions.isCurrent(login)) {
+        attempt = null
+        finish()
+      }
+    }
     setContent {
       OpenClawTheme {
         BrowserSignInScreen(
@@ -81,7 +85,7 @@ class BrowserSignInActivity : ComponentActivity() {
           busy = busy,
           canContinue = !busy && !loading && !pageFailed,
           onCancel = { finish() },
-          onContinue = { complete(target) },
+          onContinue = ::complete,
         )
       }
     }
@@ -111,14 +115,7 @@ class BrowserSignInActivity : ComponentActivity() {
             ): Boolean {
               if (!isCurrentBrowser(view, login)) return true
               val url = request.url.toString().toHttpUrlOrNull()
-              if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) return true
-              if (request.isForMainFrame && url.encodedQuery == null && isBrowserGatewayReturn(login.target, url.toString()) && visitedAuthenticationRoute) {
-                loading = false
-                view.stopLoading()
-                complete(login.target)
-                return true
-              }
-              return false
+              return url == null || !url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty()
             }
 
             override fun onPageStarted(
@@ -127,7 +124,6 @@ class BrowserSignInActivity : ComponentActivity() {
               favicon: Bitmap?,
             ) {
               if (!isCurrentBrowser(view, login)) return
-              if (!isBrowserGatewayReturn(login.target, url)) visitedAuthenticationRoute = true
               loading = true
               pageFailed = false
               error = null
@@ -148,7 +144,7 @@ class BrowserSignInActivity : ComponentActivity() {
               if (!isCurrentBrowser(view, login)) return
               currentUrl = url
               loading = false
-              if (isBrowserGatewayReturn(login.target, url)) complete(login.target)
+              if (isBrowserGatewayReturn(login.target, url)) complete()
             }
 
             override fun onReceivedError(
@@ -220,10 +216,10 @@ class BrowserSignInActivity : ComponentActivity() {
     login: ReverseProxyBrowserSessions.Attempt,
   ): Boolean = webView === view && attempt === login && app.browserSessions.isCurrent(login)
 
-  private fun complete(target: HttpUrl) {
+  private fun complete() {
     val login = attempt ?: return
     if (accepted || pageFailed || webView == null || admissionWait?.isActive == true || !app.browserSessions.isCurrent(login)) return
-    app.ensureRuntime().resumeBrowserConnection(target) { app.browserSessions.isCurrent(login) }
+    app.ensureRuntime().resumeBrowserConnection(login.endpoint) { app.browserSessions.isCurrent(login) }
     admissionWait =
       lifecycleScope.launch {
         busy = true
@@ -250,11 +246,6 @@ class BrowserSignInActivity : ComponentActivity() {
     app.browserSessions.cancel(login, restoreDirect)
     if (!wasAdmitted) app.ensureRuntime().cancelBrowserCredentialEpoch(login.profileName)
     return wasAdmitted
-  }
-
-  override fun onSaveInstanceState(outState: Bundle) {
-    outState.putBoolean("visitedAuthenticationRoute", visitedAuthenticationRoute)
-    super.onSaveInstanceState(outState)
   }
 
   override fun onDestroy() {
