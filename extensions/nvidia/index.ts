@@ -78,8 +78,20 @@ export default defineSingleProviderPluginEntry({
     label: "NVIDIA",
     docsPath: "/providers/nvidia",
     preserveLiteralProviderPrefix: true,
-    classifyFailoverReason: ({ provider, status, errorMessage, originalErrorMessage }) => {
-      if (provider !== PROVIDER_ID || status !== 400) {
+    classifyFailoverReason: ({
+      provider,
+      status,
+      code,
+      errorType,
+      errorMessage,
+      originalErrorMessage,
+    }) => {
+      if (
+        provider !== PROVIDER_ID ||
+        status !== 400 ||
+        (code !== undefined && code !== "400") ||
+        errorType?.trim().toLowerCase() === "invalid_request_error"
+      ) {
         return undefined;
       }
       const body = (originalErrorMessage ?? errorMessage).match(

@@ -1047,22 +1047,12 @@ describe("assistant failure fallback guards", () => {
       false,
     ],
     ["nvidia", { detail: `Invalid value "${degradedMessage}" for parameter 'mode'` }, false],
+    ["nvidia", { error: { code: "unknown_parameter", detail: degradedMessage } }, false],
+    ["nvidia", { error: { type: "invalid_request_error", detail: degradedMessage } }, false],
     [
       "nvidia",
       {
         error: {
-          code: "unknown_parameter",
-          message: "Unknown parameter",
-          param: degradedMessage,
-        },
-      },
-      false,
-    ],
-    [
-      "nvidia",
-      {
-        error: {
-          code: "unknown_parameter",
           message: "Unknown parameter",
           param: `400 ${JSON.stringify({ detail: degradedMessage })}`,
         },
