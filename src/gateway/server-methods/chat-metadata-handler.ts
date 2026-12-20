@@ -207,7 +207,12 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
                 cfg,
                 policyConfig: context.getCommittedRuntimeConfig?.() ?? cfg,
                 client,
-              })?.forAgent(readScope.agentId, metadata.models, readScope);
+              })?.forAgent(
+                readScope.agentId,
+                metadata.models,
+                readScope,
+                metadata.modelSelectionPolicy,
+              );
             respond(
               true,
               projectModelFastModeCatalog(policy ? policy.metadata(metadata) : metadata, client),

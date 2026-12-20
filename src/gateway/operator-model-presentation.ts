@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   AgentsListResult,
@@ -182,13 +183,18 @@ export function projectOperatorModelRead<
   }
   const policy =
     result.defaults || result.metadata
-      ? presentation.forAgent(scope.agentId, scope.catalog, {
-          sessionEntry: scope.sessionEntry,
-          turnModel:
-            input.sessionInfo?.modelProvider && input.sessionInfo.model
-              ? { provider: input.sessionInfo.modelProvider, model: input.sessionInfo.model }
-              : undefined,
-        })
+      ? presentation.forAgent(
+          scope.agentId,
+          scope.catalog,
+          {
+            sessionEntry: scope.sessionEntry,
+            turnModel:
+              input.sessionInfo?.modelProvider && input.sessionInfo.model
+                ? { provider: input.sessionInfo.modelProvider, model: input.sessionInfo.model }
+                : undefined,
+          },
+          result.metadata?.modelSelectionPolicy,
+        )
       : undefined;
   return {
     ...result,
@@ -426,6 +432,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
       agentId: string,
       catalog: ModelCatalogEntry[] = [],
       session?: Pick<ChatMetadataReadParams, "sessionEntry" | "turnModel">,
+      agentPolicy?: ModelsListResult["modelSelectionPolicy"],
     ) {
       if (!policy) {
         return {
@@ -453,6 +460,9 @@ export function prepareOperatorModelPolicyPresentation(params: {
         allowPluginNormalization: false,
       };
       const configuredDefault = resolveDefaultModelForAgent(normalization);
+      const automaticDefault = agentPolicy
+        ? (parseProviderModelRef(agentPolicy.defaultModel ?? "") ?? undefined)
+        : configuredDefault;
       const selection = {
         ...normalization,
         defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
@@ -480,8 +490,11 @@ export function prepareOperatorModelPolicyPresentation(params: {
           model &&
           !sessionEntry?.modelSelectionLocked &&
           !allowsStoredModelOverride(visibility(), model, sessionEntry)
-            ? configuredDefault
+            ? automaticDefault
             : model;
+        if (!initial && agentPolicy) {
+          return undefined;
+        }
         return resolveOperatorModelDefault({
           ...normalization,
           policy,
@@ -502,7 +515,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
       const defaultModel =
         savedModelDenied && sessionEntry?.modelSelectionLocked
           ? undefined
-          : resolveAllowedModel(savedModelDenied ? saved : configuredDefault);
+          : resolveAllowedModel(savedModelDenied ? saved : automaticDefault);
       const runtime =
         savedModelDenied && defaultModel
           ? resolveSessionCatalogRuntime(sessionEntry, {

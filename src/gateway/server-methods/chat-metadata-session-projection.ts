@@ -121,7 +121,7 @@ export async function prepareChatMetadataModelProjection(params: {
   withCurrent?: CurrentReadAuthority["withCurrent"];
 }): Promise<{
   modelCatalog: ModelCatalogEntry[];
-  read: () => { models?: ModelChoice[] };
+  read: () => Pick<ChatMetadataResult, "models" | "modelSelectionPolicy">;
   isCurrent: () => boolean;
 }> {
   const [{ prepareModelsListResult }, { prepareModelCatalogDecisions }] = await Promise.all([
@@ -172,7 +172,10 @@ export async function prepareChatMetadataModelProjection(params: {
   await withCurrentReadAuthority(params, () => {});
   return {
     modelCatalog,
-    read: () => ({ models: readModels.read().models }),
+    read: () => {
+      const { models, modelSelectionPolicy } = readModels.read();
+      return { models, ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}) };
+    },
     isCurrent: readModels.isCurrent,
   };
 }

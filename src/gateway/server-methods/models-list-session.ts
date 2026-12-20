@@ -1,3 +1,4 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
@@ -88,7 +89,12 @@ export async function prepareSessionModelsList({
           policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
           client,
         });
-    const policy = presentation?.forAgent(agentId, projected.models, scope);
+    const policy = presentation?.forAgent(
+      agentId,
+      projected.models,
+      scope,
+      projected.modelSelectionPolicy,
+    );
     const resolveAllowedModel =
       policy?.resolveAllowedModel ??
       ((model: NonNullable<ChatMetadataReadParams["turnModel"]>) => {
@@ -106,7 +112,12 @@ export async function prepareSessionModelsList({
           defaultProvider: primary?.provider ?? model.provider,
           defaultModel: primary,
         });
-        return allowsStoredModelOverride(visibility, model, scope?.sessionEntry) ? model : primary;
+        if (allowsStoredModelOverride(visibility, model, scope?.sessionEntry)) {
+          return model;
+        }
+        return projected.modelSelectionPolicy
+          ? (parseProviderModelRef(projected.modelSelectionPolicy.defaultModel ?? "") ?? undefined)
+          : primary;
       });
     return {
       catalog: policy ? policy.catalog(projected) : projected,

@@ -6,6 +6,7 @@ import { resolveAttemptProviderInput } from "../../agents/model-input.js";
 import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
+import { createInitialState } from "../../auto-reply/reply/model-selection.inputs.test-support.js";
 import { resolveReplyStoredModelSelection } from "../../auto-reply/reply/stored-model-override.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
@@ -734,6 +735,112 @@ it.each([
       });
       expect(result.ok).toBe(expected === "voice");
       expect(entry.modelOverride).toBe("old");
+    });
+  },
+);
+
+it.each([
+  { audio: false, enabled: true, operator: false },
+  { audio: true, enabled: true, operator: false },
+  { audio: false, enabled: true, operator: true },
+  { audio: true, enabled: true, operator: true },
+  { audio: false, enabled: false, operator: false },
+  { audio: false, enabled: false, operator: true },
+])(
+  "matches wildcard reply selection before recording (audio fallback: $audio, enabled: $enabled, operator: $operator)",
+  async ({ audio, enabled, operator }) => {
+    await withOpenClawTestState({ label: "wildcard-recording" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: { primary: "custom/blocked", fallbacks: enabled ? ["remote/z-first"] : [] },
+          modelPolicy: { allow: ["remote/*"] },
+        },
+      };
+      const row = (provider: string, id: string, recording: boolean) => ({
+        provider,
+        id,
+        name: id,
+        api: "openai-responses" as const,
+        baseUrl: `https://${provider}.invalid/v1`,
+        input: recording ? ["text" as const, "audio" as const] : ["text" as const],
+      });
+      const entries = [
+        row("custom", "blocked", !audio),
+        row("remote", "z-first", audio),
+        row("remote", "a-second", !audio),
+      ];
+      const authority = operator
+        ? createTestOperatorAuthority({
+            profileId: "restricted",
+            scopes: ["operator.write"],
+            modelPolicy: prepareOperatorModelPolicy({
+              cfg,
+              policy: { allow: ["custom/blocked", "remote/a-second", "remote/z-first"] },
+            }),
+          })
+        : undefined;
+      const reply = createInitialState(cfg, "custom", "blocked", {
+        preparedModelCatalog: { entries, routeVariants: entries },
+        operatorAuthority: authority,
+      });
+      if (enabled) {
+        await expect(reply).resolves.toMatchObject({ provider: "remote", model: "z-first" });
+      } else {
+        await expect(reply).rejects.toThrow(/model fallback is disabled/);
+      }
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: entries,
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "custom:key": { type: "api_key", provider: "custom", key: "fixture" },
+          "remote:key": { type: "api_key", provider: "remote", key: "fixture" },
+        }),
+      });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      const params = attachmentParams("wildcard", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const entry = {
+        providerOverride: "custom",
+        modelOverride: "blocked",
+        modelOverrideSource: "user" as const,
+      };
+      const readScope = {
+        agentId: "main",
+        sessionKey: params.sessionKey,
+        sessionEntry: entry,
+        turnModel: { provider: "custom", model: "blocked" },
+      };
+      const read = await prepareSessionModelsList({
+        context,
+        client: null,
+        authority,
+        request: {
+          agentId: "main",
+          params: { view: "configured", sessionKey: params.sessionKey },
+          includeManualSelection: true,
+          readScope,
+        },
+        publicationScope: readScope,
+        assertCurrent: () => {},
+      });
+      const { catalog } = read(cfg);
+      expect
+        .soft(catalog.modelSelectionPolicy?.defaultModel)
+        .toBe(enabled ? "remote/z-first" : null);
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: readScope.turnModel },
+        admission: { operatorAuthority: authority },
+        abortCleanup: () => {},
+        context,
+      });
+      expect(result.ok).toBe(enabled && audio);
+      expect(entry.modelOverride).toBe("blocked");
     });
   },
 );

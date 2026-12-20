@@ -31,6 +31,7 @@ import {
   resolveCliRuntimeTwinRoute,
   type CliRuntimeTwinRoute,
 } from "../../agents/model-runtime-aliases.js";
+import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
 import { dedupeModelCatalogEntries } from "../../agents/model-selection-shared.js";
 import {
   createModelVisibilityPolicy,
@@ -50,6 +51,7 @@ import {
 import { isPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { preparedModelRuntimeConfigsMatch } from "../../agents/prepared-model-runtime.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
@@ -362,9 +364,34 @@ export async function prepareModelsListResult({
         apiKeySupported,
       ]),
     );
-    const manualSelectionAllowed = params.includeManualSelection
-      ? visibilityPolicy.allows
-      : undefined;
+    let modelSelectionPolicy: ModelsListResult["modelSelectionPolicy"];
+    if (view !== "provider-config" && visibilityPolicy.hasProviderWildcards && !providerFilter) {
+      const primary = resolveDefaultModelForAgent({
+        cfg,
+        agentId,
+        manifestPlugins: metadataSnapshot,
+        ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+      });
+      if (primary && !visibilityPolicy.allows(primary)) {
+        let defaultModel: string | null = null;
+        try {
+          const selection = visibilityPolicy.resolveSelection({
+            ...primary,
+            routeResolution: "resolved",
+          });
+          if (selection) {
+            defaultModel = buildModelCatalogRef(selection.provider, selection.model);
+          }
+        } catch (error) {
+          if (!(error instanceof ToolAuthorizationError)) {
+            throw error;
+          }
+        }
+        modelSelectionPolicy = { restricted: true, defaultModel };
+      }
+    }
+    const manualSelectionAllowed =
+      params.includeManualSelection || modelSelectionPolicy ? visibilityPolicy.allows : undefined;
     const configuredEntriesParams = {
       cfg,
       defaultModel: preparedCatalog.defaultModel,
@@ -706,6 +733,7 @@ export async function prepareModelsListResult({
         const keyOf = createModelCatalogIdentityKeyResolver();
         const recommendationRank = createModelPickerRecommendationRank(cfg);
         return {
+          ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}),
           models: omitCliRuntimeAliasTwins(
             currentCatalog.filter(matchesProvider).map((entry) => {
               const key = keyOf(entry);

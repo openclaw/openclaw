@@ -162,7 +162,7 @@ export async function readRequesterModelCatalog(params: {
           scopes: authority.scopes,
           metadataSnapshot: owner.metadataSnapshot,
         })
-          ?.forAgent(params.agentId, models, scope)
+          ?.forAgent(params.agentId, models, scope, projected.modelSelectionPolicy)
           .catalog(projected) ?? projected;
       return projectRequesterModelCatalog(
         presented,
