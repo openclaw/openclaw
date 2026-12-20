@@ -419,6 +419,38 @@ it.each([
   },
 );
 
+it.each([
+  ["config-patch", "ok", 123, "Gateway restart config-patch ok"],
+  ["config-apply", "ok", 123, "Gateway restart config-apply ok"],
+  ["config-patch", "ok", 124, "Gateway restart required"],
+  ["config-apply", "error", 123, "Gateway restart config-apply error"],
+] as const)(
+  "delivers the %s %s receipt written at %i relative to startup",
+  async (kind, status, ts, summary) => {
+    const state = statePair();
+    const mode = kind.replace("-", ".");
+    await state.write(
+      restartPayload({
+        kind,
+        status,
+        ts,
+        message: "Settings saved",
+        stats: { mode, requiresRestart: true },
+      }),
+    );
+
+    await wake({ startupStartedAt: 124 });
+
+    expect(mocks.sendDurableMessageBatchCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payloads: [expect.objectContaining({ text: `${summary} (${mode})\nSettings saved` })],
+      }),
+      undefined,
+      expect.anything(),
+    );
+  },
+);
+
 it.each([false, true])(
   "consumes only the captured restart sentinel after preparation changes state root (newer=%s)",
   async (replaceOriginal) => {
