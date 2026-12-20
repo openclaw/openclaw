@@ -76,6 +76,21 @@ export function observeGatewayLeaseRenewal(value: unknown) {
 }
 export type GatewayLeaseRenewal = NonNullable<ReturnType<typeof observeGatewayLeaseRenewal>>;
 
+export type PostgresRecoveryReconciliation = {
+  sourceGeneration: string;
+  release: GatewayReleaseProof;
+  onlineRenewal?: {
+    before: GatewayLeaseRenewal;
+    after: GatewayLeaseRenewal;
+    beforeContents: string;
+    afterContents: string;
+    runId: string;
+    releaseRoot: string;
+    anchorSha256: string;
+    namespace: string;
+  };
+};
+
 export function isForwardGatewayLeaseRenewal(
   before: GatewayLeaseRenewal | undefined,
   after: GatewayLeaseRenewal | undefined,

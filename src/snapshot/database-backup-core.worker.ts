@@ -369,110 +369,112 @@ export async function fingerprintPostgresDatabase(params: {
   }
 }
 
-export async function fingerprintPostgresUpdateDatabase(params: {
+type PostgresUpdateScan = {
   client: Client;
   anchor: Anchor;
   includeImage?: boolean;
   captureOwner?: CaptureGatewayOwner;
-}) {
-  const { client, anchor } = params;
-  await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+};
+export async function fingerprintPostgresUpdateDatabase(params: PostgresUpdateScan) {
+  await params.client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
-    const owner = !params.includeImage && params.captureOwner;
-    const otherLeases = owner ? createHash("sha256") : undefined;
-    const agentClaims = owner ? observePostgresAgentClaimRelease(owner) : undefined;
-    let renewal: GatewayLeaseRenewal | undefined;
-    let matching = 0;
-    let remaining = 0;
-    let sourceCatalog: PostgresCatalogFact[] | undefined;
-    const inspected = await inspectPostgresGeneration(
-      client,
-      anchor,
-      undefined,
-      !params.includeImage,
-      (facts) => {
-        sourceCatalog = facts;
-      },
-      owner && otherLeases
-        ? (row) => {
-            const value: unknown = JSON.parse(row);
-            if (matchesRecoveryGatewayLease(value, owner, "live")) {
-              matching++;
-              renewal = observeGatewayLeaseRenewal(value);
-            } else {
-              otherLeases.update(row).update("\n");
-              remaining++;
-            }
-          }
-        : undefined,
-      agentClaims?.read,
-    );
-    const generation = {
-      ...inspected,
-      tables: Object.fromEntries(
-        Object.entries(inspected.tables).filter(
-          ([table]) => !isPostgresUpdateRecoveryMetadata(inspected.store, table),
-        ),
-      ),
-    };
-    const releasedState =
-      owner &&
-      otherLeases &&
-      matching === 1 &&
-      generation.tables.state_leases?.rows === remaining + 1
-        ? {
-            ...generation,
-            tables: {
-              ...generation.tables,
-              state_leases: { rows: remaining, sha256: otherLeases.digest("hex") },
-            },
-          }
-        : undefined;
-    const agents = releasedState
-      ? await agentClaims?.bind(
-          client,
-          anchor.namespace,
-          generation.tables.agent_database_leases?.rows,
-        )
-      : undefined;
-    return {
-      generation: fingerprintPostgresGeneration(anchor, generation),
-      ...(owner && releasedState
-        ? {
-            renewal,
-            ownerRelease: {
-              owner,
-              afterReleaseGeneration: fingerprintPostgresGeneration(anchor, releasedState),
-              ...(agents
-                ? {
-                    agentRelease: {
-                      claims: agents.claims,
-                      generation: fingerprintPostgresGeneration(anchor, {
-                        ...releasedState,
-                        tables: {
-                          ...releasedState.tables,
-                          agent_database_leases: agents.remaining,
-                        },
-                      }),
-                    },
-                  }
-                : {}),
-            },
-          }
-        : {}),
-      contents: fingerprintPostgresUpdateContents(
-        anchor,
-        sourceCatalog
-          ? await projectNativeStatePortMetadata(client, anchor, generation, sourceCatalog)
-          : generation,
-      ),
-      imageGeneration: params.includeImage
-        ? fingerprintPostgresGeneration(anchor, inspected)
-        : undefined,
-      databaseIdentity: await readPostgresConnectionIdentity(client),
-      refreshMetadata: generation.store === "state",
-    };
+    return await inspectPostgresUpdateSnapshot(params);
   } finally {
-    await client.query("ROLLBACK");
+    await params.client.query("ROLLBACK");
   }
+}
+
+export async function inspectPostgresUpdateSnapshot(params: PostgresUpdateScan) {
+  const { client, anchor } = params;
+  const owner = !params.includeImage && params.captureOwner;
+  const otherLeases = owner ? createHash("sha256") : undefined;
+  const agentClaims = owner ? observePostgresAgentClaimRelease(owner) : undefined;
+  let renewal: GatewayLeaseRenewal | undefined;
+  let matching = 0;
+  let remaining = 0;
+  let sourceCatalog: PostgresCatalogFact[] | undefined;
+  const inspected = await inspectPostgresGeneration(
+    client,
+    anchor,
+    undefined,
+    !params.includeImage,
+    (facts) => {
+      sourceCatalog = facts;
+    },
+    owner && otherLeases
+      ? (row) => {
+          const value: unknown = JSON.parse(row);
+          if (matchesRecoveryGatewayLease(value, owner, "live")) {
+            matching++;
+            renewal = observeGatewayLeaseRenewal(value);
+          } else {
+            otherLeases.update(row).update("\n");
+            remaining++;
+          }
+        }
+      : undefined,
+    agentClaims?.read,
+  );
+  const generation = {
+    ...inspected,
+    tables: Object.fromEntries(
+      Object.entries(inspected.tables).filter(
+        ([table]) => !isPostgresUpdateRecoveryMetadata(inspected.store, table),
+      ),
+    ),
+  };
+  const releasedState =
+    owner && otherLeases && matching === 1 && generation.tables.state_leases?.rows === remaining + 1
+      ? {
+          ...generation,
+          tables: {
+            ...generation.tables,
+            state_leases: { rows: remaining, sha256: otherLeases.digest("hex") },
+          },
+        }
+      : undefined;
+  const agents = releasedState
+    ? await agentClaims?.bind(
+        client,
+        anchor.namespace,
+        generation.tables.agent_database_leases?.rows,
+      )
+    : undefined;
+  return {
+    generation: fingerprintPostgresGeneration(anchor, generation),
+    ...(owner && releasedState
+      ? {
+          renewal,
+          ownerRelease: {
+            owner,
+            afterReleaseGeneration: fingerprintPostgresGeneration(anchor, releasedState),
+            ...(agents
+              ? {
+                  agentRelease: {
+                    claims: agents.claims,
+                    generation: fingerprintPostgresGeneration(anchor, {
+                      ...releasedState,
+                      tables: {
+                        ...releasedState.tables,
+                        agent_database_leases: agents.remaining,
+                      },
+                    }),
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
+    contents: fingerprintPostgresUpdateContents(
+      anchor,
+      sourceCatalog
+        ? await projectNativeStatePortMetadata(client, anchor, generation, sourceCatalog)
+        : generation,
+    ),
+    imageGeneration: params.includeImage
+      ? fingerprintPostgresGeneration(anchor, inspected)
+      : undefined,
+    databaseIdentity: await readPostgresConnectionIdentity(client),
+    refreshMetadata: generation.store === "state",
+  };
 }

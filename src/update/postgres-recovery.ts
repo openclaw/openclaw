@@ -277,7 +277,7 @@ export async function preparePostgresRecovery(params: {
   );
   const sealClone = db.prepare(`UPDATE prepared_postgres_recovery
     SET source_generation = ?, image_generation = ?, refresh_metadata = ?${supportsRelease ? ", owner_release = ?" : ""}
-    WHERE run_id = ? AND source_path = ? AND database_identity = ? AND anchor_sha256 = ? AND retired = 0`);
+    WHERE run_id = ? AND source_path = ? AND database_identity = ? AND anchor_sha256 = ? AND retired = 0 AND source_generation IS NULL AND image_generation IS NULL`);
   let prepared = 0;
   let changed = 0;
   for (const sourcePath of sourcePaths) {
@@ -301,6 +301,7 @@ export async function preparePostgresRecovery(params: {
     let needsCleanup = false;
     let creatingIdentity = before.databaseIdentity;
     let recorded = false;
+    let recordedNamespace: string | undefined;
     let recordedAnchorDigest: string | undefined;
     const recordClone = (result: { namespace: string; databaseIdentity: string }) => {
       if (!recorded) {
@@ -326,6 +327,7 @@ export async function preparePostgresRecovery(params: {
           saveClone.run(params.runId, sourcePath, name, creatingIdentity, recordedAnchorDigest);
           db.exec("COMMIT");
           recorded = true;
+          recordedNamespace = result.namespace;
         } catch (error) {
           db.exec("ROLLBACK");
           throw error;
@@ -385,7 +387,7 @@ export async function preparePostgresRecovery(params: {
       needsCleanup = true;
       assertCurrent();
       const after = await readOptionalFingerprint(fingerprintSource, params.signal);
-      const captured =
+      let captured =
         after &&
         (await readOptionalFingerprint(
           () => fingerprintPostgresUpdate(anchor, params.config, params.signal, true),
@@ -398,8 +400,7 @@ export async function preparePostgresRecovery(params: {
         before.databaseIdentity !== after.databaseIdentity ||
         captured.databaseIdentity !== after.databaseIdentity ||
         before.refreshMetadata !== after.refreshMetadata ||
-        captured.refreshMetadata !== after.refreshMetadata ||
-        captured.contents !== after.contents
+        captured.refreshMetadata !== after.refreshMetadata
       ) {
         changed++;
         continue;
@@ -428,6 +429,74 @@ export async function preparePostgresRecovery(params: {
       ) {
         changed++;
         continue;
+      }
+      if (captured.contents !== after.contents) {
+        if (
+          !owner ||
+          !release ||
+          !before.renewal ||
+          !after.renewal ||
+          !recordedAnchorDigest ||
+          !recordedNamespace ||
+          before.contents !== captured.contents ||
+          !isDeepStrictEqual(before.ownerRelease, release) ||
+          !isForwardGatewayLeaseRenewal(before.renewal, after.renewal)
+        ) {
+          changed++;
+          continue;
+        }
+        assertCurrent();
+        const imageGeneration = captured.imageGeneration;
+        const onlineRequest = {
+          sourceGeneration: after.generation,
+          release,
+          onlineRenewal: {
+            before: before.renewal,
+            after: after.renewal,
+            beforeContents: before.contents,
+            afterContents: after.contents,
+            runId: params.runId,
+            releaseRoot: params.releaseRoot,
+            anchorSha256: recordedAnchorDigest,
+            namespace: recordedNamespace,
+          },
+        };
+        const refreshed = await readOptionalFingerprint(
+          () =>
+            refreshPostgresUpdateRecovery(
+              sourcePath,
+              anchor,
+              params.config,
+              after.databaseIdentity,
+              imageGeneration,
+              params.signal,
+              onlineRequest,
+            ),
+          params.signal,
+        );
+        assertCurrent();
+        if (!refreshed) {
+          changed++;
+          continue;
+        }
+        captured = await readOptionalFingerprint(
+          () => fingerprintPostgresUpdate(anchor, params.config, params.signal, true),
+          params.signal,
+        );
+        const latest = await readOptionalFingerprint(fingerprintSource, params.signal);
+        if (
+          !captured ||
+          captured.imageGeneration !== refreshed ||
+          captured.contents !== after.contents ||
+          captured.databaseIdentity !== after.databaseIdentity ||
+          captured.refreshMetadata !== after.refreshMetadata ||
+          !isDeepStrictEqual(latest, after) ||
+          !isDeepStrictEqual(owner, await readCaptureOwner(sourcePath, params.env, params.signal))
+        ) {
+          changed++;
+          continue;
+        }
+        assertCurrent();
       }
       const sealed = sealClone.run(
         after.generation,

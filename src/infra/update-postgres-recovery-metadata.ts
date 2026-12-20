@@ -4,7 +4,9 @@ import { quoteSqliteIdentifier as quote } from "./sqlite-schema-sql.js";
 import { matchesBoundAgentClaim } from "./update-postgres-agent-claim-release.js";
 import {
   matchesRecoveryGatewayLease,
-  type GatewayReleaseProof,
+  isForwardGatewayLeaseRenewal,
+  observeGatewayLeaseRenewal,
+  type PostgresRecoveryReconciliation,
 } from "./update-postgres-gateway-release.js";
 
 export const POSTGRES_UPDATE_RECOVERY_METADATA_TABLES = [
@@ -26,11 +28,9 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
   sourceNamespace: string;
   destinationNamespace: string;
   assertCurrent: () => void;
-  verifyImage: () => Promise<string>;
+  verifyImage: (phase: "before" | "after") => Promise<string>;
   expectedImage: string;
-  reconcile?: {
-    sourceGeneration: string;
-    release: GatewayReleaseProof;
+  reconcile?: PostgresRecoveryReconciliation & {
     readSourceGeneration: () => Promise<string>;
   };
 }): Promise<string | false> {
@@ -47,11 +47,19 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
     return false;
   };
   try {
-    if ((await params.verifyImage()) !== params.expectedImage) {
+    if ((await params.verifyImage("before")) !== params.expectedImage) {
       return await refuse();
     }
     const reconcile = params.reconcile;
     const liveGeneration = await reconcile?.readSourceGeneration();
+    const renewal = reconcile?.onlineRenewal;
+    if (
+      renewal &&
+      (liveGeneration !== reconcile.sourceGeneration ||
+        !isForwardGatewayLeaseRenewal(renewal.before, renewal.after))
+    ) {
+      return await refuse();
+    }
     const released =
       reconcile && liveGeneration !== reconcile.sourceGeneration ? reconcile.release : undefined;
     const agents =
@@ -61,11 +69,13 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
     if (released && liveGeneration !== released.afterReleaseGeneration && !agents) {
       return await refuse();
     }
-    for (const table of [
-      ...(released ? ["state_leases"] : []),
-      ...(agents ? ["agent_database_leases"] : []),
-      ...POSTGRES_UPDATE_RECOVERY_METADATA_TABLES,
-    ]) {
+    for (const table of renewal
+      ? ["state_leases"]
+      : [
+          ...(released ? ["state_leases"] : []),
+          ...(agents ? ["agent_database_leases"] : []),
+          ...POSTGRES_UPDATE_RECOVERY_METADATA_TABLES,
+        ]) {
       const source = `${quote(sourceNamespace)}.${quote(table)}`;
       const destination = `${quote(destinationNamespace)}.${quote(table)}`;
       const relation = (
@@ -154,6 +164,39 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
          ) AS equal`,
           )
         ).rows[0]?.equal === true;
+      if (renewal && reconcile) {
+        const key = "scope = 'gateway-owner' AND lease_key = 'global'";
+        const tuple = async (tableName: string) => {
+          const result = await client.query<{ tuple: string }>(
+            `SELECT row_to_json(t)::text AS tuple FROM ${tableName} t WHERE ${key} LIMIT 2`,
+          );
+          return result.rows.length === 1 ? result.rows[0]?.tuple : undefined;
+        };
+        const prior = await tuple(destination),
+          next = await tuple(source);
+        if (!prior || !next) {
+          return await refuse();
+        }
+        const oldRow: unknown = JSON.parse(prior),
+          newRow: unknown = JSON.parse(next);
+        if (
+          !matchesRecoveryGatewayLease(oldRow, reconcile.release.owner, "live") ||
+          !matchesRecoveryGatewayLease(newRow, reconcile.release.owner, "live") ||
+          !isDeepStrictEqual(observeGatewayLeaseRenewal(oldRow), renewal.before) ||
+          !isDeepStrictEqual(observeGatewayLeaseRenewal(newRow), renewal.after)
+        ) {
+          return await refuse();
+        }
+        assertCurrent();
+        const updated = await client.query(
+          `UPDATE ${destination} AS d SET heartbeat_at=s.heartbeat_at, updated_at=s.updated_at, expires_at=s.expires_at FROM ${source} AS s WHERE d.scope='gateway-owner' AND d.lease_key='global' AND s.scope=d.scope AND s.lease_key=d.lease_key AND row_to_json(d)::text=$1 AND row_to_json(s)::text=$2`,
+          [prior, next],
+        );
+        if (updated.rowCount !== 1 || !(await equal())) {
+          return await refuse();
+        }
+        continue;
+      }
       if (table === "state_leases" && released) {
         const key = "scope = 'gateway-owner' AND lease_key = 'global'";
         const active = await client.query(`SELECT 1 FROM ${source} WHERE ${key} LIMIT 1`);
@@ -221,7 +264,7 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
         throw new Error(`Update recovery metadata verification failed: ${table}`);
       }
     }
-    const image = await params.verifyImage();
+    const image = await params.verifyImage("after");
     assertCurrent();
     await client.query("COMMIT");
     return image;

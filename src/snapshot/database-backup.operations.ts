@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
@@ -58,7 +59,7 @@ import {
 } from "../infra/update-plugin-cohort-schema.js";
 import type {
   CaptureGatewayOwner,
-  GatewayReleaseProof,
+  PostgresRecoveryReconciliation,
 } from "../infra/update-postgres-gateway-release.js";
 import { refreshPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
 import { UPDATE_RECOVERY_KEY_PREFIX } from "../infra/update-run-recovery-keys.js";
@@ -70,6 +71,7 @@ import {
   cloneNamespaceComment,
   directory as recoveryDirectory,
   openCloneReceipt,
+  openExistingCloneReceipt,
   recordCreatingClone,
   type CreatingClone,
   type RecoveryReceipt,
@@ -77,6 +79,7 @@ import {
 import {
   captureDatabaseArtifact,
   capturePostgresSchema,
+  inspectPostgresUpdateSnapshot,
   clonePostgresSchema,
   exportPostgresBackup,
   restorePostgresBackup,
@@ -773,7 +776,7 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
   config: OpenClawConfig;
   databaseIdentity: string;
   imageGeneration: string;
-  reconcile?: { sourceGeneration: string; release: GatewayReleaseProof };
+  reconcile?: PostgresRecoveryReconciliation;
   assertCurrent: () => void;
 }): Promise<string | false> {
   params.assertCurrent();
@@ -800,6 +803,57 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
     ) {
       throw new Error("Prepared recovery metadata does not match the shared-state source");
     }
+    const reconcile = params.reconcile;
+    const renewal = reconcile?.onlineRenewal;
+    const boundOnlineImage = async () => {
+      if (
+        !renewal ||
+        !params.databaseIdentity ||
+        destination.namespace !== renewal.namespace ||
+        !/^restore_[a-f0-9]{32}$/u.test(destination.namespace) ||
+        params.anchorPath !==
+          path.join(recoveryDirectory(renewal.releaseRoot), anchorName(params.sourcePath)) ||
+        params.sourcePath !==
+          path.join(reconcile.release.owner.stateDir, "state", "openclaw.sqlite") ||
+        !isDeepStrictEqual(requirePostgresUpgradeAnchor(params.sourcePath), source) ||
+        !isDeepStrictEqual(requirePostgresUpgradeAnchor(params.anchorPath), destination) ||
+        (await captureDatabaseArtifact(params.anchorPath)).sha256 !== renewal.anchorSha256 ||
+        (await readPostgresConnectionIdentity(client)) !== params.databaseIdentity
+      ) {
+        return false;
+      }
+      await assertDatabasePortNamespaceOwner(client, source.namespace);
+      await assertDatabasePortNamespaceOwner(client, destination.namespace);
+      const ns = await client.query<{ marker: string }>(
+        `SELECT pg_catalog.obj_description(oid,'pg_namespace') AS marker FROM pg_catalog.pg_namespace WHERE nspname=$1`,
+        [destination.namespace],
+      );
+      if (
+        ns.rows[0]?.marker !==
+        cloneNamespaceComment(
+          renewal.runId,
+          source.storeId,
+          destination.namespace,
+          params.databaseIdentity,
+        )
+      ) {
+        return false;
+      }
+      using receipt = openExistingCloneReceipt(renewal);
+      return Boolean(
+        receipt
+          .prepare(
+            `SELECT 1 FROM prepared_postgres_recovery WHERE run_id=? AND source_path=? AND anchor_name=? AND database_identity=? AND anchor_sha256=? AND source_generation IS NULL AND image_generation IS NULL AND retired=0`,
+          )
+          .get(
+            renewal.runId,
+            params.sourcePath,
+            anchorName(params.sourcePath),
+            params.databaseIdentity,
+            renewal.anchorSha256,
+          ),
+      );
+    };
     let originalAgentLeases: { rows: number; sha256: string } | undefined;
     return refreshPostgresUpdateRecoveryMetadata({
       client,
@@ -812,6 +866,22 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
             reconcile: {
               ...params.reconcile,
               readSourceGeneration: async () => {
+                if (renewal) {
+                  const actual = await inspectPostgresUpdateSnapshot({
+                    client,
+                    anchor: source,
+                    captureOwner: reconcile.release.owner,
+                  });
+                  if (
+                    actual.databaseIdentity !== params.databaseIdentity ||
+                    actual.contents !== renewal.afterContents ||
+                    !isDeepStrictEqual(actual.renewal, renewal.after) ||
+                    !isDeepStrictEqual(actual.ownerRelease, reconcile.release)
+                  ) {
+                    throw new Error("Online PostgreSQL renewal lost its source witness");
+                  }
+                  return actual.generation;
+                }
                 const live = await inspectPostgresGeneration(client, source, undefined, true);
                 const actual = fingerprintPostgresGeneration(source, live);
                 const release = params.reconcile?.release;
@@ -833,7 +903,25 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
             },
           }
         : {}),
-      verifyImage: async () => {
+      verifyImage: async (phase) => {
+        if (renewal) {
+          if (!(await boundOnlineImage())) {
+            throw new Error("Online PostgreSQL renewal lost its private clone binding");
+          }
+          const actual = await inspectPostgresUpdateSnapshot({
+            client,
+            anchor: destination,
+            includeImage: true,
+          });
+          if (
+            !actual.imageGeneration ||
+            actual.databaseIdentity !== params.databaseIdentity ||
+            actual.contents !== (phase === "after" ? renewal.afterContents : renewal.beforeContents)
+          ) {
+            throw new Error("Online PostgreSQL renewal did not verify the exact private image");
+          }
+          return actual.imageGeneration;
+        }
         const image = await inspectPostgresGeneration(client, destination);
         originalAgentLeases = image.tables.agent_database_leases;
         return fingerprintPostgresGeneration(destination, image);

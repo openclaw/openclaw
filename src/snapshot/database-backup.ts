@@ -28,6 +28,7 @@ import type {
   CaptureGatewayOwner,
   GatewayLeaseRenewal,
   GatewayReleaseProof,
+  PostgresRecoveryReconciliation,
 } from "../infra/update-postgres-gateway-release.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import {
@@ -436,7 +437,7 @@ export function refreshPostgresUpdateRecovery(
   databaseIdentity: string,
   imageGeneration: string,
   signal?: AbortSignal,
-  reconcile?: { sourceGeneration: string; release: GatewayReleaseProof },
+  reconcile?: PostgresRecoveryReconciliation,
 ) {
   return runBackupTask<string | false>(
     {

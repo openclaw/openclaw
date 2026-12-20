@@ -802,6 +802,13 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     "malformed proof",
     "renewed before clone",
     "renewed after clone",
+    "post-copy app write",
+    "post-copy agent drift",
+    "post-copy image tamper",
+    "post-copy lost run",
+    "post-copy lost write",
+    "post-copy lost commit",
+    "post-copy final drift",
     "renewal with changed payload",
     "renewal with changed creation",
     "renewal with changed owner",
@@ -816,7 +823,10 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     "reuses the exact prepared image only after the authenticated outgoing Gateway releases its lease: %s",
     async (scenario) => {
       const custody = new AbortController();
-      const agents = scenario.startsWith("agent claims");
+      const agents =
+        scenario.startsWith("agent claims") ||
+        scenario === "renewed after clone" ||
+        scenario === "post-copy agent drift";
       const losesCustody = scenario === "lost custody" || scenario === "agent claims custody loss";
       const f = await fixture(42, losesCustody ? custody.signal : undefined);
       const table = quote(f.namespace) + ".state_leases";
@@ -909,6 +919,162 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           }
         }
         await f.write("last-acknowledged");
+        let checkedBoundary = false;
+        if (scenario.startsWith("post-copy ")) {
+          const clone = backup.clonePostgresUpgrade;
+          vi.spyOn(backup, "clonePostgresUpgrade").mockImplementationOnce(async (...args) => {
+            const img = await clone(...args);
+            const changed = await f.client.query(
+              "UPDATE " +
+                table +
+                " SET heartbeat_at=heartbeat_at+1,updated_at=updated_at+1,expires_at=expires_at+1 WHERE scope='gateway-owner' AND lease_key='global' AND owner=$1",
+              [owner!.ownerId],
+            );
+            expect(changed.rowCount).toBe(1);
+            if (scenario === "post-copy app write") {
+              await f.write("later-acknowledged");
+              checkedBoundary = true;
+            }
+            if (scenario === "post-copy agent drift") {
+              expect(
+                (
+                  await f.client.query(
+                    "UPDATE " + agentTable + " SET provenance=NULL WHERE agent_id='main'",
+                  )
+                ).rowCount,
+              ).toBe(1);
+              checkedBoundary = true;
+            }
+            return img;
+          });
+          const refresh = backup.refreshPostgresUpdateRecovery;
+          vi.spyOn(backup, "refreshPostgresUpdateRecovery").mockImplementationOnce(
+            async (...args) => {
+              if (scenario === "post-copy app write" || scenario === "post-copy agent drift") {
+                throw new Error("Unexpected online rewrite of changed data");
+              }
+              const image = readBackupEngine(args[1]);
+              if (image.engine !== "postgres") {
+                throw new Error("Missing private clone");
+              }
+              const tuples = async (ns: string) =>
+                (
+                  await f.client.query(
+                    "SELECT row_to_json(t)::text AS tuple FROM " +
+                      quote(ns) +
+                      ".state_leases t ORDER BY scope,lease_key",
+                  )
+                ).rows;
+              const old = await tuples(image.namespace),
+                live = await tuples(f.namespace);
+              if (scenario === "post-copy image tamper") {
+                await f.client.query(
+                  "UPDATE " +
+                    quote(image.namespace) +
+                    ".config_machine_state SET value_json='false' WHERE state_key='proof.ack'",
+                );
+              }
+              if (scenario === "post-copy lost run") {
+                const rec = args[6];
+                if (!rec?.onlineRenewal) {
+                  throw new Error("Missing online control");
+                }
+                args[6] = { ...rec, onlineRenewal: { ...rec.onlineRenewal, runId: randomUUID() } };
+              }
+              const abort = new AbortController();
+              args[5] = args[5] ? AbortSignal.any([args[5], abort.signal]) : abort.signal;
+              const descriptor = Object.getOwnPropertyDescriptor(Client.prototype, "query");
+              if (typeof descriptor?.value !== "function") {
+                throw new Error("PostgreSQL client query implementation is unavailable");
+              }
+              const query = descriptor.value;
+              let wrote = false;
+              const hook = vi.spyOn(Client.prototype, "query").mockImplementation(function (
+                this: Client,
+                ...params: unknown[]
+              ): unknown {
+                const result = Reflect.apply(query, this, params);
+                const sql = params[0];
+                if (typeof sql === "string") {
+                  if (sql.startsWith("UPDATE " + quote(image.namespace) + ".")) {
+                    wrote = true;
+                  }
+                  if (
+                    (scenario === "post-copy lost write" &&
+                      sql.startsWith(
+                        "SELECT row_to_json(t)::text AS tuple FROM " + quote(f.namespace) + ".",
+                      )) ||
+                    (scenario === "post-copy lost commit" &&
+                      wrote &&
+                      sql.includes("inet_server_addr()"))
+                  ) {
+                    return Promise.resolve(result).then((v) => {
+                      abort.abort(new Error("Lost online image custody"));
+                      return v;
+                    });
+                  }
+                }
+                return result;
+              });
+              let result: string | false = false;
+              try {
+                result = await refresh(...args);
+              } catch (error) {
+                if (
+                  !abort.signal.aborted &&
+                  scenario !== "post-copy lost run" &&
+                  scenario !== "post-copy image tamper"
+                ) {
+                  throw error;
+                }
+              } finally {
+                hook.mockRestore();
+              }
+              if (scenario === "post-copy final drift") {
+                expect(result).not.toBe(false);
+                await f.write("later-acknowledged");
+              } else {
+                expect(result).toBe(false);
+                expect(await tuples(image.namespace)).toEqual(old);
+                expect(wrote).toBe(scenario === "post-copy lost commit");
+                expect(abort.signal.aborted).toBe(
+                  scenario === "post-copy lost commit" || scenario === "post-copy lost write",
+                );
+              }
+              expect(await tuples(f.namespace)).toEqual(live);
+              checkedBoundary = true;
+              return result;
+            },
+          );
+        }
+        let verifiedOnlineRow = false;
+        if (scenario === "renewed after clone") {
+          const refresh = backup.refreshPostgresUpdateRecovery;
+          vi.spyOn(backup, "refreshPostgresUpdateRecovery").mockImplementationOnce(
+            async (...args) => {
+              const image = readBackupEngine(args[1]);
+              if (image.engine !== "postgres") {
+                throw new Error("Missing private PostgreSQL clone");
+              }
+              const row = async (ns: string) =>
+                (
+                  await f.client.query(
+                    "SELECT row_to_json(t)::text AS tuple FROM " +
+                      quote(ns) +
+                      ".state_leases t WHERE scope='gateway-owner' AND lease_key='global'",
+                  )
+                ).rows[0].tuple;
+              const current = await row(f.namespace);
+              expect(await row(image.namespace)).not.toBe(current);
+              const result = await refresh(...args);
+              expect(result).not.toBe(false);
+              expect(await row(image.namespace)).toBe(current);
+              expect(await row(f.namespace)).toBe(current);
+              verifiedOnlineRow = true;
+              return result;
+            },
+          );
+        }
         if (scenario === "renewed before clone" || scenario === "renewed after clone") {
           const heartbeat = async () =>
             Number(
@@ -974,7 +1140,16 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           });
         }
         const prepareResult = await f.prepare();
-        if (scenario === "renewed after clone" || scenario.startsWith("renewal with ")) {
+        if (scenario === "renewed after clone") {
+          expect(verifiedOnlineRow).toBe(true);
+        }
+        if (scenario.startsWith("post-copy ")) {
+          expect(checkedBoundary).toBe(true);
+          if (scenario === "post-copy app write" || scenario === "post-copy agent drift") {
+            expect(backup.refreshPostgresUpdateRecovery).not.toHaveBeenCalled();
+          }
+        }
+        if (scenario.startsWith("renewal with ") || scenario.startsWith("post-copy ")) {
           expect(prepareResult).toEqual({ prepared: 0, changed: 1 });
           using db = openNodeSqliteDatabase(
             path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite"),
@@ -984,7 +1159,11 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
             db.prepare("SELECT run_id FROM prepared_postgres_recovery WHERE run_id=?").all(f.runId),
           ).toEqual([]);
           expect(await f.value(f.sourcePath)).toBe(
-            scenario === "renewal with app write" ? '"concurrent-ack"' : '"last-acknowledged"',
+            scenario === "renewal with app write"
+              ? '"concurrent-ack"'
+              : scenario === "post-copy app write" || scenario === "post-copy final drift"
+                ? '"later-acknowledged"'
+                : '"last-acknowledged"',
           );
           child.send("stop");
           expect((await exit)[0]).toBe(0);
@@ -1159,6 +1338,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           if (
             scenario === "released" ||
             scenario === "renewed before clone" ||
+            scenario === "renewed after clone" ||
             scenario === "agent claims released"
           ) {
             expect(restored).toEqual(anchor);
