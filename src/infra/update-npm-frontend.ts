@@ -24,32 +24,6 @@ export function readPackageForwardingLauncher(root: string) {
     .catch(ignoreMissingPath);
 }
 
-async function resolvePnpmForwardingFrontend(
-  launcher: string,
-  timeoutMs: number,
-  runCommand: CommandRunner,
-): Promise<string | undefined> {
-  const result = await runCommand(
-    ["pnpm", "root", "-g"],
-    globalPackageManagerProbeOptions(timeoutMs),
-  ).catch(() => null);
-  const globalRoot = result?.code === 0 ? readPackageManagerProbeValue(result.stdout) : "";
-  if (!globalRoot || !path.isAbsolute(globalRoot)) {
-    return undefined;
-  }
-  const isolated = await listActivePnpmIsolatedGlobalPackages({ globalRoot });
-  const candidates = [
-    ...isolated.map((entry) => entry.packageRoot),
-    path.join(globalRoot, "openclaw"),
-  ];
-  for (const candidate of candidates) {
-    if ((await readPackageForwardingLauncher(candidate)) === launcher) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
 // The npm, Bun or pnpm global package that forwards to the serving managed release.
 export async function resolveServingPackageFrontend(
   root: string,
@@ -72,6 +46,21 @@ export async function resolveServingPackageFrontend(
   if ((await readPackageForwardingLauncher(bunFrontend)) === launcher) {
     return { manager: "bun", frontend: bunFrontend };
   }
-  const pnpmFrontend = await resolvePnpmForwardingFrontend(launcher, timeoutMs, runCommand);
-  return pnpmFrontend ? { manager: "pnpm", frontend: pnpmFrontend } : undefined;
+  const pnpm = await runCommand(
+    ["pnpm", "root", "-g"],
+    globalPackageManagerProbeOptions(timeoutMs),
+  ).catch(() => null);
+  const globalRoot = pnpm?.code === 0 ? readPackageManagerProbeValue(pnpm.stdout) : "";
+  if (!path.isAbsolute(globalRoot)) {
+    return undefined;
+  }
+  for (const frontend of [
+    ...(await listActivePnpmIsolatedGlobalPackages({ globalRoot })).map((p) => p.packageRoot),
+    path.join(globalRoot, "openclaw"),
+  ]) {
+    if ((await readPackageForwardingLauncher(frontend)) === launcher) {
+      return { manager: "pnpm", frontend };
+    }
+  }
+  return undefined;
 }
