@@ -222,7 +222,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
   });
 
   it.each(["docker", "podman"] as const)(
-    "%s publishes allocation once through the backend entry point, including warm reuse",
+    "%s prepares resources only before creation and preserves a container on preparation failure",
     async (backendId) => {
       const target = await import("./docker-persistent-target.js");
       using capture = vi.spyOn(target, "captureDockerPersistentTarget");
@@ -230,8 +230,10 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const { createSandboxBackend, registerSandboxBackend } = await import("./backend.js");
       cfg.backend = backendId;
       prepareCreation(true);
-      const params = { ...containerParams(), sessionKey: "shared" };
+      const beforeCreate = vi.fn(async () => {});
+      const params = { ...containerParams(), sessionKey: "shared", beforeCreate };
       const first = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(1);
       expect(calls("image")).toHaveLength(0);
       expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(1);
@@ -246,6 +248,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       });
       registryMocks.readRegistryEntry.mockResolvedValue(published);
       const second = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(1);
       expect(calls("inspect")).toHaveLength(3);
       expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
       expect(second.runtimeId).toBe(first.runtimeId);
@@ -259,6 +262,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       });
       spawnState.inspectRunning = false;
       const resumed = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(1);
       expect(resumed.runtimeId).toBe(first.runtimeId);
       expect(calls("create")).toHaveLength(1);
       expect(calls("start")).toHaveLength(2);
@@ -268,8 +272,15 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
 
       spawnState.inspectRunning = false;
       cfg.docker.image = "fixture:replacement";
+      beforeCreate.mockRejectedValueOnce(new Error("documentation fixture failed"));
+      await expect(createSandboxBackend(params)).rejects.toThrow("documentation fixture failed");
+      expect(beforeCreate).toHaveBeenCalledTimes(2);
+      expect(calls("rm")).toHaveLength(0);
+      expect(calls("create")).toHaveLength(1);
+      expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(3);
       const inspections = calls("inspect").length;
       const replaced = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(3);
       expect(replaced.configLabel).toBe("fixture:replacement");
       expect(calls("create")).toHaveLength(2);
       expect(calls("inspect")).toHaveLength(inspections + 2);
@@ -277,6 +288,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));
       await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(3);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(5);
     },
   );

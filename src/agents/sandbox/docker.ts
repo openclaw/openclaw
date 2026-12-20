@@ -105,6 +105,7 @@ type EnsureSandboxContainerParams = {
   agentWorkspaceDir: string;
   skillsWorkspaceDir?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
+  beforeCreate?: () => Promise<void>;
   cfg: SandboxConfig;
   requireCurrentConfig?: boolean;
 };
@@ -328,6 +329,8 @@ async function ensureSandboxContainerLifecycle<T>(
       }
       if (!isHot) {
         params.assertCurrent?.();
+        await params.beforeCreate?.();
+        params.assertCurrent?.();
         phases.mark("attempt.setup.sandbox.backend.container_replace");
         const removed = await execContainer(engine, ["rm", "-f", containerId], {
           allowFailure: true,
@@ -375,6 +378,11 @@ async function ensureSandboxContainerLifecycle<T>(
     return prepare ? await prepare(allocation) : allocation;
   };
   if (!hasContainer) {
+    if (!state.exists) {
+      params.assertCurrent?.();
+      await params.beforeCreate?.();
+      params.assertCurrent?.();
+    }
     if (params.workspaceSource === "managed-worktree" || needsSetupReservation) {
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.registry_reserve");

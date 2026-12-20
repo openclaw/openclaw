@@ -99,6 +99,7 @@ async function createContainerSandboxBackend(
       agentWorkspaceDir: params.agentWorkspaceDir,
       skillsWorkspaceDir: params.skillsWorkspaceDir,
       readOnlyResourceMounts: params.readOnlyResourceMounts,
+      beforeCreate: params.beforeCreate,
       cfg: params.cfg,
       ...(params.requireCurrentConfig !== undefined
         ? { requireCurrentConfig: params.requireCurrentConfig }

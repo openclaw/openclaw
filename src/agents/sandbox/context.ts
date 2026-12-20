@@ -34,13 +34,19 @@ import {
   timeWorktreePreparationPhase,
   withWorktreePreparationTiming,
 } from "../worktrees/preparation-timing.js";
-import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
+import {
+  createSandboxBackend,
+  getSandboxBackendFactory,
+  getSandboxBackendWorkdirResolver,
+} from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxDependencyStore } from "./config-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
+import { createDockerSandboxBackend, createPodmanSandboxBackend } from "./docker-backend.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
+import { declareSandboxDocumentation } from "./documentation.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
 import {
@@ -309,6 +315,23 @@ async function resolveSandboxContextWithAuthority(
           if (githubMount) {
             (readOnlyResourceMounts ??= []).push(githubMount);
           }
+          const assertRuntimeCurrent = () => {
+            ownedParams.assertCurrent?.();
+            localWorkspace?.assertCurrent();
+          };
+          const backendFactory = getSandboxBackendFactory(cfg.backend);
+          const documentation =
+            backendFactory === createDockerSandboxBackend ||
+            backendFactory === createPodmanSandboxBackend
+              ? await declareSandboxDocumentation({
+                  skillsWorkspaceDir,
+                  workdir: cfg.docker.workdir,
+                  assertCurrent: assertRuntimeCurrent,
+                })
+              : undefined;
+          if (documentation) {
+            (readOnlyResourceMounts ??= []).push(documentation.mount);
+          }
           const gitBinDir = getGatewayAgentGitBinDir();
           if (gitBinDir && (cfg.backend === "docker" || cfg.backend === "podman")) {
             (readOnlyResourceMounts ??= []).push({
@@ -319,6 +342,11 @@ async function resolveSandboxContextWithAuthority(
 
           const provisionBackend = () => {
             ownedParams.assertCurrent?.();
+            if (documentation && getSandboxBackendFactory(cfg.backend) !== backendFactory) {
+              throw new Error(
+                "Sandbox backend changed during documentation preparation; retry setup.",
+              );
+            }
             return createSandboxBackend(
               {
                 sessionKey: rawSessionKey,
@@ -329,13 +357,11 @@ async function resolveSandboxContextWithAuthority(
                       workspaceSource: "managed-worktree" as const,
                     }
                   : {}),
-                assertRuntimeCurrent: () => {
-                  ownedParams.assertCurrent?.();
-                  localWorkspace?.assertCurrent();
-                },
+                assertRuntimeCurrent,
                 agentWorkspaceDir,
                 skillsWorkspaceDir,
                 readOnlyResourceMounts,
+                ...(documentation ? { beforeCreate: documentation.beforeCreate } : {}),
                 cfg: executionCfg,
                 ...(ownedParams.requireCurrentConfig !== undefined
                   ? { requireCurrentConfig: ownedParams.requireCurrentConfig }
