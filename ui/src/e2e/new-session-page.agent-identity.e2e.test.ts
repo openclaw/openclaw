@@ -70,6 +70,122 @@ suite.define(() => {
     const picker = page.locator(".new-session-page__select--agent openclaw-agent-select");
     return { page, gateway, picker };
   }
+  const longId = "support-customer-operations-finance-production-team-";
+  const shortChoices = {
+    ids: ["support-west", "support"],
+    descriptions: ["support-west", "support"],
+    query: "support",
+    fragments: undefined,
+  };
+  const longChoices = {
+    ids: [longId + "east", longId + "west"],
+    descriptions: [`…-team-east · ${longId}east`, `…-team-west · ${longId}west`],
+    query: "support-customer-operations",
+    fragments: ["…-team-east", "…-team-west"],
+  };
+  const middleChoices = {
+    ids: [
+      "support-customer-operations-east-production-shared-finance",
+      "support-customer-operations-west-production-shared-finance",
+    ],
+    descriptions: [
+      "…tions-east-p… · support-customer-operations-east-production-shared-finance",
+      "…tions-west-p… · support-customer-operations-west-production-shared-finance",
+    ],
+    query: "support-customer-operations",
+    fragments: ["…tions-east", "…tions-west"],
+  };
+  it.each([
+    { width: 390, height: 844, touch: true, choices: shortChoices },
+    { width: 820, height: 1180, touch: true, choices: shortChoices },
+    { width: 1180, height: 820, touch: true, choices: shortChoices },
+    { width: 1440, height: 900, touch: false, choices: shortChoices },
+    { width: 390, height: 844, touch: true, choices: longChoices },
+    { width: 1440, height: 900, touch: false, choices: longChoices },
+    { width: 1440, height: 900, touch: false, choices: middleChoices },
+  ])(
+    "distinguishes identically named agents at $width px",
+    async ({ width, height, touch, choices }) => {
+      const page = await openPage({
+        viewport: { width, height },
+        hasTouch: touch,
+        isMobile: touch,
+        serviceWorkers: "block",
+      });
+      const gateway = await installMockGateway(page, {
+        heldMethods: ["sessions.create"],
+        methodResponses: {
+          "agents.list": {
+            agents: [
+              { id: "main", name: "Mira", workspace: "/workspace/main" },
+              ...choices.ids.map((id) => ({ id, name: "Support", identity: { emoji: "🧭" } })),
+              ...Array.from({ length: 9 }, (_, index) => ({
+                id: `agent-${index}`,
+                name: `Agent ${index}`,
+              })),
+            ],
+            defaultId: "main",
+            mainKey: "main",
+            scope: "agent",
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      const trigger = page.locator(".new-session-page__select--agent .agent-select__trigger");
+      if (touch) {
+        await trigger.tap();
+      } else {
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+      }
+      const search = page.locator("openclaw-agent-select input:visible, dialog input:visible");
+      await search.fill(choices.query);
+      const options = choices.descriptions.map((description) =>
+        page.getByRole("option", { name: `Support, ${description}`, exact: true }),
+      );
+      for (const [index, option] of options.entries()) {
+        await expect.poll(() => option.count()).toBe(1);
+        const description = option.locator(".agent-select__option-description");
+        expect(await description.textContent()).toBe(choices.descriptions[index]);
+        const fragment = choices.fragments?.[index];
+        if (fragment) {
+          expect(
+            await description.evaluate((node, text) => {
+              const content = node.firstChild;
+              if (!content) {
+                return false;
+              }
+              const range = document.createRange();
+              range.setStart(content, 0);
+              range.setEnd(content, text.length);
+              return range.getBoundingClientRect().right <= node.getBoundingClientRect().right;
+            }, fragment),
+          ).toBe(true);
+        }
+      }
+      const target = options[1]!;
+      if (touch) {
+        await target.tap();
+      } else {
+        await search.press("ArrowDown");
+        await expect
+          .poll(() => search.getAttribute("aria-activedescendant"))
+          .toBe(await target.getAttribute("id"));
+        await search.press("Enter");
+      }
+      await pollAttribute(page.locator('.agent-arc__face[data-off="0"]'), "data-agent-id").toBe(
+        choices.ids[1],
+      );
+      await page.locator(".new-session-page__message").fill("Support the release");
+      await page.getByRole("button", { name: "Start session" }).click();
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        agentId: choices.ids[1],
+        message: "Support the release",
+      });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    },
+  );
+
   it("drops a pending skill completion after an agent switch", async () => {
     const { page, gateway, picker } = await identityPage({
       deferredMethods: ["commands.list"],

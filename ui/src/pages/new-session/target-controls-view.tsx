@@ -44,6 +44,51 @@ export function AgentSelect(props: {
   focusTargetsRef?: AgentSelectElement["focusTargetsRef"];
   interactionRef?: AgentSelectElement["interactionRef"];
 }) {
+  const options = createMemo(() => {
+    const choices = props.params.agents.map((agent) => ({
+      value: normalizeAgentId(agent.id),
+      label: normalizeAgentTargetLabel(agent, props.params.agentIdentity?.get(agent.id)),
+      agent,
+    }));
+    const groups = new Map<string, string[]>();
+    for (const choice of choices) {
+      const ids = groups.get(choice.label) ?? [];
+      ids.push(choice.value);
+      groups.set(choice.label, ids);
+    }
+    const descriptions = new Map<string, string>();
+    const sharedPrefix = (a: string, b: string) => {
+      let index = 0;
+      while (index < a.length && index < b.length && a[index] === b[index]) {
+        index++;
+      }
+      return index;
+    };
+    for (const ids of groups.values()) {
+      if (ids.length < 2) {
+        continue;
+      }
+      ids.sort();
+      for (const [index, id] of ids.entries()) {
+        const prefix = Math.max(
+          sharedPrefix(id, ids[index - 1] ?? ""),
+          sharedPrefix(id, ids[index + 1] ?? ""),
+        );
+        const end = Math.min(id.length, prefix + 6);
+        const lead =
+          prefix >= 16 && id.length > 24
+            ? `…${id.slice(Math.max(0, prefix - 6), end)}${end < id.length ? "…" : ""} · `
+            : "";
+        descriptions.set(id, lead + id);
+      }
+    }
+    return choices.map((choice) => ({
+      value: choice.value,
+      label: choice.label,
+      agent: choice.agent,
+      description: descriptions.get(choice.value),
+    }));
+  });
   return (
     <span class="new-session-page__select new-session-page__select--agent" ref={props.ref}>
       <openclaw-agent-select
@@ -54,11 +99,7 @@ export function AgentSelect(props: {
         prop:variant={props.params.variant ?? "compact"}
         prop:identityTargetsRef={props.params.identityTargetsRef}
         prop:onIdentityTargetsChange={props.params.onIdentityTargetsChange}
-        prop:options={props.params.agents.map((agent) => ({
-          value: normalizeAgentId(agent.id),
-          label: normalizeAgentTargetLabel(agent, props.params.agentIdentity?.get(agent.id)),
-          agent,
-        }))}
+        prop:options={options()}
         prop:identityById={Object.fromEntries(
           props.params.agents.flatMap((agent) => {
             const identity = props.params.agentIdentity?.get(agent.id);
