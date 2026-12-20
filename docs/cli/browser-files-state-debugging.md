@@ -49,7 +49,9 @@ Explicit download paths and `trace stop --out` preserve filename whitespace wher
 
 If saving a new download fails, OpenClaw requests cancellation of the transfer and reports the original save error. Correct the output path or filesystem problem before starting a new download.
 
-If a saved file was moved or deleted before recovery, `waitfordownload` reports an error and skips that entry. Run it again to check for another download.
+When reusing a saved path, `waitfordownload` reports an error if that file was moved or deleted. It skips that entry, so you can run it again to check for another download. When another destination is requested, OpenClaw copies from the browser's retained download and checks the new file instead.
+
+Files collected by an action that fails are not available to `waitfordownload`.
 
 If a page closes before its next download starts, the pending download wait rejects
 immediately. Accepted downloads keep their existing save and cancellation behavior.

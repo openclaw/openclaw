@@ -366,9 +366,12 @@ export async function waitForDownloadViaPlaywright(
           },
           action: waitForCapture,
         });
-    retirePendingDownload = true;
-    if (pendingDownload && !fileExists(result.path)) {
-      throw new Error("Saved download is no longer available");
+    if (pendingDownload) {
+      signal.throwIfAborted();
+      retirePendingDownload = true;
+      if (!fileExists(result.path)) {
+        throw new Error("Saved download is no longer available");
+      }
     }
     return result;
   } finally {

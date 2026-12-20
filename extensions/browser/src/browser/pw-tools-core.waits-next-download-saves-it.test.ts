@@ -219,7 +219,12 @@ describe("pw-tools-core", () => {
     await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("next");
   });
 
-  it.each(["policy denial", "temporary DNS failure", "guard cleanup failure"])(
+  it.each([
+    "policy denial",
+    "temporary DNS failure",
+    "guard cleanup failure",
+    "guard cleanup cancellation",
+  ])(
     "continues recovery after a %s",
     async (mode) => {
       createDownloadEventHarness();
@@ -231,22 +236,29 @@ describe("pw-tools-core", () => {
           await savedDownload(next, "next"),
         ],
       });
+      const controller = new AbortController();
       const failure =
         mode === "policy denial"
           ? new SsrFBlockedError("download URL blocked by policy")
           : mode === "temporary DNS failure"
             ? Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" })
             : new Error("Browser navigation did not settle before authority cleanup");
-      if (mode === "guard cleanup failure") {
+      if (mode === "guard cleanup failure" || mode === "guard cleanup cancellation") {
         sessionMocks.withPageNavigationRequestGuard.mockImplementationOnce(async ({ action }) => {
-          await action("https://example.test/");
+          const result = await action("https://example.test/");
+          if (mode === "guard cleanup cancellation") {
+            controller.abort(failure);
+            return result;
+          }
           throw failure;
         });
       } else {
         navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(failure);
       }
 
-      await expect(waitForDownload({ ssrfPolicy: strictPolicy })).rejects.toBe(failure);
+      await expect(
+        waitForDownload({ ssrfPolicy: strictPolicy, signal: controller.signal }),
+      ).rejects.toBe(failure);
       const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
       const expected = mode === "policy denial" ? "next" : "first";
       expect(recovered.suggestedFilename).toBe(`${expected}.bin`);
