@@ -1,9 +1,13 @@
 import { expect, it } from "vitest";
 import {
-  CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
 } from "../lib/sessions/child-session-data.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  controlUiE2eWaitTimeoutMs,
+  waitForControlUiInitialRoster,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
@@ -16,12 +20,13 @@ const suite = createControlUiE2eSuite({ name: "Session list row events" });
 
 suite.define(() => {
   it.each([
-    ["chat", ".chat-thread"],
-    ["sessions", ".session-list"],
-    ["dashboards", "[data-dashboard-session]"],
+    { route: "chat", selector: ".chat-thread", reconnect: false },
+    { route: "chat", selector: ".chat-thread", reconnect: true },
+    { route: "sessions", selector: ".session-list", reconnect: false },
+    { route: "dashboards", selector: "[data-dashboard-session]", reconnect: false },
   ])(
-    "updates held rows on %s without any mounted caller refetching a list",
-    async (route, selector) => {
+    "updates held rows on $route without any mounted caller refetching a list (reconnect=$reconnect)",
+    async ({ route, selector, reconnect }) => {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
         const key = "agent:main:row-events";
         const mainKey = "agent:main:main";
@@ -88,30 +93,63 @@ suite.define(() => {
         }
         const sidebarShown = route !== "dashboards";
         const sidebarRow = page.locator(`openclaw-app-sidebar [data-session-key="${key}"]`).first();
-        const childLists: ReturnType<typeof childSessionListQuery>[] = [];
         if (sidebarShown) {
           await expect.poll(() => sidebarRow.textContent()).toContain("Initial roster title");
+        }
+        const childQueries = [
+          ...(sidebarShown ? [childSessionListQuery(mainKey, CHILD_SESSION_ROSTER_PAGE_SIZE)] : []),
+          ...(route === "chat" ? [childSessionListQuery(key, CHILD_SESSION_ROSTER_PAGE_SIZE)] : []),
+        ];
+        const admittedChildren = () =>
+          evaluateControlUiContext(
+            page,
+            (app, queries) =>
+              queries.map((query) => {
+                const snapshot = app.sessions.listSnapshot(query);
+                return (
+                  snapshot.readSucceeded === true &&
+                  !snapshot.loading &&
+                  snapshot.error === null &&
+                  snapshot.result !== null
+                );
+              }),
+            childQueries,
+          );
+        await expect
+          .poll(admittedChildren, { timeout: controlUiE2eWaitTimeoutMs })
+          .toEqual(childQueries.map(() => true));
+        if (reconnect) {
+          const priorConnections = (await gateway.getRequests("connect")).length;
+          const priorChildReads = await Promise.all(
+            [mainKey, key].map(
+              async (spawnedBy) =>
+                (await gateway.getRequests("sessions.list", { spawnedBy })).length,
+            ),
+          );
+          await gateway.deferNext("sessions.list", { spawnedBy: mainKey });
+          await gateway.deferNext("sessions.list", { spawnedBy: key });
+          await gateway.closeLatest(1012, "Reconnect fixture");
+          await gateway.waitForRequest("connect", { after: priorConnections });
+          await waitForControlUiInitialRoster(page);
+          // Request history survives reconnect; it cannot prove the new windows are admitted.
           await gateway.waitForRequest("sessions.list", { match: { spawnedBy: mainKey } });
-          childLists.push(childSessionListQuery(mainKey, CHILD_SESSION_ROSTER_PAGE_SIZE));
-        }
-        if (route === "chat") {
           await gateway.waitForRequest("sessions.list", { match: { spawnedBy: key } });
-          childLists.push(childSessionListQuery(key, CHILD_SESSION_ROSTER_PAGE_SIZE));
-        }
-        if (childLists.length > 0) {
+          await Promise.all(
+            [mainKey, key].map((spawnedBy, index) =>
+              gateway.waitForRequest("sessions.list", {
+                match: { spawnedBy },
+                after: priorChildReads[index],
+              }),
+            ),
+          );
+          expect(await admittedChildren()).toEqual([false, false]);
+          await gateway.resolveDeferred("sessions.list", undefined, {
+            match: { spawnedBy: mainKey },
+          });
+          await gateway.resolveDeferred("sessions.list", undefined, { match: { spawnedBy: key } });
           await expect
-            .poll(() =>
-              evaluateControlUiContext(
-                page,
-                ({ sessions }, scopes) =>
-                  scopes.every((scope) => {
-                    const { result, loading, error, readSucceeded } = sessions.listSnapshot(scope);
-                    return result !== null && !loading && error === null && readSucceeded === true;
-                  }),
-                childLists,
-              ),
-            )
-            .toBe(true);
+            .poll(admittedChildren, { timeout: controlUiE2eWaitTimeoutMs })
+            .toEqual([true, true]);
         }
         await page.clock.install();
         await pauseVirtualClock(page);
