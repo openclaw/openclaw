@@ -16,10 +16,17 @@ const labelerPath = path.join(repoRoot, ".github/labeler.yml");
 
 const extensionDirectories = [
   ...new Set(
-    execFileSync("git", ["ls-files", "--", "extensions"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    })
+    execFileSync(
+      "git",
+      [
+        "ls-files",
+        "--",
+        "extensions",
+        ":(exclude,glob)extensions/**/i18n/.i18n/*.meta.json",
+        ":(exclude,glob)extensions/**/i18n/.i18n/*.tm.jsonl",
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    )
       .split("\n")
       .flatMap((file) => file.match(/^extensions\/([^/]+)\//)?.[1] ?? []),
   ),

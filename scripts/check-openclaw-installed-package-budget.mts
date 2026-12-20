@@ -155,7 +155,7 @@ async function main(): Promise<number> {
     const prefix =
       process.env.GITHUB_ACTIONS === "true" ? "::error title=Installed package tree budget::" : "";
     console.error(
-      `${prefix}Installed package tree has ${format(measurement[dimension])}${unit}, over the ${format(INSTALLED_PACKAGE_BUDGET[dimension])} budget (shipped updaters refuse trees over ${format(SHIPPED_DRIVER_CAP[dimension])}). Trim dependencies or dist output before release; see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget.`,
+      `${prefix}Installed package tree has ${format(measurement[dimension])}${unit}, over the ${format(INSTALLED_PACKAGE_BUDGET[dimension])} budget (shipped updaters refuse trees over ${format(SHIPPED_DRIVER_CAP[dimension])}). Trim dependencies or dist output before release; see contributing/ci/release-validation/package-acceptance.md#installed-package-tree-budget.`,
     );
   }
   return exceeded.length ? 1 : 0;

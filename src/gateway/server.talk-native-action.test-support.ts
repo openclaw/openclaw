@@ -9,12 +9,13 @@ import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { createOpenClawCodingTools } from "../agents/agent-tools.js";
 import { createHostWorkspaceWriteTool } from "../agents/agent-tools.read.js";
 import { createExecTool } from "../agents/bash-tools.js";
-import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { createAgentHarnessHostCapabilities } from "../agents/harness/host-capability.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
+import { toolGrantNames } from "../shared/tool-grant.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { loadDeviceIdentity } from "./device-authz.test-helpers.js";
 import {
@@ -204,14 +205,14 @@ export async function runTalkCallerReplay({
     );
     try {
       const tools = host.capabilities.bindToolSurface(
-        applyEmbeddedAttemptToolsAllow(
+        applyEmbeddedToolGrant(
           createOpenClawCodingTools({
             ...execution,
             sessionPermissionPolicy: {
               root: params.workspaceDir,
               mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only",
             },
-            runtimeToolAllowlist: params.toolsAllow,
+            runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
             senderIsOwner: params.senderIsOwner,
             exec: {
               ...params.execOverrides,

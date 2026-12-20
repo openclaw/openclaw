@@ -460,6 +460,14 @@ final dispatch boundary may make this assertion. Never use the marker after a
 finalization/send call begins or returns an ambiguous result; false marking can
 duplicate messages.
 
+For a channel that needs a connected listener, pass
+`{ cause: error, retryable: "when_connected" }` when the listener is unavailable
+before dispatch. Recovery restores the reserved attempt when all failures
+in the batch report this condition and there is no send evidence. Messages with
+permanent completion retention, such as gateway lifecycle notices, still count
+offline attempts toward their retry limit. Ordinary network failures still use
+retries.
+
 For a permanent local preflight rejection, such as an unresolved account owner,
 pass `{ cause: error, retryable: false }`. The delivery failed without dispatch;
 it is not an ambiguous send and should not be retried until the configuration
@@ -494,20 +502,20 @@ at the boundary they require rather than leaving them only in a legacy dispatche
 
 ## Durable sends
 
-Runtime send helpers also live on `channel-outbound`:
+Use `sendDurableMessageBatch` or `withDurableMessageSendContext` from
+`channel-outbound`. Omit `mirror`. Both helpers ignore it and share one
+warning per plugin per process. Confirmed sends automatically record
+delivered content in the [destination conversation](/plugins/sdk-migration#durable-send-destination-history).
 
-- `sendDurableMessageBatch(...)`
-- `withDurableMessageSendContext(...)`
-- `deliverInboundReplyWithMessageSendContext(...)`
-- draft streaming/progress helpers such as `resolveChannelDraftStreamingChunking(...)`
+Other exports include `deliverInboundReplyWithMessageSendContext` and draft
+streaming helpers like `resolveChannelDraftStreamingChunking`.
 
-`sendDurableMessageBatch(...)` and `withDurableMessageSendContext(...)` default
-to `durability: "required"`: failure to persist the send intent stops delivery
-before the platform call. With `durability: "best_effort"`, a queue-write
-failure can fall through to a logged, live-only send without crash recovery.
-Once the queue owns a delivery with completion retention, it must record the
-start of the send before calling the platform. If this write fails, the
-delivery stays pending so recovery can retry without a false success receipt.
+Both durable helpers default to `durability: "required"`. A failed intent
+write stops delivery before the platform call. With
+`durability: "best_effort"`, a failed queue write can allow a logged live
+send without crash recovery. Queued deliveries with completion retention
+must record the send start before calling the platform. If that write fails,
+delivery stays pending for recovery.
 These durable helpers do not accept `durability: "disabled"`.
 
 Pass `signal` to cancel a durable send. Both helpers still accept the deprecated

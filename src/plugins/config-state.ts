@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import {
@@ -15,7 +15,7 @@ import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.
 import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
-import { defaultSlotIdForKey } from "./slots.js";
+import { defaultSlotIdForKey, providesWorkspaceMemoryFeatures } from "./slots.js";
 
 export type PluginActivationState = PluginActivationStateLike;
 
@@ -54,6 +54,15 @@ export const createNormalizedPluginsConfig = (
 export const normalizePluginsConfig = (
   input?: OpenClawConfig["plugins"],
 ): NormalizedPluginsConfig => resolvePluginsConfigSnapshot(input).value;
+
+export function resolvePluginConfigObject(
+  config: OpenClawConfig | undefined,
+  pluginId: string,
+): Record<string, unknown> | undefined {
+  const plugins = normalizePluginsConfig(config?.plugins);
+  const pluginConfig = plugins.entries[pluginId]?.config;
+  return asOptionalRecord(pluginConfig);
+}
 
 type PluginsConfigSnapshot = {
   value: NormalizedPluginsConfig;
@@ -407,10 +416,14 @@ export const resolveEffectiveEnableState = (
   toEnableStateResult(resolveEffectivePluginActivationState(params));
 
 export function resolveMemorySlotDecision(params: {
+  origin?: string;
   id: string;
   kind?: string | string[];
   slot: string | null | undefined;
   selectedId: string | null;
-}): { enabled: boolean; reason?: string; selected?: boolean } {
+}): { enabled: boolean; reason?: string; selected?: boolean; workspaceFeatures?: boolean } {
+  if (params.origin && providesWorkspaceMemoryFeatures(params.origin, params.id, params.slot)) {
+    return { enabled: true, workspaceFeatures: true };
+  }
   return resolveMemorySlotDecisionShared(params);
 }

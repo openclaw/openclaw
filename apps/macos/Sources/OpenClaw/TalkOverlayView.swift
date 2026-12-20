@@ -45,6 +45,12 @@ struct TalkOverlayView: View {
                     .animation(.easeOut(duration: 0.12), value: self.hoveringWindow)
                 }
                 .onHover { self.hoveringWindow = $0 }
+
+            if let message = self.controller.model.failureMessage, !isPaused {
+                TalkFailureCaption(message: message)
+                    .padding(.top, TalkOverlayController.orbPadding + TalkOverlayController.orbSize + 8)
+                    .padding(.trailing, TalkOverlayController.orbPadding)
+            }
         }
         .frame(
             width: TalkOverlayController.overlaySize,
@@ -56,6 +62,22 @@ struct TalkOverlayView: View {
 
     private var seamColor: Color {
         ColorHexSupport.color(fromHex: self.controller.state()?.effectiveAccentHex) ?? Self.defaultSeamColor
+    }
+}
+
+private struct TalkFailureCaption: View {
+    let message: String
+
+    var body: some View {
+        Text(verbatim: self.message)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.white)
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: 220, alignment: .trailing)
     }
 }
 

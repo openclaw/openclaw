@@ -1592,6 +1592,78 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     }
   });
 
+  it.each([
+    { mixed: false, capable: false },
+    { mixed: true, capable: false },
+    { mixed: false, capable: true },
+    { mixed: true, capable: true },
+  ])(
+    "routes native recording steering by actual backend support (image: $mixed, capable: $capable)",
+    async ({ mixed, capable }) => {
+      const { send, respond } = await createSqliteChatRequest("openclaw-audio-cli-steer-");
+      mockState.config.gateway = { controlUi: { experimental: { audioRecordings: true } } };
+      mockState.finalText = "accepted";
+      mockState.modelCatalog = [
+        {
+          provider: TEST_TOOL_AUTHORITY_ROUTE.provider,
+          id: TEST_TOOL_AUTHORITY_ROUTE.model,
+          name: "Audio",
+          api: "openai-responses",
+          input: ["text", "image", "audio"],
+        },
+      ];
+      const clip = {
+        type: "native-audio",
+        mimeType: "audio/wav",
+        fileName: "clip.wav",
+        content: "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA",
+      };
+      setSavedMediaResults(["/tmp/clip.wav", "audio/wav", "clip.wav"]);
+      const queueMessage = vi.fn(
+        async (_text: string, _options?: ReplyBackendQueueMessageOptions) => {},
+      );
+      const operation = beginActiveReplyOperation({
+        bindToolAuthority: true,
+        originatingLeafEntryId: null,
+        backend: {
+          ...createChatDirectiveReplyBackend({
+            runId: capable ? "native-active" : "cli-fallback",
+            supportsQueueMessageImages: true,
+            queueMessage,
+          }),
+          kind: capable ? "embedded" : "cli",
+          supportsQueueMessageAudio: capable,
+        },
+      });
+      try {
+        await send({
+          idempotencyKey: "audio-cli-steer",
+          message: "What is making this sound?",
+          requestParams: {
+            queueMode: "steer",
+            attachments: mixed ? [clip, createImageAttachment()] : [clip],
+          },
+        });
+        if (capable) {
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(queueMessage.mock.calls[0]?.[1]?.media).toContainEqual(
+            expect.objectContaining({ nativeAudio: true, contentType: "audio/wav" }),
+          );
+          expect(mockState.lastDispatchCtx).toBeUndefined();
+          return;
+        }
+        expect(queueMessage).not.toHaveBeenCalled();
+        expect(lastRespondCall(respond)?.[0]).toBe(true);
+        expect(mockState.lastMessageInjectionDisposition).toBe("rejected");
+        expect(mockState.lastDispatchCtx?.media).toContainEqual(
+          expect.objectContaining({ nativeAudio: true, contentType: "audio/wav" }),
+        );
+      } finally {
+        operation.complete();
+      }
+    },
+  );
+
   it("records accepted steering once across transcript, hooks, audit, and finalization", async () => {
     const { context, send } = await createSqliteChatRequest("openclaw-chat-send-steer-accounting-");
     mockState.hasMessageReceivedHooks = true;
@@ -3455,6 +3527,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
 
   it.each([
     ["error payload before launch", false, "error", undefined],
+    ["recorded interruption with partial output", true, "partial", "aborted"],
     ["recorded failure with source reply", true, "source", "failed"],
     ["recorded success with a recoverable warning", true, "warning", "completed"],
     ["recorded success with only a tool warning", true, "warning-only", "completed"],
@@ -3465,6 +3538,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const fixtureDir = await createSqliteTranscriptFixture("openclaw-chat-send-agent-terminal-");
       const runId = `idem-agent-terminal-${name.replaceAll(" ", "-")}`;
       const failed = outcome === "failed" || presentation === "error";
+      const aborted = outcome === "aborted";
       const sourceReply = presentation === "source" || presentation === "source-warning";
       const replyText = presentation === "warning-only" ? "⚠️ Exec failed" : "Partial agent reply";
       const errorMessage =
@@ -3527,17 +3601,17 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const request = { idempotencyKey: runId, message: "please keep working" };
       await send({ ...request, waitFor: "none" });
       await waitForAssertion(() => {
-        expect(["ok", "error"]).toContain(
-          asOptionalRecord(context.dedupe.get(`chat:${runId}`)?.payload)?.status,
-        );
+        expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+          runId,
+          status: aborted ? "timeout" : failed ? "error" : "ok",
+          ...(failed ? { summary: errorMessage } : {}),
+        });
       });
       const dedupe = context.dedupe.get(`chat:${runId}`);
       expect(dedupe?.ok).toBe(!failed);
-      expect(dedupe?.payload).toMatchObject({
-        runId,
-        status: failed ? "error" : "ok",
-        ...(failed ? { summary: errorMessage } : {}),
-      });
+      if (aborted) {
+        expect(dedupe?.payload).toMatchObject({ stopReason: "aborted" });
+      }
       const waitRespond = vi.fn<RespondFn>();
       await agentWaitHandler({
         params: { runId, timeoutMs: 0 },
@@ -3549,7 +3623,11 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       });
       expect(waitRespond).toHaveBeenCalledWith(
         true,
-        expect.objectContaining({ runId, status: failed ? "error" : "ok" }),
+        expect.objectContaining({
+          runId,
+          status: failed || aborted ? "error" : "ok",
+          ...(aborted ? { stopReason: "aborted" } : {}),
+        }),
       );
       const broadcasts = context.broadcast.mock.calls
         .filter(([event]) => event === "chat")

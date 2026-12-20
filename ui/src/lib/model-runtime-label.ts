@@ -7,6 +7,7 @@ import { registerModelControlsEnglish } from "../i18n/locales/en-model-controls.
 registerModelControlsEnglish();
 
 const AGENT_RUNTIME_LABELS = new Map([
+  ["acp-vibe", "Vibe"],
   ["agentsapi", "Agents API"],
   ["claude-cli", "Claude CLI"],
   ["codex", "Codex"],

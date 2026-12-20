@@ -18,6 +18,10 @@ import type {
   VideoGenerationMode,
   VideoGenerationProviderCapabilities,
 } from "../../video-generation/types.js";
+import {
+  createAuthProfileStoreFixture,
+  createOAuthRefreshCredential,
+} from "../auth-profiles/credential-fixtures.test-support.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
@@ -42,7 +46,7 @@ function normalizeHostPath(value: string): string {
 const workspaceDir = path.join("/tmp", "openclaw-media-workspace");
 function resolveReference(
   input: string,
-  options: Partial<Parameters<typeof resolveMediaToolReferenceAccess>[0]> = {},
+  options: Partial<Parameters<typeof resolveMediaToolReferenceAccess>[0]>,
 ) {
   return resolveMediaToolReferenceAccess({ input, isDataUrl: false, workspaceDir, ...options });
 }
@@ -342,6 +346,30 @@ it("awaits provider readiness and reports an unavailable async provider accurate
   expect(result.content[0]?.text).toContain("configured: no");
   expect(isConfigured).not.toHaveBeenCalled();
 });
+
+it.each(["image_generation", "music_generation", "video_generation"] as const)(
+  "explains a plan-only sign-in for %s until a compatible credential is available",
+  async (kind) => {
+    const list = (configured: boolean, provider = "google") =>
+      createMediaGenerateProviderListActionResult({
+        kind,
+        emptyText: "none",
+        providers: [{ id: "google", capabilities: {}, isConfiguredAsync: async () => configured }],
+        authStore: createAuthProfileStoreFixture({
+          "private:plan": createOAuthRefreshCredential({ provider }),
+        }),
+        listModes: () => ["generate"],
+        summarizeCapabilities: () => "",
+      });
+    const unavailable = await list(false);
+    expect(unavailable.content[0]?.text).toMatch(/Google AI Ultra.*Gemini API key/);
+    expect(unavailable.content[0]?.text).not.toContain("private:plan");
+    const unrelated = await list(false, "other");
+    expect(unrelated.content[0]?.text).not.toContain("Google AI Ultra");
+    const ready = await list(true);
+    expect(ready.content[0]?.text).not.toContain("Google AI Ultra");
+  },
+);
 
 describe("action=list with a provider live catalog", () => {
   const liveCatalog = vi.fn();

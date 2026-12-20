@@ -342,7 +342,7 @@ export function planRemember(
   return planned;
 }
 
-function title(text: string): string {
+export function claimTitle(text: string): string {
   const clean = text.trim().replace(/\s+/gu, " ");
   if (clean.length <= 200) {
     return clean;
@@ -359,7 +359,7 @@ export function claimPayload(
   attribution: string,
 ): ClaimPayload {
   return {
-    title: title(item.text),
+    title: claimTitle(item.text),
     body: item.text,
     claim_kind: item.kind,
     assertion_origin: item.origin ?? "source",

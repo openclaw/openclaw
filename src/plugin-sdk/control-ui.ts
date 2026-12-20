@@ -229,7 +229,7 @@ export type ControlUiComposerHandle = {
 export type ControlUiAction = {
   id: string;
   label: string;
-  placement: "composer" | "header" | "session";
+  placement: "composer" | "header" | "session" | "memory";
   icon?: string;
   resolve?: (
     context: BoardGetParams & {

@@ -96,8 +96,6 @@ const {
   runOpenClawAgentWriteTransaction,
 } = await import("../../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-const { readSqliteDatabaseCleanClose } =
-  await import("../../src/infra/sqlite-database-admission.js");
 const { writeSessionEntry } =
   await import("../../src/config/sessions/session-accessor.sqlite-entry-store.js");
 assert(!values.source || sourceLoaded, "Requested baseline owner was not loaded");
@@ -192,7 +190,6 @@ process.stdout.write('durable-command-output\\n');
   assert.equal(database.db.prepare("SELECT count(*) AS n FROM session_nodes").get()?.n, 1);
   await closeOpenClawAgentDatabasesAsync();
   const sealMs = performance.now() - start;
-  assert.equal(readSqliteDatabaseCleanClose(database.path), true);
   const used = process.cpuUsage(cpu);
   const after = process.memoryUsage();
   let allocatedBytes: number | undefined;
@@ -205,8 +202,8 @@ process.stdout.write('durable-command-output\\n');
     .split("\n")
     .filter((line) => line.includes("agent database clean-close receipt:"));
   assert(
-    receipts.some((line) => line.includes("receipt: written")),
-    "Missing written receipt",
+    receipts.some((line) => line.includes("receipt: clean")),
+    "Missing clean receipt",
   );
   console.log(
     JSON.stringify({

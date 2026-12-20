@@ -14,6 +14,7 @@ import {
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -25,15 +26,6 @@ import {
   updateInstallationMismatch,
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
-
-export class ServingReleaseError extends Error {
-  constructor(
-    readonly reason: "installation-mismatch" | "release-selection-mismatch",
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 export type ServingRelease = {
   root: string;
@@ -104,10 +96,10 @@ export async function captureServingRelease(params: {
     params.env,
   );
   if (mismatch) {
-    throw new ServingReleaseError("installation-mismatch", mismatch);
+    throw new UpdatePreMutationError("installation-mismatch", mismatch);
   }
   if (trial && trialRoot !== capture.release.path) {
-    throw new ServingReleaseError(
+    throw new UpdatePreMutationError(
       "release-selection-mismatch",
       "The selected release disagrees with the trial. Repair the release selection before updating.",
     );

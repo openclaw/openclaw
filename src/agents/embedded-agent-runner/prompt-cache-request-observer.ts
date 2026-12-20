@@ -65,7 +65,10 @@ export function createPromptCacheRequestObserver(
   params: Omit<
     Parameters<typeof beginPromptCacheObservation>[0],
     "provider" | "modelId" | "modelApi" | "systemPrompt" | "tools" | "messages"
-  > & { getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined },
+  > & {
+    getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined;
+    prepareHistoryPressure?: boolean;
+  },
   onObservation: (
     observation: PromptCacheRequestObservation,
     snapshot: PromptCacheSnapshot,
@@ -88,7 +91,7 @@ export function createPromptCacheRequestObserver(
         summary && last?.role === "user" && last.cacheCheckpoint === false
           ? context.messages.slice(0, -1)
           : context.messages;
-      await preparePromptCacheHistory(history, signal);
+      await preparePromptCacheHistory(history, signal, params.prepareHistoryPressure);
       if (request) {
         completePromptCacheObservation(params);
       }

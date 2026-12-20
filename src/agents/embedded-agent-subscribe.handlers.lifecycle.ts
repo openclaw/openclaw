@@ -59,6 +59,7 @@ function emitCompactionAgentEvent(
         reason?: string;
         qualityDegraded?: true;
         summaryRefused?: true;
+        historyDropped?: true;
       },
 ): void {
   const event = { stream: "compaction" as const, data };
@@ -108,7 +109,10 @@ export function handleCompactionStart(
 ) {
   const rawReason = evt.reason;
   const reason =
-    rawReason === "manual" || rawReason === "threshold" || rawReason === "overflow"
+    rawReason === "manual" ||
+    rawReason === "threshold" ||
+    rawReason === "overflow" ||
+    rawReason === "history_guard"
       ? rawReason
       : "threshold";
   const kind = reason === "manual" ? "manual compaction" : "auto-compaction";
@@ -224,6 +228,7 @@ export function handleCompactionEnd(
     outcome: outcome.status,
     ...(completed && outcome.qualityDegraded ? { qualityDegraded: true } : {}),
     ...(completed && outcome.summaryRefused ? { summaryRefused: true } : {}),
+    ...(completed && outcome.historyDropped ? { historyDropped: true } : {}),
     ...(outcomeReason ? { reason: outcomeReason } : {}),
   });
 

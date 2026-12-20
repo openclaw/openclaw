@@ -1,4 +1,5 @@
 import type { Selectable, Updateable } from "kysely";
+import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
 import type { WorkerWorkspaceManifestEntry } from "./workspace-manifest.js";
@@ -36,6 +37,11 @@ export type LocalWorkspaceManifestAction =
     }
   | { kind: "archive"; canonicalRoot: string; archiveRoot: string; snapshotCommit: string }
   | { kind: "materialize" }
+  | {
+      kind: "expire";
+      worktree: Pick<ManagedWorktreeRecord, "path" | "repoRoot" | "snapshotRef" | "removedAt">;
+      checkReceipt: boolean;
+    }
   | { kind: "convert" }
   | { kind: "repair"; canonicalRoot: string }
   | {
@@ -134,6 +140,7 @@ export type LocalWorkspaceManifestValue =
   | LocalWorkspaceManifestScan
   | { kind: "rescan"; entryCount?: number }
   | { kind: "materialize"; rawManifest: string; manifestRef: string }
+  | { kind: "expire"; accepted?: LocalWorkspacePreparedUpdate }
   | {
       kind: "archive";
       overlay?: {

@@ -40,6 +40,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import {
   createChannelTestPluginBase,
@@ -61,6 +62,7 @@ import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js"
 import { mutateSubagentRuns } from "../subagents/registry/subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "../subagents/registry/subagent-registry-run-pause.js";
 import { resetSubagentRegistryForTests } from "../subagents/registry/subagent-registry.test-helpers.js";
+import { createPluginOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -496,7 +498,7 @@ it.for([
               bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
               cwd: params.cwd,
               toolExecutionAllow: params.toolExecutionAllow,
-              toolsAllow: params.toolsAllow,
+              ...projectToolGrant(params.toolsAllow),
               runtimePluginToolGrant: params.runtimePluginToolGrant,
               trigger: params.trigger,
             },
@@ -507,7 +509,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEventToolRunContext(params),
+              ...buildEventToolRunContext(params).surface,
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,
@@ -515,13 +517,7 @@ it.for([
               workspaceDir: state.workspaceDir,
               cwd: state.workspaceDir,
               memoryAudience: audience.audience,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: false,
-                includePluginTools: true,
-              },
+              toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
             });
             const probe = tools.find((tool) => tool.name === "owner_probe");
             if (!isOwner) {

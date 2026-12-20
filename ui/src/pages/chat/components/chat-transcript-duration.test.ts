@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
+import { nativeMessage, openAIModel } from "../chat-thread-fixtures.test-support.ts";
 import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
@@ -147,8 +147,9 @@ it("keeps consecutive plain replies tied to their own timing facts", async () =>
   ];
   const props = propsFor("second", messages);
   props.selectedSession = session("second", 20_000);
-  const { container, rerender } = mount(props);
-  await flushDeferredRowPrune();
+  const { container, transcript, rerender } = mount(props);
+  // Initial placement starts at the last row and can yield before mounting earlier replies.
+  await expect.poll(() => transcript.isPositionSettled).toBe(true);
   const durations = () =>
     [...container.querySelectorAll(".msg-meta__duration")].map((node) => node.textContent);
   expect(durations()).toEqual(["Worked for 8s", "Worked for 5s"]);
@@ -264,17 +265,13 @@ it.each([false, true])(
 it("keeps progress after accepted steers and before queued input", async () => {
   vi.spyOn(Date, "now").mockReturnValue(31_000);
   const runId = "active-run";
-  const sequencedPrompt = (id: string, seq: number, target?: string) => ({
-    role: "user",
-    content: id,
-    timestamp: seq * 1_000,
-    __openclaw: {
+  const sequencedPrompt = (id: string, seq: number, target?: string) =>
+    nativeMessage("user", id, seq * 1_000, {
       id,
       seq,
       idempotencyKey: `${id}:user`,
       ...(target ? { steerTargetRunId: target } : {}),
-    },
-  });
+    });
   const props = propsFor(runId, [
     sequencedPrompt(runId, 1),
     sequencedPrompt("earlier-steer", 2, runId),
@@ -295,12 +292,7 @@ it("keeps progress after accepted steers and before queued input", async () => {
       runId: "future-run",
       state: "queued",
       acceptedAt: 6_000,
-      message: {
-        role: "user",
-        content: "Next queued task",
-        timestamp: 6_000,
-        __openclaw: { id: "pending:future-input" },
-      },
+      message: nativeMessage("user", "Next queued task", 6_000, { id: "pending:future-input" }),
     },
   ];
   const { container, transcript } = mount(props, false);

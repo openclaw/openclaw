@@ -30,7 +30,8 @@ export function activeModelAuthState(
   groups: [string, { lead: ChatModelPickerOption[]; more: ChatModelPickerOption[] }][],
   search: { providerOpen: (provider: string) => boolean; filtering: () => boolean } | null,
 ) {
-  const group = groups.find(([provider]) => search?.providerOpen(provider));
+  const open = groups.filter(([provider]) => search?.providerOpen(provider));
+  const group = open.length === 1 ? open[0] : undefined;
   const state =
     group && group[0] !== FAVORITES_GROUP && !search?.filtering()
       ? modelAuthState([...group[1].lead, ...group[1].more])

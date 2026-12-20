@@ -9,16 +9,26 @@ export function collectTerminalAssistantText(result: EmbeddedRunAttemptResult): 
 }
 
 export function buildCodexAppServerPromptTimeoutOutcome(
-  timeout: AgentHarnessAttemptTimeout | undefined,
+  timeout: (AgentHarnessAttemptTimeout & { pendingStage?: string }) | undefined,
 ): EmbeddedRunAttemptResult["promptTimeoutOutcome"] {
   if (!timeout) {
     return undefined;
   }
+  const stage =
+    timeout.pendingStage === "transcript/checkpoint"
+      ? "saving conversation progress"
+      : timeout.pendingStage === "transcript/mirror"
+        ? "saving the response"
+        : timeout.pendingStage === "notification_queue"
+          ? "waiting for turn notifications"
+          : "not reported";
+  const details = `\n\nError details: ${timeout.kind === "execution" ? "Execution" : "Result processing"} time limit reached; elapsed: ${timeout.elapsedMs / 1000}s; limit: ${timeout.timeoutMs / 1000}s; pending stage: ${stage}.`;
   return {
     message:
-      timeout.kind === "execution"
+      (timeout.kind === "execution"
         ? "Codex reached the configured execution time limit. Some work may already have been performed; verify the current state before continuing."
-        : "Codex finished its turn, but OpenClaw could not finish processing the result. Some work may already have been performed; verify the current state before continuing.",
+        : "Codex finished its turn, but OpenClaw could not finish processing the result. Some work may already have been performed; verify the current state before continuing.") +
+      details,
     replayInvalid: true,
     livenessState: "abandoned",
   };

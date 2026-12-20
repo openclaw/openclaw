@@ -22,6 +22,7 @@ import {
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import * as mcpApi from "./code-mode-mcp-api.js";
 import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
@@ -97,6 +98,20 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
+  it("warns for discarded MCP calls but not namespace discovery", async () => {
+    const target = invoiceTool("save");
+    target.resultContentSource = "network";
+    const h = harness([target]);
+    const discovery = resultDetails(await h.run(`await MCP.accounting.$api();`));
+    expect(discovery.status).toBe("completed");
+    expect(discovery.warnings).toBeUndefined();
+    const text = resultText(await h.run(`await MCP.accounting.save({});`));
+    expect(target.execute).toHaveBeenCalledOnce();
+    expect(text).toMatch(
+      /<<<END_EXTERNAL_UNTRUSTED_CONTENT.*>>>\s+.*Check for effects before retrying/u,
+    );
+  });
+
   it("renders bundled MCP declarations once across execs until the catalog changes", async () => {
     using renderFiles = vi.spyOn(mcpApi, "createMcpApiVirtualFiles");
     const exec = async (index: number, prompts: boolean) => {
@@ -663,6 +678,25 @@ MCP.fixture.nullableKeyword({ ...nullableFields, oversized: null });
 MCP.fixture.nested({ values: [{ topic: 42 }] });`;
     expect(typeCheckSources({ [fileName]: source })).toEqual([]);
   });
+});
+
+it("keeps MCP server identifiers when a colliding server becomes unavailable", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    invoiceTool("list"),
+    invoiceTool("details"),
+  ]);
+  const [gateway, local] = catalogRef.current!.entries;
+  const node = {
+    ...local!,
+    mcp: { ...local!.mcp!, node: { id: "desk", displayName: "Desk" } },
+  };
+  const entries = [gateway!, node];
+  const render = () => buildCodeModeCatalogPrompt(ctx, entries);
+  expect(render()).toContain("visible servers: accounting, deskAccounting (node: Desk)");
+  markAgentToolExecutionUnavailable(gateway!.tool);
+  expect(render()).toContain("visible servers: deskAccounting (node: Desk)");
+  markAgentToolExecutionUnavailable(node.tool);
+  expect(render()).not.toContain("MCP");
 });
 
 function invoiceTool(toolName: string) {

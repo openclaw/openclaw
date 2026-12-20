@@ -1,6 +1,7 @@
 import { channel } from "node:diagnostics_channel";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   readSqliteDatabaseScopedWriteToken,
   readSqliteDatabaseWriteTokenForPath,
@@ -220,8 +221,7 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
       { assertCurrent, assertReadable: assertCurrent },
     );
     expect((await actor.read(authority)).entry?.sessionId).toBe("covered-a");
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     let held: Promise<void> | undefined;
     let append: ReturnType<typeof actor.appendTranscriptEvent> | undefined;
     const resume = createSessionTranscriptFactsBackfill({
@@ -234,11 +234,8 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
       diagnostic.subscribe(observe);
       expect((await resume.runBatch()).complete).toBe(false);
       expect(reservations).toEqual([]);
-      held = runOpenClawAgentWorkerWrite(f.scope, async () => {
-        entered.resolve();
-        await release.promise;
-      });
-      await withinTest(entered.promise, signal);
+      held = runOpenClawAgentWorkerWrite(f.scope, enteredGate.wait);
+      await withinTest(enteredGate.entered, signal);
       append = actor.appendTranscriptEvent(
         {
           commandId: "foreground-append",
@@ -262,13 +259,13 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
         result = await withinTest(resume.runBatch(), signal);
       } while (!result.complete);
       expect(reservations).toEqual([]);
-      release.resolve();
+      enteredGate.release();
       await held;
       const appended = await append;
       expect(appended, JSON.stringify(appended)).toMatchObject({ kind: "committed" });
     } finally {
       diagnostic.unsubscribe(observe);
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled([held, append]);
       await resume.close();
       await actor.release();

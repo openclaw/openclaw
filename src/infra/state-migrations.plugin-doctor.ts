@@ -309,7 +309,10 @@ export async function collectPluginDoctorStateMigrationPlans(
 }
 
 export async function runPluginDoctorStateMigrationPlans(params: {
-  detected: Pick<LegacyStateDetection, "stateDir" | "oauthDir" | "doctorOnlyStateMigrations">;
+  detected: Pick<
+    LegacyStateDetection,
+    "stateDir" | "oauthDir" | "doctorOnlyStateMigrations" | "invocationPurpose"
+  >;
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   plannedActions?: readonly PlannedPluginDoctorAction[];
@@ -320,6 +323,7 @@ export async function runPluginDoctorStateMigrationPlans(params: {
     env: params.env,
     stateDir: params.detected.stateDir,
     oauthDir: params.detected.oauthDir,
+    invocationPurpose: params.detected.invocationPurpose,
   };
   const warnings: string[] = [];
   const collected = await collectPluginDoctorStateMigrationPlans(input, {

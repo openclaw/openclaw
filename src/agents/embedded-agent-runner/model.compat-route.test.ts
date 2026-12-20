@@ -23,6 +23,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
 import { createDiscoveredAgentModelNormalizer } from "../model-discovery-normalize.js";
+import { resolveAttemptProviderInput } from "../model-input.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { mergeProviderModels } from "../models-config.merge.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
@@ -128,6 +129,165 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("uses the selected endpoint input over stale configured audio in either direction", async () => {
+    const fixture = createCatalogFixture();
+    for (const audio of [true, false]) {
+      const config = providerConfig(catalogRoute, [
+        { ...configuredModel, input: audio ? ["text"] : ["text", "audio"] },
+      ]);
+      const options = createResolutionOptions(config, fixture);
+      const resolved = await resolveModelAsync(provider, configuredModel.id, agentDir, config, {
+        ...options,
+        authProfileMode: "api_key",
+        runtimeHooks: {
+          ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+          shouldPreferProviderRuntimeResolvedModel: () => true,
+          prepareProviderDynamicModel: async () => ({
+            ...fixture.catalogModel,
+            [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+              ...catalogRoute,
+              modalities: audio ? ["text", "audio"] : ["text"],
+            },
+          }),
+        },
+      });
+      assert(resolved.model);
+      expect(resolved.model.input).toEqual(["text"]);
+      expect(resolveAttemptProviderInput(resolved.model, config)).toEqual(
+        audio ? ["text", "audio"] : undefined,
+      );
+      expect(
+        resolveAttemptProviderInput({ ...resolved.model, ...customRoute }, config),
+      ).toBeUndefined();
+    }
+  });
+
+  it("only forwards declared native input on its supported transport", async () => {
+    const config = providerConfig(catalogRoute, [
+      { ...configuredModel, input: ["text", "image", "audio", "video"] },
+    ]);
+    const { model } = await resolveModelAsync(provider, configuredModel.id, agentDir, config, {
+      ...createResolutionOptions(config, createCatalogFixture()),
+      skipProviderRuntimeHooks: true,
+    });
+    assert(model);
+    expect(model.input).toEqual(["text", "image"]);
+    expect(resolveAttemptProviderInput(model, config)).toEqual(["text", "image", "audio"]);
+    expect(resolveAttemptProviderInput({ ...model, ...customRoute }, config)).toBeUndefined();
+    expect(
+      resolveAttemptProviderInput({ ...model, api: "openai-chatgpt-responses" }, config),
+    ).toBeUndefined();
+    expect(resolveAttemptProviderInput({ ...model, api: "openai-completions" }, config)).toEqual([
+      "text",
+      "image",
+      "video",
+    ]);
+  });
+
+  it("keeps catalog tool exclusion through a same-route thinking override", async () => {
+    const fixture = createCatalogFixture(catalogRoute, configuredModel.id, {
+      reasoning: true,
+      compat: { supportsTools: false },
+    });
+    const source = providerConfig(catalogRoute, [
+      { ...configuredModel, reasoning: true, compat: { thinkingLevels: ["off", "high"] } },
+    ]);
+    const { acquireEffectiveToolInventoryRuntimeModelContext } =
+      await import("../tools-effective-inventory.js");
+    await withPluginRuntimeGenerationScope(
+      { metadataSnapshot: fixture.metadataSnapshot },
+      async () => {
+        for (const cfg of configVariants(source, fixture)) {
+          const live = await resolveModelAsync(provider, configuredModel.id, undefined, cfg, {
+            ...createResolutionOptions(cfg, fixture),
+            skipProviderRuntimeHooks: true,
+          });
+          expect(live.model?.compat).toMatchObject({
+            supportsTools: false,
+            thinkingLevels: ["off", "high"],
+          });
+          await using acquired = await acquireEffectiveToolInventoryRuntimeModelContext({
+            cfg,
+            modelProvider: provider,
+            modelId: configuredModel.id,
+          });
+          const preview = acquired.run((context) => context.runtimeModel);
+          expect(preview?.compat).toEqual(live.model?.compat);
+        }
+      },
+    );
+  });
+
+  it("keeps a withdrawn size out of the next plan without losing the admitted fallback", async () => {
+    const providerId = "local-refresh";
+    const id = "renamed-70b";
+    const route = { api: "openai-completions" as const, baseUrl: "http://localhost:8080/v1" };
+    const limits = { contextWindow: 24_000, contextTokens: 16_000, maxTokens: 2_048 };
+    // No inline API or registry hit. Preparation supplies the transport and fresh metadata.
+    const config = providerConfig(
+      { baseUrl: route.baseUrl },
+      [{ ...configuredModel, id, api: undefined, ...limits }],
+      providerId,
+    );
+    const admitted = { provider: providerId, id, name: id, ...route, parameterCount: 500_000_000 };
+    const catalog = { entries: [admitted], routeVariants: [admitted] };
+    const stores = createEmptyAgentDiscoveryStores();
+    const preparedModelRuntime = {
+      ...createEmptyPreparedModelRuntimeFixture({
+        config,
+        agentDir,
+        metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        createStores: () => stores,
+      }),
+      inlineProviderModels: buildInlineProviderModels(config.models?.providers ?? {}),
+      capturedModelCatalog: { admitted: catalog, published: catalog },
+    };
+    const identity = { provider: providerId, modelId: id };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      ...identity,
+      config,
+      runtime: "openclaw",
+      wireModelId: id,
+      selectedModel: admitted,
+    });
+    const current = makeProviderModelFixture({ provider: providerId, id, ...route });
+    let calls = 0;
+    for (const [row, count, size] of [
+      [{ ...current, parameterCount: 70_000_000_000 }, 70_000_000_000, "large"],
+      [current, undefined, undefined],
+      [undefined, admitted.parameterCount, "tiny"],
+      [current, undefined, undefined],
+    ] as const) {
+      const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+        ...stores,
+        preparedModelRuntime,
+        skipAgentDiscovery: true,
+        authProfileMode: "api_key",
+        runtimeHooks: {
+          ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+          prepareProviderDynamicModel: async () => {
+            calls++;
+            return row;
+          },
+        },
+      });
+      assert(resolved.model);
+      expect(resolved.model).toMatchObject(limits);
+      expect(resolved.model.parameterCount).toBe(count);
+      const plan = buildAgentRuntimePlan({
+        ...identity,
+        config,
+        model: resolved.model,
+        preparedModelProfile,
+        harnessRuntime: "openclaw",
+        providerRuntimeHandle: { ...identity, prepared: true },
+      });
+      expect(plan.modelProfile?.resolved.context.modelSizeClass).toBe(size);
+    }
+    expect(calls).toBe(4);
+    expect(preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe("tiny");
+  });
+
   it.each(["same", "port", "api", "missing", "native"] as const)(
     "binds an augmented Ollama total to the attempted compatible route (%s)",
     async (variant) => {

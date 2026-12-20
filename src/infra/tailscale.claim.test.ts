@@ -36,7 +36,7 @@ const retirementFailed = "route termination was not confirmed";
 const daemonLost = "\nlost connection to tailscaled: EOF";
 
 function startExposure(
-  tailscaleMode: "serve" | "funnel" = "serve",
+  tailscaleMode: "serve" | "funnel",
   logTailscale = { info: vi.fn(), warn: vi.fn() },
   signal?: AbortSignal,
 ) {

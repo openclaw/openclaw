@@ -165,11 +165,35 @@ const PACKAGE_BUILD_CONTEXT_PROBE_SCRIPT = `docker_build_run() {
   printf "%s\\n" "$build_context" >"$TMPDIR/build-context-seen"
 }`;
 
-const PASSTHROUGH_TIMEOUT_SCRIPT = `#!/usr/bin/env bash
+const CAPTURE_CALLER_TRAPS = `trap : INT
+trap '' TERM
+trap - HUP
+original_traps="$(trap -p INT TERM HUP)"`;
+
+const RESET_RESOURCE_LIMITS = `unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
+unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT`;
+
+function strictTimeoutScript(logAs?: "timeout" | "gtimeout"): string {
+  const logPrefix = logAs === "gtimeout" ? "gtimeout:" : "";
+  const log = `printf '${logPrefix}%s %s|%s\\n' "$1" "$2" "\${*:3}" >>"$TMPDIR/timeout-seen"
+`;
+  return `#!/bin/bash
+set -euo pipefail
+if [[ "$1" = "--kill-after=1s" ]]; then
+  exit 0
+fi
+${logAs ? log : ""}shift 2
+"$@"
+`;
+}
+
+const TIMEOUT_PROBE = `#!/usr/bin/env bash
 case "$1" in
   --kill-after=1s)
     exit 0
-    ;;
+    ;;`;
+
+const PASSTHROUGH_TIMEOUT_SCRIPT = `${TIMEOUT_PROBE}
   --kill-after=30s)
     shift 2
     ;;
@@ -179,12 +203,14 @@ case "$1" in
 esac
 "$@"`;
 
-const PASSTHROUGH_TIMEOUT_SETUP = `mkdir -p "$TMPDIR/bin"
+function timeoutSetup(script: string): string {
+  return `mkdir -p "$TMPDIR/bin"
 cat >"$TMPDIR/bin/timeout" <<'SH'
-${PASSTHROUGH_TIMEOUT_SCRIPT}
+${script}
 SH
 chmod +x "$TMPDIR/bin/timeout"
 export PATH="$TMPDIR/bin:$PATH"`;
+}
 
 const DOCKER_CIDFILE_PROBE = `local cidfile=""
   local previous="" arg
@@ -897,19 +923,19 @@ function runCleanupDefaultPlatform(env: Record<string, string>, hostArch: string
   );
 }
 
-function expectInvalidDockerEnv(
-  scriptPath: string,
-  envName: string,
-  value: string,
-  env: Record<string, string> = {},
-): string {
-  const result = spawnSync("bash", [scriptPath], {
-    encoding: "utf8",
-    env: { ...process.env, ...env, [envName]: value },
-  });
-  expect(result.status).toBe(2);
-  expect(result.stderr).toContain(`invalid ${envName}: ${value}`);
-  return result.stderr;
+function invalidDockerCases(
+  script: string,
+  env: Record<string, string>,
+  invalid: Record<string, string>,
+  setupError = "",
+) {
+  return Object.entries(invalid).map(([envName, value]) => ({
+    script,
+    env,
+    envName,
+    value,
+    setupError,
+  }));
 }
 
 describe("docker build helper", () => {
@@ -942,10 +968,7 @@ describe("docker build helper", () => {
     const script = repoShell(home)`
 source "$ROOT_DIR/scripts/lib/docker-e2e-logs.sh"
 printf '%s\\n' "$HOME"
-trap : INT
-trap '' TERM
-trap - HUP
-original_traps="$(trap -p INT TERM HUP)"
+${CAPTURE_CALLER_TRAPS}
 run_logged_print_heartbeat isolated-shell 30 printf 'fixture output\\n'
 test "$(trap -p INT TERM HUP)" = "$original_traps"
 exit 0
@@ -1207,20 +1230,14 @@ print_log_tail "$LOG_PATH"
   });
 
   it("rejects malformed Docker E2E resource limits before a suite starts", () => {
-    const runProbe = (value: string) => {
-      const script = [
-        "source scripts/lib/docker-e2e-image.sh",
-        "docker_e2e_read_nonnegative_decimal_env OPENCLAW_SAMPLE_RESOURCE_LIMIT 2048",
-      ].join("\n");
-      return spawnDockerSnippet(script, {
+    const script = `source scripts/lib/docker-e2e-image.sh
+docker_e2e_read_nonnegative_decimal_env OPENCLAW_SAMPLE_RESOURCE_LIMIT 2048`;
+    const runProbe = (value: string) =>
+      spawnDockerSnippet(script, {
         cwd: process.cwd(),
         encoding: "utf8",
-        env: {
-          ...process.env,
-          OPENCLAW_SAMPLE_RESOURCE_LIMIT: value,
-        },
+        env: { ...process.env, OPENCLAW_SAMPLE_RESOURCE_LIMIT: value },
       });
-    };
 
     const invalid = runProbe("12mb");
     const overlarge = runProbe("9999999999");
@@ -1236,15 +1253,7 @@ print_log_tail "$LOG_PATH"
   it("wraps centralized Docker builds with the timeout helper", () => {
     const workDir = tempDirs.make("openclaw-docker-build-timeout-");
     writeExecutables(join(workDir, "bin"), {
-      timeout: `#!/bin/bash
-set -euo pipefail
-if [[ "$1" = "--kill-after=1s" ]]; then
-  exit 0
-fi
-printf '%s %s|%s\\n' "$1" "$2" "\${*:3}" >>"$TMPDIR/timeout-seen"
-shift 2
-"$@"
-`,
+      timeout: strictTimeoutScript("timeout"),
       docker: `#!/bin/sh
 printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
 `,
@@ -1256,10 +1265,7 @@ export OPENCLAW_DOCKER_BUILD_TIMEOUT=17s
 
 source "$ROOT_DIR/scripts/lib/docker-build.sh"
 
-trap : INT
-trap '' TERM
-trap - HUP
-original_traps="$(trap -p INT TERM HUP)"
+${CAPTURE_CALLER_TRAPS}
 docker_build_run e2e-build -t demo-image .
 test "$(trap -p INT TERM HUP)" = "$original_traps"
 
@@ -1353,21 +1359,11 @@ docker_build_run e2e-build -t demo-image .
   });
 
   it.each([
-    [
-      "retry count",
-      "OPENCLAW_DOCKER_BUILD_RETRIES",
-      "2x",
-      "invalid OPENCLAW_DOCKER_BUILD_RETRIES: 2x",
-    ],
-    [
-      "heartbeat interval",
-      "OPENCLAW_DOCKER_BUILD_HEARTBEAT_SECONDS",
-      "soon",
-      "invalid OPENCLAW_DOCKER_BUILD_HEARTBEAT_SECONDS: soon",
-    ],
+    ["retry count", "OPENCLAW_DOCKER_BUILD_RETRIES", "2x"],
+    ["heartbeat interval", "OPENCLAW_DOCKER_BUILD_HEARTBEAT_SECONDS", "soon"],
   ])(
     "rejects invalid centralized Docker build %s before invoking docker",
-    (_label, envName, value, expectedError) => {
+    (_label, envName, value) => {
       const workDir = tempDirs.make("openclaw-docker-build-config-");
       const markerPath = join(workDir, "docker-invoked");
 
@@ -1378,9 +1374,7 @@ exit 0
 `,
       });
 
-      const script = repoRootShell`
-TMPDIR=${shellQuote(workDir)}
-export ROOT_DIR TMPDIR
+      const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin:$PATH"
 
 source "$ROOT_DIR/scripts/lib/docker-build.sh"
@@ -1390,14 +1384,11 @@ docker_build_run e2e-build -t demo-image .
 
       const result = spawnDockerSnippet(script, {
         encoding: "utf8",
-        env: {
-          ...process.env,
-          [envName]: value,
-        },
+        env: { ...process.env, [envName]: value },
       });
 
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain(expectedError);
+      expect(result.stderr).toContain(`invalid ${envName}: ${value}`);
       expect(existsSync(markerPath)).toBe(false);
     },
   );
@@ -1456,13 +1447,7 @@ diagnostic="$(<"$TMPDIR/${mode === "build" ? "stdout" : "stderr"}")"
 export DOCKER_COMMAND_TIMEOUT=3s
 export OPENCLAW_SKIP_DOCKER_BUILD=1
 
-mkdir -p "$TMPDIR/bin"
-cat >"$TMPDIR/bin/timeout" <<'SH'
-#!/usr/bin/env bash
-case "$1" in
-  --kill-after=1s)
-    exit 0
-    ;;
+${timeoutSetup(`${TIMEOUT_PROBE}
   --kill-after=30s)
     printf "%s %s|%s\\n" "$1" "$2" "$3 $4 $5" >>"$TMPDIR/timeout-seen"
     shift 2
@@ -1472,10 +1457,7 @@ case "$1" in
     shift
     ;;
 esac
-"$@"
-SH
-chmod +x "$TMPDIR/bin/timeout"
-export PATH="$TMPDIR/bin:$PATH"
+"$@"`)}
 
 docker() {
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
@@ -1512,8 +1494,7 @@ grep -q '^pull openclaw-reuse-image$' "$TMPDIR/docker-seen"
       tempPrefix: "openclaw-docker-resource-diagnostic-",
       scriptSource: (workDir: string) => repoShell(workDir)`
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 
 docker() {
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
@@ -1615,13 +1596,7 @@ fi
       scriptSource: (workDir: string) => repoShell(workDir)`
 export DOCKER_COMMAND_TIMEOUT=3s
 
-mkdir -p "$TMPDIR/bin"
-cat >"$TMPDIR/bin/timeout" <<'SH'
-#!/usr/bin/env bash
-case "$1" in
-  --kill-after=1s)
-    exit 0
-    ;;
+${timeoutSetup(`${TIMEOUT_PROBE}
   --kill-after=30s)
     timeout_args="$1 $2"
     shift 2
@@ -1634,10 +1609,7 @@ esac
 if [[ "\${1:-}" == "docker" && "\${2:-}" == "run" ]]; then
   printf "%s\\n" "$timeout_args" >"$TMPDIR/docker-timeout-seen"
 fi
-"$@"
-SH
-chmod +x "$TMPDIR/bin/timeout"
-export PATH="$TMPDIR/bin:$PATH"
+"$@"`)}
 
 ${PACKAGE_BUILDER_NODE_SCRIPT}
 
@@ -1715,10 +1687,7 @@ export DOCKER_STUB_EXIT_CODE=137
 export DOCKER_STUB_OOM=true
 DOCKER_STUB_ERROR="$(printf '%05000d' 0)"
 export DOCKER_STUB_ERROR
-trap : INT
-trap '' TERM
-trap - HUP
-original_traps="$(trap -p INT TERM HUP)"
+${CAPTURE_CALLER_TRAPS}
 docker_e2e_run_with_harness image-name bash -lc true 2>"$TMPDIR/failure-stderr" || run_status="$?"
 test "$(trap -p INT TERM HUP)" = "$original_traps"
 test "\${run_status:-0}" = "7"
@@ -1815,7 +1784,7 @@ fi
       tempPrefix: "openclaw-docker-e2e-harness-term-cleanup-",
       scriptSource: (workDir: string) => repoShell(workDir)`
 
-${PASSTHROUGH_TIMEOUT_SETUP}
+${timeoutSetup(PASSTHROUGH_TIMEOUT_SCRIPT)}
 
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
@@ -1898,10 +1867,7 @@ heartbeat_elapsed="\${BASH_REMATCH[1]}"
 `,
     },
   ])("$title", async ({ tempPrefix, scriptSource }, { signal }) => {
-    const workDir = tempDirs.make(tempPrefix);
-    const script = scriptSource(workDir);
-
-    await runDockerSnippet(script, signal);
+    await runDockerSnippet(scriptSource(tempDirs.make(tempPrefix)), signal);
   });
 
   it("retains externally owned producer identity when wrapper cleanup fails", async ({
@@ -2128,8 +2094,7 @@ docker_e2e_run_with_harness image true
     const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin"
 export DOCKER_COMMAND_TIMEOUT=7s
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 
 source "$ROOT_DIR/scripts/lib/docker-e2e-container.sh"
 
@@ -2150,20 +2115,12 @@ stderr="$(<"$TMPDIR/stderr")"
   it("adds default Docker run resource limits without overriding explicit limits", () => {
     const workDir = tempDirs.make("openclaw-docker-resource-limits-");
     writeExecutables(join(workDir, "bin"), {
-      timeout: `#!/bin/bash
-set -euo pipefail
-if [[ "$1" = "--kill-after=1s" ]]; then
-  exit 0
-fi
-shift 2
-"$@"
-`,
+      timeout: strictTimeoutScript(),
     });
 
     const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin:$PATH"
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32
 
 docker() {
@@ -2240,9 +2197,7 @@ while true; do /bin/sleep 1; done
 `,
       });
 
-      const script = repoRootShell`
-TMPDIR=${shellQuote(workDir)}
-export ROOT_DIR TMPDIR
+      const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin"
 export DOCKER_COMMAND_TIMEOUT=30s
 export OPENCLAW_DOCKER_TIMEOUT_KILL_GRACE_MS=100
@@ -2293,23 +2248,14 @@ docker_e2e_docker_cmd run demo
   it("uses gtimeout when timeout is unavailable", () => {
     const workDir = tempDirs.make("openclaw-docker-gtimeout-");
     writeExecutables(join(workDir, "bin"), {
-      gtimeout: `#!/bin/bash
-set -euo pipefail
-if [[ "$1" = "--kill-after=1s" ]]; then
-  exit 0
-fi
-printf 'gtimeout:%s %s|%s\\n' "$1" "$2" "\${*:3}" >>"$TMPDIR/timeout-seen"
-shift 2
-"$@"
-`,
+      gtimeout: strictTimeoutScript("gtimeout"),
     });
 
     const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin"
 export OPENCLAW_DOCKER_E2E_RUN_TIMEOUT=13s
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 
 docker() {
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
@@ -2327,47 +2273,40 @@ docker_e2e_docker_run_cmd run demo
     execDockerSnippet(script);
   });
 
-  it.each(
-    (
-      [
-        {
-          script: BROWSER_CDP_SNAPSHOT_DOCKER_E2E_PATH,
-          env: [["OPENCLAW_SKIP_DOCKER_BUILD", "1"]],
-          invalid: [["OPENCLAW_BROWSER_CDP_SNAPSHOT_MAX_BYTES", "64kb"]],
-          setupError: "",
-        },
-        {
-          script: PLUGIN_LIFECYCLE_MATRIX_DOCKER_E2E_PATH,
-          env: [["OPENCLAW_CURRENT_PACKAGE_TGZ", "/tmp/openclaw-missing-package.tgz"]],
-          invalid: [
-            ["OPENCLAW_PLUGIN_LIFECYCLE_PHASE_TIMEOUT_MS", "150ms"],
-            ["OPENCLAW_PLUGIN_LIFECYCLE_MAX_CPU_CORE_RATIO", "0"],
-          ],
-          setupError: "OpenClaw package tarball does not exist",
-        },
-        {
-          script: UPGRADE_SURVIVOR_DOCKER_E2E_PATH,
-          env: [["OPENCLAW_UPGRADE_SURVIVOR_E2E_SKIP_BUILD", "1"]],
-          invalid: [
-            ["OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS", "90s"],
-            ["OPENCLAW_UPGRADE_SURVIVOR_PROBE_TIMEOUT_MS", "soon"],
-            ["OPENCLAW_UPGRADE_SURVIVOR_PROBE_ATTEMPT_TIMEOUT_MS", "0"],
-          ],
-          setupError: "Docker image not found",
-        },
-      ] satisfies {
-        script: string;
-        env: [string, string][];
-        invalid: [string, string][];
-        setupError: string;
-      }[]
-    ).flatMap(({ invalid, ...setup }) =>
-      invalid.map(([envName, value]) => ({ ...setup, envName, value })),
+  it.each([
+    ...invalidDockerCases(
+      BROWSER_CDP_SNAPSHOT_DOCKER_E2E_PATH,
+      { OPENCLAW_SKIP_DOCKER_BUILD: "1" },
+      { OPENCLAW_BROWSER_CDP_SNAPSHOT_MAX_BYTES: "64kb" },
     ),
-  )(
+    ...invalidDockerCases(
+      PLUGIN_LIFECYCLE_MATRIX_DOCKER_E2E_PATH,
+      { OPENCLAW_CURRENT_PACKAGE_TGZ: "/tmp/openclaw-missing-package.tgz" },
+      {
+        OPENCLAW_PLUGIN_LIFECYCLE_PHASE_TIMEOUT_MS: "150ms",
+        OPENCLAW_PLUGIN_LIFECYCLE_MAX_CPU_CORE_RATIO: "0",
+      },
+      "OpenClaw package tarball does not exist",
+    ),
+    ...invalidDockerCases(
+      UPGRADE_SURVIVOR_DOCKER_E2E_PATH,
+      { OPENCLAW_UPGRADE_SURVIVOR_E2E_SKIP_BUILD: "1" },
+      {
+        OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS: "90s",
+        OPENCLAW_UPGRADE_SURVIVOR_PROBE_TIMEOUT_MS: "soon",
+        OPENCLAW_UPGRADE_SURVIVOR_PROBE_ATTEMPT_TIMEOUT_MS: "0",
+      },
+      "Docker image not found",
+    ),
+  ])(
     "rejects invalid $envName before scenario setup",
     ({ script, env, envName, value, setupError }) => {
-      const stderr = expectInvalidDockerEnv(script, envName, value, Object.fromEntries(env));
+      const { status, stderr } = spawnSync("bash", [script], {
+        encoding: "utf8",
+        env: { ...process.env, ...env, [envName]: value },
+      });
+      expect(status).toBe(2);
+      expect(stderr).toContain(`invalid ${envName}: ${value}`);
       if (setupError) {
         expect(stderr).not.toContain(setupError);
       }
@@ -4116,19 +4055,15 @@ if (starts === 1) {
 
   it("preserves caller-owned file descriptors around harness runs", () => {
     const workDir = tempDirs.make("openclaw-docker-harness-fd-");
-    const script = String.raw`
-set -euo pipefail
-ROOT_DIR=${shellQuote(process.cwd())}
-TMPDIR=${shellQuote(workDir)}
-export ROOT_DIR TMPDIR
+    const script = repoShell(workDir)`
 
-${PASSTHROUGH_TIMEOUT_SETUP}
+${timeoutSetup(PASSTHROUGH_TIMEOUT_SCRIPT)}
 
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
   ${DOCKER_CIDFILE_PROBE}
-  printf "container-fd\n" >"$cidfile"
+  printf "container-fd\\n" >"$cidfile"
   cat >/dev/null
 }
 export -f docker
@@ -4137,7 +4072,7 @@ exec 19>"$TMPDIR/caller-fd"
 docker_e2e_run_with_harness image-name bash -s <<'SH'
 true
 SH
-printf "preserved\n" >&19
+printf "preserved\\n" >&19
 exec 19>&-
 grep -Fxq preserved "$TMPDIR/caller-fd"
 `;
@@ -4145,15 +4080,11 @@ grep -Fxq preserved "$TMPDIR/caller-fd"
     execDockerSnippet(script);
   });
 
-  it.each(
-    (
-      [
-        ["release-upgrade-user-journey", "generated-success"],
-        ["release-user-journey", "provided-run-failure"],
-        ["release-media-memory", "marked-other-name"],
-      ] satisfies [string, string][]
-    ).map(([label, scenario]) => ({ label, scenario })),
-  )("cleans release package runner $label on $scenario", ({ label, scenario }) => {
+  it.each([
+    { label: "release-upgrade-user-journey", scenario: "generated-success" },
+    { label: "release-user-journey", scenario: "provided-run-failure" },
+    { label: "release-media-memory", scenario: "marked-other-name" },
+  ])("cleans release package runner $label on $scenario", ({ label, scenario }) => {
     const workDir = join(realpathSync(tempDirs.make("openclaw-release-cleanup-")), "with spaces");
     const binDir = join(workDir, "bin");
     const evidenceDir = join(workDir, "retained evidence");

@@ -7,10 +7,13 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { makeRunAgentAttemptParams } from "../command/attempt-execution.cli.test-support.js";
 import { buildCommonCommandRunParams } from "../command/attempt-run-params.js";
 import { buildAgentInternalEventContext } from "../internal-events.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { formatNativeModelProfilePrompt } from "../system-prompt-contribution.js";
+import { createCliLiveSessionCapability } from "./cli-live-session-registry.js";
 import { buildCliAgentSystemPrompt } from "./helpers.js";
 import { prepareCliTurnPromptContext, resolveCliModelProfilePrompt } from "./prompt-context.js";
 
@@ -28,8 +31,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (message.type === "control_request") {
     callbacks = message.request.hooks.UserPromptSubmit[0].hookCallbackIds;
     send({ type: "system", subtype: "fixture_initialize", systemPrompt: message.request.systemPrompt, snapshot: message.request.systemPromptSnapshot, argv: process.argv.slice(2) });
-    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
+    send({ type: "control_response", response: { subtype: rejectInitialize ? "error" : "success", request_id: message.request_id, response: {} } });
   } else if (message.type === "user") {
+    values.clear();
     send({ type: "system", subtype: "fixture_user", prompt: message.message.content });
     for (const callback_id of callbacks) {
       send({ type: "control_request", request_id: callback_id, request: {
@@ -57,9 +61,14 @@ async function captureClaudeTurn(
   turn: Awaited<ReturnType<typeof prepareCliTurnPromptContext>>,
   modelId: string,
   openClaw: string[],
+  live?: {
+    session: ReturnType<typeof createCliLiveSessionCapability>;
+    resume?: boolean;
+    rejectInitialize?: boolean;
+  },
 ) {
   const fixture = path.join(root, "claude.mjs");
-  await writeFile(fixture, CLI);
+  await writeFile(fixture, `const rejectInitialize = ${Boolean(live?.rejectInitialize)};\n${CLI}`);
   const prepared = await buildAnthropicCliBackend().prepareExecution?.({
     workspaceDir: root,
     provider: "claude-cli",
@@ -76,7 +85,8 @@ async function captureClaudeTurn(
       cwd: root,
       env: { PATH: process.env.PATH ?? "", HOME: root, CLAUDE_CONFIG_DIR: root },
       modelId,
-      useResume: false,
+      ...(live ? { liveSession: live.session, sessionId: "fixture-session" } : {}),
+      useResume: live?.resume ?? false,
       toolAvailability: { native: [], openClaw },
       timeoutMs: 10_000,
       worktrees: {
@@ -257,3 +267,77 @@ it.each([false, true])(
     });
   },
 );
+
+it("restarts a warm Claude process on model change and retires a failed replacement", async () => {
+  await withOpenClawTestState({ label: "claude-profile-restart" }, async ({ root }) => {
+    const first = "claude-sonnet-4-6",
+      second = "claude-opus-4-6";
+    const backend = buildAnthropicCliBackend();
+    // Keep the rendered profile identical so only the model changes the fingerprint.
+    const instructions = (modelId: string) =>
+      formatNativeModelProfilePrompt(
+        resolveCliModelProfilePrompt({
+          config: { agents: { defaults: { modelProfile: "openclaw/gpt-5" } } },
+          provider: "anthropic",
+          modelId,
+          wireModelId: modelId,
+          runtime: "claude-cli",
+        }),
+        "Caller instructions stay.",
+      );
+    const turn = { systemPrompt: instructions(first), prompt: "Current user turn." };
+    expect(instructions(second)).toBe(turn.systemPrompt);
+    const owner = (model: string) =>
+      createCliLiveSessionCapability({
+        context: buildPreparedCliRunContext({
+          model,
+          backend: backend.config,
+          workspaceDir: root,
+          sessionId: "fixture-session",
+          systemPrompt: turn.systemPrompt,
+        }),
+        argv: [process.execPath, path.join(root, "claude.mjs")],
+        env: { PATH: process.env.PATH ?? "", HOME: root, CLAUDE_CONFIG_DIR: root },
+        abortSignal: new AbortController().signal,
+        beginCapture: () => {},
+      });
+    const start = owner(first);
+    const resume = (model: string, rejectInitialize = false) =>
+      captureClaudeTurn(root, turn, model, [], {
+        session: owner(model),
+        resume: true,
+        rejectInitialize,
+      });
+    const next = owner(second);
+    try {
+      const cold = await captureClaudeTurn(root, turn, first, [], { session: start });
+      const old = expectDefined(start.current(), "cold Claude process");
+      expect(cold.find((r) => r.subtype === "fixture_initialize")?.systemPrompt).toBe(
+        turn.systemPrompt,
+      );
+      const warm = await resume(first);
+      expect(warm.some((r) => r.subtype === "fixture_initialize")).toBe(false);
+      expect(warm.at(-1)?.subtype).toBe("success");
+      expect(next.current()).toBe(old);
+      expect(next.fingerprint).not.toBe(old.fingerprint);
+      await expect(resume(second, true)).rejects.toThrow("Claude CLI initialization failed");
+      expect(next.current()).toBeUndefined();
+      const retry = await resume(second);
+      const fresh = expectDefined(next.current(), "replacement Claude process");
+      expect(fresh.generation).not.toBe(old.generation);
+      expect(() => start.activate(old)).toThrow("admitted run");
+      const init = retry.filter((r) => r.subtype === "fixture_initialize");
+      expect(init).toHaveLength(1);
+      expect(init[0]?.systemPrompt).toBe(turn.systemPrompt);
+      expect(init[0]?.argv).toEqual(
+        expect.arrayContaining(["--model", second, "--resume", "fixture-session"]),
+      );
+      expect(retry.at(-1)?.subtype).toBe("success");
+      for (const marker of ["<persona_latch>", "Caller instructions stay."]) {
+        expect(JSON.stringify(retry).split(marker)).toHaveLength(2);
+      }
+    } finally {
+      await next.restart();
+    }
+  });
+});

@@ -22,7 +22,6 @@ async function resolveWithForwardingFrontends(managers: Array<"npm" | "bun">) {
   const gitInstall = path.join(stateDir, "git-install");
   const releaseRoot = path.join(gitInstall, "releases", "2026.12.11", "openclaw");
   await fs.mkdir(releaseRoot, { recursive: true });
-  await fs.writeFile(path.join(releaseRoot, "package.json"), '{"name":"openclaw"}');
   await fs.symlink(
     path.join("releases", "2026.12.11", "openclaw"),
     path.join(gitInstall, "openclaw"),

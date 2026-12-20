@@ -58,7 +58,7 @@ function googleLiveVideoMessage(frame: RealtimeTalkVideoFrame): unknown {
   };
 }
 
-function usesLive4BackgroundReasoning(initialMessage: unknown): boolean {
+function usesLiveBackgroundReasoning(initialMessage: unknown): boolean {
   const setup = asOptionalObjectRecord(asOptionalObjectRecord(initialMessage)?.setup);
   const generation = asOptionalObjectRecord(setup?.generationConfig);
   const level = asOptionalObjectRecord(generation?.thinkingConfig)?.thinkingLevel;
@@ -101,9 +101,13 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     const modelId = session.model?.replace(/^models\//, "") ?? "";
     this.gemini31LiveModel =
       !session.model || (modelId.startsWith("gemini-3.1-") && modelId.includes("-live"));
-    this.completeInputTranscripts = this.gemini31LiveModel || modelId.startsWith("gemini-3.8-live");
+    const supportsBackgroundReasoning = modelId === "gemini-4-live" || modelId === "gemini-live-1";
+    this.completeInputTranscripts =
+      this.gemini31LiveModel ||
+      modelId.startsWith("gemini-3.8-live") ||
+      supportsBackgroundReasoning;
     this.backgroundReasoning =
-      modelId === "gemini-4-live" && usesLive4BackgroundReasoning(session.initialMessage);
+      supportsBackgroundReasoning && usesLiveBackgroundReasoning(session.initialMessage);
     this.scheduleToolResponses =
       !this.gemini31LiveModel &&
       !this.backgroundReasoning &&

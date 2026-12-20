@@ -33,7 +33,6 @@ function packFixture(root: string, tarball: string, files: Record<string, unknow
   execFileSync("tar", ["-czf", tarballPath, "-C", root, "package"]);
   const archive = readFileSync(tarballPath);
   return {
-    packageDir,
     tarballPath,
     archive,
     sha256: createHash("sha256").update(archive).digest("hex"),

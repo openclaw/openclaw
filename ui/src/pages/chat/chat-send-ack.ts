@@ -1,6 +1,7 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isPreAdmissionRetryStopReason } from "../../../../src/shared/chat-send-ack-status.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -13,6 +14,7 @@ export type ChatSendAck = {
   runId: string;
   status: ChatSendAckStatus;
   stopReason?: "restart";
+  retryAbortedAttempt?: string;
   messageSeq?: number;
 };
 
@@ -38,9 +40,24 @@ export function normalizeChatSendAck(payload: unknown, fallbackRunId: string): C
   const record = payload as Record<string, unknown>;
   const runId = normalizeOptionalString(record.runId) ?? fallbackRunId;
   const messageSeq = asPositiveSafeInteger(record.messageSeq);
+  const retryAbortedAttempt =
+    record.runId === fallbackRunId &&
+    record.status === "timeout" &&
+    record.summary === "aborted" &&
+    isPreAdmissionRetryStopReason(record.stopReason) &&
+    asPositiveSafeInteger(record.endedAt) !== undefined &&
+    record.messageSeq === undefined &&
+    typeof record.retryAbortedAttempt === "string" &&
+    record.retryAbortedAttempt !== fallbackRunId &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+      record.retryAbortedAttempt,
+    )
+      ? record.retryAbortedAttempt
+      : undefined;
   return {
     runId,
     status: normalizeChatSendAckStatus(record.status),
+    ...(retryAbortedAttempt ? { retryAbortedAttempt } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
     ...(record.stopReason === "restart" ? { stopReason: "restart" as const } : {}),
   };

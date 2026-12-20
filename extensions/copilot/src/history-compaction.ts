@@ -1,4 +1,4 @@
-import type { CopilotClient, CopilotSession, SessionConfig } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotSession, CreateSessionOptions } from "@microsoft/copilot-sdk";
 import {
   buildAgentHookContextChannelFields,
   type AgentHarnessCompactParams,
@@ -49,7 +49,7 @@ export async function compactTrackedSdkSession(params: {
   customInstructions?: string;
   gitHubToken?: string;
   onSession?: (session: CopilotHistoryCompactSession) => void;
-  sessionConfig: SessionConfig;
+  sessionConfig: CreateSessionOptions;
   sdkSessionId: string;
 }): Promise<CopilotHistoryCompactResult> {
   params.assertCurrent();
@@ -57,7 +57,15 @@ export async function compactTrackedSdkSession(params: {
   const session = await params.client.resumeSession(params.sdkSessionId, {
     ...params.sessionConfig,
     continuePendingWork: false,
-    ...(params.gitHubToken ? { gitHubToken: params.gitHubToken } : {}),
+    ...(params.gitHubToken
+      ? {
+          github: {
+            ...params.sessionConfig.github,
+            tokenProvider: undefined,
+            token: params.gitHubToken,
+          },
+        }
+      : {}),
     suppressResumeEvent: true,
   });
   params.onSession?.(session);

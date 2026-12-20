@@ -285,6 +285,7 @@ final class TalkModeManager {
     private var defaultModelId: String?
     private var modelOverride: String?
     private var configuredProviderModelId: String?
+    private var configuredSpeechProvider: String?
     private var voiceOverrideActive = false
     private var defaultOutputFormat: String?
     private var runtimeRoute: TalkModeRuntimeRoute = .localElevenLabs
@@ -4287,6 +4288,11 @@ extension TalkModeManager {
         _ parsed: TalkModeGatewayConfigState,
         redactedFallbackMissingScope: String?)
     {
+        if self.configuredSpeechProvider != parsed.snapshot.activeProvider {
+            self.voiceOverrideActive = false
+            self.modelOverride = nil
+        }
+        self.configuredSpeechProvider = parsed.snapshot.activeProvider
         let realtimeVoiceId = parsed.snapshot.realtime.voice
         self.realtimeSessionIdentity = parsed.realtimeSessionIdentity
         self.runtimeRoute = parsed.route

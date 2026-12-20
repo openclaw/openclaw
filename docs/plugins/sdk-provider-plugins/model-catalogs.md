@@ -9,14 +9,12 @@ title: "Provider model catalogs"
 sidebarTitle: "Model catalogs"
 ---
 
-Catalog reference for provider plugins: shared live model discovery, catalog
-helpers, pricing normalization, and the narrower single-provider entry point.
-Part of the [Building provider plugins](/plugins/sdk-provider-plugins) guide.
+This [provider plugin guide](/plugins/sdk-provider-plugins) covers live discovery,
+catalog helpers, pricing and single-provider plugins.
 
-Every model row in a bundled manifest catalog needs a `name` a person would
-recognise, such as `"GPT-6 Luna"`. Leave the provider out of it: pickers and
-error messages show the provider's own name beside the model. A contract test
-fails when a row has no name, a name equal to its ID, or a name with "via".
+Give each bundled manifest model a recognisable `name`, such as `"GPT-6 Luna"`.
+Pickers and errors show the provider separately. Contract tests reject missing
+names, names matching the ID and names containing "via".
 
 For lightweight model-reference normalization, use
 `openclaw/plugin-sdk/model-ref-parse`. Its `normalizeGooglePreviewModelId`
@@ -49,17 +47,21 @@ provider requests.
 
 ## Live model discovery
 
-For interactive setup of an OpenAI-compatible custom endpoint, reuse
-`discoverOpenAICompatibleLocalModels` from `openclaw/plugin-sdk/provider-setup`.
-Pass the resolved API key, `rawResult: true`, and `discoverRuntimeContext: false`
-to list models without updating the runtime catalog. The optional
-`configuredProvider: { config, id }` resolves only that provider row's header and
-transport SecretRefs and applies its existing private-network, proxy, and TLS policy.
-The authored configuration keeps its original secret references. A catalog hook
-that consumes raw rows can set `captureServingLimits: true` when the server’s
-`max_model_len` is a serving ceiling. Valid observations apply only to the
-matching model, API, and endpoint in the accepted catalog; setup does not need
-this option.
+For OpenAI-compatible setup, call `discoverOpenAICompatibleLocalModels` from
+`openclaw/plugin-sdk/provider-setup` with the resolved API key, `rawResult: true`
+and `discoverRuntimeContext: false`. This lists models without updating the
+runtime catalog. Pass `configuredProvider: { config, id }` to resolve only that
+provider's header and transport SecretRefs and apply its private-network, proxy
+and TLS policy. Keep the secret references in config.
+
+Use `rows` for the original listing and download status. Build catalogs from
+`catalogRows`. For duplicate IDs, chat rows take precedence over embedding
+rows. Equally eligible chat rows use the tighter serving limit. Conflicting
+parameter counts leave size unknown.
+
+Catalog hooks can set `captureServingLimits: true` for servers enforcing
+`max_model_len`. Only the matching model, API and endpoint in the accepted
+catalog use that limit. Omit it during setup.
 
 If your provider exposes an OpenAI-compatible `/models` API, opt the
 single-provider helper into shared discovery. Bundled providers with such an

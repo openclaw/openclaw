@@ -91,8 +91,10 @@ Behavior and limits:
 - A due review waits until every running tool call has its result, so the fork
   never sees a missing or synthetic tool outcome. A stalled call delays the
   review rather than forcing it.
-- Each conversation has at most one review in flight. The run ending, a new user
-  message, session reset, plugin disable, or service stop cancels it.
+- Advisor reviews one conversation at a time. If another review is in progress,
+  Advisor skips the due review. Later eligible activity can trigger a review.
+  The run ending, a new user message, session reset, plugin disable, or service
+  stop cancels its review.
 - Reviews use the session's model, context and credentials. The fork cannot run
   tools or send replies. Corrections are labeled as advice the agent must check
   before acting.

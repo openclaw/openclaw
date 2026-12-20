@@ -72,8 +72,6 @@ if [[ "\${1:-}" == "compose" ]]; then
   echo "compose $*" >>"$log"
   empty_json='{}'
   case "$*" in
-    *"config get gateway.controlUi.allowedOrigins"*) printf '%s\n' "\${DOCKER_STUB_CONTROL_UI_ORIGINS:-}"; exit 0 ;;
-    *"config get gateway.publicOrigin"*) printf '%s\n' "\${DOCKER_STUB_PUBLIC_ORIGIN:-}"; exit 0 ;;
     *"config get agents.defaults.sandbox.mode"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_MODE:-}"; exit 0 ;;
     *"config get tools.sandbox.tools --json"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_TOOLS_JSON:-$empty_json}"; exit 0 ;;
     *"config get agents --json"*) printf '%s\n' "\${DOCKER_STUB_AGENTS_JSON:-$empty_json}"; exit 0 ;;
@@ -325,7 +323,7 @@ describe("scripts/docker/setup.sh", () => {
       `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js onboard --mode local --no-install-daemon --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-ui --suppress-gateway-token-output`,
     );
     expect(log).toContain(
-      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"},{"path":"gateway.controlUi.allowedOrigins","value":["http://localhost:18789","http://127.0.0.1:18789"]}]`,
+      `run --rm --no-deps ${prestartContainerEnvFlags} --entrypoint node openclaw-gateway dist/index.js config set --batch-json [{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]`,
     );
     expect(result.stdout).toContain(
       `exec openclaw-gateway sh -lc 'node dist/index.js gateway health --token "$OPENCLAW_GATEWAY_TOKEN"'`,
@@ -333,24 +331,6 @@ describe("scripts/docker/setup.sh", () => {
     expect(result.stdout).not.toContain("node dist/index.js health --token");
     expect(result.stdout).not.toContain("test-token");
     expect(result.stdout).not.toContain("#token=");
-  });
-
-  it.each([undefined, "[]"])("preserves inherited origins (%j)", async (allowedOrigins) => {
-    const { result, lines } = await runLoggedSetup({
-      DOCKER_STUB_CONTROL_UI_ORIGINS: allowedOrigins,
-      DOCKER_STUB_PUBLIC_ORIGIN: "https://team.example.com",
-    });
-    expect(result.status).toBe(0);
-    const writes = lines.filter((line) => line.includes("config set --batch-json"));
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).not.toContain("https://team.example.com");
-    if (allowedOrigins === undefined) {
-      expect(writes[0]).not.toContain("gateway.controlUi.allowedOrigins");
-    } else {
-      expect(writes[0]).toContain(
-        '"gateway.controlUi.allowedOrigins","value":["http://localhost:18789","http://127.0.0.1:18789"]',
-      );
-    }
   });
 
   it("allows ordinary spaces in host persistence paths and quotes generated mounts", async () => {

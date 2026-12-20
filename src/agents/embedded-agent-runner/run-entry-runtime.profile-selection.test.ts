@@ -13,6 +13,38 @@ function planner(
 }
 
 describe("central candidate planner profile selection", () => {
+  it.each(["glm-5.2", "GLM-5.2"])(
+    "preserves named thinking through the admitted wire row for %s",
+    async (modelId) => {
+      const { resolveInitialThinkLevel } = await import("./run/runtime-resolution.js");
+      const provider = "zai";
+      const cfg = { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } };
+      const row = { provider, id: "glm-5.2", reasoning: true };
+      const plan = createRunEntryCandidatePlanner({
+        cfg,
+        requested: { provider, model: modelId },
+        agentId: "main",
+        thinking: { catalog: [row] },
+      });
+      const result = await plan(provider, modelId, "openclaw");
+      expect(result.preparedModelProfile?.modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/zai-glm-5-3",
+        context: { canonicalModelId: modelId, wireModelId: row.id },
+      });
+      const input = {
+        config: cfg,
+        provider,
+        modelId,
+        model: row,
+        agentRuntime: "openclaw",
+        preparedModelProfile: result.preparedModelProfile,
+      };
+      expect(resolveInitialThinkLevel(input)).toBe("max");
+      expect(resolveInitialThinkLevel({ ...input, requested: "low" })).toBe("low");
+      expect(result.thinkLevel).toBe("max");
+    },
+  );
+
   it("keeps automatic provider policy without configured selection", async () => {
     const result = await planner({})(requested.provider, requested.model, "openclaw");
     expect(result.preparedModelProfile).toBeDefined();

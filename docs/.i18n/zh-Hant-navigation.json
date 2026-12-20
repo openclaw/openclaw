@@ -25,8 +25,6 @@
           "group": "初次使用",
           "pages": [
             "zh-TW/start/getting-started",
-            "zh-TW/start/onboarding-overview",
-            "zh-TW/start/wizard",
             "zh-TW/start/onboarding"
           ]
         },
@@ -71,11 +69,9 @@
               "group": "更新",
               "pages": [
                 "zh-TW/install/updating/update-methods",
-                "zh-TW/install/updating/automatic-updates",
-                "zh-TW/install/updating/rollback-and-recovery"
+                "zh-TW/install/updating/automatic-updates"
               ]
             },
-            "zh-TW/install/update-troubleshooting",
             {
               "group": "移轉",
               "pages": [
@@ -174,13 +170,9 @@
                 "zh-TW/channels/discord/setup",
                 "zh-TW/channels/discord/access-control",
                 "zh-TW/channels/discord/messaging",
-                "zh-TW/channels/discord/threads-and-sessions",
-                "zh-TW/channels/discord/rich-messages",
-                "zh-TW/channels/discord/events",
                 "zh-TW/channels/discord/voice-channels",
                 "zh-TW/channels/discord/voice-transcripts",
                 "zh-TW/channels/discord/voice-follow",
-                "zh-TW/channels/discord/troubleshooting",
                 "zh-TW/channels/discord-activities"
               ]
             },
@@ -196,7 +188,6 @@
                 "zh-TW/channels/imessage/media",
                 "zh-TW/channels/imessage/rich-messages",
                 "zh-TW/channels/imessage/messaging",
-                "zh-TW/channels/imessage/troubleshooting",
                 "zh-TW/channels/imessage-from-bluebubbles",
                 "zh-TW/announcements/bluebubbles-imessage"
               ]
@@ -227,8 +218,7 @@
                 "zh-TW/channels/msteams/manifest-and-permissions",
                 "zh-TW/channels/msteams/configuration",
                 "zh-TW/channels/msteams/messaging",
-                "zh-TW/channels/msteams/cards-and-actions",
-                "zh-TW/channels/msteams/troubleshooting"
+                "zh-TW/channels/msteams/cards-and-actions"
               ]
             },
             "zh-TW/channels/signal",
@@ -241,12 +231,7 @@
                 "zh-TW/channels/slack/enterprise-grid",
                 "zh-TW/channels/slack/manifest-and-scopes",
                 "zh-TW/channels/slack/access-control",
-                "zh-TW/channels/slack/threads-and-sessions",
-                "zh-TW/channels/slack/messaging",
-                "zh-TW/channels/slack/media",
-                "zh-TW/channels/slack/rich-messages",
-                "zh-TW/channels/slack/events",
-                "zh-TW/channels/slack/troubleshooting"
+                "zh-TW/channels/slack/messaging"
               ]
             },
             "zh-TW/channels/sms",
@@ -257,13 +242,8 @@
                 "zh-TW/channels/telegram/setup",
                 "zh-TW/channels/telegram/access-control",
                 "zh-TW/channels/telegram/messaging",
-                "zh-TW/channels/telegram/threads-and-sessions",
-                "zh-TW/channels/telegram/rich-messages",
-                "zh-TW/channels/telegram/media",
-                "zh-TW/channels/telegram/events",
                 "zh-TW/channels/telegram/transports",
-                "zh-TW/channels/telegram/mini-app",
-                "zh-TW/channels/telegram/troubleshooting"
+                "zh-TW/channels/telegram/mini-app"
               ]
             },
             "zh-TW/channels/whatsapp",
@@ -299,8 +279,7 @@
                 "zh-TW/channels/feishu/advanced-configuration",
                 "zh-TW/channels/feishu/dynamic-agents",
                 "zh-TW/channels/feishu/messaging",
-                "zh-TW/channels/feishu/configuration-reference",
-                "zh-TW/channels/feishu/troubleshooting"
+                "zh-TW/channels/feishu/configuration-reference"
               ]
             },
             "zh-TW/channels/line",
@@ -395,8 +374,7 @@
                     "zh-TW/concepts/active-memory/recommended-setup",
                     "zh-TW/concepts/active-memory/troubleshooting"
                   ]
-                },
-                "zh-TW/concepts/dreaming"
+                }
               ]
             },
             "zh-TW/concepts/compaction"
@@ -469,8 +447,7 @@
                   ]
                 },
                 "zh-TW/plugins/codex-native-plugins",
-                "zh-TW/plugins/codex-supervision",
-                "zh-TW/specs/codex-supervision"
+                "zh-TW/plugins/codex-supervision"
               ]
             },
             "zh-TW/plugins/copilot",
@@ -618,7 +595,6 @@
             "zh-TW/tools/skill-workshop",
             "zh-TW/tools/skill-workshop/personal-library",
             "zh-TW/tools/self-learning",
-            "zh-TW/tools/creating-skills",
             "zh-TW/tools/skills-config",
             "zh-TW/tools/slash-commands"
           ]
@@ -670,7 +646,6 @@
                 "zh-TW/tools/elevated",
                 "zh-TW/tools/exec",
                 "zh-TW/tools/exec-approvals",
-                "zh-TW/tools/exec-approvals-advanced",
                 "zh-TW/tools/permission-modes",
                 "zh-TW/tools/secrets"
               ]
@@ -712,8 +687,7 @@
                     "zh-TW/tools/code-mode/guest-api",
                     "zh-TW/tools/code-mode/output",
                     "zh-TW/tools/code-mode/internals",
-                    "zh-TW/tools/code-mode/troubleshooting",
-                    "zh-TW/tools/code-mode/maintainers"
+                    "zh-TW/tools/code-mode/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/autoreview",
@@ -757,16 +731,11 @@
                     "zh-TW/tools/browser/configuration",
                     "zh-TW/tools/browser/remote",
                     "zh-TW/tools/browser/lightweight",
-                    "zh-TW/tools/browser/security",
-                    "zh-TW/tools/browser/isolation",
                     "zh-TW/tools/browser/agent-tools",
                     "zh-TW/tools/browser/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/browser-control",
-                "zh-TW/tools/browser-linux-troubleshooting",
-                "zh-TW/tools/browser-login",
-                "zh-TW/tools/browser-wsl2-windows-remote-cdp-troubleshooting",
                 "zh-TW/tools/chrome-extension",
                 "zh-TW/tools/firecrawl",
                 "zh-TW/tools/web-fetch"
@@ -1035,7 +1004,6 @@
             {
               "group": "設定",
               "pages": [
-                "zh-TW/platforms/mac/dev-setup",
                 "zh-TW/platforms/mac/menu-bar",
                 "zh-TW/platforms/mac/icon",
                 "zh-TW/platforms/mac/permissions",
@@ -1179,7 +1147,6 @@
                 },
                 "zh-TW/gateway/audit",
                 "zh-TW/gateway/telemetry",
-                "zh-TW/logging",
                 "zh-TW/gateway/opentelemetry",
                 {
                   "group": "OpenTelemetry",
@@ -1412,7 +1379,6 @@
                 "zh-TW/web/control-ui/chat",
                 "zh-TW/web/control-ui/panels",
                 "zh-TW/web/control-ui/settings",
-                "zh-TW/web/control-ui/feature-reference",
                 "zh-TW/web/control-ui/offline-and-reconnect",
                 "zh-TW/web/control-ui/security-model",
                 "zh-TW/web/control-ui/development"
@@ -1422,7 +1388,6 @@
             "zh-TW/web/notifications",
             "zh-TW/web/dashboard",
             "zh-TW/web/dashboards",
-            "zh-TW/web/dashboard-architecture",
             "zh-TW/web/urls",
             "zh-TW/web/webchat",
             "zh-TW/web/tui",
@@ -1473,7 +1438,6 @@
                 {
                   "group": "更新",
                   "pages": [
-                    "zh-TW/cli/update/status-and-history",
                     "zh-TW/cli/update/repair-and-recovery",
                     "zh-TW/cli/update/how-updates-run"
                   ]
@@ -1634,41 +1598,6 @@
           ]
         },
         {
-          "group": "Codex 執行環境參考",
-          "pages": [
-            "zh-TW/plugins/codex-harness-reference",
-            {
-              "group": "Codex 控制框架參考",
-              "pages": [
-                "zh-TW/plugins/codex-harness-reference/supervision",
-                "zh-TW/plugins/codex-harness-reference/app-server-transport",
-                "zh-TW/plugins/codex-harness-reference/approval-and-sandbox",
-                "zh-TW/plugins/codex-harness-reference/auth",
-                "zh-TW/plugins/codex-harness-reference/dynamic-tools",
-                "zh-TW/plugins/codex-harness-reference/timeouts",
-                "zh-TW/plugins/codex-harness-reference/model-discovery",
-                "zh-TW/plugins/codex-harness-reference/restricted-turns",
-                "zh-TW/plugins/codex-harness-reference/workspace-bootstrap-files"
-              ]
-            },
-            "zh-TW/plugins/codex-harness-runtime",
-            {
-              "group": "Codex 控制框架執行環境",
-              "pages": [
-                "zh-TW/plugins/codex-harness-runtime/recovery",
-                "zh-TW/plugins/codex-harness-runtime/threads",
-                "zh-TW/plugins/codex-harness-runtime/replies",
-                "zh-TW/plugins/codex-harness-runtime/hooks",
-                "zh-TW/plugins/codex-harness-runtime/sandbox-streaming",
-                "zh-TW/plugins/codex-harness-runtime/v1-support-contract",
-                "zh-TW/plugins/codex-harness-runtime/permissions",
-                "zh-TW/plugins/codex-harness-runtime/queue-and-feedback",
-                "zh-TW/plugins/codex-harness-runtime/compaction"
-              ]
-            }
-          ]
-        },
-        {
           "group": "外掛參考",
           "pages": [
             "zh-TW/plugins/plugin-inventory",
@@ -1825,8 +1754,6 @@
         {
           "group": "技術參考",
           "pages": [
-            "zh-TW/agent-runtime-architecture",
-            "zh-TW/openclaw-agent-runtime",
             "zh-TW/reference/openclaw-ai",
             "zh-TW/reference/token-use",
             "zh-TW/reference/api-usage-costs",
@@ -1846,7 +1773,6 @@
             },
             "zh-TW/reference/transcript-hygiene",
             "zh-TW/reference/memory-config",
-            "zh-TW/reference/database-engines",
             "zh-TW/reference/database-schemas",
             {
               "group": "資料庫結構描述",
@@ -1876,20 +1802,7 @@
         {
           "group": "專案與貢獻",
           "pages": [
-            "zh-TW/reference/credits",
-            "zh-TW/reference/pull-request-review-flow",
-            {
-              "group": "維護者指令碼",
-              "pages": [
-                "zh-TW/reference/scripts/pr-preparation",
-                "zh-TW/reference/scripts/pr-tooling",
-                "zh-TW/reference/scripts/remote-gates",
-                "zh-TW/reference/scripts/github-transport",
-                "zh-TW/reference/scripts/prior-ci",
-                "zh-TW/reference/scripts/merge-admission",
-                "zh-TW/reference/scripts/merge-recovery"
-              ]
-            }
+            "zh-TW/reference/credits"
           ]
         }
       ]
@@ -1935,21 +1848,6 @@
         {
           "group": "發布流程",
           "pages": [
-            "zh-TW/reference/RELEASING",
-            "zh-TW/reference/full-release-validation",
-            {
-              "group": "完整版本驗證",
-              "pages": [
-                "zh-TW/reference/full-release-validation/dispatch",
-                "zh-TW/reference/full-release-validation/continuation",
-                "zh-TW/reference/full-release-validation/extended-stable",
-                "zh-TW/reference/full-release-validation/stages",
-                "zh-TW/reference/full-release-validation/release-checks",
-                "zh-TW/reference/full-release-validation/profiles",
-                "zh-TW/reference/full-release-validation/evidence"
-              ]
-            },
-            "zh-TW/reference/release-performance-sweep",
             "zh-TW/gateway/security/dependency-locking"
           ]
         }
@@ -1968,40 +1866,6 @@
         {
           "group": "測試與 CI",
           "pages": [
-            "zh-TW/ci",
-            {
-              "group": "CI",
-              "pages": [
-                "zh-TW/ci/pipeline",
-                "zh-TW/ci/watching-runs",
-                "zh-TW/ci/checkout",
-                "zh-TW/ci/scope-and-routing",
-                {
-                  "group": "範圍與路由",
-                  "pages": [
-                    "zh-TW/ci/scope-and-routing/selection",
-                    "zh-TW/ci/scope-and-routing/node-test-lanes",
-                    "zh-TW/ci/scope-and-routing/job-budgets",
-                    "zh-TW/ci/scope-and-routing/manual-dispatches"
-                  ]
-                },
-                "zh-TW/ci/runners",
-                "zh-TW/ci/capacity",
-                "zh-TW/ci/release-validation",
-                {
-                  "group": "版本驗證",
-                  "pages": [
-                    "zh-TW/ci/release-validation/full-release-validation",
-                    "zh-TW/ci/release-validation/live-and-e2e-shards",
-                    "zh-TW/ci/release-validation/package-acceptance",
-                    "zh-TW/ci/release-validation/install-smoke-and-docker-e2e",
-                    "zh-TW/ci/release-validation/plugin-prerelease"
-                  ]
-                },
-                "zh-TW/ci/scheduled-workflows",
-                "zh-TW/ci/local-proof"
-              ]
-            },
             "zh-TW/help/scripts",
             "zh-TW/concepts/qa-e2e-automation",
             {
@@ -2018,31 +1882,6 @@
               ]
             },
             "zh-TW/concepts/personal-agent-benchmark-pack",
-            "zh-TW/help/testing",
-            {
-              "group": "測試指南",
-              "pages": [
-                "zh-TW/help/testing/suites",
-                "zh-TW/help/testing/live-workflows",
-                "zh-TW/help/testing/docker",
-                "zh-TW/help/testing/qa-runners",
-                "zh-TW/help/testing/contracts",
-                "zh-TW/help/testing/writing-tests"
-              ]
-            },
-            "zh-TW/help/testing-updates-plugins",
-            "zh-TW/help/testing-live",
-            {
-              "group": "即時測試指南",
-              "pages": [
-                "zh-TW/help/testing-live/quick-smokes",
-                "zh-TW/help/testing-live/model-smoke",
-                "zh-TW/help/testing-live/cli-backends",
-                "zh-TW/help/testing-live/acp-and-codex",
-                "zh-TW/help/testing-live/long-context-and-matrix",
-                "zh-TW/help/testing-live/media-providers"
-              ]
-            },
             "zh-TW/concepts/mantis",
             "zh-TW/concepts/mantis-slack-desktop-runbook"
           ]

@@ -54,6 +54,7 @@ Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change
 - CLI: `openclaw models status` lists OAuth/token auth profiles and shows a usage-window summary next to each provider that has one.
 - Control UI: **Usage** shows provider plan and billing cards above OpenClaw's session-derived token and estimated-cost analysis. Anthropic and OpenAI Admin API credentials add provider-reported today, 7-day, and 30-day spend, daily trends, token totals, top models, and cost categories.
 - Control UI: the chat composer's context ring popover shows **plan usage** for subscription providers — per-window bars (5-hour, weekly, model-scoped) with reset times, the provider plan when known (for example `Max (20x)`), and extra-usage credits. Sessions billed through a plan hide per-token dollar estimates; API-billed sessions keep `Est. cost` and the cost-by-type breakdown. Claude Code CLI (`claude-cli`) setups reuse the same Anthropic subscription usage.
+- Control UI: reply footers and context growth show each reply's usage as the Gateway reports it; transcript notices carry none.
 - macOS menu bar: a root "Usage" section appears below Context when provider usage snapshots are available. See [Menu bar](/platforms/mac/menu-bar).
 
 Since v2026.5.7, `openclaw channels list` no longer prints provider usage; it points users to `openclaw status` or `openclaw models list` instead.
@@ -451,7 +452,7 @@ empty (so a `when` guard or a `|fallback` keeps the piece clean).
 | `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                       |
 | `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                       |
 | `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                 |
-| `usage.cache_hit_pct`                                                               | cache-read share of total prompt tokens                                                              |
+| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample      |
 | `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)           |
 | `cost.turn_usd` / `cost.available`                                                  | estimated turn cost / whether a cost table resolved                                                  |
 | `timing.duration_ms`                                                                | wall-clock turn duration                                                                             |
@@ -579,6 +580,10 @@ provider-neutral for CLI, app, and Control UI consumers.
   Shows provider-reported token periods, including weekly windows, and monthly
   tool quotas. Reset countdowns accept epoch milliseconds or date strings;
   missing or invalid resets leave the quota visible without a countdown.
+
+## Control UI Usage page
+
+**Usage** shows session-derived tokens and estimated cost separately from provider billing (`usage.status` cards). Filter by provider, model, channel, tool, or `key:value` terms. Results that time out are marked partial; narrow the range and **Refresh**. Exports require complete usage data.
 
 ## Related
 

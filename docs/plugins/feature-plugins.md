@@ -235,6 +235,9 @@ recovery for unusable views in the view itself.
 | `registerWidget`                        | Native dashboard widget views.                                                                                                          |
 | `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                        |
 
+The `memory` action placement lets Memory settings start the Knowledge import
+for all agents after a switch. It adds no chat menu item.
+
 The `run-failure-feedback` replacement occupies only the feedback action beside
 an existing terminal run failure. Its props are `{ sessionKey, agentId, runId,
 repeatCount }`; `runId` identifies the displayed failed run, not the currently
@@ -468,9 +471,14 @@ event subscriptions are unchanged, and no reconnect is required.
 
 Session and agent `refresh()` operations fetch new snapshots and reject on failure, so a plugin
 can display an error and offer Retry. `host.sessions.rows` is the current
-filtered, paginated session list. `host.sessions.refresh()` preserves that
-list's filters. Use `host.sessions.observe(query, onChange)` to maintain an
-independent session query without replacing it. The query accepts `agentId`,
+filtered, paginated session list. On mobile, it can stay empty until the user
+opens the navigation drawer, even when a chat is open. A missing row does not
+mean the session is unavailable. `host.sessions.refresh()` preserves the list's
+filters.
+
+If your view needs session data, use `host.sessions.observe(query, onChange)`
+to maintain an independent query without replacing the navigation list.
+The query accepts `agentId`,
 `search`, `archived` (`true`, `false`, or `"all"`), `limit`, `configuredAgentsOnly`,
 `includeGlobal`, `includeUnknown`, `excludeDock`, `includeDerivedTitles`, and
 `includeLastMessage`. The callback receives `{ result, loading, error }`,
@@ -817,14 +825,7 @@ Declare the placement alongside the built entry:
     "entry": "dist/control-ui/<content-hash>/index.js",
     "activation": "settings-only",
     "settingsViews": [
-      {
-        "section": "memory",
-        "panel": "overview",
-        "settings": {
-          "plugin.memory-core.dreamingSchedule": { "label": "Dreaming schedule" },
-          "plugin.memory-core.dreamingPhase.*": { "label": "Dreaming phase" }
-        }
-      },
+      { "section": "memory", "panel": "overview", "settings": {} },
       { "section": "memory", "panel": "memories", "settings": {} }
     ]
   }
@@ -845,7 +846,7 @@ A setting ID continues a namespace the plugin owns:
 
 - `channels.<channel-id>.` for a channel listed in the manifest's `channels`
 - `plugins.entries.<plugin-id>.` for the plugin's own config
-- `plugin.<plugin-id>.` for a UI-only name, such as a status the plugin shows as a setting
+- `plugin.<plugin-id>.` for a UI-only name, such as a profile field
 
 Use a config path when the row edits that config value and no other Settings row draws it.
 A key ending in `.*` names one row per item: `plugin.nostr.profile.*` covers
@@ -853,7 +854,7 @@ A key ending in `.*` names one row per item: `plugin.nostr.profile.*` covers
 belong to only one view. Manifest loading rejects any other ID with an error that names it.
 
 Rows drawn with the host components take the ID as a prop:
-`context.components.mountRow(container, { setting: "plugin.memory-core.dreamingSchedule", title })`.
+`context.components.mountRow(container, { setting: "plugin.nostr.profile.about", title })`.
 Rows that show a fact, a status, or an action instead pass `info: true`. `mountNavigation`
 takes the same two props. The host throws when a row names a setting ID the manifest does
 not declare for that view, so a plugin cannot draw another owner's setting. Rows drawn
@@ -869,6 +870,9 @@ and `dispose()`. Memory views support the overview and Memories panel. A channel
 `{ "section": "channels", "panel": "detail", "channelId": "<owned-channel>" }` and export a
 `ControlUiChannelSettingsView`. The channel must appear in the declaring manifest's `channels`.
 These placements do not register arbitrary Settings routes.
+
+Use `context.navigate("overview")` for the Memory overview. The deprecated
+`context.navigate("dreams")` argument redirects there for existing plugins.
 
 The host supplies the selected Settings agent, engine ID, availability, optional installed-engine display label, connection
 state, advertised Gateway methods, locale, shared Settings components, and bounded navigation. Authenticated
@@ -971,33 +975,45 @@ becomes available independently of other plugins that are still loading. A
 disconnected view waits for the Gateway connection before checking availability.
 Widgets show initialization failures with a Retry action.
 
-Registrations and replacement selections made during activation publish
-together after initialization succeeds. Disposing a registration before that
-point also cancels its pending selection. Invalid selections reject the new
-activation without retiring the preceding working UI.
+### Remember a page and view
 
-If **Customize UI** already shows the view you want, select **Keep on reload**
-beside it. Changing the selection also records your choice for this connection.
-Once you confirm a choice, plugin defaults cannot switch you to another
-view, even on reload.
+Save defaults in your plugin, not in browser storage. In the backend, open
+`api.runtime.state.openKeyedStoreV2({ namespace: "ui-choices", retention: "retained" })`.
+The [store](/plugins/sdk-runtime/state-and-system) belongs to this plugin and Gateway.
 
-After activation, the selected plugin can return its own surface to
-**Built-in** by calling `host.ui.selectReplacement(surface, null)` from the
-plugin host or the mounted view. Reserve this call for recovery.
+Register `fixture.preferences.get` and `fixture.preferences.save` with
+`profileAccess: "required"` and `operator.read` and `operator.write` respectively.
+Use only `client.authenticatedUserProfile.profileId` as the key. Return
+`(await store.lookup(key)) ?? {}` on read. On explicit save, validate both IDs
+against your contributions and call `await store.register(key, { page, composer },
+{ assertCurrent: assertHandlerCurrent })`. Delete the key on reset. Never accept
+a profile ID, URL, or another plugin's view from the browser.
 
-- If you chose or confirmed the plugin view, **Built-in** becomes your choice
-  for this connection. You can change it in **Customize UI**.
-- If the plugin selected the view by default and you never confirmed it,
-  **Built-in** appears temporarily. The plugin can select its default again
-  on reload.
+After registering your page and replacement in `activate(host)`:
 
-The first recovery account can become available after you choose a view.
-The choice carries over when the same plugin registers the same view for
-that surface from the same source. Removing the plugin, unregistering the
-view, or switching between bundled and Gateway-served assets clears that
-plugin choice. If the new activation lacks access to its assets, choose
-the view again after access returns. Reconnecting or changing accounts
-clears all choices, including **Built-in**.
+```ts
+const saved = await host.request<{ page?: string; composer?: string }>("fixture.preferences.get");
+if (saved.composer === "compact") {
+  host.ui.selectReplacement("composer", "compact");
+}
+if (saved.page === "proof") {
+  host.navigation.openPage({ id: "proof" }, { replace: true });
+}
+```
+
+During activation, `replace: true` suggests a registered plugin page only for
+a fresh bare root. Links, setup and user navigation win. After activation,
+`openPage` navigates normally. Failed initialization publishes nothing.
+
+**Customize UI → Keep on reload** confirms the current selection. Explicit
+choices override plugin defaults. Selecting **Built-in** survives reconnects
+within the same verified account in this tab. Reconnecting otherwise clears
+choices and runs `activate` again. To stop restoring a default on future visits,
+clear it in the plugin.
+
+A plugin can recover its own surface with `host.ui.selectReplacement(surface, null)`.
+This confirms **Built-in** only if the user confirmed the plugin view. Changes
+to the registered view, source, asset access or account can clear a choice.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new
@@ -1017,11 +1033,11 @@ openclaw plugins pack --root . --out ./draft-review.tgz --json
 ```
 
 The receipt contains the absolute archive path, SHA-256 digest, plugin id, and
-`plugin_activate_artifact` request. Packing bundles backend dependencies, keeps
-the host `openclaw` imports external, and includes the manifest and compiled UI.
-The archive contains no install scripts or runtime package dependencies. It
-must have one backend entry; features that require separate runtime files need
-the normal reviewed package-install flow. Packing rejects backend references to
+`plugin_activate_artifact` request. Packing includes bundled backend dependencies,
+compiled UI, the manifest, and [declared skills](/cli/plugins/authoring#feature-scaffold-and-artifacts). Host `openclaw` imports stay external.
+There are no install scripts or runtime package dependencies. One backend entry
+is required; separate backend runtime files need the normal reviewed package-install
+flow. Packing rejects backend references to
 `import.meta`, `__dirname`, `__filename`, and `require.resolve`, including those
 in bundled dependencies, because their original files and locations do not
 travel with the artifact. Import JSON or embed other resources in the backend

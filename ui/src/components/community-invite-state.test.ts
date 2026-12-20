@@ -33,9 +33,15 @@ it("hides the invitation when browser storage cannot be read", () => {
   expect(invite.isCommunityInviteEligible()).toBe(false);
 });
 
-it("persists dismissal in the existing browser-origin format", () => {
+it("offers the Discord invitation after an earlier dismissal and remembers the new choice", () => {
+  const previousKey = "openclaw:control-ui:community-invite:v2";
+  const previousDismissal = JSON.stringify({ dismissedAtMs: 1_750_000_000_000 });
+  localStorage.setItem(previousKey, previousDismissal);
+  expect(invite.isCommunityInviteEligible()).toBe(true);
+
   vi.spyOn(Date, "now").mockReturnValue(1_760_000_001_000);
   expect(invite.dismissCommunityInvite()).toEqual({ ok: true, value: undefined });
+  expect(localStorage.getItem(previousKey)).toBe(previousDismissal);
   expect(JSON.parse(localStorage.getItem(invite.COMMUNITY_INVITE_KEY) ?? "null")).toEqual({
     dismissedAtMs: 1_760_000_001_000,
   });

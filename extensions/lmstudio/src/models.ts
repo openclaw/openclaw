@@ -26,6 +26,11 @@ import {
   LMSTUDIO_OPENAI_COMPAT_REASONING_EFFORTS,
 } from "./model-reasoning.js";
 
+type LmstudioModelInstance = {
+  id?: string;
+  config?: { context_length?: number } | null;
+};
+
 export type LmstudioModelWire = {
   type?: "llm" | "embedding";
   key?: string;
@@ -40,12 +45,7 @@ export type LmstudioModelWire = {
     trained_for_tool_use?: boolean;
     reasoning?: LmstudioReasoningCapabilityWire;
   };
-  loaded_instances?: Array<{
-    id?: string;
-    config?: {
-      context_length?: number;
-    } | null;
-  } | null>;
+  loaded_instances?: Array<LmstudioModelInstance | null>;
 };
 
 type LmstudioReasoningCapabilityWire = {
@@ -123,36 +123,66 @@ export function resolveLoadedContextWindow(
   return contextWindow;
 }
 
-export function resolveLmstudioCanonicalModelKey(params: {
+type LmstudioListedModel = {
+  model: LmstudioModelWire;
+  instance?: LmstudioModelInstance;
+};
+
+// Resolve identity and instance metadata from the same task. A shared quantization
+// variant must never borrow a loaded instance or context window from another task.
+export function resolveLmstudioListedModel(params: {
   modelKey: string;
   models: LmstudioModelWire[];
-}): string {
+  modelType?: LmstudioModelWire["type"];
+}): LmstudioListedModel | undefined {
   const modelKey = params.modelKey.trim();
   if (!modelKey) {
-    return modelKey;
+    return undefined;
   }
-  const normalizedModelKey = modelKey.toLowerCase();
-  for (const entry of params.models) {
-    if (entry.key?.trim() === modelKey) {
-      return modelKey;
-    }
-  }
+  const normalized = modelKey.toLowerCase();
+  let match: LmstudioListedModel | undefined;
+  let incompatible = false;
   for (const entry of params.models) {
     const key = entry.key?.trim();
     if (!key) {
       continue;
     }
-    const selectedVariant =
-      typeof entry.selected_variant === "string" ? entry.selected_variant.trim() : "";
-    const variants = normalizeUniqueTrimmedStringList(entry.variants);
-    if (
-      selectedVariant.toLowerCase() === normalizedModelKey ||
-      variants.some((variant) => variant.toLowerCase() === normalizedModelKey)
-    ) {
-      return key;
+    const exact = key === modelKey;
+    // A literal model key wins regardless of listing order. Only variants
+    // are case-insensitive; an instance ID can name a specific context budget.
+    const instance =
+      !exact && !match?.instance
+        ? entry.loaded_instances?.find(
+            (item) => typeof item?.id === "string" && item.id.trim() === modelKey,
+          )
+        : undefined;
+    if (!exact && !instance && (match || !matchesLmstudioVariant(entry, normalized))) {
+      continue;
     }
+    if (params.modelType && entry.type && entry.type !== params.modelType) {
+      incompatible = true;
+      continue;
+    }
+    if (exact) {
+      return { model: entry };
+    }
+    match = { model: entry, instance: instance ?? undefined };
   }
-  return modelKey;
+  // Preserve unlisted keys for JIT loading, but skip preload for known mismatches.
+  if (!match && incompatible) {
+    throw new Error(`LM Studio model does not support ${params.modelType} inference`);
+  }
+  return match;
+}
+
+function matchesLmstudioVariant(entry: LmstudioModelWire, normalized: string): boolean {
+  return (
+    (typeof entry.selected_variant === "string" &&
+      entry.selected_variant.trim().toLowerCase() === normalized) ||
+    normalizeUniqueTrimmedStringList(entry.variants).some(
+      (value) => value.toLowerCase() === normalized,
+    )
+  );
 }
 
 function normalizeUrlPath(pathname: string): string {

@@ -5,6 +5,7 @@ export function resolveSessionBoundaryPromptCacheKey(params: {
   agentId: string;
   provider: string;
   modelId: string;
+  wireModelId?: string;
   baseUrl?: string;
   authProfileId?: string;
   promptCacheKey?: string;
@@ -23,6 +24,8 @@ export function resolveSessionBoundaryPromptCacheKey(params: {
     params.baseUrl ?? null,
     params.modelId,
     params.authProfileId ?? null,
+    // Keep the established scope for direct routes, and split an alias only by its actual target.
+    ...(params.wireModelId && params.wireModelId !== params.modelId ? [params.wireModelId] : []),
   ]);
   return `openclaw-${sha256HexPrefixCore(scope, 32)}`;
 }

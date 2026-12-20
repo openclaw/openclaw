@@ -180,6 +180,9 @@ export function createRunEntryCandidatePlanner(params: {
       model,
       level: configuredLevel,
       catalog,
+      // The admitted row can differ from the user's spelling. Resolving it
+      // again by literal ID would discard the profile's wire identity.
+      catalogResolver: row ? () => row : undefined,
       agentRuntime: runtime,
       preparedModelProfile,
     });

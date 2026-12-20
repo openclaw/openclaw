@@ -97,7 +97,11 @@ export async function scanDoctorSessionEntryRecords(
   scope: DoctorSessionScanScope,
   visit: (record: { sessionKey: string; entry: Record<string, unknown> }) => void,
   expectedIdentity: DatabaseFileIdentity,
-  visitStartupRow?: (row: StartupSessionRow, database: Pick<OpenClawAgentDatabase, "db">) => void,
+  visitStartupRow?: (
+    row: StartupSessionRow,
+    database: Pick<OpenClawAgentDatabase, "db">,
+    entry: ReturnType<typeof parseSqliteSessionEntryRecord>,
+  ) => void,
   readDatabase = withOpenClawAgentDatabaseReadOnly,
 ): Promise<void> {
   const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
@@ -144,8 +148,10 @@ export async function scanDoctorSessionEntryRecords(
         const query = getSessionKysely(database.db)
           .selectFrom("session_nodes")
           .select(["session_key", "entry_json"]);
-        const visitLegacyRow = (row: { session_key: string; entry_json: string }) => {
-          const entry = safeParseJsonRecord(row.entry_json);
+        const visitRow = (
+          row: { session_key: string; entry_json: string },
+          entry = safeParseJsonRecord(row.entry_json),
+        ) => {
           if (entry) {
             assertSupportedSessionStoreEntry(entry);
             visit({ sessionKey: row.session_key, entry });
@@ -156,7 +162,6 @@ export async function scanDoctorSessionEntryRecords(
             database.db,
             query
               .select(["current_session_id", "updated_at"])
-              .select(legacyState.as("legacy_state"))
               .select((eb) =>
                 eb
                   .exists(
@@ -169,14 +174,13 @@ export async function scanDoctorSessionEntryRecords(
                   .as("has_cut_leaf"),
               ),
           )) {
-            visitStartupRow(row, database);
-            if (row.legacy_state) {
-              visitLegacyRow(row);
-            }
+            const entry = parseSqliteSessionEntryRecord(row);
+            visitStartupRow(row, database, entry);
+            visitRow(row, entry ?? undefined);
           }
         } else {
           for (const row of iterateSqliteQuerySync(database.db, query.where(legacyState))) {
-            visitLegacyRow(row);
+            visitRow(row);
           }
         }
       }, options),
@@ -306,8 +310,7 @@ async function readStartupSessionRepairs(
       }
     },
     expectedIdentity,
-    (row, database) => {
-      const entry = parseSqliteSessionEntryRecord(row);
+    (row, database, entry) => {
       if (embeddedAcpSessionKey === undefined && entry?.acp != null) {
         embeddedAcpSessionKey = row.session_key;
       }

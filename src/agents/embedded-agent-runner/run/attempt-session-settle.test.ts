@@ -320,6 +320,33 @@ it.each([
     timestamp: 1,
   });
   session.agent.state.messages = sessionManager.buildSessionContext().messages;
+  const completedMessages: WeakRef<object>[] = [];
+  const prompt = "Synthetic current-turn retention probe";
+  const unsubscribe = session.agent.subscribe((event) => {
+    if (event.type === "agent_end") {
+      completedMessages.push(new WeakRef(event.messages));
+      const currentMessage = event.messages.find(
+        (message) =>
+          message.role === "user" &&
+          (typeof message.content === "string"
+            ? message.content === prompt
+            : message.content.some((block) => block.type === "text" && block.text === prompt)),
+      );
+      if (currentMessage) {
+        completedMessages.push(new WeakRef(currentMessage));
+      }
+    }
+  });
+  streamMocks.streamSimple.mockImplementation((model) =>
+    createAssistantResultStream(createAssistant(model, "Synthetic completed reply")),
+  );
+  try {
+    await session.prompt(prompt);
+  } finally {
+    unsubscribe();
+  }
+  streamMocks.streamSimple.mockClear();
+  expect(completedMessages).toHaveLength(2);
   const historyLength = sessionManager.getBranch().length;
   const history = sessionManager
     .getBranch()
@@ -351,7 +378,8 @@ it.each([
   expect(() =>
     sessionManager.appendMessage({ role: "user", content: "Late write", timestamp: 2 }),
   ).toThrow(released);
-  await expectCollected(...history);
+  await expectCollected(...history, ...completedMessages);
+  expect(session.agent.state.messages).toEqual([]);
 });
 
 it.each([false, true])(

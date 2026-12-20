@@ -71,7 +71,7 @@ function recover(db: EngineConnection, storeKey: string, receiptId: string, star
     receiptId,
   });
 }
-function historyRecord(id: string, fields: Partial<CronRunRecord> = {}): CronRunRecord {
+function historyRecord(id: string, fields: Partial<CronRunRecord>): CronRunRecord {
   return {
     id,
     jobId: "job",

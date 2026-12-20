@@ -174,8 +174,6 @@ function sessionFixture(
   const sessionStore = { main: initialEntry };
   admit(owner, admittedEntry ?? undefined);
   return {
-    initialEntry,
-    sessionStore,
     start: (
       defaults: Parameters<typeof prepare>[1] = {},
       queued = createRun(),

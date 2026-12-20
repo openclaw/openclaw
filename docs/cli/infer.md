@@ -310,7 +310,7 @@ Notes:
 - `video generate` accepts `--size`, `--aspect-ratio`, `--resolution`, `--duration`, `--audio`, `--watermark`, and `--timeout-ms`, forwarded to the video-generation runtime.
 - `--duration` is a number of seconds that must round to 1–9007199254740991 seconds. Zero, negative, nonnumeric, and smaller values that round to zero fail before provider dispatch. Valid fractions such as `2.5` retain normal provider-supported rounding; omitting the flag keeps the provider default.
 - Provider-hosted video downloads reject empty, text, and JSON responses instead of reporting an unusable file as successful output.
-- With `--output`, URL-backed video streams to a sibling temporary file and replaces the destination only after the complete non-empty download succeeds; a failed stream leaves an existing destination unchanged.
+- With `--output`, a complete, non-empty URL download is staged before publication; failed streams preserve existing files. If the generated name changes a supplied extension or adds a numbered suffix, existing files are refused. Choose a new name or explicitly name the final single-video destination to replace it.
 - `--model` must be `<provider/model>` for `video describe`. A matching media entry keeps its auth `profile` and request settings. This also applies when the entry omits `model` and the pin names the provider’s default video model.
 - If `video describe` skips a file, it reports the reason when available, such as a missing file or a file over `tools.media.video.maxBytes`.
 

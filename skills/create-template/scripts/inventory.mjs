@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
+import { validateHeaderName } from "node:http";
 import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -420,13 +421,23 @@ function copyConnection(name, server) {
   if (!isTemplateMcpEndpoint(url)) {
     return `Skipped the ${name} connection. Use HTTPS for connections to another computer.`;
   }
-  if (Object.keys(server.headers ?? {}).length) {
-    return `Skipped the ${name} connection because it needs HTTP headers.`;
+  const headerInputs = new Map();
+  for (const header of Object.keys(server.headers ?? {})) {
+    try {
+      validateHeaderName(header);
+    } catch {
+      return `Skipped the ${name} connection. Fix the invalid HTTP header name to include it.`;
+    }
+    const key = header.toLowerCase();
+    if (!headerInputs.has(key)) {
+      headerInputs.set(key, header);
+    }
   }
   return {
     ...common,
     url: url.href,
     transport: server.transport ?? "streamable-http",
+    ...(headerInputs.size ? { headerInputs: [...headerInputs.values()] } : {}),
     ...(server.auth === "oauth" ? { auth: "oauth" } : {}),
   };
 }
