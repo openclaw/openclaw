@@ -422,6 +422,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                     auth: current.auth,
                     cfg,
                     context,
+                    hookContext: { agentId, sessionKey: authority?.sessionKey, trigger: params.purpose },
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),
                       temperature: asFiniteNumber(params.temperature),

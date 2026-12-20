@@ -221,6 +221,7 @@ export type AgentHarnessIsolatedCompletionParamsV2 = Omit<
   authorization: AgentHarnessIsolatedCompletionAuthorization;
   outputSchema?: import("../../shared/json-schema.types.js").JsonSchemaObject;
   purpose?: import("../isolated-completion-purpose.js").IsolatedCompletionPurpose;
+  hookContext?: import("../../plugins/hook-types.js").PluginHookAgentContext;
   allowProcessReuse?: boolean;
 };
 export type AgentHarnessIsolatedCompletionResult = {

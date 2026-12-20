@@ -180,6 +180,10 @@ higher supported effort, or the highest available one.
     result still resolves with `stopReason: "error"`; check it before using the
     text.
 
+    Enabled [model request policies](/plugins/hooks/prompt-and-session#final-model-request-policy)
+    also screen direct-provider and built-in isolated completions. Check the documented
+    runtime exclusions before relying on this hook to mask private data.
+
     `maxTokens` and `temperature` are hints. The provider, CLI, or harness
     applies them when it supports an equivalent control.
 

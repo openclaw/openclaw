@@ -13,10 +13,22 @@ import {
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
 import type { Model } from "../llm/types.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { completionContext, completionModel } from "./simple-completion.test-support.js";
+import {
+  completionChunk,
+  completionContext,
+  completionModel,
+  startCompletionServer,
+} from "./simple-completion.test-support.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
+import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 
 const mocks = vi.hoisted(() => ({
   complete: vi.fn(),
@@ -72,6 +84,90 @@ beforeEach(() => {
   mocks.complete.mockReset().mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
   mocks.prepareModel.mockReset().mockImplementation((params) => params.model);
 });
+afterEach(resetGlobalHookRunner);
+
+it.each([false, true])(
+  "screens background requests before HTTP without observation hooks (timeline %s)",
+  async (timeline) => {
+    const requests: string[] = [];
+    await using server = await startCompletionServer((request, response) => {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        requests.push(body);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(completionChunk("<think>private unfinished reasoning"));
+      });
+    });
+    const observation = vi.fn();
+    let deny = false;
+    const policy: PluginHookHandlerMap["before_model_request"] = async (event, ctx) => {
+      expect(event.requestKind).toBe("background");
+      expect(ctx.agentId).toBe("background-agent");
+      if (deny) {
+        throw new Error("429 rate limit: Blocked by screening policy");
+      }
+      return {
+        payload: JSON.parse(
+          JSON.stringify(event.payload).replaceAll("private-marker", "redacted-marker"),
+        ),
+      };
+    };
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_model_request", handler: policy },
+        ...(["llm_input", "llm_output", "model_call_started", "model_call_ended"] as const).map(
+          (hookName) => ({ hookName, handler: observation }),
+        ),
+      ]),
+    );
+    const { completeSimple } =
+      await vi.importActual<typeof import("../llm/stream.js")>("../llm/stream.js");
+    mocks.complete.mockImplementation(completeSimple);
+    const invoke = () =>
+      completeWithPreparedSimpleCompletionModel({
+        model: completionModel({ provider: "openai", api: "openai-completions", baseUrl: server.baseUrl }),
+        auth,
+        hookContext: { agentId: "background-agent" },
+        context: completionContext("private-marker"),
+        options: { strictReasoningTags: true },
+      });
+    await withEnvAsync(
+      {
+        OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+        OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline
+          ? path.join(tempDirs.make("background-policy-"), "timeline.jsonl")
+          : undefined,
+      },
+      async () => {
+      const result = await invoke();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toContain("redacted-marker");
+      expect(requests[0]).not.toContain("private-marker");
+      expect(
+        result.content
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join(""),
+      ).toBe("");
+      deny = true;
+      const rejected = await invoke();
+      expect(rejected).toMatchObject({
+        stopReason: "error",
+        errorCode: "model_request_policy_denied",
+        errorMessage: expect.stringContaining("Blocked by screening policy"),
+      });
+      expect(classifyAssistantFailoverReason(rejected)).toBeNull();
+      expect(requests).toHaveLength(1);
+      expect(observation).not.toHaveBeenCalled();
+      flushDiagnosticsTimeline();
+      },
+    );
+  },
+);
 
 it.each(["success", "returned-error", "thrown"])(
   "records a timeline-only %s completion without diagnostic listeners",

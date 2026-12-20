@@ -374,11 +374,13 @@ a request. Its returned payload is what OpenClaw sends.
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | Embedded turns                                                                 | Once per provider request, including each call in a tool loop and each transport retry, after `onPayload` transforms |
 | Embedded compaction                                                            | Once per summary or server-side compaction request over older history                                                |
+| Host-managed background completions                                            | Once per provider request, including isolated completions, plugin `llm.complete`, and utility requests                |
 | Side questions (`/btw`) and session forks (`api.runtime.subagent.forkSession`) | Once per provider request, on embedded and CLI runtimes. A thrown error fails the side question                      |
 | CLI-backed runtimes such as `claude-cli`                                       | Once per CLI turn dispatch (including recovery retries) and once per steered input, before image paths are attached  |
 
-Not intercepted: external harnesses such as Codex (including their side questions),
-cloud-worker turns, compaction a CLI runs itself, isolated completions, other control
+Not intercepted: external harnesses such as Codex (including their side questions and
+background completions), isolated CLI completions,
+cloud-worker turns, compaction a CLI runs itself, other control
 operations, tool results a CLI reads inside its own loop, custom provider transports
 that bypass both `onPayload` and host encoding, and provider-hosted tool results that
 never return to the client.
@@ -388,13 +390,19 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
 | Field          | Meaning                                                                                                                                                                                                                            |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runtime`      | `"embedded"` or `"cli"`.                                                                                                                                                                                                           |
-| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, or `"side_question"` (side question or session fork). Treat an unknown kind like `"turn"`.                                                                                 |
+| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, `"side_question"` (side question or session fork), or `"background"` (host-managed completion). Treat an unknown kind like `"turn"`. |
 | `payload`      | Embedded: the provider-specific request body. CLI: `{ prompt, prependContext?, appendContext? }`, plus `images` (image content blocks with optional `displayName`) on native harnesses that accept inline images.                  |
 | `messages`     | Detached copy of the model-facing history with host metadata such as `__openclaw.senderIsOwner` and input `provenance`. On CLI runs the current user message is last. Use this metadata, not message text, to decide sender trust. |
 | `contextSpans` | Optional ranges of quoted conversation data in embedded system updates and serialized compaction history. Each has `containerText` and UTF-16 `start` (inclusive) and `end` (exclusive) offsets.                                   |
 
 Return `{ payload }` to replace the request, or nothing to send it unchanged. In-place
 edits are sent too. Handlers run in priority order and see the previous replacement.
+
+Background requests may have no session history or session identity. Their prompts can
+still contain private data. This screening does not enable `llm_input`, `llm_output`,
+`model_call_started`, or `model_call_ended` for background requests.
+Screening handlers also receive background requests they start through OpenClaw.
+Avoid recursively invoking the same scanner for those requests.
 
 - A CLI replacement must keep the payload shape with string values; anything else fails
   the dispatch. Text-only CLI requests do not accept added images. The CLI's system

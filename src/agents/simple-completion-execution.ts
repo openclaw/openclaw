@@ -24,6 +24,8 @@ import {
 import { getModelTransportContext } from "../llm/model-transport-context.js";
 import { completeSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model, SimpleStreamOptions } from "../llm/types.js";
+import { ensureGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import type { PluginHookAgentContext } from "../plugins/hook-types.js";
 import {
   assertProviderAuthAuthority,
   attachProviderAuthAuthority,
@@ -64,6 +66,7 @@ type PreparedCompletionParams = {
   auth: ResolvedProviderAuth;
   context: Parameters<typeof completeSimple>[1];
   cfg?: OpenClawConfig;
+  hookContext?: PluginHookAgentContext;
   options?: SimpleCompletionModelOptions;
 };
 
@@ -117,7 +120,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   });
   const reasoning = providerReasoning === "adaptive" ? "medium" : providerReasoning;
   const headers = prepareHeadersForSimpleCompletion(params.model, options);
-  const completionOptions: SimpleStreamOptions = {
+  let completionOptions: SimpleStreamOptions = {
     ...options,
     ...(reasoning ? { reasoning } : {}),
     ...(rawReasoning === "off" ? { onPayload: disableConfiguredThinking } : {}),
@@ -126,6 +129,20 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   };
   if (strictReasoningTags) {
     reasoningTagTextPolicy.markStrict(completionOptions);
+  }
+  if (ensureGlobalHookRunner().hasHooks("before_model_request")) {
+    const { createCompletionModelRequestOptions } =
+      await import("./embedded-agent-runner/model-request-hook.js");
+    completionOptions = createCompletionModelRequestOptions({
+      model: completionModel,
+      context: params.context,
+      options: completionOptions,
+      hookContext: {
+        ...params.hookContext,
+        modelProviderId: params.model.provider,
+        modelId: params.model.id,
+      },
+    });
   }
   if (
     !isDiagnosticsTimelineEnabled({ config: params.cfg }) &&

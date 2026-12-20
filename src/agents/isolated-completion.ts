@@ -432,6 +432,13 @@ async function runIsolatedCompletionOwned(
         provider,
         modelId: request.model,
         ...context,
+        hookContext: {
+          agentId,
+          workspaceDir,
+          sessionId: request.sessionId,
+          sessionKey: request.sessionKey,
+          trigger: request.purpose,
+        },
         systemPrompt: request.systemPrompt,
         prompt: request.prompt,
         abortSignal: request.abortSignal,

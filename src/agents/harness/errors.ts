@@ -8,8 +8,8 @@ export class AgentHarnessModelRequestPolicyError extends Error {
   readonly code = "model_request_policy_denied";
   readonly status = 403;
 
-  constructor() {
-    super(MODEL_REQUEST_POLICY_DENIED_TEXT);
+  constructor(message = MODEL_REQUEST_POLICY_DENIED_TEXT, options?: ErrorOptions) {
+    super(message, options);
     this.name = "AgentHarnessModelRequestPolicyError";
     recordModelFallbackStop(this);
   }

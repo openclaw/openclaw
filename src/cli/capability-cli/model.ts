@@ -286,6 +286,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
                       model: prepared.model,
                       auth: prepared.auth,
                       cfg,
+                      hookContext: { agentId },
                       context: {
                         ...(localModelRunSystemPrompt
                           ? { systemPrompt: localModelRunSystemPrompt }

@@ -1,13 +1,18 @@
 import { getAiTransportHost } from "@openclaw/ai";
 import {
+  modelRequestBodyState,
+  serializeModelRequestBody,
+} from "@openclaw/ai/internal/model-request-body";
+import {
   projectLegacyRuntimeContextMessage,
   sanitizeSurrogates,
 } from "@openclaw/ai/internal/shared";
 import { getRuntimeContextDataRanges, getRuntimeContextDataText } from "@openclaw/llm-core/types";
-import type { Context, Model } from "openclaw/plugin-sdk/llm";
+import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import type { StreamFn } from "../runtime/index.js";
 import {
   checkpointSummaryRequest,
@@ -84,31 +89,71 @@ function createModelRequestTransformer(
     if (!hooks?.hasHooks("before_model_request")) {
       return payload;
     }
-    const admitted = readProtectedFields(payload);
-    const contextSpans = collectContextSpans(context.messages);
-    const result = await hooks.runBeforeModelRequest(
-      {
-        runtime: "embedded",
-        requestKind:
-          requestKind === "turn" && checkpointSummaryRequest.getStore()
-            ? "compaction"
-            : requestKind,
-        payload,
-        provider: model.provider,
-        model: model.id,
-        messages: structuredClone(context.messages),
-        ...(contextSpans.length ? { contextSpans } : {}),
-      },
-      hookContext,
-    );
-    const effective = result ? result.payload : payload;
-    if (readProtectedFields(effective) !== admitted) {
-      throw new Error(
-        "before_model_request must not change the provider tool surface, model, or access programs",
+    try {
+      const admitted = readProtectedFields(payload);
+      const contextSpans = collectContextSpans(context.messages);
+      const result = await hooks.runBeforeModelRequest(
+        {
+          runtime: "embedded",
+          requestKind:
+            requestKind === "turn" && checkpointSummaryRequest.getStore()
+              ? "compaction"
+              : requestKind,
+          payload,
+          provider: model.provider,
+          model: model.id,
+          messages: structuredClone(context.messages),
+          ...(contextSpans.length ? { contextSpans } : {}),
+        },
+        hookContext,
+      );
+      const effective = result ? result.payload : payload;
+      if (readProtectedFields(effective) !== admitted) {
+        throw new Error(
+          "before_model_request must not change the provider tool surface, model, or access programs",
+        );
+      }
+      return effective;
+    } catch (cause) {
+      throw new AgentHarnessModelRequestPolicyError(
+        cause instanceof Error ? cause.message : "Model request policy failed.",
+        { cause },
       );
     }
-    return effective;
   };
+}
+
+export function createCompletionModelRequestOptions(params: {
+  model: Model;
+  context: Context;
+  options: SimpleStreamOptions;
+  hookContext: PluginHookAgentContext;
+}): SimpleStreamOptions {
+  const { model, context, options, hookContext } = params;
+  const transform = createModelRequestTransformer(hookContext, "background");
+  const gatedOptions: SimpleStreamOptions = {
+    ...options,
+    onPayload: async (payload, payloadModel) => {
+      const replacement = await options.onPayload?.(payload, payloadModel);
+      const prepared = replacement === undefined ? payload : replacement;
+      if (modelRequestBodyState(gatedOptions).enabled) {
+        return prepared;
+      }
+      const screened = await transform(prepared, payloadModel, context);
+      options.signal?.throwIfAborted();
+      return screened;
+    },
+  };
+  const bodyState = modelRequestBodyState(gatedOptions);
+  bodyState.hasFinalPolicy = true;
+  bodyState.encode = async (payload, finalizePayload) => {
+    const screened = await transform(payload, model, context);
+    options.signal?.throwIfAborted();
+    const final = finalizePayload ? finalizePayload(screened) : screened;
+    options.signal?.throwIfAborted();
+    return serializeModelRequestBody(final);
+  };
+  return gatedOptions;
 }
 
 export function wrapStreamFnWithModelRequestGate(

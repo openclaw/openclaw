@@ -25,6 +25,7 @@ import {
 } from "../types.js";
 
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
+  "model_request_policy_denied",
   REASONING_DISABLED_ERROR_CODE,
   TOOL_REPEAT_LIMIT_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,

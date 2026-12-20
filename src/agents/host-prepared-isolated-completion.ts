@@ -29,6 +29,11 @@ export async function runHostPreparedIsolatedCompletion(
       model: params.authorization.model,
       auth: params.authorization.auth,
       cfg: params.config,
+      hookContext: {
+        ...params.hookContext,
+        agentId: params.agentId,
+        workspaceDir: params.workspaceDir,
+      },
       context: {
         systemPrompt: params.systemPrompt,
         messages: [{ role: "user", content: params.prompt, timestamp: Date.now() }],
