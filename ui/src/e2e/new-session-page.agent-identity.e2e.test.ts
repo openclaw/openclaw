@@ -97,6 +97,13 @@ suite.define(() => {
   };
   const multipleChoices = [
     {
+      group: "medium",
+      prefix: "customer-support-prod-",
+      suffixes: ["us", "uk"],
+      selected: 0,
+      selectedFragment: "us",
+    },
+    {
       group: "four",
       prefix: "customer-support-operations-production-",
       suffixes: [
