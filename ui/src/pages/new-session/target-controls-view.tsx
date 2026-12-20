@@ -99,9 +99,51 @@ export function AgentSelect(props: {
           }
         }
         positions.sort((a, b) => a - b);
+        const selectedPositions = ids.map((id) => {
+          let selected = [...positions];
+          for (const position of positions) {
+            const remaining = selected.filter((candidate) => candidate !== position);
+            if (
+              ids.every(
+                (other) => other === id || remaining.some((index) => id[index] !== other[index]),
+              )
+            ) {
+              selected = remaining;
+            }
+          }
+          return selected;
+        });
+        const fragment = (id: string, selected: number[]) =>
+          `…${selected.map((position) => id.slice(position, position + 4) || "∅").join("…")}`;
+        // Different position sets can happen to produce the same text. Merge
+        // those sets until the visible fragments distinguish the whole group.
+        let changed: boolean;
+        do {
+          changed = false;
+          for (const [index, id] of ids.entries()) {
+            for (let otherIndex = index + 1; otherIndex < ids.length; otherIndex++) {
+              if (
+                fragment(id, selectedPositions[index]!) !==
+                fragment(ids[otherIndex]!, selectedPositions[otherIndex]!)
+              ) {
+                continue;
+              }
+              const merged = [
+                ...new Set([...selectedPositions[index]!, ...selectedPositions[otherIndex]!]),
+              ].toSorted((a, b) => a - b);
+              if (
+                merged.length > selectedPositions[index]!.length ||
+                merged.length > selectedPositions[otherIndex]!.length
+              ) {
+                selectedPositions[index] = merged;
+                selectedPositions[otherIndex] = merged;
+                changed = true;
+              }
+            }
+          }
+        } while (changed);
         for (const [index, id] of ids.entries()) {
-          compactIds[index] =
-            `…${positions.map((position) => id.slice(position, position + 4) || "∅").join("…")}`;
+          compactIds[index] = fragment(id, selectedPositions[index]!);
         }
       }
       for (const [index, id] of ids.entries()) {

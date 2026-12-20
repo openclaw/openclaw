@@ -95,21 +95,63 @@ suite.define(() => {
     query: "support-customer-operations",
     fragments: ["…tions-east", "…tions-west"],
   };
-  it.each([
-    { width: 390, height: 844, touch: true },
-    { width: 820, height: 1180, touch: true },
-    { width: 1180, height: 820, touch: true },
-    { width: 1440, height: 900, touch: false },
-  ])(
-    "identifies a selected agent among four similar IDs at $width px",
-    async ({ width, height, touch }) => {
-      const prefix = "customer-support-operations-production-";
-      const ids = [
+  const multipleChoices = [
+    {
+      group: "four",
+      prefix: "customer-support-operations-production-",
+      suffixes: [
         "billing-team-east",
         "billing-team-west",
         "finance-team-east",
         "finance-team-west",
-      ].map((suffix) => prefix + suffix);
+      ],
+      selected: 2,
+      selectedFragment: "fina",
+    },
+    {
+      group: "eight",
+      prefix: "customer-support-production-",
+      suffixes: [
+        "a-core-bill-live-blue-region-east",
+        "a-core-bill-live-blue-region-west",
+        "b-core-bill-live-blue-region-east",
+        "b-data-bill-live-blue-region-east",
+        "b-data-paym-live-blue-region-east",
+        "b-data-paym-test-blue-region-east",
+        "b-data-paym-test-gold-region-east",
+        "b-data-paym-test-gold-region-west",
+      ],
+      selected: 6,
+      selectedFragment: "gold",
+    },
+    {
+      group: "overlapping",
+      prefix: "customer-support-production-",
+      suffixes: [
+        "bill-data-bill-live-data",
+        "data-east-gold-gold-gold",
+        "east-bill-data-bill-gold",
+        "east-east-east-bill-data",
+        "east-east-east-gold-bill",
+        "gold-east-east-bill-live",
+        "gold-east-live-live-bill",
+        "live-gold-east-gold-east",
+      ],
+      selected: 0,
+      selectedFragment: "bill",
+    },
+  ];
+  it.each(
+    [
+      { width: 390, height: 844, touch: true },
+      { width: 820, height: 1180, touch: true },
+      { width: 1180, height: 820, touch: true },
+      { width: 1440, height: 900, touch: false },
+    ].flatMap((viewport) => multipleChoices.map((choices) => ({ viewport, choices }))),
+  )(
+    "identifies a selected agent among $choices.group similar IDs at $viewport.width px",
+    async ({ viewport: { width, height, touch }, choices }) => {
+      const ids = choices.suffixes.map((suffix) => choices.prefix + suffix);
       const page = await openPage({
         viewport: { width, height },
         hasTouch: touch,
@@ -136,6 +178,12 @@ suite.define(() => {
       const options = ids.map((id) => page.getByRole("option", { name: new RegExp(id) }));
       for (const option of options) {
         await expect.poll(() => option.count()).toBe(1);
+        expect(
+          await option.locator(".agent-select__option-label").evaluate((label) => ({
+            text: label.textContent,
+            fits: label.scrollWidth <= label.clientWidth,
+          })),
+        ).toEqual({ text: "Support", fits: true });
       }
       const visibleIds = await Promise.all(
         options.map((option) =>
@@ -163,13 +211,14 @@ suite.define(() => {
         ),
       );
       expect(new Set(visibleIds).size).toBe(ids.length);
-      await options[2]!.click();
-      await expect.poll(() => trigger.getAttribute("aria-label")).toContain(ids[2]);
+      await options[choices.selected]!.click();
+      await expect.poll(() => trigger.getAttribute("aria-label")).toContain(ids[choices.selected]);
       const badge = trigger.locator(".agent-select__badge");
-      await expect.poll(() => badge.textContent()).toContain("fina");
+      await expect.poll(() => badge.textContent()).toContain(choices.selectedFragment);
       const layout = await trigger.evaluate((element) => {
         const bounds = element.getBoundingClientRect();
-        const label = element.querySelector(".agent-select__label")!.getBoundingClientRect();
+        const labelElement = element.querySelector(".agent-select__label")!;
+        const label = labelElement.getBoundingClientRect();
         const badgeBounds = element.querySelector(".agent-select__badge")!.getBoundingClientRect();
         const chevron = element.querySelector(".agent-select__chevron")!.getBoundingClientRect();
         return {
@@ -178,13 +227,14 @@ suite.define(() => {
             badgeBounds.right <= bounds.right &&
             badgeBounds.bottom <= bounds.bottom,
           inline: label.right <= badgeBounds.left && badgeBounds.right <= chevron.left,
+          labelFits: labelElement.scrollWidth <= labelElement.clientWidth,
         };
       });
-      expect(layout).toEqual({ inside: true, inline: true });
+      expect(layout).toEqual({ inside: true, inline: true, labelFits: true });
       await page.locator(".new-session-page__message").fill("Support the release");
       await page.getByRole("button", { name: "Start session" }).click();
       expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
-        agentId: ids[2],
+        agentId: ids[choices.selected],
         message: "Support the release",
       });
     },
