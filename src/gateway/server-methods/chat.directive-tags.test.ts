@@ -822,6 +822,7 @@ function createChatContext() {
     addChatRun: vi.fn(),
     removeChatRun: vi.fn(),
     dedupe: new ChatDirectiveDedupe(testSignal),
+    readChatMetadata: async () => ({ swarmEnabled: false, models: mockState.modelCatalog ?? [] }),
     loadGatewayModelCatalog: async () =>
       mockState.modelCatalog ?? [
         {

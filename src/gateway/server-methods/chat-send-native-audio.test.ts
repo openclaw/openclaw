@@ -108,6 +108,20 @@ it("rejects a new recording before offload when Labs is off", async () => {
   });
 });
 
+function recordingMetadata(audio = true) {
+  return {
+    swarmEnabled: false,
+    models: [
+      {
+        id: "fixture",
+        provider: "fixture",
+        name: "fixture",
+        input: audio ? ["text" as const, "audio" as const] : ["text" as const],
+      },
+    ],
+  };
+}
+
 it.each([
   { enabled: false, recorded: true },
   { enabled: true, recorded: true },
@@ -145,6 +159,10 @@ it.each([
           prepareAttachmentFixture({
             params,
             session: { cfg: enabled ? enabledConfig(state) : attachmentConfig(state) },
+            context: {
+              logGateway: createSubsystemLogger("test/native-audio"),
+              readChatMetadata: async () => recordingMetadata(),
+            },
             abortCleanup: () => {},
           }),
       );
@@ -191,7 +209,14 @@ it.each([
       const { result } = await prepareAttachmentFixture({
         params,
         session: { cfg: enabledConfig(state, { mode: "off" }) },
-        context: { logGateway, loadGatewayModelCatalog },
+        context: {
+          logGateway,
+          loadGatewayModelCatalog,
+          readChatMetadata: async () => ({
+            swarmEnabled: false,
+            models: await loadGatewayModelCatalog(),
+          }),
+        },
       });
       if (!result.ok) {
         throw new Error("Expected audio admission");
@@ -271,15 +296,7 @@ it.each([
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
-          loadGatewayModelCatalog: async () => [
-            {
-              id: "fixture",
-              provider: "fixture",
-              name: "fixture",
-              api: "openai-responses",
-              input: message ? ["text", "audio"] : ["text"],
-            },
-          ],
+          readChatMetadata: async () => recordingMetadata(Boolean(message)),
         },
       });
       expect(result.ok).toBe(false);
@@ -400,6 +417,60 @@ it.each([
   },
 );
 
+it.each([
+  { parent: "google-gemini-cli", runtime: "openclaw", accepted: true },
+  { parent: "openclaw", runtime: "google-gemini-cli", accepted: false },
+  { parent: "openclaw", runtime: "missing", accepted: false },
+  { parent: "google-gemini-cli", runtime: "openclaw", unavailable: true, accepted: false },
+  { parent: "openclaw", runtime: "auto", accepted: true },
+])(
+  "checks a retained recording on runtime $runtime instead of $parent (accepted: $accepted)",
+  async ({ parent, runtime, unavailable, accepted }) => {
+    await withOpenClawTestState({ label: "runtime-recording" }, async (state) => {
+      const params = attachmentParams("runtime-recording", "clip.wav", wav);
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const choice = (id: string) => ({
+        agentRuntime: { id, source: "model" as const },
+        available: !unavailable || id !== "openclaw",
+        input: id === "openclaw" ? ["text" as const, "audio" as const] : ["text" as const],
+      });
+      const { result, respond } = await prepareAttachmentFixture({
+        params,
+        session: { cfg: enabledConfig(state), entry: { agentRuntimeOverride: runtime } },
+        abortCleanup: () => {},
+        context: {
+          logGateway: createSubsystemLogger("test/native-audio"),
+          loadGatewayModelCatalog: async () => [],
+          readChatMetadata: async () => ({
+            swarmEnabled: false,
+            models: [
+              {
+                provider: "fixture",
+                id: "fixture",
+                name: "fixture",
+                ...choice(parent),
+                runtimeChoices: [choice(parent === "openclaw" ? "google-gemini-cli" : "openclaw")],
+              },
+            ],
+          }),
+        },
+      });
+      if (accepted) {
+        assert(result.ok);
+        expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);
+      } else {
+        expect(result.ok).toBe(false);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("accepts audio input") }),
+        );
+      }
+    });
+  },
+);
+
 it.each([true, false])(
   "uses the discovered Responses endpoint when refreshed audio support is %s",
   async (supported) => {
@@ -422,7 +493,7 @@ it.each([true, false])(
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
-          loadGatewayModelCatalog: async () => [row],
+          readChatMetadata: async () => ({ swarmEnabled: false, models: [row] }),
           loadGatewayModelCatalogSnapshot: async () => ({
             agentId: "main",
             agentDir: state.agentDir(),
@@ -482,6 +553,7 @@ it("rejects a recording identified only by its filename and MIME hint", async ()
       abortCleanup: () => {},
       context: {
         logGateway: createSubsystemLogger("test/native-audio"),
+        readChatMetadata: async () => recordingMetadata(),
         loadGatewayModelCatalog: async () => [
           {
             id: "fixture",
@@ -529,6 +601,7 @@ it.each([[17], [9, 8]])(
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
+          readChatMetadata: async () => recordingMetadata(),
           loadGatewayModelCatalog: async () => [
             {
               id: "fixture",
