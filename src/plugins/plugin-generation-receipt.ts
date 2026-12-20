@@ -55,7 +55,7 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
   const publishContent = (file: PluginReceiptFile, content: PluginSourceContent) => {
     if (content.sizeBytes !== file.sizeBytes) {
       throw new Error(
-        "Plugin source changed while preparing its reload; retry after the edit finishes.",
+        `Plugin source changed while preparing its reload: size mismatch for ${file.target} during receipt verification.`,
       );
     }
     if (!file.content) {
@@ -85,7 +85,7 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
     );
     if (!file.native && expected && content.contentHash !== expected.contentHash) {
       throw new Error(
-        "Plugin source changed while preparing its reload; retry after the edit finishes.",
+        `Plugin source changed while preparing its reload: hash mismatch for ${file.target} during receipt verification.`,
       );
     }
     const metrics = getPluginGenerationMetrics();
