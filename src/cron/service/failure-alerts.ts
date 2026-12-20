@@ -41,11 +41,17 @@ import type {
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
+  CronJobPatch,
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
 } from "../types.js";
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
+import {
+  mergeCronDelivery,
+  mergeCronFailureAlert,
+  sameFailureAlertRecipient,
+} from "./delivery-merge.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
@@ -328,6 +334,78 @@ export function resolveFailureAlert(
     includeSkipped: jobConfig?.includeSkipped ?? globalConfig?.includeSkipped ?? false,
     alternateRoute: alternateRoute !== null && !primaryRouteMatches,
   };
+}
+
+function asAnnouncement(job: CronStoredJob): CronStoredJob {
+  return job.delivery?.mode === "none"
+    ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
+    : job;
+}
+
+function hasDirectAlertTopic(job: CronJob) {
+  const destination = job.delivery?.failureDestination;
+  return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
+}
+
+export function retargetFailureThread(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  patch: CronJobPatch,
+): CronJobPatch {
+  const { delivery = {} } = patch;
+  const destination = next.delivery?.failureDestination;
+  const nestedTopic =
+    !destination?.to && (destination?.threadId !== undefined || hasDirectAlertTopic(next));
+  if (
+    previous.delivery?.mode === "webhook" ||
+    next.delivery?.mode === "webhook" ||
+    next.failureAlert === false ||
+    (next.failureAlert?.threadId === undefined && !nestedTopic) ||
+    (patch.failureAlert && "threadId" in patch.failureAlert) ||
+    (delivery.failureDestination && "threadId" in delivery.failureDestination) ||
+    (!("to" in delivery || "channel" in delivery || "mode" in delivery || "target" in delivery) &&
+      !("agentId" in patch || "sessionKey" in patch || "sessionTarget" in patch))
+  ) {
+    return patch;
+  }
+  const announcement = asAnnouncement(next);
+  const before = resolveFailureAlert(state, asAnnouncement(previous));
+  const after = resolveFailureAlert(state, announcement);
+  if (
+    !after?.to ||
+    after.mode !== "announce" ||
+    before?.mode === "webhook" ||
+    (before && sameFailureAlertRecipient(before, after))
+  ) {
+    return patch;
+  }
+  const defaults = resolveCronDeliveryDefaultsScope(
+    state.deps.cronConfig,
+    announcement,
+    state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+  );
+  const primary = resolveCronDeliveryPlan(announcement, defaults);
+  if (primary.mode !== "announce" || !sameFailureAlertRecipient(primary, after)) {
+    return patch;
+  }
+  const threadId = next.delivery?.threadId ?? null;
+  let result = patch;
+  if (next.failureAlert?.threadId !== undefined) {
+    const failureAlert = { ...patch.failureAlert, threadId };
+    next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
+    result = { ...patch, failureAlert };
+    if (!nestedTopic && (threadId !== null || destination?.to)) {
+      return result;
+    }
+  }
+  const failureDestination = {
+    ...delivery.failureDestination,
+    ...(threadId === null && hasFailureRepairOwner(next) ? { mode: "announce" as const } : {}),
+    threadId,
+  };
+  next.delivery = mergeCronDelivery(next.delivery, { failureDestination }, "announce");
+  return { ...result, delivery: { ...delivery, failureDestination } };
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
@@ -765,6 +843,7 @@ function maybeEmitFailureAlert(
       (route.channel !== undefined ||
         route.to !== undefined ||
         route.threadId !== undefined ||
+        (route === params.job.delivery?.failureDestination && hasDirectAlertTopic(params.job)) ||
         route.accountId !== undefined),
   );
   let plainOnly =

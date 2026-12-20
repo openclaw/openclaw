@@ -36,11 +36,22 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
-function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
+function canKeepRecipientThread(
+  before: string,
+  after: string,
+  channel?: string,
+  independentThread = false,
+): boolean {
   const prefixes = ["telegram", "tg"];
   const from = stripPrefixes(before, prefixes);
   const to = stripPrefixes(after, prefixes);
   if (channel === "telegram" || from !== before || to !== after) {
+    if (independentThread) {
+      // The host may not have loaded the Telegram session adapter yet.
+      const chat = (id: string) =>
+        stripPrefixes(id, ["group"]).replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
+      return chat(from) === chat(to);
+    }
     const conversation = (rawId: string) =>
       resolveSessionConversation({
         channel: "telegram",
@@ -57,6 +68,19 @@ function canKeepRecipientThread(before: string, after: string, channel?: string)
   return channel
     ? stripPrefixes(before, [channel]) === stripPrefixes(after, [channel])
     : before === after;
+}
+
+export function sameFailureAlertRecipient(
+  before: { channel?: string; to?: string },
+  after: { channel?: string; to?: string },
+): boolean {
+  return (
+    before.channel === after.channel &&
+    (before.to === after.to ||
+      (before.to !== undefined &&
+        after.to !== undefined &&
+        canKeepRecipientThread(before.to, after.to, after.channel, true)))
+  );
 }
 
 export function mergeCronDelivery(
