@@ -370,7 +370,11 @@ SSH sandboxes copy files up to the largest of 50 MiB, `agents.defaults.mediaMaxM
 
 ### Delivery targets
 
-Use `user:<id>` for DMs and `channel:<id>` for channels. Text and block sends can post directly to a user ID. File uploads and threaded sends to a user ID resolve the DM conversation first.
+Use `user:<id>` for DMs and `channel:<id>` for channels. Text and block sends without a custom name or icon can post directly to a user ID.
+
+With a custom name or icon, OpenClaw opens the DM conversation first. For bot accounts, this keeps replies in the app DM. If Slack reports a missing scope when opening the DM, an unqueued, unthreaded text or block send can still post to the user ID without the custom name or icon. The configured sender stays the same.
+
+File uploads, queued sends, and threaded sends to a user ID require the DM conversation.
 
 ## Attachment media reference
 
