@@ -23,6 +23,7 @@ import {
   resolveOpenAIRealtimeAutoResponse,
   type OpenAIRealtimeUserMessageOptions,
   type OpenAIRealtimeVoiceBridgeConfig,
+  type RealtimeEvent,
 } from "./realtime-voice-session-policy.js";
 
 export abstract class OpenAIRealtimeProtocol {
@@ -303,6 +304,22 @@ export abstract class OpenAIRealtimeProtocol {
       );
     }
     this.config.onClearAudio("barge-in");
+  }
+
+  protected emitTranscript(
+    role: "user" | "assistant",
+    text: string,
+    isFinal: boolean,
+    event: RealtimeEvent,
+  ): void {
+    if (!event.item_id && !event.response_id) {
+      this.config.onTranscript?.(role, text, isFinal);
+      return;
+    }
+    this.config.onTranscript?.(role, text, isFinal, {
+      ...(event.item_id ? { itemId: event.item_id } : {}),
+      ...(event.response_id ? { responseId: event.response_id } : {}),
+    });
   }
 
   protected requestResponseCreate(options?: OpenAIRealtimeUserMessageOptions): void {
