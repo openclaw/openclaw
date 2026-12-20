@@ -110,9 +110,25 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
   let pendingLegacyArgumentBytes = 0;
   let pendingFollowingDeltaBytes = 0;
   let pendingLegacyToolCall: ChatCompletionToolCallDelta | undefined;
-  type ModernArgumentState = { bytes: number; pendingHighSurrogate: boolean };
+  type ModernArgumentState = {
+    bytes: number;
+    pendingHighSurrogate: boolean;
+    sawArguments: boolean;
+    nullOnly: boolean;
+  };
   const modernArguments = new Map<number | string, ModernArgumentState>();
   const pendingFollowingDeltas: ChatCompletionChunk.Choice.Delta[] = [];
+
+  // `null` means "no arguments yet" while the stream is open. A call that only
+  // ever carried `null` still settles with no arguments, so keep the same
+  // malformed-arguments rejection the re-encode path produced before.
+  const rejectSettledNullArguments = (
+    finishReason: ChatCompletionChunk.Choice["finish_reason"],
+  ) => {
+    if (finishReason && [...new Set(modernArguments.values())].some((state) => state.nullOnly)) {
+      parseTerminalToolCallArguments(null);
+    }
+  };
 
   const takePendingFollowingDeltas = (): NormalizedOpenAICompletionsDelta[] => {
     pendingFollowingDeltaBytes = 0;
@@ -120,6 +136,17 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
   };
 
   return (delta, finishReason) => {
+    const normalized = normalizeDelta(delta, finishReason);
+    // Evaluate after this delta updated the per-call state, so a finish delta
+    // that carries the real arguments in the same chunk is not rejected.
+    rejectSettledNullArguments(finishReason);
+    return normalized;
+  };
+
+  function normalizeDelta(
+    delta: ChatCompletionChunk.Choice.Delta,
+    finishReason: ChatCompletionChunk.Choice["finish_reason"],
+  ): NormalizedOpenAICompletionsDelta[] {
     const ordinaryDelta = { ...delta };
     delete ordinaryDelta.function_call;
     delete ordinaryDelta.tool_calls;
@@ -127,7 +154,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
       const toolCalls = delta.tool_calls.map((rawToolCall) => {
         const rawArguments: unknown = rawToolCall.function?.arguments;
         const toolCall =
-          rawArguments === undefined || typeof rawArguments === "string"
+          rawArguments === undefined || rawArguments === null || typeof rawArguments === "string"
             ? rawToolCall
             : {
                 ...rawToolCall,
@@ -141,12 +168,20 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
           (toolCall.id ? modernArguments.get(toolCall.id) : undefined) ?? {
             bytes: 0,
             pendingHighSurrogate: false,
+            sawArguments: false,
+            nullOnly: false,
           };
         if (index !== undefined) {
           modernArguments.set(index, state);
         }
         if (toolCall.id) {
           modernArguments.set(toolCall.id, state);
+        }
+        if (rawArguments === null) {
+          state.nullOnly = !state.sawArguments;
+        } else if (typeof rawArguments === "string" && rawArguments.length > 0) {
+          state.sawArguments = true;
+          state.nullOnly = false;
         }
         const argumentDelta = toolCall.function?.arguments ?? "";
         const append = measureUtf8AppendBytes(state.pendingHighSurrogate, argumentDelta);
@@ -161,6 +196,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
       sawModernToolCall = true;
       pendingLegacyArgumentBytes = 0;
       pendingLegacyToolCall = undefined;
+      rejectSettledNullArguments(finishReason);
       return [...precedingDeltas, { delta: ordinaryDelta, toolCalls }];
     }
 
@@ -235,7 +271,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     }
 
     return leadingDeltas;
-  };
+  }
 }
 
 export function finalizeOpenAICompletionsToolCalls(
