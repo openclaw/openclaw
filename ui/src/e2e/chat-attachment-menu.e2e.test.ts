@@ -202,7 +202,7 @@ suite.define(() => {
         await expect.poll(() => send.isEnabled()).toBe(true);
         await send.click();
         await gateway.waitForRequest("chat.send");
-        const pending = page.locator(".chat-group.user").filter({ hasText: "Sending…" });
+        const pending = page.locator(".chat-group.user");
         await pending.getByRole("button", { name: "Play", exact: true }).waitFor();
         await pending.screenshot({ path: `${suite.artifactDir}/pending-mic.png` });
         expect(await pending.locator(".chat-assistant-attachment-card__header").count()).toBe(0);

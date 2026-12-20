@@ -6,6 +6,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
@@ -151,6 +152,14 @@ export async function requestChatSend(
         }
       }
     }
+    const dispatch = pendingReconnectDispatch(client);
+    const notify = state.onChatSendDispatched;
+    const onSent =
+      dispatch?.runId === params.runId
+        ? dispatch.sent
+        : notify && !params.detachedCommand && !params.intent
+          ? () => notify(client, params.runId)
+          : undefined;
     payload = await client.request(
       "chat.send",
       {
@@ -182,6 +191,7 @@ export async function requestChatSend(
       {
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
+        ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand ? { detachedCommand: true } : {}),
         retainSentResultOnAbort: true,
       },

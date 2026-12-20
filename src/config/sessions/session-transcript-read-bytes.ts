@@ -44,7 +44,7 @@ function selectTranscriptPayloadPage(
     .$if(throughSeq !== undefined, (query) => query.where("seq", "<=", throughSeq!))
     .$if(afterSeq !== undefined, (query) => query.where("seq", ">", afterSeq!))
     .orderBy("seq", "asc");
-  const payloadBytes = transcriptEventReadBytesSql();
+  const payloadBytes = transcriptEventHeaderReadBytesSql();
   let rows = range.select(["seq", payloadBytes.as("payload_bytes")]);
   if (isPostgresSqlConnection(database)) {
     const candidates = range

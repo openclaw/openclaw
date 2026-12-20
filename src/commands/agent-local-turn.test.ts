@@ -160,6 +160,78 @@ it("aborts and drains an active follow-up at the local timeout", { timeout: 10_0
   }
 });
 
+it.each([
+  { alreadyActive: true, failed: false },
+  { alreadyActive: false, failed: false },
+  { alreadyActive: false, failed: true },
+])(
+  "drains the follow-up across child retirement (active: $alreadyActive, failure: $failed)",
+  async ({ alreadyActive, failed }) => {
+    const sessionKey = "agent:main:retiring-child-follow-up";
+    const sessionId = "retiring-child-parent-session";
+    const handle = createEmbeddedRunHandle({
+      runId: "retiring-child-parent-run",
+      abort: () => clearTestEmbeddedRun(sessionId, handle),
+    });
+    let operation: ReturnType<typeof registerTestEmbeddedRun> | undefined;
+    if (alreadyActive) {
+      operation = registerTestEmbeddedRun(sessionId, handle, sessionKey);
+      operation.setPhase("running");
+    }
+    let pending = true;
+    const child = {
+      runId: "retiring-child-run",
+      childSessionKey: "agent:main:subagent:retiring-child",
+      label: "retiring-child",
+    };
+    mocks.agentCommand.mockResolvedValue(
+      recordAgentRunTerminalOutcome(
+        {
+          payloads: [],
+          meta: { agentMeta: { sessionId } },
+          acceptedSessionSpawns: [child],
+        },
+        "failed",
+      ),
+    );
+    mocks.listUnsettledRequesterChildren.mockImplementation(async () =>
+      pending ? [{ ...child, startedAt: Date.now() }] : [],
+    );
+    const retirementError = new Error("child retirement failed");
+    mocks.killSubagentRunAdmin.mockImplementation(async () => {
+      if (alreadyActive) {
+        expect(operation?.abortSignal.aborted).toBe(true);
+      }
+      if (!operation) {
+        operation = registerTestEmbeddedRun(sessionId, handle, sessionKey);
+        operation.setPhase("running");
+      }
+      if (failed) {
+        throw retirementError;
+      }
+      pending = false;
+      return { found: true, killed: false, continuationRetired: true };
+    });
+
+    try {
+      const turn = runLocalAgentCliTurn(
+        { message: "hi", sessionKey, abortSignal: new AbortController().signal },
+        { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      );
+      if (failed) {
+        await expect(turn).rejects.toBe(retirementError);
+      } else {
+        await turn;
+      }
+      expect(operation).toBeDefined();
+      expect(operation?.abortSignal.aborted).toBe(true);
+      expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(false);
+    } finally {
+      clearTestEmbeddedRun(sessionId, handle);
+    }
+  },
+);
+
 it("cancels a collector still queued for a slot when the turn fails", async () => {
   mocks.agentCommand.mockResolvedValue(
     recordAgentRunTerminalOutcome(

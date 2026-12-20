@@ -193,7 +193,7 @@ Tool calls group into activity rows that name the action and target, such as **R
 - Workflow and Code Mode calls show their children nested under the operation. Native Codex Code Mode calls show **run JavaScript** without a purpose; **Tool input** shows the source and **Raw details** the original response.
 - Retries stay in the working row (**Retrying…**, **Retrying in …s**, **Trying fallback model…**).
 
-In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Live turns, turns without an answer, and turns that handed off with `sessions_yield` stay expanded.
+In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Work stays expanded until the answer arrives, even across pauses and resumes.
 
 #### Inline command trail
 
@@ -507,7 +507,7 @@ Above the composer, choose **Steer** on a queued message, the pencil to edit, or
 
 ## Delivery and Gateway API
 
-- Messages show **Sending…** until acknowledged, **Waiting to send** while delivery starts or replays after reconnect, and **Waiting for reconnect** while offline. Rejected messages show **Not sent** with **Retry** and **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- A message keeps its ordinary footer, with no delivery label, while the Gateway acknowledges it. Messages show **Waiting to send** while delivery starts or replays after reconnect, and **Waiting for reconnect** while offline. Rejected messages show **Not sent** with **Retry** and **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` is rebuilt from the durable transcript and strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

@@ -42,6 +42,17 @@ const roster = (
   sessions: [{ key: "agent:main:main", kind: "direct", updatedAt: 1, ...session }],
 });
 
+it("fills missing effort choices from the matching catalog without replacing the session default", () => {
+  const entry = model({
+    ...highProfile,
+    thinkingLevels: [{ id: "low", label: "Low" }, ...highProfile.thinkingLevels],
+  });
+  const session = { ...sessionFor(entry), thinkingDefault: "low" };
+  const state = select({ session, catalog: [entry] });
+  expect(state.selection).toMatchObject({ kind: "anchored", source: "default", value: "low" });
+  expect(state.options.map(({ value }) => value)).toEqual(["low", "high"]);
+});
+
 it("keeps an explicitly empty session profile and its saved override", () => {
   const state = select({
     sessionKey: "main",
