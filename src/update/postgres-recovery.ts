@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { createConfigIO } from "../config/io.factory.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -19,8 +20,13 @@ import {
   syncDirectorySync,
 } from "../infra/directory-durability.js";
 import { isMissingPathError } from "../infra/errno.js";
+import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPathStrictlyInside } from "../infra/path-guards.js";
+import {
+  captureGatewayOwnerSchema,
+  gatewayReleaseProofSchema,
+} from "../infra/update-postgres-gateway-release.js";
 import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import {
   clonePostgresUpgrade,
@@ -71,6 +77,7 @@ const captureSchema = z.object({
   anchor_sha256: digest,
   published_anchor_sha256: digest.nullable(),
   retired: z.union([z.literal(0), z.literal(1)]),
+  owner_release: z.string().nullish(),
   refresh_metadata: z.union([z.literal(0), z.literal(1)]).nullable(),
 });
 type Capture = z.infer<typeof captureSchema>;
@@ -198,7 +205,40 @@ export async function ensurePreparedPostgresRecoveryReceipt(params: {
   }
 }
 
+async function readCaptureOwner(
+  sourcePath: string,
+  env: NodeJS.ProcessEnv | undefined,
+  signal?: AbortSignal,
+) {
+  if (!env || path.basename(sourcePath) !== "openclaw.sqlite") {
+    return undefined;
+  }
+  try {
+    const stateDir = await fs.promises.realpath(resolveStateDir(env));
+    if (
+      sourcePath !== path.join(stateDir, "state", "openclaw.sqlite") ||
+      (await fs.promises.realpath(sourcePath)) !== sourcePath
+    ) {
+      return undefined;
+    }
+    const lock = await readActiveGatewayLockIdentity({
+      env,
+      signal,
+      timeoutMs: 5000,
+      requireInspection: true,
+      includeEmbedded: true,
+    });
+    if (lock?.role === "gateway" && lock.stateDir === stateDir) {
+      return captureGatewayOwnerSchema.safeParse(lock).data;
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return undefined;
+}
+
 export async function preparePostgresRecovery(params: {
+  env?: NodeJS.ProcessEnv;
   releaseRoot: string;
   runId: string;
   sourcePaths: readonly string[];
@@ -227,8 +267,15 @@ export async function preparePostgresRecovery(params: {
   const saveClone = db.prepare(`INSERT INTO prepared_postgres_recovery
     (run_id, source_path, anchor_name, database_identity, anchor_sha256)
     VALUES (?, ?, ?, ?, ?)`);
+  const supportsRelease = Boolean(
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('prepared_postgres_recovery') WHERE name='owner_release'",
+      )
+      .get(),
+  );
   const sealClone = db.prepare(`UPDATE prepared_postgres_recovery
-    SET source_generation = ?, image_generation = ?, refresh_metadata = ?
+    SET source_generation = ?, image_generation = ?, refresh_metadata = ?${supportsRelease ? ", owner_release = ?" : ""}
     WHERE run_id = ? AND source_path = ? AND database_identity = ? AND anchor_sha256 = ? AND retired = 0`);
   let prepared = 0;
   let changed = 0;
@@ -236,6 +283,10 @@ export async function preparePostgresRecovery(params: {
     assertCurrent();
     const name = anchorName(sourcePath);
     const anchor = path.join(root, name);
+    const owner = supportsRelease
+      ? await readCaptureOwner(sourcePath, params.env, params.signal)
+      : undefined;
+    assertCurrent();
     const before = await readOptionalFingerprint(
       () => fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
       params.signal,
@@ -332,7 +383,10 @@ export async function preparePostgresRecovery(params: {
       needsCleanup = true;
       assertCurrent();
       const after = await readOptionalFingerprint(
-        () => fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
+        () =>
+          owner
+            ? fingerprintPostgresUpdate(sourcePath, params.config, params.signal, false, owner)
+            : fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
         params.signal,
       );
       const captured =
@@ -356,10 +410,19 @@ export async function preparePostgresRecovery(params: {
         continue;
       }
       assertCurrent();
+      const release =
+        after.ownerRelease &&
+        owner &&
+        isDeepStrictEqual(owner, after.ownerRelease.owner) &&
+        isDeepStrictEqual(owner, await readCaptureOwner(sourcePath, params.env, params.signal))
+          ? after.ownerRelease
+          : undefined;
+      assertCurrent();
       const sealed = sealClone.run(
         after.generation,
         captured.imageGeneration,
         after.refreshMetadata ? 1 : 0,
+        ...(supportsRelease ? [release ? JSON.stringify(release) : null] : []),
         params.runId,
         sourcePath,
         after.databaseIdentity,
@@ -416,37 +479,54 @@ export async function reusePreparedPostgresRecovery(params: {
   };
   assertCurrent();
   const anchor = path.join(directory(params.releaseRoot), capture.anchor_name);
-  let valid: boolean;
-  let current: Awaited<ReturnType<typeof fingerprintPostgresUpdate>> | undefined;
+  let reconcile;
+  let refresh = false;
   try {
     if (
-      sha256FileSync(anchor) === capture.anchor_sha256 &&
-      readBackupEngine(params.sourcePath).engine === "postgres"
+      sha256FileSync(anchor) !== capture.anchor_sha256 ||
+      readBackupEngine(params.sourcePath).engine !== "postgres"
     ) {
-      current = await fingerprintPostgresUpdate(params.sourcePath, params.config, scope.signal);
-      valid =
-        current.generation === capture.source_generation &&
-        current.databaseIdentity === capture.database_identity &&
-        current.refreshMetadata === (capture.refresh_metadata === 1) &&
-        (current.refreshMetadata ||
+      return false;
+    }
+    if (capture.refresh_metadata && capture.owner_release) {
+      const proof = gatewayReleaseProofSchema.safeParse(JSON.parse(capture.owner_release)).data;
+      if (
+        !proof ||
+        path.join(proof.owner.stateDir, "state", "openclaw.sqlite") !== params.sourcePath
+      ) {
+        return false;
+      }
+      reconcile = { sourceGeneration: capture.source_generation, release: proof };
+      refresh = true;
+    } else {
+      const current = await fingerprintPostgresUpdate(
+        params.sourcePath,
+        params.config,
+        scope.signal,
+      );
+      if (
+        current.generation !== capture.source_generation ||
+        current.databaseIdentity !== capture.database_identity ||
+        current.refreshMetadata !== (capture.refresh_metadata === 1) ||
+        (!current.refreshMetadata &&
           (await fingerprintPostgresBackup(
             anchor,
             params.config,
             undefined,
             scope.signal,
             capture.database_identity,
-          )) === capture.image_generation);
-    } else {
-      valid = false;
+          )) !== capture.image_generation)
+      ) {
+        return false;
+      }
+      refresh = current.refreshMetadata;
     }
   } catch {
-    valid = false;
-  }
-  assertCurrent();
-  if (!valid || !current) {
     return false;
+  } finally {
+    assertCurrent();
   }
-  if (current.refreshMetadata) {
+  if (refresh) {
     let refreshed = false;
     try {
       const refreshedImage = await refreshPostgresUpdateRecovery(
@@ -456,6 +536,7 @@ export async function reusePreparedPostgresRecovery(params: {
         capture.database_identity,
         capture.image_generation,
         scope.signal,
+        ...(reconcile ? ([reconcile] as const) : []),
       );
       if (refreshedImage !== false) {
         assertCurrent();

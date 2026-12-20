@@ -24,6 +24,10 @@ import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.j
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
+import type {
+  CaptureGatewayOwner,
+  GatewayReleaseProof,
+} from "../infra/update-postgres-gateway-release.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import {
   recordStartupCloneCompleted,
@@ -407,6 +411,7 @@ export function fingerprintPostgresUpdate(
   config: OpenClawConfig,
   signal?: AbortSignal,
   includeImage = false,
+  captureOwner?: CaptureGatewayOwner,
 ) {
   return runBackupTask<{
     generation: string;
@@ -414,8 +419,9 @@ export function fingerprintPostgresUpdate(
     refreshMetadata: boolean;
     databaseIdentity: string;
     imageGeneration?: string;
+    ownerRelease?: GatewayReleaseProof;
   }>(
-    { operation: "fingerprint-update", params: { sourcePath, config, includeImage } },
+    { operation: "fingerprint-update", params: { sourcePath, config, includeImage, captureOwner } },
     () => signal?.throwIfAborted(),
     signal,
   );
@@ -428,11 +434,12 @@ export function refreshPostgresUpdateRecovery(
   databaseIdentity: string,
   imageGeneration: string,
   signal?: AbortSignal,
+  reconcile?: { sourceGeneration: string; release: GatewayReleaseProof },
 ) {
   return runBackupTask<string | false>(
     {
       operation: "refresh-update",
-      params: { sourcePath, anchorPath, config, databaseIdentity, imageGeneration },
+      params: { sourcePath, anchorPath, config, databaseIdentity, imageGeneration, reconcile },
     },
     () => signal?.throwIfAborted(),
     signal,

@@ -52,6 +52,7 @@ export async function inspectPostgresGeneration(
   limits = GENERATION_LIMITS,
   updateRecovery = false,
   onStateCatalog?: (facts: PostgresCatalogFact[]) => void,
+  onStateLeaseRow?: (row: string) => void,
 ): Promise<PostgresGeneration> {
   const metadata = await client.query<{
     store: string;
@@ -114,6 +115,11 @@ export async function inspectPostgresGeneration(
     }
     const hash = createHash("sha256");
     const table = `${quote(anchor.namespace)}.${quote(name)}`;
+    const leaseRow = row.store === "state" && name === "state_leases" ? onStateLeaseRow : undefined;
+    const addRow = (value: string) => {
+      hash.update(value).update("\n");
+      leaseRow?.(value);
+    };
     let rows = 0;
     const stream = async (cursor: string, query: string, values: string[] = []) => {
       let read = 0;
@@ -122,7 +128,7 @@ export async function inspectPostgresGeneration(
         for (;;) {
           const batch = await client.query<{ row: string }>(`FETCH FORWARD 128 FROM ${cursor}`);
           for (const record of batch.rows) {
-            hash.update(record.row).update("\n");
+            addRow(record.row);
             read++;
           }
           if (batch.rows.length < 128) {
@@ -160,7 +166,7 @@ export async function inspectPostgresGeneration(
         throw new Error("PostgreSQL generation changed during inspection");
       }
       for (const record of read.rows) {
-        hash.update(record.row).update("\n");
+        addRow(record.row);
         rows++;
       }
       keys = [];

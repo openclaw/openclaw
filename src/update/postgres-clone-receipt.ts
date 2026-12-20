@@ -91,6 +91,7 @@ export function initializeReceipt(
       source_path TEXT PRIMARY KEY,
       anchor_name TEXT NOT NULL UNIQUE,
       source_generation TEXT,
+      owner_release TEXT,
       database_identity TEXT NOT NULL,
       image_generation TEXT,
       anchor_sha256 TEXT NOT NULL,

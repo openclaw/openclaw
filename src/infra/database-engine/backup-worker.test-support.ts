@@ -1,3 +1,8 @@
+import {
+  cancelWorkerNativeSections,
+  createWorkerNativeSectionState,
+  createWorkerTaskControl,
+} from "@openclaw/worker-runtime/worker";
 import { vi } from "vitest";
 import "../../snapshot/database-backup.worker.js";
 
@@ -47,11 +52,22 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
             if (typeof backup.handle !== "function") {
               throw new Error("Backup worker handler was not registered");
             }
-            return backup.handle(structuredClone(input), undefined, {
-              signal: options.signal ?? new AbortController().signal,
-              runNativeSection: async (operation) => operation(),
-              throwIfCancelled() {},
-            });
+            const sections = createWorkerNativeSectionState();
+            const cancel = () => cancelWorkerNativeSections(sections);
+            const signal = options.signal;
+            signal?.addEventListener("abort", cancel, { once: true });
+            try {
+              if (signal?.aborted) {
+                cancel();
+              }
+              return await backup.handle(
+                structuredClone(input),
+                undefined,
+                createWorkerTaskControl(sections, () => true, signal),
+              );
+            } finally {
+              signal?.removeEventListener("abort", cancel);
+            }
           },
           async close() {},
         };

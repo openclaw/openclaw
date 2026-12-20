@@ -14,6 +14,10 @@ import type { PostgresCatalogFact } from "../infra/database-engine/postgres-cata
 import { sha256File } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import {
+  matchesRecoveryGatewayLease,
+  type CaptureGatewayOwner,
+} from "../infra/update-postgres-gateway-release.js";
 import { isPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
 import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
@@ -366,10 +370,15 @@ export async function fingerprintPostgresUpdateDatabase(params: {
   client: Client;
   anchor: Anchor;
   includeImage?: boolean;
+  captureOwner?: CaptureGatewayOwner;
 }) {
   const { client, anchor } = params;
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
+    const owner = !params.includeImage && params.captureOwner;
+    const otherLeases = owner ? createHash("sha256") : undefined;
+    let matching = 0;
+    let remaining = 0;
     let sourceCatalog: PostgresCatalogFact[] | undefined;
     const inspected = await inspectPostgresGeneration(
       client,
@@ -379,6 +388,16 @@ export async function fingerprintPostgresUpdateDatabase(params: {
       (facts) => {
         sourceCatalog = facts;
       },
+      owner && otherLeases
+        ? (row) => {
+            if (matchesRecoveryGatewayLease(JSON.parse(row), owner, "live")) {
+              matching++;
+            } else {
+              otherLeases.update(row).update("\n");
+              remaining++;
+            }
+          }
+        : undefined,
     );
     const generation = {
       ...inspected,
@@ -390,6 +409,23 @@ export async function fingerprintPostgresUpdateDatabase(params: {
     };
     return {
       generation: fingerprintPostgresGeneration(anchor, generation),
+      ...(owner &&
+      otherLeases &&
+      matching === 1 &&
+      generation.tables.state_leases?.rows === remaining + 1
+        ? {
+            ownerRelease: {
+              owner,
+              afterReleaseGeneration: fingerprintPostgresGeneration(anchor, {
+                ...generation,
+                tables: {
+                  ...generation.tables,
+                  state_leases: { rows: remaining, sha256: otherLeases.digest("hex") },
+                },
+              }),
+            },
+          }
+        : {}),
       contents: fingerprintPostgresUpdateContents(
         anchor,
         sourceCatalog

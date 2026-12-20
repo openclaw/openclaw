@@ -1,7 +1,9 @@
 // @module-tag postgres-backup
 import "../test-utils/prepare-compiled-subprocesses.js";
 import "../infra/database-engine/backup-worker.test-support.js";
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
@@ -16,9 +18,11 @@ import { openEngineStore } from "../infra/database-engine/open.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import { materializeDatabasePort } from "../infra/database-engine/port.worker.js";
 import { statePortProvider } from "../infra/database-engine/state-port.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
+import * as leaseProcess from "../infra/state-lease-process-owner.js";
 import { encodeRun } from "../infra/update-run-codec.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import * as backupCore from "../snapshot/database-backup-core.worker.js";
@@ -68,7 +72,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     roles.clear();
   });
 
-  async function fixture(sourceVersion: number | "native" = 41) {
+  async function fixture(sourceVersion: number | "native" = 41, signal?: AbortSignal) {
     const root = directories.make("postgres-cutover-");
     const releaseRoot = path.join(root, "releases", "candidate", "openclaw");
     fs.mkdirSync(releaseRoot, { recursive: true });
@@ -230,6 +234,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     const ownedPaths = new Set([sourcePath]);
     const scope = createOpenClawDatabaseMaintenanceScope({
       schemaMaintenance: true,
+      signal,
       assertOwnerCurrent() {},
       assertDatabaseAccess(file) {
         if (!ownedPaths.has(file)) {
@@ -772,6 +777,215 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
     await backup.retirePostgresUpgrade(target, f.config, [f.sourcePath], clone.databaseIdentity);
   });
+
+  it.each([
+    "released",
+    "replacement",
+    "other lease",
+    "payload",
+    "missing lock",
+    "moving lock",
+    "malformed row",
+    "tampered image",
+    "lost custody",
+    "still live",
+    "unknown",
+    "malformed proof",
+  ] as const)(
+    "reuses the exact prepared image only after the authenticated outgoing Gateway releases its lease: %s",
+    async (scenario) => {
+      const custody = new AbortController();
+      const f = await fixture(42, scenario === "lost custody" ? custody.signal : undefined);
+      const table = quote(f.namespace) + ".state_leases";
+      const oid = async (ns: string) =>
+        (await f.client.query("SELECT oid FROM pg_namespace WHERE nspname=$1", [ns])).rows[0]?.oid;
+      const leases = async (ns: string) =>
+        (
+          await f.client.query(
+            "SELECT scope,lease_key,owner FROM " +
+              quote(ns) +
+              ".state_leases ORDER BY scope,lease_key",
+          )
+        ).rows;
+      await f.client.query(
+        "INSERT INTO " +
+          table +
+          " (scope,lease_key,owner,created_at,updated_at) VALUES ('other','key','retained',1,1)",
+      );
+      const child = fork(
+        new URL("./postgres-recovery-owner.process.test-support.ts", import.meta.url),
+        [],
+        {
+          env: f.env,
+          execArgv: ["--import", "./scripts/tsx.mjs"],
+          stdio: ["ignore", "ignore", "inherit", "ipc"],
+        },
+      );
+      const exit = once(child, "exit");
+      try {
+        await Promise.race([
+          once(child, "message"),
+          exit.then(([code]) => {
+            throw new Error("Gateway owner exited before capture: " + code);
+          }),
+        ]);
+        const owner = await gatewayLock.readActiveGatewayLockIdentity({
+          env: f.env,
+          requireInspection: true,
+        });
+        expect(owner?.pid).toBe(child.pid);
+        expect(owner?.ownerId).toBeTruthy();
+        expect(await leases(f.namespace)).toContainEqual({
+          scope: "gateway-owner",
+          lease_key: "global",
+          owner: owner!.ownerId,
+        });
+        if (scenario === "missing lock") {
+          vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue(undefined);
+        }
+        if (scenario === "moving lock") {
+          const first = { ...owner!, role: "gateway" as const };
+          vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity")
+            .mockResolvedValueOnce(first)
+            .mockResolvedValue({ ...first, ownerId: randomUUID() });
+        }
+        if (scenario === "malformed row") {
+          await f.client.query(
+            "UPDATE " + table + " SET payload_json='{}' WHERE scope='gateway-owner'",
+          );
+        }
+        await f.write("last-acknowledged");
+        expect(await f.prepare()).toEqual({ prepared: 1, changed: 0 });
+        const dir = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+        const image = (() => {
+          using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"), { readOnly: true });
+          return db
+            .prepare(
+              "SELECT anchor_name,anchor_sha256 FROM prepared_postgres_recovery WHERE run_id=? AND source_path=?",
+            )
+            .get(f.runId, f.sourcePath)!;
+        })();
+        const anchor = readBackupEngine(path.join(dir, String(image.anchor_name)));
+        if (anchor.engine !== "postgres") {
+          throw new Error("Expected PostgreSQL anchor");
+        }
+        const capturedOid = await oid(anchor.namespace);
+        if (scenario === "still live") {
+          const released = once(child, "message");
+          child.send("release-and-hold");
+          expect((await released)[0]).toBe("released");
+        } else {
+          child.send("stop");
+          expect((await exit)[0]).toBe(0);
+        }
+        if (scenario === "unknown") {
+          vi.spyOn(leaseProcess, "readStateLeaseProcessOwnerStatus").mockReturnValue("unknown");
+        }
+        if (scenario === "malformed proof") {
+          using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"));
+          db.prepare("UPDATE prepared_postgres_recovery SET owner_release='{}' WHERE run_id=?").run(
+            f.runId,
+          );
+        }
+        const unrelated = [{ scope: "other", lease_key: "key", owner: "retained" }];
+        expect(await leases(f.namespace)).toEqual(unrelated);
+        if (scenario === "replacement") {
+          await f.client.query(
+            "INSERT INTO " +
+              table +
+              " (scope,lease_key,owner,created_at,updated_at) VALUES ('gateway-owner','global','replacement',2,2)",
+          );
+        }
+        if (scenario === "other lease") {
+          await f.client.query("UPDATE " + table + " SET owner='changed' WHERE scope='other'");
+        }
+        if (scenario === "payload") {
+          await f.write("later-acknowledged");
+        }
+        if (scenario === "tampered image") {
+          await f.client.query(
+            "UPDATE " +
+              quote(anchor.namespace) +
+              ".config_machine_state SET value_json='false' WHERE state_key='proof.ack'",
+          );
+        }
+        const liveLeases = await leases(f.namespace);
+        if (scenario === "lost custody") {
+          const descriptor = Object.getOwnPropertyDescriptor(Client.prototype, "query");
+          if (typeof descriptor?.value !== "function") {
+            throw new Error("PostgreSQL client query implementation is unavailable");
+          }
+          const original = descriptor.value;
+          let deleted = false;
+          const beforeImage = await backup.fingerprintPostgresBackup(
+            path.join(dir, String(image.anchor_name)),
+            f.config,
+          );
+          vi.spyOn(Client.prototype, "query").mockImplementation(function (
+            this: Client,
+            ...args: unknown[]
+          ): unknown {
+            const result = Reflect.apply(original, this, args);
+            if (
+              typeof args[0] === "string" &&
+              args[0].startsWith(
+                "DELETE FROM " + quote(anchor.namespace) + "." + quote("state_leases") + " WHERE",
+              )
+            ) {
+              return Promise.resolve(result).then((value) => {
+                deleted = true;
+                custody.abort(new Error("Lost stopped custody"));
+                return value;
+              });
+            }
+            return result;
+          });
+          await expect(f.publish()).rejects.toThrow("Lost stopped custody");
+          expect(deleted).toBe(true);
+          expect(
+            await backup.fingerprintPostgresBackup(
+              path.join(dir, String(image.anchor_name)),
+              f.config,
+            ),
+          ).toBe(beforeImage);
+          expect(await leases(anchor.namespace)).toContainEqual({
+            scope: "gateway-owner",
+            lease_key: "global",
+            owner: owner!.ownerId,
+          });
+          expect(fs.existsSync(f.preimage)).toBe(false);
+        } else {
+          await f.publish();
+          const restored = readBackupEngine(f.preimage);
+          if (restored.engine !== "postgres") {
+            throw new Error("Expected PostgreSQL recovery");
+          }
+          if (scenario === "released") {
+            expect(restored).toEqual(anchor);
+            expect(await oid(restored.namespace)).toBe(capturedOid);
+            expect(sha256FileSync(f.preimage)).toBe(image.anchor_sha256);
+          } else {
+            expect(restored.namespace).not.toBe(anchor.namespace);
+          }
+          expect(await leases(restored.namespace)).toEqual(liveLeases);
+          expect(await f.value(f.preimage)).toBe(
+            scenario === "payload" ? '"later-acknowledged"' : '"last-acknowledged"',
+          );
+        }
+        expect(await leases(f.namespace)).toEqual(liveLeases);
+        if (scenario === "still live") {
+          child.send("finish");
+          expect((await exit)[0]).toBe(0);
+        }
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill();
+          await exit;
+        }
+      }
+    },
+    90000,
+  );
 
   it("prepares a reusable image of natively initialized PostgreSQL state", async () => {
     const f = await fixture("native");

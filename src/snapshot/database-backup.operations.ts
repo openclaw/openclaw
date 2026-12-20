@@ -56,6 +56,10 @@ import {
   PLUGIN_COHORT_RECOVERY_KEY_PREFIX,
   type PluginCohortRecoveryBinding,
 } from "../infra/update-plugin-cohort-schema.js";
+import type {
+  CaptureGatewayOwner,
+  GatewayReleaseProof,
+} from "../infra/update-postgres-gateway-release.js";
 import { refreshPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
 import { UPDATE_RECOVERY_KEY_PREFIX } from "../infra/update-run-recovery-keys.js";
 import { decodePluginCohortRecoveryPairRows } from "../infra/update-run-recovery-store.js";
@@ -769,6 +773,7 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
   config: OpenClawConfig;
   databaseIdentity: string;
   imageGeneration: string;
+  reconcile?: { sourceGeneration: string; release: GatewayReleaseProof };
   assertCurrent: () => void;
 }): Promise<string | false> {
   params.assertCurrent();
@@ -801,6 +806,18 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
       destinationNamespace: destination.namespace,
       assertCurrent: params.assertCurrent,
       expectedImage: params.imageGeneration,
+      ...(params.reconcile
+        ? {
+            reconcile: {
+              ...params.reconcile,
+              readSourceGeneration: async () =>
+                fingerprintPostgresGeneration(
+                  source,
+                  await inspectPostgresGeneration(client, source, undefined, true),
+                ),
+            },
+          }
+        : {}),
       verifyImage: async () =>
         fingerprintPostgresGeneration(
           destination,
@@ -824,7 +841,12 @@ export type BackupTask =
     }
   | {
       operation: "fingerprint-update";
-      params: { sourcePath: string; config: OpenClawConfig; includeImage?: boolean };
+      params: {
+        sourcePath: string;
+        config: OpenClawConfig;
+        includeImage?: boolean;
+        captureOwner?: CaptureGatewayOwner;
+      };
     }
   | { operation: "retire-upgrade"; params: Omit<PostgresUpgradeRetirement, "assertCurrent"> }
   | { operation: "discard"; params: { config: OpenClawConfig; namespaces: string[] } }

@@ -46,7 +46,12 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
       throw new Error("PostgreSQL anchor disappeared.");
     }
     return withDatabasePortConnection(task.params.config, (client) =>
-      fingerprintPostgresUpdateDatabase({ client, anchor, includeImage: task.params.includeImage }),
+      fingerprintPostgresUpdateDatabase({
+        client,
+        anchor,
+        includeImage: task.params.includeImage,
+        captureOwner: task.params.captureOwner,
+      }),
     );
   }
   if (task.operation === "retire-upgrade") {

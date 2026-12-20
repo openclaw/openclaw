@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Client } from "pg";
 import { quoteSqliteIdentifier as quote } from "./sqlite-schema-sql.js";
+import {
+  matchesRecoveryGatewayLease,
+  type GatewayReleaseProof,
+} from "./update-postgres-gateway-release.js";
 
 export const POSTGRES_UPDATE_RECOVERY_METADATA_TABLES = [
   "update_runs",
@@ -23,6 +27,11 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
   assertCurrent: () => void;
   verifyImage: () => Promise<string>;
   expectedImage: string;
+  reconcile?: {
+    sourceGeneration: string;
+    release: GatewayReleaseProof;
+    readSourceGeneration: () => Promise<string>;
+  };
 }): Promise<string | false> {
   const { client, sourceNamespace, destinationNamespace, assertCurrent } = params;
   if (sourceNamespace === destinationNamespace) {
@@ -40,7 +49,17 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
     if ((await params.verifyImage()) !== params.expectedImage) {
       return await refuse();
     }
-    for (const table of POSTGRES_UPDATE_RECOVERY_METADATA_TABLES) {
+    const reconcile = params.reconcile;
+    const liveGeneration = await reconcile?.readSourceGeneration();
+    const released =
+      reconcile && liveGeneration !== reconcile.sourceGeneration ? reconcile.release : undefined;
+    if (released && liveGeneration !== released.afterReleaseGeneration) {
+      return await refuse();
+    }
+    for (const table of [
+      ...(released ? ["state_leases"] : []),
+      ...POSTGRES_UPDATE_RECOVERY_METADATA_TABLES,
+    ]) {
       const source = `${quote(sourceNamespace)}.${quote(table)}`;
       const destination = `${quote(destinationNamespace)}.${quote(table)}`;
       const relation = (
@@ -60,7 +79,7 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
       if (!relation) {
         throw new Error("Update recovery metadata relations could not be inspected");
       }
-      if (!relation.source && !relation.destination) {
+      if (!relation.source && !relation.destination && table !== "state_leases") {
         continue;
       }
       if (
@@ -124,6 +143,29 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
          ) AS equal`,
           )
         ).rows[0]?.equal === true;
+      if (table === "state_leases" && released) {
+        const key = "scope = 'gateway-owner' AND lease_key = 'global'";
+        const active = await client.query(`SELECT 1 FROM ${source} WHERE ${key} LIMIT 1`);
+        const captured = await client.query<{ row: unknown }>(
+          `SELECT row_to_json(t) AS row FROM ${destination} t WHERE ${key} LIMIT 2`,
+        );
+        if (
+          active.rows.length ||
+          captured.rows.length !== 1 ||
+          !matchesRecoveryGatewayLease(captured.rows[0]?.row, released.owner, "dead")
+        ) {
+          return await refuse();
+        }
+        assertCurrent();
+        const removed = await client.query(
+          `DELETE FROM ${destination} WHERE ${key} AND owner = $1 RETURNING owner`,
+          [released.owner.ownerId],
+        );
+        if (removed.rowCount !== 1 || !(await equal())) {
+          return await refuse();
+        }
+        continue;
+      }
       if (await equal()) {
         continue;
       }
