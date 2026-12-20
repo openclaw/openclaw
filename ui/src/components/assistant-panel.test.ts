@@ -1,9 +1,11 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { AssistantDock } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
+import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import {
@@ -16,8 +18,6 @@ import {
 } from "../pages/chat/chat-history-events.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { publishChatWorkContext } from "../pages/chat/chat-work-context.ts";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
-import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,

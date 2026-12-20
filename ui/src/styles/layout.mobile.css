@@ -640,12 +640,7 @@ html.openclaw-native-desktop body .shell--mobile-nav {
   .shell--settings .content,
   .content.content--hub-header:not(.content--systems),
   .content.content--settings-page:where(
-      :not(
-        .content--chat,
-        .content--workboard,
-        .content--plugin-embed,
-        .content--systems
-      )
+      :not(.content--chat, .content--workboard, .content--plugin-embed, .content--systems)
     ) {
     --content-inline-padding: var(--space-3);
     --settings-header-inline-padding: 0;
