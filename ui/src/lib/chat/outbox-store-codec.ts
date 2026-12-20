@@ -333,6 +333,9 @@ export function normalizeStoredQueueItem(
       item[key] = fieldValue;
     }
   }
+  if (entry.waitingForInjection === true) {
+    item.waitingForInjection = true;
+  }
   const displayTarget = normalizeOptionalString(entry.displayTargetRunId);
   if (entry.displayTargetRunId === null || displayTarget) {
     item.displayTargetRunId = displayTarget ?? null;

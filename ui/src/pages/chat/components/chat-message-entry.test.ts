@@ -201,6 +201,34 @@ describe("chat transcript entry lifecycle", () => {
     },
   );
 
+  it("dims a session-level correction before dispatch and after reload with no unique run ID", async () => {
+    const view = await setupEntryTranscript();
+    const pending = {
+      ...pendingSend("Session correction"),
+      queueMode: "steer" as const,
+      sendState: "submitting" as const,
+      sendAttempts: 0,
+    };
+    view.set({ runActive: true, runWorking: true, runId: null, queue: [pending] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    const announcement = required(live, "span");
+    view.set({ queue: [{ ...pending }] });
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.firstElementChild).toBe(announcement);
+    const restored = {
+      ...pending,
+      sendState: "sending" as const,
+      displayTargetRunId: null,
+      waitingForInjection: true as const,
+      sendAttempts: 2,
+    };
+    view.set({ runActive: false, queue: [restored] });
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.firstElementChild).toBe(announcement);
+  });
+
   it("does not retarget a turn-opening steer to a later run during replay", async () => {
     const view = await setupEntryTranscript();
     const opener = { ...pendingSend("Start a turn"), queueMode: "steer" as const, sendAttempts: 1 };

@@ -159,6 +159,7 @@ export function projectChatTranscript(
     revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
+    runFinishing: props.runFinishing,
     runActive: Boolean(props.runActive),
     subagentWait: subagents.placedWait,
     questionPrompts: props.questionPrompts,

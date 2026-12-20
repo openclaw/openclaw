@@ -7,6 +7,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -79,6 +80,43 @@ describe("chat submission handoff", () => {
       if (mode === "inherited") {
         expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
       }
+    },
+  );
+
+  it.each([{ ids: [] }, { ids: ["one"] }, { ids: ["one", "two"] }])(
+    "remembers a session-level steer without guessing its target ($ids)",
+    async ({ ids }) => {
+      const dispatched = createDeferred();
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        sessionKey: "main",
+        currentSessionId: "physical-session",
+        chatRunId: null,
+        sessionsResult: {
+          ...sessionsResult(
+            [row("main", { hasActiveRun: true, status: "running", activeRunIds: ids })],
+            0,
+          ),
+          path: "",
+        },
+        requestHandlers: {
+          "chat.send": () => {
+            dispatched.resolve();
+            return ack.promise;
+          },
+        },
+      });
+      const sending = handleSendChat(host, "Update the summary", { followUpMode: "steer" });
+      await dispatched.promise;
+      const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored steer");
+      ack.resolve({ runId: stored.sendRunId, status: "started" });
+      await sending;
+      expect(stored).toMatchObject({
+        displayTargetRunId: ids.length === 1 ? "one" : null,
+        waitingForInjection: true,
+      });
+      expect(findChatSendPayload(host)).not.toHaveProperty("waitingForInjection");
+      expect(host.chatMessages.at(-1)).toMatchObject({ __openclaw: { awaitingInjection: true } });
     },
   );
 

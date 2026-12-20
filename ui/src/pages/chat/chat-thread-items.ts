@@ -363,6 +363,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
     displayTargetRunId: item.displayTargetRunId,
+    waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {

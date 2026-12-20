@@ -296,22 +296,28 @@ export async function sendPreparedChatQueueItem(
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
       let displayTargetRunId = prepared.displayTargetRunId;
+      let waitingForInjection = prepared.waitingForInjection;
       if (!prepared.sendAttempts) {
         const canJoinRun =
           prepared.queueMode === "steer" || (!prepared.queueMode && options?.allowActiveRunSend);
         displayTargetRunId = null;
+        waitingForInjection = undefined;
         const finishing =
           host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
         if (canJoinRun && !finishing && isVisible() && hasDirectSessionRun(host)) {
           const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
           const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
-          displayTargetRunId = activeRunId && activeRunId !== runId ? activeRunId : null;
+          if (activeRunId !== runId && !ids?.includes(runId)) {
+            waitingForInjection = true;
+            displayTargetRunId = activeRunId ?? null;
+          }
         }
       }
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
         displayTargetRunId,
+        waitingForInjection,
         ...(options?.offlineAdmission?.mode === "guarded"
           ? { offlineTarget: "guarded" as const }
           : {}),
@@ -343,6 +349,7 @@ export async function sendPreparedChatQueueItem(
             createdAt: startedAt,
             runId,
             displayTargetRunId,
+            waitingForInjection,
           },
           "complete",
         );

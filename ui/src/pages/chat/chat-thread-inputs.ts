@@ -36,6 +36,8 @@ export type ChatInputOrderState = { keys: string[]; targets?: Map<string, string
 
 export type ChatInputPlacementProps = PendingInputDisplayOptions &
   Pick<ChatThreadDisplayProps, "runId" | "soleActiveRunId"> & {
+    runActive?: boolean;
+    runFinishing?: boolean;
     queue?: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
@@ -193,6 +195,9 @@ export function placeChatInputs(
         !queued.sendAttempts &&
         (queued.queueMode === "steer" ||
           (!queued.queueMode && !queued.intent && !queued.offlineTarget));
+      if (canSteer && props.runActive && !props.runFinishing && !activeRunId) {
+        message["__openclaw"].awaitingInjection = true;
+      }
       target = previousTargets?.has(key)
         ? previousTargets.get(key)
         : canSteer && activeRunId !== queued.sendRunId
