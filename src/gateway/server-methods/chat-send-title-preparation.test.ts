@@ -346,6 +346,7 @@ it("keeps a thin opening untitled when the turn only delivers an error", async (
     turn.resolve(await reply("Agent failed before reply generation.", true));
     await expect(title).resolves.toBe(false);
     expect(generate).not.toHaveBeenCalled();
+    expect(loadSessionEntry(scope)).toMatchObject({ titleFallbackReady: true });
     expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
   });
 });

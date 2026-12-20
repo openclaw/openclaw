@@ -571,10 +571,12 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     if (deferred) {
       const reply = await params.openingReply;
       if (
-        !reply ||
         hasExplicitSessionName(await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent))
       ) {
         return false;
+      }
+      if (!reply) {
+        return await finish(Promise.resolve(null), entry.titleFallbackReady === true);
       }
       markStarted();
       titleSource = resolveSessionTitleSource(params.userMessage, skillCommands) ?? sourceText;
