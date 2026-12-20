@@ -240,6 +240,17 @@ describe("CommandPalette pending searches", () => {
     expect(palette.textContent).not.toMatch(/Searching|may be incomplete|No results/);
   });
 
+  it("says when a capped message search found no recent matches", async () => {
+    const { palette } = await emptyTranscriptSearch((method) =>
+      method === "sessions.search" ? { results: [], truncated: true } : { models: [] },
+    );
+    await searchPalette(palette, "zzfixtureunique");
+    expect(palette.textContent).toContain(
+      "No matching messages in recent history. Add a distinctive word to search older messages.",
+    );
+    expect(palette.textContent).not.toContain("More matches may exist");
+  });
+
   it("shows the empty state when cold-stored transcripts were skipped", async () => {
     const { palette, query } = await emptyTranscriptSearch((method) =>
       method === "sessions.search"

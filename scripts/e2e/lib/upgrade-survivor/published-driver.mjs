@@ -141,6 +141,7 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
   const deadline = diagnostic ? cellDeadline - 5_000 : workDeadline;
   const cap = name === "recorded-run" ? 20_000 : name === "stop-service" ? 5_000 : Infinity;
   const timeoutMs = Math.min(cap, deadline - started - (diagnostic ? 10_000 : 0));
+  const elapsedStart = performance.now();
   fs.writeFileSync(path.join(artifacts, "phase.txt"), `${name}\n`);
   const out = fs.openSync(path.join(artifacts, `${name}.stdout`), "w");
   const err = fs.openSync(path.join(artifacts, `${name}.stderr`), "w");
@@ -179,10 +180,11 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
     fs.closeSync(err);
   }
   const exitCode = failure?.code === "ETIMEDOUT" ? 124 : result.exitCode || 1;
-  console.log(`${name}: exit=${result.status} durationMs=${Date.now() - started}`);
+  const durationMs = Math.round(performance.now() - elapsedStart);
+  console.log(`${name}: exit=${result.status} durationMs=${durationMs}`);
   writeJson(`${name}-exit`, {
     ...result,
-    durationMs: Date.now() - started,
+    durationMs,
     error: failure ? String(failure) : undefined,
     code: failure?.code,
     processTreeState: hasUnjoinedWork(failure) ? "unjoined" : "terminated",

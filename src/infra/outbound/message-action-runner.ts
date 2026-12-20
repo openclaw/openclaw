@@ -51,6 +51,7 @@ import {
   beforeMessageDeliveryAttempt,
   executeMessagePlugin,
   executeMessagePoll,
+  projectGatewayQueuedDeliveryResult,
 } from "./message-action-execution.js";
 import {
   collectActionMediaSourceHints,
@@ -251,6 +252,7 @@ async function handleBroadcastAction(
         }
         results.push(entry);
       } catch (err) {
+        const queued = projectGatewayQueuedDeliveryResult(err);
         if (err instanceof MessageActionDeniedError) {
           input.onActionDenied?.(err, targetChannel, receiptDiscriminator);
         }
@@ -259,7 +261,7 @@ async function handleBroadcastAction(
         let sentBeforeError: boolean | undefined;
         if (interruption) {
           sentBeforeError = errorSentBefore(err);
-          if (!hadAcceptedResult && !sentBeforeError) {
+          if (!hadAcceptedResult && !sentBeforeError && !queued) {
             throw err;
           }
           interrupted = true;
@@ -267,18 +269,20 @@ async function handleBroadcastAction(
         results.push({
           channel: targetChannel,
           to: target,
-          ok: false,
-          ...(interruption && !sentBeforeError && err instanceof OutboundHandoffRejectedError
-            ? {
-                attempted: false as const,
-                error: "Broadcast canceled before this target was attempted.",
-              }
-            : {
-                error: formatErrorMessage(err),
-                ...((sentBeforeError ?? errorSentBefore(err))
-                  ? { sentBeforeError: true as const }
-                  : {}),
-              }),
+          ok: Boolean(queued),
+          ...(queued
+            ? { payload: queued }
+            : interruption && !sentBeforeError && err instanceof OutboundHandoffRejectedError
+              ? {
+                  attempted: false as const,
+                  error: "Broadcast canceled before this target was attempted.",
+                }
+              : {
+                  error: formatErrorMessage(err),
+                  ...((sentBeforeError ?? errorSentBefore(err))
+                    ? { sentBeforeError: true as const }
+                    : {}),
+                }),
         });
       }
     }
