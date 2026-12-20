@@ -194,12 +194,13 @@ function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
   const bodies = parts.map(({ body }) => sanitizePromptBody(body) ?? "");
   const length = bodies.reduce((sum, text) => sum + text.length + 1, -1);
   let offset = 0;
-  return parts.map(({ id, timestamp, structuredContext, omission }, i) => {
+  return parts.map(({ id, forwarded, timestamp, structuredContext, omission }, i) => {
     const text = bodies[i]!;
     const clipped = clipHistoryPart(text, offset, length);
     offset += text.length + 1;
     return {
       id: sanitizeTranscriptText(id) === id ? id : undefined,
+      ...(forwarded ? { forwarded: true as const } : {}),
       timestamp,
       body: clipped.body,
       omission: clipped.omission ?? omission,

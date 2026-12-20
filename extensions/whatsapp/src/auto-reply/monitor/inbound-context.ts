@@ -192,6 +192,9 @@ export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEn
     timestamp,
     id: parts.at(-1)?.id,
     media: mediaType ? [{ contentType: mediaType }] : undefined,
+    ...(parts.length > 0 && parts.every((part) => part.forwarded)
+      ? { forwarded: true as const }
+      : {}),
     ...joinGroupText(parts),
     batchedMessages: parts.map((part) => ({ ...part })),
     senderJid: senderIds.find((value) => value.includes("@")),

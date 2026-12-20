@@ -57,6 +57,37 @@ describe("WhatsApp inbound debounce", () => {
     expect(await deliver(input)).toEqual(expected);
   });
 
+  it("marks every batched history part of a forwarded batch", async () => {
+    const batches: Array<ReadonlyArray<{ id?: string; forwarded?: true }> | undefined> = [];
+    const debouncer = createWhatsAppInboundMessageDebouncer({
+      resolveDebounceMs: () => 20,
+      markRead: vi.fn(async () => {}),
+      onError: vi.fn(),
+      onPendingWorkChanged: () => {},
+      onMessage: async (msg) => {
+        batches.push(msg.group?.batchedMessages);
+      },
+    });
+    for (const [index, id] of ["forwarded-1", "forwarded-2"].entries()) {
+      await debouncer.enqueue({
+        ...createTestWebInboundMessage({
+          event: { id, timestamp: index + 1 },
+          payload: { body: id },
+          admission: { conversation: { id: JID, kind: "group" } },
+        }),
+        forwarded: true,
+        receiveOrder: index + 1,
+        readReceipt: { remoteJid: JID, id },
+      });
+    }
+    await vi.waitFor(() => expect(batches).toHaveLength(1), { timeout: 2_000 });
+
+    expect(batches[0]?.map(({ id, forwarded }) => [id, forwarded])).toEqual([
+      ["forwarded-1", true],
+      ["forwarded-2", true],
+    ]);
+  });
+
   it("lets a withdrawal reach a forwarded text still inside the debounce window", async () => {
     const delivered: string[] = [];
     const debouncer = createWhatsAppInboundMessageDebouncer({

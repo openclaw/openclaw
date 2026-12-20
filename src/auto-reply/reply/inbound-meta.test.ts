@@ -784,6 +784,34 @@ describe("buildInboundUserContext", () => {
     expect(line.format("")).toBeUndefined();
   });
 
+  it("keeps the forwarded flag of a pending history part in the checkpoint snapshot", () => {
+    const entry = { sender: "Alice", body: "first\nsecond", messageId: "fwd-2" };
+    const { pendingGroupHistory } = buildInboundUserContext(
+      { ChatType: "group", InboundHistory: [entry] },
+      undefined,
+      undefined,
+      {
+        owner: Symbol("queued history"),
+        key: "group",
+        limit: 1,
+        rowCount: 1,
+        senders: new WeakMap([[entry, ["alice"]]]),
+        includesSender: () => true,
+        capture: async () => {},
+        parts: () => [
+          { id: "fwd-1", body: "first", forwarded: true },
+          { id: "fwd-2", body: "second", forwarded: true },
+        ],
+      },
+    );
+
+    const snapshot = pendingGroupHistory!.own[0]!.snapshot!();
+    expect(snapshot.parts.map(({ id, forwarded }) => [id, forwarded])).toEqual([
+      ["fwd-1", true],
+      ["fwd-2", true],
+    ]);
+  });
+
   it("preserves every media content type for a history message with multiple attachments", () => {
     const text = buildInboundUserContext({
       ChatType: "group",
