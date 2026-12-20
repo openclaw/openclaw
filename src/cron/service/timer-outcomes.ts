@@ -210,7 +210,7 @@ export function applyJobResult(
       return undefined;
     }
   };
-  const alertConfig = resolveFailureAlert(state, job);
+  const alertConfig = resolveFailureAlert(state, job, result.delivery?.resolved);
   if (result.status === "error") {
     if (runFailed) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;

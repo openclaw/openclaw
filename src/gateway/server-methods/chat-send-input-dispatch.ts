@@ -29,6 +29,7 @@ import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.ty
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
+import { continueAgentInputRecovery } from "../../state/agent-database-preparation-context.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import {
@@ -314,8 +315,9 @@ export async function handleChatSendWithStorage(
       userTurn,
     });
     const { ctx, isInternalTextSlashCommandTurn } = preparedUserTurn;
+    const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
     commitFreshInput =
-      !readQueuedChatInputAdmission(clientRunId) &&
+      !queuedInputAdmission &&
       ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||
         (admission.localInputAdmission &&
           request.p.queueMode !== "steer" &&
@@ -324,7 +326,6 @@ export async function handleChatSendWithStorage(
           userTurn.baseInput.display !== false &&
           (!systemInputProvenance || systemInputProvenance.kind === "external_user")));
     const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
-    const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
     admission.setPendingInputCleanup(async () => {
       try {
         const pending =
@@ -723,9 +724,12 @@ export async function handleChatSendWithStorage(
         persistBestEffort: persistGatewayUserTurnTranscriptBestEffort,
       },
     };
+    const start = () => startChatDispatch(dispatch);
     void runOutsidePreparedModelRuntimePluginGenerationScope(() =>
       withoutGatewayToolCallerIdentity(() =>
-        runOutsideOperatorToolGatewayAuthority(() => startChatDispatch(dispatch)),
+        runOutsideOperatorToolGatewayAuthority(() =>
+          queuedInputAdmission ? continueAgentInputRecovery(sessionKey, start) : start(),
+        ),
       ),
     );
     dispatchHandoff?.finish();
