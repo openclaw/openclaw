@@ -241,6 +241,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
+  let reportRestartEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -427,6 +428,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
       onPotentialSideEffects: () => {
         hadPotentialSideEffects = true;
+        reportRestartEffect?.();
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
@@ -510,8 +512,17 @@ async function executeJobCoreWithTimeoutUnfinalized(
           "cancelled",
           watchdog?.activeExecution() ?? untimedExecution,
         );
+        const restartEffect =
+          cancelled.interruptedByRestart &&
+          cancelled.status === "error" &&
+          executionPending &&
+          !hadPotentialSideEffects
+            ? createDeferredCore()
+            : undefined;
+        reportRestartEffect = restartEffect?.resolve;
         return {
           ...cancelled,
+          ...(restartEffect && { restartEffect: restartEffect.promise }),
           sessionId: settledRestartSessionId(cancelled, progress.completedCoreResult),
           remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
           ...(executionPending ? { executionSettlement } : {}),
